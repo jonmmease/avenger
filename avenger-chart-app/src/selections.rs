@@ -420,10 +420,11 @@ fn areas(state: &ChartAppState, kind: Form, active: bool) -> Vec<(Area, Rect)> {
         .filter(|declared| {
             (0..2).all(|dimension| !covers[dimension] || usable(declared, dimension))
         })
-        .map(|declared| {
-            let [x, y, width, height] = declared.plot.rect;
+        .filter_map(|declared| {
+            let [x, y, _, _] = declared.plot.rect;
+            let [[x0, y0], [x1, y1]] = declared.plot.input_bounds()?;
             let area = (declared.identity.clone(), declared.select.selection.clone());
-            (area, Rect::new(x, y, width, height))
+            Some((area, Rect::new(x + x0, y + y0, x1 - x0, y1 - y0)))
         })
         .collect()
 }

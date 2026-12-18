@@ -1,0 +1,12 @@
+// Direct positions in a drawing with its origin at the top left.
+syntax = "proto3";
+
+package avenger.chart.v1;
+
+// In a canvas, x increases to the right and y increases downwards.
+// Each unit is one CSS pixel unless the canvas sets a view box.
+message Canvas {
+  // The logical [width, height] or [x, y, width, height] to fit uniformly
+  // inside the plot. The drawing is centered and clipped to this rectangle.
+  repeated double view_box = 1;
+}

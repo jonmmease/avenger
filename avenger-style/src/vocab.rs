@@ -153,6 +153,7 @@ pub fn is_mark_name(name: &str) -> bool {
     let kind = name
         .strip_prefix("polar_")
         .or_else(|| name.strip_prefix("geo_"))
+        .or_else(|| name.strip_prefix("canvas_"))
         .unwrap_or(name);
     MARK_KINDS.contains(&kind)
 }

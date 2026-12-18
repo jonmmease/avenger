@@ -1279,23 +1279,33 @@ impl Lowering<'_> {
         } else if let Some(max_height) = style.number(Property::MaxHeight) {
             leaf = leaf.max_height(max_height);
         }
-        // A polar plot keeps the shape of the box around its part of the circle. Another plot
-        // keeps its computed `aspect-ratio`: a ratio, none for `none`, and for `auto` its natural
-        // aspect, which is the aspect of what a geo plot's projection fits and none for a
-        // Cartesian plot.
+        // A polar plot keeps the aspect of its sector. With aspect-ratio: auto,
+        // a geo plot fits its projection and a canvas uses its view box to size
+        // a free axis. The canvas fits the drawing itself when both axes are fixed.
         let geo = self.geo_plots.guide(plot);
-        let aspect = match (
+        let view = match &plot_ref.plot.coord {
+            Some(avenger_chart::proto::plot::Coord::Canvas(canvas)) => {
+                canvas.options.as_ref().and_then(|options| options.bounds())
+            }
+            _ => None,
+        };
+        leaf = match (
             Sector::of_plot(plot_ref.plot),
             style.get(Property::AspectRatio),
         ) {
-            (Some(sector), _) => Some(sector.aspect()),
-            (None, Computed::Ratio(ratio)) => Some(*ratio),
-            (None, Computed::Keyword("auto")) => geo.and_then(|geo| geo.aspect),
-            (None, _) => None,
+            (Some(sector), _) => leaf.aspect(sector.aspect()),
+            (None, Computed::Ratio(ratio)) => leaf.aspect(*ratio),
+            (None, Computed::Keyword("auto")) => {
+                if let Some([_, _, w, h]) = view {
+                    leaf.natural_aspect((w / h) as f32)
+                } else if let Some(ratio) = geo.and_then(|geo| geo.aspect) {
+                    leaf.aspect(ratio)
+                } else {
+                    leaf
+                }
+            }
+            _ => leaf,
         };
-        if let Some(aspect) = aspect {
-            leaf = leaf.aspect(aspect);
-        }
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
             let key = StripKey::Graticule {
@@ -1307,7 +1317,9 @@ impl Lowering<'_> {
         }
         // The computed `contain-intrinsic-size` is the size that the plot counts at in a chart that
         // takes its natural size, which a host's size or the chart's size stretches.
-        let natural = self.natural[plot];
+        let natural = view
+            .map(|[_, _, w, h]| [Some(w as f32), Some(h as f32)])
+            .unwrap_or(self.natural[plot]);
         let intrinsic = [
             natural[0].or(style.number(Property::ContainIntrinsicWidth)),
             natural[1].or(style.number(Property::ContainIntrinsicHeight)),

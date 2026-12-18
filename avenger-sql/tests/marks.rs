@@ -460,12 +460,13 @@ async fn every_mark_builds_a_chart_of_its_channels() {
         // The required channels take strings, which every one of them takes, and the positions
         // are numbers, or the categories that a rect spans the bands of.
         let required = match name {
-            "mark_text" | "mark_polar_text" => "text => s, ",
-            "mark_image" | "mark_polar_image" => "image => s, ",
-            "mark_path" | "mark_polar_path" => "path => s, ",
+            "mark_text" | "mark_polar_text" | "mark_canvas_text" => "text => s, ",
+            "mark_image" | "mark_polar_image" | "mark_canvas_image" => "image => s, ",
+            "mark_path" | "mark_polar_path" | "mark_canvas_path" => "path => s, ",
             _ => "",
         };
         let positions = match name {
+            "mark_canvas_rect" => "x => a, y => b, width => 4, height => 3",
             "mark_rect" => "x => c, y => s",
             "mark_polar_rect" => "theta => c, radius => s",
             "mark_polar_bar" => "theta => c, radius => a",
@@ -478,7 +479,10 @@ async fn every_mark_builds_a_chart_of_its_channels() {
         let layer = layer(chart);
         // The mark's kind: its name without `mark_` and its coordinate system's prefix.
         let kind = name.strip_prefix("mark_").unwrap();
-        let expected = kind.strip_prefix("polar_").unwrap_or(kind);
+        let expected = kind
+            .strip_prefix("polar_")
+            .or_else(|| kind.strip_prefix("canvas_"))
+            .unwrap_or(kind);
         assert_eq!(layer.mark().unwrap().name(), expected, "{query}");
         assert_eq!(table(chart).num_rows(), 8, "{query}");
     }
@@ -681,4 +685,104 @@ async fn an_option_of_a_mark_is_a_constant() {
     let message =
         error("FROM t |> AGGREGATE mark_symbol(x => a, y => b, title => s) AS chart").await;
     assert!(message.contains("plan-time constant"), "{message}");
+}
+
+#[tokio::test]
+async fn canvas_positions_are_direct_and_layers_share_a_view_box() {
+    let chart = chart(
+        "FROM t |> AGGREGATE layer(
+      mark_canvas_rect(x => a, y => b, width => 2, height => 4, color => c,
+        coord => canvas(view_box => [0, 0, 100, 50])),
+      mark_canvas_symbol(x => k, y => 4, keys => ['k'], id => 'ball', coord => canvas(view_box => [100, 50])),
+      width => 300, height => 300) AS chart",
+    )
+    .await;
+    assert!(matches!(
+        encoding(&chart, Channel::X),
+        Some(encoding::Kind::DirectField(_))
+    ));
+    assert!(matches!(
+        encoding(&chart, Channel::Color),
+        Some(encoding::Kind::ScaledField(_))
+    ));
+    let Some(node::Node::Plot(plot)) = &chart.root().node else {
+        panic!()
+    };
+    let Some(avenger_chart::proto::plot::Coord::Canvas(canvas)) = &plot.coord else {
+        panic!()
+    };
+    assert_eq!(canvas.layers.len(), 2);
+    assert_eq!(
+        canvas.options.as_ref().unwrap().bounds(),
+        Some([0., 0., 100., 50.])
+    );
+    assert_eq!(canvas.layers[1].keys, ["k"]);
+    assert_eq!(Chart::from_bytes(chart.to_bytes().unwrap()).unwrap(), chart);
+}
+
+#[tokio::test]
+async fn canvas_rejects_ambiguous_geometry_and_scaled_positions() {
+    for call in [
+        "mark_canvas_rect(x => a, x2 => b, width => 3)",
+        "mark_canvas_symbol(x => datum(1))",
+        "mark_canvas_symbol(x => x(a, axis => FALSE))",
+        "mark_canvas_symbol(x => s)",
+        "mark_canvas_symbol(x => a, coord => canvas(view_box => [1e40, 1e40]))",
+        "mark_canvas_symbol(x => a, coord => canvas(view_box => [1e-30, 1e30]))",
+        "mark_canvas_symbol(x => a, coord => canvas(view_box => [10, 0]))",
+        "mark_canvas_symbol(x => a, tools => [navigate()])",
+        "layer(mark_canvas_symbol(x => a), mark_symbol(x => a))",
+        "layer(mark_canvas_symbol(coord => canvas(view_box => [10, 5])), mark_canvas_symbol(coord => canvas(view_box => [20, 5])))",
+    ] {
+        let query = format!("IMPORT MODULE avenger.tools.*; FROM t |> AGGREGATE {call} AS chart");
+        assert!(run(&query).await.is_err(), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn canvas_positions_do_not_inherit_axis_titles() {
+    for sql in [
+        "FROM t |> AGGREGATE mark_canvas_symbol(x => AVG(a), y => MAX(b)) AS chart",
+        "CREATE AGGREGATE FUNCTION dots(px FLOAT64, py FLOAT64) AS ((
+            FROM GROUP ROWS |> AGGREGATE mark_canvas_symbol(x => px, y => py)
+        ));
+        FROM t |> AGGREGATE dots(a, b) AS chart",
+    ] {
+        let drawn = chart(sql).await;
+        assert!(matches!(
+            encoding(&drawn, Channel::X),
+            Some(encoding::Kind::DirectField(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_canvas_selects_by_keys_only() {
+    for kind in [
+        "point()",
+        "point(channels => ['color'])",
+        "interval()",
+        "lasso(keyed => TRUE)",
+    ] {
+        let sql = format!(
+            "DECLARE picked SELECTION;
+            IMPORT MODULE avenger.tools.*;
+            FROM t |> AGGREGATE mark_canvas_symbol(
+              x => a, color => c, id => 'dots', keys => ['k'],
+              tools => [select(&picked, type => {kind})]) AS chart"
+        );
+        let result = run(&sql).await;
+        match kind {
+            "point()" => {
+                result.unwrap();
+            }
+            _ => {
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains("a canvas selects by keys"),
+                    "{kind}: {message}"
+                );
+            }
+        }
+    }
 }

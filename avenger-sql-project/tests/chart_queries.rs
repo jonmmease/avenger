@@ -1209,6 +1209,89 @@ async fn three_graphs(queries: &[ChartQuery]) -> Vec<avenger_query_graph::chart_
     vec![live, baked, decoded]
 }
 
+#[tokio::test]
+async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
+    use avenger_chart::{
+        charts_from_arrow,
+        events::{self, Event},
+        Decode,
+    };
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(
+            CHART,
+            include_str!("../../examples/canvas/playfield.av.sql"),
+        )
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        for (x, y) in [(120., 60.), (10.5, 99.25), (52., 13.)] {
+            if x != 120. {
+                graph
+                    .update(
+                        vec![events::frame(&[Event {
+                            ty: events::types::CLICK.into(),
+                            plot_marks: vec![None, None, None, Some("ball".into())],
+                            inverted_texts: vec![
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(x.to_string()),
+                                Some(y.to_string()),
+                            ],
+                            ..Event::default()
+                        }])],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // A later batch without a click must keep the previous position.
+            graph
+                .update(
+                    vec![events::frame(&[Event {
+                        ty: events::types::CURSOR_MOVED.into(),
+                        ..Event::default()
+                    }])],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            let run = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            let charts = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto).unwrap();
+            let chart = charts[0].as_ref().unwrap();
+            let ball = chart
+                .tables()
+                .iter()
+                .find(|table| table.column_by_name("cx").is_some())
+                .unwrap();
+            for (name, want) in [("cx", x), ("cy", y)] {
+                assert_eq!(
+                    ball.column_by_name(name)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<datafusion::arrow::array::Float64Array>()
+                        .unwrap()
+                        .value(0),
+                    want
+                );
+            }
+        }
+    }
+}
+
 /// The values of variables by their names, as a run of a graph takes them.
 fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, ScalarValue> {
     (values.iter())

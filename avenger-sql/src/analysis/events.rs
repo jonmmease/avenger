@@ -394,7 +394,7 @@ fn position_type(column: Option<DataType>) -> DataType {
 /// dimensions.
 fn positions(coord: CoordKind) -> [&'static str; 2] {
     match coord {
-        CoordKind::Cartesian => ["x", "y"],
+        CoordKind::Cartesian | CoordKind::Canvas => ["x", "y"],
         CoordKind::Polar => ["theta", "radius"],
         CoordKind::Geo => ["longitude", "latitude"],
     }
@@ -469,6 +469,9 @@ impl Pass<'_> {
             .map_or(CoordKind::Cartesian, |mark| mark.coord);
         let positions = (positions(coord).into_iter())
             .map(|channel| {
+                if coord == CoordKind::Canvas {
+                    return (channel.to_string(), DataType::Float64);
+                }
                 let column = (written.iter())
                     .find(|value| value.channel == channel)
                     .and_then(|value| self.type_of(&value.value, scope));

@@ -1037,3 +1037,79 @@ async fn two_gestures_in_one_delivery_keep_each_release_and_click_with_its_press
         assert!(gesture.iter().all(|r| r.panel == gesture[0].panel));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn canvas_press_uses_the_fitted_frame_and_a_held_drag_clamps_to_it() {
+    let dots = CanvasLayer::symbol(
+        cars().slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(50.))
+            .y(Encoding::direct_value(50.))
+            .size(100.)
+            .filled(true),
+    )
+    .id("ball")
+    .keys(["origin"]);
+    let chart = Chart::builder(Plot::canvas(
+        CanvasPlot::new([dots]).options(Canvas::builder().view_box([100., 100.])),
+    ))
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    let resize =
+        |size| WindowEvent::WindowResize(avenger_eventstream::window::WindowResizeEvent { size });
+    send(&mut app, [resize([610., 310.])]).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    assert_eq!([w, h], [600., 300.]);
+    let center = [x + 300., y + 150.];
+    let gutter = [x + 50., y + 150.];
+    send(&mut app, drag(center, gutter)).await;
+    let rows = events(&mut app);
+    let press = &rows[1];
+    assert_eq!(press.mark_id.as_deref(), Some("ball"));
+    assert_eq!(press.mark_type.as_deref(), Some("mark_canvas_symbol"));
+    assert_eq!(press.key_texts.len(), 1);
+    assert_eq!(number(&press.inverted_texts, 0), 50.);
+    assert_eq!(number(&press.inverted_texts, 1), 50.);
+    let release = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+    assert_eq!(number(&release.inverted_texts, 0), 0.);
+    send(
+        &mut app,
+        [
+            moved(gutter),
+            mouse(ElementState::Pressed),
+            moved(center),
+            moved(gutter),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let press = rows.iter().find(|row| row.ty == types::MOUSE_DOWN).unwrap();
+    assert!(press.plot_marks.is_empty());
+    let release = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+    assert!(release.inverted_texts.is_empty());
+
+    send(
+        &mut app,
+        [
+            moved(center),
+            mouse(ElementState::Pressed),
+            resize([10., 310.]),
+        ],
+    )
+    .await;
+    assert!(app.state().plots()[0].input_bounds().is_none());
+    send(
+        &mut app,
+        [
+            resize([610., 310.]),
+            moved(gutter),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let release = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+    assert!(release.inverted_texts.is_empty());
+}

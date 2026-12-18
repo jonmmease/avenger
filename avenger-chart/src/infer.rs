@@ -62,6 +62,16 @@ fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
                     }
                 }
             }
+            Some(Coord::Canvas(canvas)) => {
+                for layer in &mut canvas.layers {
+                    let table = layer
+                        .table
+                        .and_then(|table| tables.get(table.index as usize));
+                    if let Some(mark) = layer.mark.as_mut() {
+                        self::mark(mark, table, values);
+                    }
+                }
+            }
             Some(Coord::Polar(polar)) => {
                 for layer in &mut polar.layers {
                     let table = layer
@@ -96,12 +106,15 @@ fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
 
 fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[ArrayRef]) {
     let mark_type = mark.mark_type();
-    spans(mark, table);
+    let kind = mark.kind();
+    if kind != crate::CoordKind::Canvas {
+        spans(mark, table);
+    }
     for channel in mark.channels() {
         let Some(encoding) = mark.encoding_mut(*channel) else {
             continue;
         };
-        if !takes_scale(*channel) || !scaled(encoding) {
+        if kind.direct_position(*channel) || !takes_scale(*channel) || !scaled(encoding) {
             continue;
         }
         let column_type = |name: &str| {

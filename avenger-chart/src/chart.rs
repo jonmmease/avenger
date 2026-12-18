@@ -14,6 +14,9 @@ macro_rules! each_layer {
             Some(proto::plot::Coord::Cartesian(cartesian)) => {
                 cartesian.layers.iter_mut().for_each(|$layer| $body)
             }
+            Some(proto::plot::Coord::Canvas(canvas)) => {
+                canvas.layers.iter_mut().for_each(|$layer| $body)
+            }
             Some(proto::plot::Coord::Polar(polar)) => {
                 polar.layers.iter_mut().for_each(|$layer| $body)
             }
@@ -323,6 +326,9 @@ impl Chart {
             match &each.coord {
                 Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
                     .for_each(|layer| add_scopes(found, &layer.scopes, key)),
+                Some(Coord::Canvas(canvas)) => {
+                    (canvas.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes, key))
+                }
                 Some(Coord::Polar(polar)) => {
                     (polar.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes, key))
                 }
@@ -429,6 +435,9 @@ fn plot_is_interactive(plot: &proto::Plot) -> bool {
         || match &plot.coord {
             Some(Coord::Cartesian(cartesian)) => {
                 (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
+            }
+            Some(Coord::Canvas(canvas)) => {
+                (canvas.layers.iter()).any(|layer| !layer.tools.is_empty())
             }
             Some(Coord::Polar(polar)) => (polar.layers.iter()).any(|layer| !layer.tools.is_empty()),
             Some(Coord::Geo(geo)) => (geo.layers.iter()).any(|layer| !layer.tools.is_empty()),

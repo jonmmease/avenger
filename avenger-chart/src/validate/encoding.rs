@@ -136,6 +136,20 @@ impl Checker<'_> {
         let mark_path = format!("{path}.{}", mark.name());
         for (channel, encoding) in mark.encodings() {
             let path = format!("{mark_path}.{}", channel.field_name());
+            if layer.kind().direct_position(channel)
+                && (scaled(encoding) || encoding.scale.is_some() || encoding.axis.is_some())
+            {
+                return Err(fail(
+                    &path,
+                    "a canvas position takes a direct numeric value without a scale or axis",
+                ));
+            }
+            if mark.canvas_extent(channel) && !encoding.conditional.is_empty() {
+                return Err(fail(
+                    &path,
+                    "canvas rectangle extents have no conditional values",
+                ));
+            }
             let first = scale_channel(channel);
             if first != channel && mark.encoding(first).is_none() {
                 return Err(fail(
@@ -166,7 +180,26 @@ impl Checker<'_> {
             self.encoding(encoding, channel, layer.kind(), table, &path)?;
         }
         if mark.mark_type() == MarkType::Rect {
-            rect_spans(mark, layer.kind(), &mark_path)?;
+            if layer.kind() == CoordKind::Canvas {
+                for (first, end, extent) in [
+                    (Channel::X, Channel::X2, Channel::Width),
+                    (Channel::Y, Channel::Y2, Channel::Height),
+                ] {
+                    let has = |c| mark.encoding(c).is_some();
+                    let valid = matches!(
+                        (has(first), has(end), has(extent)),
+                        (false, false, false) | (true, true, false) | (true, false, true)
+                    );
+                    if !valid {
+                        return Err(fail(&mark_path, format!(
+                            "a canvas rectangle needs `{}` with either `{}` or `{}`. Set the plot size on layer(..., width => ..., height => ...)",
+                            first.field_name(), end.field_name(), extent.field_name()
+                        )));
+                    }
+                }
+            } else {
+                rect_spans(mark, layer.kind(), &mark_path)?;
+            }
         }
         if let LayerRef::Polar(proto::PolarLayer {
             mark: Some(polar_layer::Mark::Bar(bar)),
@@ -1223,7 +1256,11 @@ struct TextProps<'a> {
 fn text_props(layer: LayerRef<'_>) -> Option<TextProps<'_>> {
     use proto::{cartesian_layer, geo_layer};
     match layer {
-        LayerRef::Cartesian(proto::CartesianLayer {
+        LayerRef::Canvas(proto::CanvasLayer {
+            mark: Some(proto::canvas_layer::Mark::Text(text)),
+            ..
+        })
+        | LayerRef::Cartesian(proto::CartesianLayer {
             mark: Some(cartesian_layer::Mark::Text(text)),
             ..
         }) => Some(TextProps {

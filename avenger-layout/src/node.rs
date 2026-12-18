@@ -472,6 +472,7 @@ pub struct Leaf<Id = usize> {
     pub(crate) max_content: Option<Size>,
     pub(crate) aspect: Option<f32>,
     pub(crate) min_content_width: Option<f32>,
+    pub(crate) natural_aspect: bool,
 }
 
 impl<Id> Default for Leaf<Id> {
@@ -490,6 +491,7 @@ impl<Id> Leaf<Id> {
             max_content: None,
             aspect: None,
             min_content_width: None,
+            natural_aspect: false,
         }
     }
 
@@ -519,6 +521,15 @@ impl<Id> Leaf<Id> {
     /// Keeps the leaf's content at `ratio`, width over height, inside the space it gets.
     pub fn aspect(mut self, ratio: f32) -> Self {
         self.aspect = Some(ratio);
+        self.natural_aspect = false;
+        self
+    }
+
+    /// Size a free axis from the other axis at `ratio` (width over height).
+    /// When both axes have space, the leaf fills its box and fits its own drawing.
+    pub fn natural_aspect(mut self, ratio: f32) -> Self {
+        self.aspect = Some(ratio);
+        self.natural_aspect = true;
         self
     }
 

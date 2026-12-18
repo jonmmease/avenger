@@ -357,6 +357,31 @@ fn snapping_a_minimum_outward_preserves_the_pinned_edge() {
 }
 
 #[test]
+fn a_positioned_canvas_fits_each_free_axis_from_the_other() {
+    let drawing = |id| {
+        Leaf::new()
+            .id(id)
+            .natural_aspect(2.)
+            .max_content(Size::new(80., 40.))
+    };
+    let fit = BoxPlacement::start(Px(0.));
+    let page: Layout = Leaf::new()
+        .overlay(Overlay::new(drawing(1)).position(fill(), fit))
+        .overlay(Overlay::new(drawing(2)).position(fit, fit.size(60.)))
+        .into();
+    let measured = page
+        .measure(&SolveOptions::sized(300., 200.), &mut ())
+        .unwrap();
+    for width in [300., 180., 300.] {
+        let solution = measured.resize(Size::new(width, 200.)).unwrap();
+        let tall = solution.region(&1).unwrap().content;
+        let wide = solution.region(&2).unwrap().content;
+        assert_eq!([tall.width, tall.height], [width, width / 2.]);
+        assert_eq!([wide.width, wide.height], [120., 60.]);
+    }
+}
+
+#[test]
 fn aspect_tracks_fit_the_positioned_height() {
     for (vertical, expected) in [
         (fill().size(100.), 100.),

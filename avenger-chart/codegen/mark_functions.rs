@@ -34,7 +34,7 @@ use super::{
 };
 
 /// The coordinate systems whose marks have functions.
-const KINDS_WITH_FUNCTIONS: [&str; 3] = ["Cartesian", "Polar", "Geo"];
+const KINDS_WITH_FUNCTIONS: [&str; 4] = ["Canvas", "Cartesian", "Polar", "Geo"];
 
 /// The code of `mark_functions.rs`: `MARKS`, a `Mark` for each mark function.
 pub(super) fn mark_functions(
@@ -71,7 +71,11 @@ pub(super) fn mark_functions(
                 .ok_or_else(|| format!("`{}.{}` is a message", layer.name(), member.name()))?;
             let base = (mark.name().strip_suffix("Mark"))
                 .ok_or_else(|| format!("the mark `{}` ends with `Mark`", mark.name()))?;
-            let name = format!("mark_{}", snake(base));
+            let name = if kind == "Canvas" {
+                format!("mark_canvas_{}", member.name())
+            } else {
+                format!("mark_{}", snake(base))
+            };
             if names.contains(&name) {
                 return Err(format!("two marks take the function name `{name}`"));
             }
@@ -107,7 +111,7 @@ pub(super) fn mark_functions(
                 let field = &mark.field[index];
                 writeln!(
                     code,
-                    "            Channel {{ name: {:?}, channel: crate::proto::Channel::{}, required: {}, doc: {} }},",
+                    "            Channel {{ coord: crate::CoordKind::{kind}, name: {:?}, channel: crate::proto::Channel::{}, required: {}, doc: {} }},",
                     field.name(),
                     camel(field.name()),
                     !optional,

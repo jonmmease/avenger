@@ -8,7 +8,7 @@ use prost::{bytes::Bytes, Message};
 use super::{
     check_role,
     generated::{
-        apply_all_encoding, apply_all_mark_options, to_cartesian, to_geo, to_polar,
+        apply_all_encoding, apply_all_mark_options, to_canvas, to_cartesian, to_geo, to_polar,
         PARAMS_ENCODING, PARAMS_MARK_OPTIONS,
     },
     Arg, ArgError, ChannelFunction, FormatSyntaxes, Kind, Mark, COORD,
@@ -29,6 +29,7 @@ enum Read {
 
 /// A mark in the `mark` oneof of its layer.
 pub(crate) enum LayerMark {
+    Canvas(proto::canvas_layer::Mark),
     Cartesian(proto::cartesian_layer::Mark),
     Polar(proto::polar_layer::Mark),
     Geo(proto::geo_layer::Mark),
@@ -37,6 +38,7 @@ pub(crate) enum LayerMark {
 impl LayerMark {
     fn as_mark(&mut self) -> &mut dyn MarkMessage {
         match self {
+            Self::Canvas(mark) => mark,
             Self::Cartesian(mark) => mark,
             Self::Polar(mark) => mark,
             Self::Geo(mark) => mark,
@@ -70,7 +72,7 @@ impl super::Channel {
     /// The kind that a bare field of the channel takes: scaled on a channel that scales strings,
     /// such as `color`, and direct on another, such as `text`.
     pub fn field_kind(&self) -> Kind {
-        match scales_strings(self.channel) {
+        match !self.coord.direct_position(self.channel) && scales_strings(self.channel) {
             true => Kind::Scaled,
             false => Kind::Direct,
         }
@@ -79,7 +81,7 @@ impl super::Channel {
     /// The kind that a bare value of the channel takes: scaled on a channel that scales numbers,
     /// such as `y` for a reference line, and direct on another, such as `fill`.
     pub fn value_kind(&self) -> Kind {
-        match scales_numbers(self.channel) {
+        match !self.coord.direct_position(self.channel) && scales_numbers(self.channel) {
             true => Kind::Scaled,
             false => Kind::Direct,
         }
@@ -150,6 +152,11 @@ impl MarkCall {
             .find(|channel| channel.name == name)
             .ok_or_else(|| ArgError::mark(format!("{mark}() has no channel `{name}`")))?;
         let channel = declared.channel;
+        if declared.coord.direct_position(channel) && function.is_some() {
+            return Err(ArgError::mark(format!(
+                "`{name}` of {mark}() takes a direct canvas coordinate without a scale or axis"
+            )));
+        }
         if let Some(function) = function.filter(|function| function.channel != channel) {
             return Err(ArgError::mark(format!(
                 "`{name}` of {mark}() takes `{name}(...)`, not `{}(...)`, which sets the channel `{}`",
@@ -164,6 +171,7 @@ impl MarkCall {
         };
         if !conditions.is_empty() {
             if is_position(channel)
+                || self.layer.as_mark().canvas_extent(channel)
                 || matches!(channel, proto::Channel::Detail | proto::Channel::Order)
             {
                 return Err(ArgError::mark(format!(
@@ -235,7 +243,8 @@ impl MarkCall {
         let mark = self.mark.name;
         let name = declared.name;
         if kind == Some(Kind::Scaled) {
-            if !scales_strings(declared.channel) {
+            if declared.coord.direct_position(declared.channel) || !scales_strings(declared.channel)
+            {
                 return Err(ArgError::mark(format!(
                     "{}() needs a channel with a scale, and `{name}` of {mark}() has none",
                     Kind::Scaled.name()
@@ -302,6 +311,7 @@ impl MarkCall {
 
     fn set_coord(&mut self, arg: &Arg) -> Result<(), ArgError> {
         let fragment = match self.mark.coord {
+            CoordKind::Canvas => to_canvas(arg)?.to_fragment(),
             CoordKind::Cartesian => to_cartesian(arg)?.to_fragment(),
             CoordKind::Polar => to_polar(arg)?.to_fragment(),
             CoordKind::Geo => to_geo(arg)?.to_fragment(),
@@ -358,6 +368,19 @@ impl MarkCall {
         let layer = match self.layer {
             LayerMark::Cartesian(mark) => to_fragment(builder(
                 proto::CartesianLayer {
+                    mark: Some(mark),
+                    id,
+                    classes,
+                    keys,
+                    role,
+                    interactive,
+                    tools,
+                    ..Default::default()
+                },
+                parts,
+            )),
+            LayerMark::Canvas(mark) => to_fragment(builder(
+                proto::CanvasLayer {
                     mark: Some(mark),
                     id,
                     classes,
@@ -486,10 +509,15 @@ impl MarkTemplate {
         let decoded = TemplateBytes::decode(bytes).map_err(|error| invalid(error.to_string()))?;
         let mark = super::mark(&decoded.name)
             .ok_or_else(|| invalid(format!("no mark function `{}`", decoded.name)))?;
-        let coord = [CoordKind::Cartesian, CoordKind::Polar, CoordKind::Geo]
-            .into_iter()
-            .find(|kind| kind.field() == decoded.coord)
-            .ok_or_else(|| invalid(format!("no coordinate system `{}`", decoded.coord)))?;
+        let coord = [
+            CoordKind::Canvas,
+            CoordKind::Cartesian,
+            CoordKind::Polar,
+            CoordKind::Geo,
+        ]
+        .into_iter()
+        .find(|kind| kind.field() == decoded.coord)
+        .ok_or_else(|| invalid(format!("no coordinate system `{}`", decoded.coord)))?;
         let selections = (decoded.selections.into_iter())
             .map(|selection| {
                 let resolution = proto::SelectionResolution::try_from(selection.resolution)
@@ -536,6 +564,15 @@ impl MarkTemplate {
                     plot = plot.options(from_fragment::<proto::Cartesian>(options)?);
                 }
                 Plot::cartesian(plot)
+            }
+            CoordKind::Canvas => {
+                let mut layer = from_fragment::<proto::CanvasLayer>(&fragment)?;
+                layer.message.table = Some(layer.parts.table("table", table));
+                let mut plot = proto::CanvasPlot::new([layer]);
+                if let Some(options) = &options {
+                    plot = plot.options(from_fragment::<proto::Canvas>(options)?);
+                }
+                Plot::canvas(plot)
             }
             CoordKind::Polar => {
                 let mut layer = from_fragment::<proto::PolarLayer>(&fragment)?;

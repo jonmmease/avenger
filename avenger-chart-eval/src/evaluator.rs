@@ -98,6 +98,16 @@ pub struct EvaluatedPlot {
     pub facets: Vec<PlotFacet>,
 }
 
+impl EvaluatedPlot {
+    /// Plot-local bounds for pointer input. A canvas excludes its gutters.
+    pub fn input_bounds(&self) -> Option<[[f32; 2]; 2]> {
+        match self.kind {
+            CoordKind::Canvas => self.coords.projection().bounds(),
+            _ => Some([[0., 0.], [self.rect[2], self.rect[3]]]),
+        }
+    }
+}
+
 /// A layer of a plot of an evaluation: its path, the names of its marks, and its coordinates.
 #[derive(Clone, Debug)]
 pub struct EvaluatedLayer {
@@ -299,7 +309,7 @@ impl PreparedChart {
             }
             let drawn = (resolved.tree.layers.iter().zip(&categorical))
                 .map(|(layer, categorical)| {
-                    encode::drawn_rows(layer.mark, layer.table, categorical)
+                    encode::drawn_rows(&chart, layer.mark, layer.table, categorical)
                 })
                 .collect::<Result<Vec<_>>>()?;
             warnings.extend(crate::convert::domain::selection_warnings(
@@ -692,6 +702,17 @@ impl ChartEvaluator {
         for (plot_index, plot_ref) in resolved.tree.plots.iter().enumerate() {
             let rect = rects[plot_index];
             let plot_size = [rect.width, rect.height];
+            let canvas_fit = match &plot_ref.plot.coord {
+                Some(Coord::Canvas(plot)) => Some(avenger_coords::CanvasProjection::new(
+                    plot_size,
+                    plot.options.as_ref().and_then(|options| options.bounds()),
+                )),
+                _ => None,
+            };
+            let canvas_coords = canvas_fit.map(|fit| PlotCoords::new(Arc::new(fit), [None, None]));
+            let ([dx, dy], drawing_size) = canvas_fit
+                .map(|fit| fit.frame())
+                .unwrap_or(([0., 0.], plot_size));
             let in_plot = |group: &avenger_chart::resolve::ScaleGroup| {
                 (group.members.iter())
                     .any(|member| resolved.tree.layers[member.layer].plot == plot_index)
@@ -724,6 +745,7 @@ impl ChartEvaluator {
             for index in plot_ref.layers.clone() {
                 let layer = &resolved.tree.layers[index];
                 let mut rows = LayerRows {
+                    canvas: canvas_fit,
                     chart,
                     layer: layer.layer,
                     mark: layer.mark,
@@ -737,7 +759,7 @@ impl ChartEvaluator {
                     masks: BTreeMap::new(),
                     kinds: layer_kinds(&resolved, index, &self.kinds),
                     engine: &self.engine,
-                    size: plot_size,
+                    size: drawing_size,
                     name: format!("{}/{}", plot_ref.name, layer.position),
                 };
                 // A mark at places on a geo plot draws the rows whose places the projection keeps.
@@ -759,7 +781,8 @@ impl ChartEvaluator {
                 )?;
                 // A layer whose `mark` node computes `display: none` draws nothing and has no rows to
                 // hit, and its values still fit its scales, so hiding it rescales no other layer.
-                let hidden = rows.style.is_hidden();
+                let hidden =
+                    rows.style.is_hidden() || canvas_fit.is_some_and(|fit| fit.scale() == 0.);
                 if let Some(reason) = marks::image_warning(&rows)?.filter(|_| !hidden) {
                     warnings.push(EvalWarning::NotDrawn {
                         path: layer.path.clone(),
@@ -775,6 +798,10 @@ impl ChartEvaluator {
                 let mut names = Vec::new();
                 let drawn = match (hidden, layer.layer, polar_fit) {
                     (true, _, _) => Vec::new(),
+                    (false, LayerRef::Canvas(layer), _) => marks::canvas(
+                        &rows,
+                        layer.mark.as_ref().expect("a valid layer has a mark"),
+                    )?,
                     (false, LayerRef::Cartesian(cartesian), _) => {
                         let mark = cartesian.mark.as_ref().expect("a valid layer has a mark");
                         marks::marks(&rows, mark)?
@@ -803,9 +830,10 @@ impl ChartEvaluator {
                 }
                 let reach = prepared.reach[index].as_deref();
                 summary_reach(&rows, &resolved, index, reach, &layer.path, &mut warnings)?;
-                let coords = match (polar_fit, geo_fit) {
-                    (Some(fit), _) => fit.coords(),
-                    (_, Some(fit)) => fit.coords(),
+                let coords = match (canvas_coords.as_ref(), polar_fit, geo_fit) {
+                    (Some(coords), _, _) => coords.clone(),
+                    (_, Some(fit), _) => fit.coords(),
+                    (_, _, Some(fit)) => fit.coords(),
                     _ => {
                         let [x, y] = [Channel::X, Channel::Y].map(|channel| {
                             (resolved.scales.iter().enumerate())
@@ -842,12 +870,13 @@ impl ChartEvaluator {
                     coords,
                 });
             }
-            let coords = match (polar_fit, geo_fit) {
-                (Some(fit), _) => {
+            let coords = match (canvas_coords.as_ref(), polar_fit, geo_fit) {
+                (Some(coords), _, _) => coords.clone(),
+                (_, Some(fit), _) => {
                     plot_marks.extend(prepared.polars.overlay(fit));
                     fit.coords()
                 }
-                (_, Some(fit)) => fit.coords(),
+                (_, _, Some(fit)) => fit.coords(),
                 _ => {
                     let [x, y] = [Channel::X, Channel::Y].map(|channel| {
                         (resolved.scales.iter().enumerate())
@@ -868,13 +897,13 @@ impl ChartEvaluator {
             marks.push(
                 SceneGroup {
                     name: plot_ref.name.clone(),
-                    origin: [rect.x, rect.y],
-                    clip: match clip {
+                    origin: [rect.x + dx, rect.y + dy],
+                    clip: match clip || canvas_fit.is_some() {
                         true => Clip::Rect {
                             x: 0.0,
                             y: 0.0,
-                            width: rect.width,
-                            height: rect.height,
+                            width: drawing_size[0],
+                            height: drawing_size[1],
                         },
                         false => Clip::None,
                     },
@@ -2009,6 +2038,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
     let unsized_rows = |index: usize| {
         let layer = &layers[index];
         LayerRows {
+            canvas: None,
             chart,
             layer: layer.layer,
             mark: layer.mark,

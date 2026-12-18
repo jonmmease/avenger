@@ -588,9 +588,11 @@ struct Solver<'a, 's, Id> {
     recount: bool,
     /// Whether a slab's overhang grew in this solve, after the pass that counts it.
     overhang_grew: bool,
-    /// Whether the root has a width and a free height, so a leaf with an aspect ratio is as tall
-    /// as its width gives.
-    height_follows_width: bool,
+    /// Which axes of the current root have an allocated size, in width, height order.
+    given: [bool; 2],
+    /// Widths derived from the previous height pass belong to this solve only.
+    /// Keep them separate from intrinsic answers cached for later resizes.
+    natural_widths: std::collections::BTreeMap<usize, f64>,
     /// The lines that this solve's height pass broke each left or right stack that wraps into.
     broken_lines: Vec<Option<Vec<usize>>>,
     placements: Option<&'a [crate::BoxPlacement; 2]>,
@@ -641,7 +643,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             arrangements,
             recount,
             overhang_grew: false,
-            height_follows_width: false,
+            given: [false; 2],
+            natural_widths: Default::default(),
             broken_lines: vec![None; count],
             placements: None,
             references: Default::default(),
@@ -711,8 +714,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         available: [Option<f64>; 2],
     ) -> Result<(), LayoutError> {
         let mut solves = 0;
-        self.height_follows_width = available[0].is_some()
-            && (available[1].is_none() || self.placements.is_some_and(|a| a[1].fits()));
+        // A positioned fit axis has a finite available span but no assigned size.
+        self.given = [0, 1]
+            .map(|d| available[d].is_some() && !self.placements.is_some_and(|axes| axes[d].fits()));
+        self.natural_widths.clear();
         self.measure_intrinsic(root)?;
         loop {
             solves += 1;
@@ -733,11 +738,34 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 solves -= 1;
                 break;
             }
+            // Width normally comes first. With only a height, use the allocated
+            // heights to set preferred widths. Wrapped titles can change them again.
+            let mut resized = false;
+            if self.given == [false, true] {
+                for node in self.tree.members(root) {
+                    if let NodeKind::Leaf {
+                        aspect: Some(ratio),
+                        natural_aspect: true,
+                        ..
+                    } = self.tree.nodes[node].kind
+                    {
+                        let leaf = &self.tree.nodes[node];
+                        let min = f64::from(leaf.min.width);
+                        let max = f64::from(leaf.max.width);
+                        let width = (length(self.states[1].content[node]) * f64::from(ratio))
+                            .clamp(min, max);
+                        if (self.fit_content(node, H, min) - width).abs() > GROWTH {
+                            self.natural_widths.insert(node, width);
+                            resized = true;
+                        }
+                    }
+                }
+            }
             self.contain_fit(root);
             let fitted = self.measure_fitted_heights(root)?;
             let widths = self.measure_widths(root)?;
             let lines = self.measure_stack_lines(root);
-            let grew = widths || lines || fitted || self.overhang_grew;
+            let grew = resized || widths || lines || fitted || self.overhang_grew;
             if !grew {
                 break;
             }
@@ -886,12 +914,35 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     /// A leaf's or slab's max-content size in `direction`: its measured answer, or else the
     /// size it declares.
     fn max_content_of(&self, node: usize, direction: Direction) -> Option<f64> {
-        self.measurements.intrinsic[node][Intrinsic::Max(direction).index()]
+        let leaf = &self.tree.nodes[node];
+        let intrinsic = self.measurements.intrinsic[node][Intrinsic::Max(direction).index()]
             .flatten()
             .map(f64::from)
-            .or(self.tree.nodes[node]
-                .max_content
-                .map(|size| f64::from(size.along(direction))))
+            .or_else(|| {
+                leaf.max_content
+                    .map(|size| f64::from(size.along(direction)))
+            });
+        if direction == H
+            && let NodeKind::Leaf {
+                aspect: Some(ratio),
+                natural_aspect: true,
+                ..
+            } = leaf.kind
+        {
+            if let Some(&width) = self.natural_widths.get(&node) {
+                return Some(width);
+            }
+            // A fixed or capped height can limit the preferred width before
+            // the first height pass. The parent can still stretch the leaf.
+            let ratio = f64::from(ratio);
+            return intrinsic.map(|w| {
+                w.clamp(
+                    f64::from(leaf.min.height) * ratio,
+                    f64::from(leaf.max.height) * ratio,
+                )
+            });
+        }
+        intrinsic
     }
 
     /// A leaf's or slab's fit-content target in `direction`: its max-content size within its
@@ -902,17 +953,22 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .map_or(min, |size| size.min(max).max(min))
     }
 
-    /// The height that a leaf with an aspect ratio has at its width, within its maximum, in the
-    /// height pass of a root with a width and a free height.
+    /// A natural ratio follows the actual allocated width even when a sibling
+    /// determined it. A hard ratio uses it when the root width is constrained.
     fn height_of_width(&self, node: usize, direction: Direction) -> Option<f64> {
         let NodeKind::Leaf {
             aspect: Some(ratio),
+            natural_aspect,
             ..
         } = self.tree.nodes[node].kind
         else {
             return None;
         };
-        if direction != V || !self.height_follows_width {
+        let [given_width, given_height] = self.given;
+        if direction != V
+            || given_height
+            || !(given_width || self.placements.is_some() || natural_aspect)
+        {
             return None;
         }
         let width = length(self.states[0].content[node]);
@@ -2515,6 +2571,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         for node in tree.members(root) {
             let NodeKind::Leaf {
                 aspect: Some(ratio),
+                natural_aspect: false,
                 ..
             } = tree.nodes[node].kind
             else {

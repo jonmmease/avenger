@@ -759,3 +759,234 @@ fn a_spanning_image_asks_for_the_size_that_it_draws_at() {
     assert_eq!(wide, tall);
     assert_eq!(wide, drawn.map(|size| size.round() as u32));
 }
+
+fn canvas_evaluator(chart: &Chart) -> ChartEvaluator {
+    ChartEvaluator::new(
+        chart.clone(),
+        cascade_with("chart { padding: 0; }"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn canvas_marks_scale_once_inside_the_fitted_frame() {
+    let table = RecordBatch::try_from_iter([("x", numbers(&[1_000_000_015.]))]).unwrap();
+    let layer = |x: f64| Encoding::direct_value(x);
+    let plot = CanvasPlot::new([
+        CanvasLayer::rect(
+            table.clone(),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_field("x"))
+                .y(layer(4.))
+                .width(12.)
+                .height(10.)
+                .corner_radius(2.),
+        ),
+        CanvasLayer::symbol(
+            table.clone(),
+            SymbolMark::builder()
+                .x(Encoding::direct_field("x"))
+                .y(layer(4.))
+                .size(16.),
+        ),
+        CanvasLayer::text(
+            table.clone(),
+            TextMark::new(Encoding::direct_value("ABC")).size(10.),
+        ),
+        CanvasLayer::image(
+            table.clone(),
+            ImageMark::new(Encoding::direct_value("icon.png"))
+                .width(16.)
+                .height(6.),
+        ),
+        CanvasLayer::rule(
+            table.clone(),
+            RuleMark::builder()
+                .x(layer(1_000_000_010.))
+                .stroke_width(2.),
+        ),
+        CanvasLayer::path(
+            table.clone(),
+            PathMark::new(Encoding::direct_value("M0,0L5,5"))
+                .x(layer(1_000_000_015.))
+                .y(layer(4.)),
+        ),
+        CanvasLayer::line(
+            table,
+            LineMark::builder()
+                .x(layer(1_000_000_015.))
+                .y(layer(4.))
+                .stroke_width(2.),
+        ),
+    ])
+    .options(Canvas::builder().view_box([1_000_000_005., -1., 100., 50.]));
+    let chart = Chart::builder(Plot::canvas(plot)).build().unwrap();
+    let mut eval = canvas_evaluator(&chart);
+    for scale in [0.5, 2.] {
+        let evaluated = eval.evaluate(&host([100. * scale, 100. * scale])).unwrap();
+        let plot = &evaluated.plots[0];
+        let group = plot_group(&evaluated);
+        assert_eq!(
+            plot.coords
+                .projection()
+                .position([10. * scale, 30. * scale]),
+            Some([1_000_000_015., 4.])
+        );
+        assert_eq!(group.origin, [plot.rect[0], plot.rect[1] + 25. * scale]);
+        assert_eq!(rect_spans(&evaluated), [(10. * scale, 22. * scale)]);
+        assert_eq!(
+            symbol_positions(&evaluated),
+            [(10. * scale, 5. * scale, 16. * scale * scale)]
+        );
+        assert_eq!(image_sizes(&evaluated), [(16. * scale, 6. * scale)]);
+        let [SceneMark::Rect(rect), _, SceneMark::Text(text), _, SceneMark::Rule(rule), SceneMark::Path(path), SceneMark::Line(line)] =
+            group.marks.as_slice()
+        else {
+            panic!("expected all canvas marks")
+        };
+        assert_eq!(rect.corner_radius.as_vec(1, None), [2. * scale]);
+        assert_eq!(text.font_size.as_vec(1, None), [10. * scale]);
+        assert_eq!(rule.stroke_width.as_vec(1, None), [2. * scale]);
+        assert_eq!(line.stroke_width, 2. * scale);
+        let transform = path.transform_vec()[0];
+        assert_eq!(
+            (transform.m11, transform.m31, transform.m32),
+            (scale, 10. * scale, 5. * scale)
+        );
+    }
+}
+
+#[test]
+fn canvas_uses_its_natural_size_until_the_host_constrains_it() {
+    use avenger_style::HostInputs;
+    let make = |options: CanvasBuilder| {
+        let layer = CanvasLayer::symbol(cars(), SymbolMark::builder());
+        Chart::builder(Plot::canvas(CanvasPlot::new([layer]).options(options)))
+            .build()
+            .unwrap()
+    };
+    let bare = canvas_evaluator(&make(Canvas::builder()))
+        .evaluate(&HostInputs::default())
+        .unwrap();
+    assert_eq!(bare.plots[0].rect[2..], [200., 200.]);
+    let mut eval = canvas_evaluator(&make(Canvas::builder().view_box([320., 180.])));
+    for (width, height, want) in [
+        (None, None, [320., 180.]),
+        (Some(640.), None, [640., 360.]),
+        (None, Some(90.), [160., 90.]),
+        (None, None, [320., 180.]), // A height-only resize leaves the natural width intact.
+        (Some(300.), Some(300.), [300., 300.]),
+    ] {
+        let got = eval
+            .evaluate(&HostInputs {
+                width,
+                height,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(got.plots[0].rect[2..], want);
+    }
+}
+
+#[test]
+fn canvas_clips_the_stroke_at_the_fitted_edge_at_each_device_scale() {
+    let edge = CanvasLayer::rule(
+        cars().slice(0, 1),
+        RuleMark::builder()
+            .y(Encoding::direct_value(0.))
+            .stroke(Encoding::direct_value("#ff0000"))
+            .stroke_width(8.),
+    );
+    let chart = Chart::builder(Plot::canvas(
+        CanvasPlot::new([edge]).options(Canvas::builder().view_box([100., 50.])),
+    ))
+    .build()
+    .unwrap();
+    let frame = canvas_evaluator(&chart)
+        .evaluate(&host([100., 100.]))
+        .unwrap();
+    let svg = avenger_svg::SvgRenderer::new()
+        .render_scene_graph(&frame.scene, &engine())
+        .unwrap();
+    for scale in [1, 2] {
+        let image = avenger_render_fixtures::raster::svg_to_png(&svg, scale as f32);
+        let pixel = |y| image.get_pixel(50 * scale, y * scale).0;
+        assert_eq!(pixel(24), pixel(10));
+        assert_eq!(pixel(26), [255, 0, 0, 255]);
+    }
+}
+
+#[test]
+fn a_canvas_without_a_view_box_keeps_css_pixel_geometry() {
+    let box_mark = CanvasLayer::rect(
+        cars().slice(0, 1),
+        CanvasRectMark::builder()
+            .x(Encoding::direct_value(1.))
+            .y(Encoding::direct_value(1.))
+            .width(12.)
+            .height(12.),
+    );
+    let chart = Chart::builder(Plot::canvas([box_mark]).width(14.).height(14.))
+        .build()
+        .unwrap();
+    let mut eval = canvas_evaluator(&chart);
+    for width in [120., 300.] {
+        let frame = eval.evaluate(&host([width, 80.])).unwrap();
+        assert_eq!(frame.plots[0].rect[2..], [14., 14.]);
+        assert_eq!(rect_spans(&frame), [(1., 13.)]);
+    }
+}
+
+#[test]
+fn an_unanchored_canvas_path_starts_at_logical_zero() {
+    let path = CanvasLayer::path(
+        cars().slice(0, 1),
+        PathMark::new(Encoding::direct_value("M10,20L50,50")),
+    );
+    let plot = CanvasPlot::new([path]).options(Canvas::builder().view_box([10., 20., 100., 50.]));
+    let chart = Chart::builder(Plot::canvas(plot)).build().unwrap();
+    let frame = canvas_evaluator(&chart)
+        .evaluate(&host([200., 100.]))
+        .unwrap();
+    let SceneMark::Path(path) = &plot_group(&frame).marks[0] else {
+        panic!()
+    };
+    let transform = path.transform_vec()[0];
+    assert_eq!(
+        (transform.m11, transform.m31, transform.m32),
+        (2., -20., -40.)
+    );
+}
+
+#[test]
+fn a_missing_canvas_position_breaks_a_line_and_skips_a_rectangle() {
+    let y: ArrayRef = Arc::new(arrow::array::Float64Array::from(vec![
+        Some(1.),
+        None,
+        Some(3.),
+    ]));
+    let table = RecordBatch::try_from_iter([("x", numbers(&[1., 2., 3.])), ("y", y)]).unwrap();
+    let line = CanvasLayer::line(
+        table.clone(),
+        LineMark::builder()
+            .x(Encoding::direct_field("x"))
+            .y(Encoding::direct_field("y")),
+    );
+    let rect = CanvasLayer::rect(
+        table,
+        CanvasRectMark::builder()
+            .x(Encoding::direct_field("x"))
+            .width(Encoding::direct_field("y")),
+    );
+    let chart = Chart::builder(Plot::canvas([line, rect])).build().unwrap();
+    let frame = canvas_evaluator(&chart)
+        .evaluate(&host([100., 100.]))
+        .unwrap();
+    let SceneMark::Line(line) = &plot_group(&frame).marks[0] else {
+        panic!()
+    };
+    assert_eq!(line.defined.as_vec(3, None), [true, false, true]);
+    assert_eq!(rect_spans(&frame), [(1., 2.), (3., 6.)]);
+}

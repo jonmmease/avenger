@@ -195,6 +195,8 @@ polar(start_angle, end_angle, inner_radius)
   inner_radius: number
 cartesian(aspect_ratio)
   aspect_ratio: number
+canvas(view_box)
+  view_box: array of number
 legend(display, type, title, labels, orient, background, border_color, border_radius, padding, wrap, columns, column_gap, row_gap, value_placement, swatches, ramp_thickness, ramp_margin, ramp_max_length, ticks, tick_length, tick_stroke, rule, rule_stroke, classes, id)
   display (positional): Boolean
   type: one of symbol, colorbar

@@ -78,6 +78,28 @@ fn a_solve_without_a_size_takes_the_natural_size_with_its_padding() {
 }
 
 #[test]
+fn a_natural_aspect_uses_the_width_allocated_by_the_parent() {
+    use avenger_layout::{Flex, FlexItem};
+    let drawing = || {
+        Leaf::new()
+            .id("drawing")
+            .natural_aspect(2.)
+            .max_content(Size::new(240., 120.))
+    };
+    let peer = || Leaf::new().id("peer").min_width(600.).min_height(10.);
+    let column: Layout<Id> = VConcat::new([drawing(), peer()]).into();
+    let flex: Layout<Id> = Flex::column()
+        .item(FlexItem::new(drawing()))
+        .item(FlexItem::new(peer()))
+        .into();
+    for layout in [column, flex] {
+        let solution = layout.solve(&SolveOptions::default()).unwrap();
+        let rect = solution.region(&"drawing").unwrap().content;
+        assert_eq!([rect.width, rect.height], [600., 300.]);
+    }
+}
+
+#[test]
 fn a_flex_row_shrinks_by_base_size_and_recovers_on_resize() {
     use avenger_layout::{Flex, FlexItem};
     let layout: Layout<Id> = Flex::row()

@@ -905,6 +905,45 @@ fn text_named<'a>(
 }
 
 #[test]
+fn a_canvas_fits_its_view_box_inside_the_styled_plot_area() {
+    let layer = CanvasLayer::symbol(penguins(), SymbolMark::builder());
+    let plot =
+        Plot::canvas(CanvasPlot::new([layer]).options(Canvas::builder().view_box([120., 60.])));
+    let draw = |plot, css: &str| {
+        let chart = Chart::builder(plot).build().unwrap();
+        evaluator(chart, cascade(css))
+            .evaluate(&HostInputs::default())
+            .unwrap()
+    };
+    let width = "plot[type=canvas] > plot-area { width: 240px; }";
+    let wide = draw(plot.clone(), width);
+    assert_eq!(wide.plots[0].rect[2..], [240., 120.]);
+    let short = draw(plot.clone().height(40.), "");
+    assert_eq!(short.plots[0].rect[2..], [80., 40.]);
+
+    for (rule, size) in [
+        ("max-width: 80px", [80., 40.]),
+        ("max-height: 40px", [80., 40.]),
+        ("width: 80px; aspect-ratio: none", [80., 60.]),
+        ("aspect-ratio: 1", [60., 60.]),
+    ] {
+        let styled = draw(plot.clone(), &format!("plot-area {{ {rule}; }}"));
+        assert_eq!(styled.plots[0].rect[2..], size, "{rule}");
+    }
+
+    // Inline width wins, CSS sets the height. Only the fitted drawing accepts input.
+    let square = draw(
+        plot.width(160.),
+        "plot[type=canvas] > plot-area { width: 240px; height: 160px; background: yellow; }",
+    );
+    let area = &square.plots[0];
+    assert_eq!(area.rect[2..], [160., 160.]);
+    assert_eq!(area.input_bounds(), Some([[0., 40.], [160., 120.]]));
+    let backdrop = rect_named(&square, &format!("{}/background", area.name)).unwrap();
+    assert_eq!(backdrop.height.as_ref().unwrap().first(), Some(&160.));
+}
+
+#[test]
 fn the_plot_area_sizes_and_paints_the_drawing_rectangle_inside_the_axes() {
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
     let chart = Chart::builder(Plot::cartesian([symbols]).classes(["sales"]))
