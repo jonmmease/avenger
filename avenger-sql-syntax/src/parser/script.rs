@@ -648,7 +648,16 @@ impl Parser<'_> {
                         let param = self.start();
                         self.name(NameRole::Type);
                         if self.eat(EQ) {
-                            self.alias_argument();
+                            self.alias_argument("a default type");
+                        }
+                        if !matches!(self.current(), COMMA | GT | EOF | SEMICOLON)
+                            && !self.at_keyword("AS")
+                        {
+                            self.error_expected("`,` or `>` after an alias parameter");
+                            self.skip_until(|p| {
+                                matches!(p.current(), COMMA | GT | SEMICOLON)
+                                    || p.keyword_at(0, "AS")
+                            });
                         }
                         param.complete(self, ALIAS_PARAM);
                         if !self.eat(COMMA) {

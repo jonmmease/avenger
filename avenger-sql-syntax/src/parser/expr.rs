@@ -1428,7 +1428,7 @@ impl Parser<'_> {
             error.complete(self, ERROR);
             NAMED_TYPE
         } else {
-            if !self.named_type_path() && self.current() == L_PAREN {
+            if self.named_type_path() && self.current() == L_PAREN {
                 let params = self.start();
                 self.paren_list(Self::type_parameter, false);
                 params.complete(self, TYPE_PARAMS);
@@ -1439,36 +1439,56 @@ impl Parser<'_> {
         self.leave();
     }
 
-    // Return whether angle arguments occupied the parameter position.
+    // Return whether a valid path can still take numeric parameters.
     fn named_type_path(&mut self) -> bool {
-        self.name_ref(NameRole::Type);
+        if !self.name_ref(NameRole::Type) {
+            return false;
+        }
         while self.eat(DOT) {
-            self.name_ref(NameRole::Type);
+            if !self.name_ref(NameRole::Type) {
+                return false;
+            }
         }
         if !self.at(LT) {
-            return false;
+            return true;
         }
         let list = self.start();
         self.bump();
         loop {
-            self.alias_argument();
+            self.alias_argument("a type (omit angle brackets to use defaults)");
+            if !self.alias_boundary() {
+                self.error_expected("`,` or `>` after a type argument");
+                self.skip_until(|p| p.alias_boundary());
+            }
             if !self.eat(COMMA) {
                 break;
             }
         }
         self.expect(GT, "`>`");
         list.complete(self, TYPE_ARGS);
-        true
+        false
     }
 
-    pub(super) fn alias_argument(&mut self) {
-        if matches!(
+    fn alias_boundary(&self) -> bool {
+        matches!(
             self.current(),
-            GT | COMMA | SEMICOLON | EOF | L_BRACE | R_PAREN
-        ) || self.at_keyword("AS")
-        {
+            GT | COMMA
+                | SEMICOLON
+                | EOF
+                | L_BRACE
+                | R_BRACE
+                | L_PAREN
+                | R_PAREN
+                | BIT_OR
+                | PIPE
+                | R_BRACK
+        ) || self.keyword_at(0, "AS")
+    }
+
+    pub(super) fn alias_argument(&mut self, expected: &'static str) {
+        if self.alias_boundary() {
             self.record(Expected::Type);
-            self.error_expected("a type (omit angle brackets to use defaults)");
+            self.error_expected(expected);
         } else {
             self.ty();
         }

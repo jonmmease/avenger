@@ -376,3 +376,28 @@ fn alias_errors_recover_at_the_next_statement() {
         );
     }
 }
+
+#[test]
+fn malformed_alias_arguments_leave_the_surrounding_declaration_intact() {
+    for (sql, kind) in [
+        (
+            "CREATE FUNCTION f<T: g.Extent<(x T) AS (x);",
+            SyntaxKind::PARAM_LIST,
+        ),
+        (
+            "CREATE TYPE Pair<T: INT64, U> AS STRUCT<x T, y U>;",
+            SyntaxKind::STRUCT_TYPE,
+        ),
+        (
+            "CREATE TYPE X AS Pair<1, ARRAY<DATE>>;",
+            SyntaxKind::ARRAY_TYPE,
+        ),
+    ] {
+        let parsed = avenger_sql_syntax::parse(sql);
+        assert!(!parsed.ok());
+        assert!(
+            parsed.syntax().descendants().any(|n| n.kind() == kind),
+            "{sql}"
+        );
+    }
+}
