@@ -1309,51 +1309,10 @@ impl Function {
     /// Checks that every name of `args` names a parameter, and that the named arguments come
     /// after the positional ones.
     fn check_names(&self, args: &[(Option<String>, Arg)]) -> Result<(), CallError> {
-        let mut named_seen = false;
-        for (at, (name, _)) in args.iter().enumerate() {
-            match name {
-                None if named_seen => {
-                    return Err(CallError::arg(
-                        at,
-                        "a positional argument comes before the named arguments",
-                    ))
-                }
-                None => {}
-                Some(name) => {
-                    if matches!(self.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
-                        && name.eq_ignore_ascii_case("value")
-                    {
-                        return Err(CallError::arg(
-                            at,
-                            format!("{} takes its mask as a positional argument", self.name),
-                        ));
-                    }
-                    if is_by(&self.name)
-                        || matches!(
-                            self.name.as_str(),
-                            "CORR"
-                                | "COVAR_POP"
-                                | "COVAR_SAMP"
-                                | "NTH_VALUE"
-                                | "IEEE_DIVIDE"
-                                | "IS_INF"
-                                | "CBRT"
-                                | "SAFE_ADD"
-                                | "SAFE_SUBTRACT"
-                                | "SAFE_MULTIPLY"
-                                | "SAFE_NEGATE"
-                                | "BIT_COUNT"
-                        )
-                    {
-                        return Err(CallError::arg(
-                            at,
-                            format!("{} takes positional arguments only", self.name),
-                        ));
-                    }
-                    named_seen = true;
-                    if self.param_named(name).is_none() {
-                        return Err(CallError::arg(at, self.unknown_parameter(name)));
-                    }
+        for (i, (label, _)) in args.iter().enumerate() {
+            if let Some(name) = label {
+                if self.param_named(name).is_none() {
+                    return Err(CallError::arg(i, self.unknown_parameter(name)));
                 }
             }
         }
@@ -1670,81 +1629,26 @@ fn bind(
     args: &[(Option<String>, Arg)],
     star: bool,
 ) -> Result<Vec<usize>, CallError> {
-    let form_args = &signature.args;
-    let repeated = signature.repeated();
-    let positional: Vec<usize> = signature.positional().collect();
-    let mut filled = vec![false; form_args.len()];
-    let mut binding = Vec::with_capacity(args.len());
-    let mut next = 0;
-    for (at, (arg_name, _)) in args.iter().enumerate() {
-        let index = match arg_name {
-            None => match (positional.get(next), repeated) {
-                (Some(&index), _) => {
-                    next += 1;
-                    index
+    let slots = signature.slots(name);
+    let labels = args
+        .iter()
+        .map(|(name, _)| name.as_deref())
+        .collect::<Vec<_>>();
+    binding::bind(&slots, &labels, star)
+        .map(|b| b.slots)
+        .map_err(|error| {
+            let message = match error {
+                binding::Failure::Missing(i) if slots.iter().any(|s| s.named && !s.positional) => {
+                    format!("{name} needs its argument `{}`", slots[i].name)
                 }
-                (None, Some(index)) => index,
-                (None, None) => {
-                    // The parameters that a call gives by name, as the parameters of a
-                    // constructor after its first.
-                    let named: Vec<String> = (form_args.iter())
-                        .filter(|arg| arg.named_only)
-                        .map(|arg| format!("`{} => ...`", arg.param))
-                        .take(4)
-                        .collect();
-                    let count = match positional.len() {
-                        0 => "no positional argument".to_string(),
-                        1 => "1 positional argument".to_string(),
-                        n => format!("{n} positional arguments"),
-                    };
-                    let others = match named.is_empty() {
-                        true => String::new(),
-                        false => format!(
-                            ", and its other parameters by name, as {}",
-                            named.join(", ")
-                        ),
-                    };
-                    return Err(CallError::arg(at, format!("{name} takes {count}{others}")));
-                }
-            },
-            Some(arg_name) => {
-                let Some(index) = (0..form_args.len()).find(|&index| {
-                    Some(index) != repeated && form_args[index].param.eq_ignore_ascii_case(arg_name)
-                }) else {
-                    return Err(CallError::arg(
-                        at,
-                        format!("this form of {name} takes no `{arg_name}`"),
-                    ));
-                };
-                if filled[index] {
-                    return Err(CallError::arg(
-                        at,
-                        format!(
-                            "the parameter `{}` has two arguments",
-                            form_args[index].param
-                        ),
-                    ));
-                }
-                index
+                _ => error.message(name, &slots, &labels),
+            };
+            if let Some(at) = error.argument() {
+                CallError::arg(at, message)
+            } else {
+                CallError::call(message)
             }
-        };
-        filled[index] = true;
-        binding.push(index);
-    }
-    let star_fills = star && repeated != Some(0) && !form_args.is_empty();
-    for (index, arg) in form_args.iter().enumerate() {
-        if Some(index) != repeated
-            && arg.arity == Arity::Required
-            && !filled[index]
-            && !(star_fills && index == 0)
-        {
-            return Err(CallError::call(format!(
-                "{name} needs its argument `{}`",
-                arg.param
-            )));
-        }
-    }
-    Ok(binding)
+        })
 }
 
 /// `expr` cast to the type `ty`, when its type is another.

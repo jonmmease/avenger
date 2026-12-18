@@ -286,6 +286,21 @@ pub(crate) struct Param {
     pub values: Option<Vec<ScalarValue>>,
 }
 
+impl Param {
+    fn slot(&self) -> crate::library::binding::Slot<'_> {
+        use crate::library::binding::{Role, Slot};
+        let role = match &self.ty {
+            ParamTy::Table => Role::Table,
+            ParamTy::Selector(s) if s.many => Role::Columns,
+            ParamTy::Selector(_) => Role::Column,
+            ParamTy::OutputName(_) => Role::OutputName,
+            _ if self.not_aggregate => Role::Constant,
+            _ => Role::Value,
+        };
+        Slot::declared(&self.name, role, self.optional())
+    }
+}
+
 /// The clause of the body of a function in the check of the body at its definition.
 pub(super) const FUNCTION_BODY: &str = "the function's body";
 
@@ -2297,10 +2312,9 @@ impl Pass<'_> {
             .flat_map(|list| list.parameters())
         {
             let param_name = parameter.name().and_then(|n| n.text())?;
-            if kind == Kind::Table
-                && params
-                    .iter()
-                    .any(|p: &Param| p.name.eq_ignore_ascii_case(&param_name))
+            if params
+                .iter()
+                .any(|p: &Param| p.name.eq_ignore_ascii_case(&param_name))
             {
                 self.error(
                     parameter.range(),
@@ -3733,64 +3747,19 @@ impl Pass<'_> {
         args: Vec<(Option<String>, T, TextRange)>,
         range: TextRange,
     ) -> Option<Vec<Option<(T, TextRange)>>> {
-        let mut bound: Vec<Option<(T, TextRange)>> = vec![None; function.params.len()];
-        let mut next = 0;
-        for (name, arg, at) in args {
-            let index = match name {
-                None => {
-                    let index = next;
-                    next += 1;
-                    index
-                }
-                Some(name) => match function
-                    .params
-                    .iter()
-                    .position(|p| p.name.eq_ignore_ascii_case(&name))
-                {
-                    Some(index) => index,
-                    None => {
-                        self.error(
-                            at,
-                            format!("Function {} has no parameter named {name}", function.name),
-                        );
-                        return None;
-                    }
-                },
-            };
-            if index >= function.params.len() {
+        let slots = function.params.iter().map(Param::slot).collect::<Vec<_>>();
+        let labels = args.iter().map(|(n, ..)| n.as_deref()).collect::<Vec<_>>();
+        let binding = crate::library::binding::bind(&slots, &labels, false)
+            .map_err(|e| {
                 self.error(
-                    range,
-                    format!(
-                        "No matching signature for function {}: it takes {} arguments",
-                        function.name,
-                        function.params.len()
-                    ),
+                    e.argument().map_or(range, |i| args[i].2),
+                    e.message(&function.name, &slots, &labels),
                 );
-                return None;
-            }
-            if bound[index].is_some() {
-                self.error(
-                    at,
-                    format!(
-                        "Argument {} of {} was supplied twice",
-                        function.params[index].name, function.name
-                    ),
-                );
-                return None;
-            }
-            bound[index] = Some((arg, at));
-        }
-        let missing = (bound.iter().zip(&function.params))
-            .position(|(arg, param)| arg.is_none() && !param.optional());
-        if let Some(missing) = missing {
-            self.error(
-                range,
-                format!(
-                    "No matching signature for function {}: the argument {} is missing",
-                    function.name, function.params[missing].name
-                ),
-            );
-            return None;
+            })
+            .ok()?;
+        let mut bound = vec![None; slots.len()];
+        for ((_, value, at), slot) in args.into_iter().zip(binding.slots) {
+            bound[slot] = Some((value, at));
         }
         Some(bound)
     }

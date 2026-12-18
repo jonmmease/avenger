@@ -54,6 +54,26 @@ pub(crate) struct ComponentParam {
     pub default: Option<datafusion::logical_expr::Expr>,
 }
 
+impl ComponentParam {
+    fn slot(&self) -> crate::library::binding::Slot<'_> {
+        use crate::library::binding::{Role, Slot};
+        let role = if self.mode != Mode::In {
+            Role::Target
+        } else if self.column {
+            Role::Column
+        } else if self.row {
+            Role::Value
+        } else {
+            Role::Constant
+        };
+        Slot::declared(
+            &self.name,
+            role,
+            self.default.is_some() || self.mode == Mode::Out,
+        )
+    }
+}
+
 /// A target of an instance, which the checks of one writer read after the pass.
 #[derive(Clone, Debug)]
 pub(super) struct Target {
@@ -1710,6 +1730,12 @@ impl super::Pass<'_> {
             }
         }
         let mut args = vec![None; component.params.len()];
+        let mut named = false;
+        let slots = component
+            .params
+            .iter()
+            .map(ComponentParam::slot)
+            .collect::<Vec<_>>();
         let mut position = 0;
         let mut ok = true;
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
@@ -1720,7 +1746,14 @@ impl super::Pass<'_> {
                 }
                 ast::Argument::Arg(arg) => {
                     let expr = arg.expr()?;
-                    if position >= component.params.len() {
+                    if named {
+                        self.error(
+                            arg.range(),
+                            "A positional argument cannot follow a named argument",
+                        );
+                        return None;
+                    }
+                    if position >= slots.len() {
                         self.error(
                             arg.syntax().text_range(),
                             format!(
@@ -1736,6 +1769,7 @@ impl super::Pass<'_> {
                     position += 1;
                 }
                 ast::Argument::NamedArg(arg) => {
+                    named = true;
                     let (Some(name), Some(expr)) =
                         (arg.name_ref().and_then(|name| name.text()), arg.expr())
                     else {
@@ -1791,7 +1825,8 @@ impl super::Pass<'_> {
                         }
                         continue;
                     }
-                    let at = (component.params.iter())
+                    let at = slots
+                        .iter()
                         .position(|param| param.name.eq_ignore_ascii_case(&name));
                     match at {
                         Some(at) if args[at].is_none() => args[at] = Some((expr, arg.amp())),
