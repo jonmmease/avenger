@@ -64,6 +64,53 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 | Windows | `%LOCALAPPDATA%\avenger` |
 | Other platforms | `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger` |
 
+## Table functions
+
+A table function can change the row count. For example, a nearest neighbor search returns several edges per input point. Use a window function when each input row needs one new value.
+
+```sql
+CREATE TABLE FUNCTION copies(
+    src ANY TABLE,
+    times COLUMN<INT64> OF src,
+    ordinal COLUMN NAME DEFAULT NULL
+)
+RETURNS TABLE<src.*, COLUMN(ordinal) INT64>
+LANGUAGE js AS r"""
+  const sourceRows = [], ordinal = [];
+  for (let i = 0; i < src.rows; ++i) {
+    const count = times.get(i) ?? 0n;
+    if (count < 0n || count > 1000n) throw Error("Invalid count");
+    for (let j = 1n; j <= count; ++j) {
+      sourceRows.push(i);
+      ordinal.push(j);
+    }
+  }
+  return { sourceRows, columns: { ordinal } };
+""";
+
+CREATE TABLE items AS (FROM UNNEST([2, 0, 1]) AS n);
+FROM items |> CALL copies(n, ordinal => copy_number);
+FROM copies(TABLE items, times => n);
+```
+
+The first query returns `n` and `copy_number`. The second returns only `n`. Both have three rows. Avenger resolves names before execution. An omitted name with `DEFAULT NULL` or an explicit `NULL` removes the field from the SQL schema. The implementation still returns the declared field under its internal name. The host checks the entire result before dropping a field.
+
+A SQL body can use pipe `IF ordinal IS NOT NULL THEN (...)` to choose its output schema. See the [SQL reference](../avenger-sql/SPEC.md) for `COLUMN`, `COLUMNS`, name binding and `src.* EXCEPT`. The [SQL fill example](../avenger-sql/tests/table_functions.rs) compares a custom function with the built-in `impute`. Use the built-in when you only need to fill gaps with a constant.
+
+### External implementations
+
+Use one `ANY TABLE` input or omit it for a generator. Each call processes all input rows together, including an empty input. Order the input before the call if order matters. A column selector takes a field name. Use a preceding `EXTEND` to select an expression. A scalar argument supplies one value for the call. Output names have no runtime argument.
+
+The inline example uses a function body. For setup code, write an inline module with a synchronous default export. Both forms support `OPTIONS (library = [...])`. Use `AS FILE` for a self-contained module with its own bundled dependencies.
+
+JavaScript receives a frozen `{ rows }` object for the table and a column view for each single selector. A group receives a frozen array of views in caller order. An untyped group can mix column types and can be empty. Read a value with `get(i)`. SQL `INT64` uses `BigInt` and a missing value uses `null`. Return a synchronous object. Include `columns` only for added fields and supply equal-length dense arrays. Include `sourceRows` exactly when the return type has a star. Its zero-based integer indices tell Avenger which input rows to copy. Repeats and reordering are allowed. The [soccer report](../examples/quarto-soccer/shape.av.qmd) copies player information to every vertex of a Voronoi cell.
+
+Wasm selectors require explicit types. The [penguin report](../examples/wasm-umap/fixed.av.qmd) passes a row count and columns to a [component export](../examples/wasm-umap/table-component/api.wit). Use `u32` for the row count and `list<u32>` for `source-rows`. A group adds one list around the column type. Use `option` for nullable values. A generator or a function without a star returns a record of columns. With a star, return a record with `source-rows` and, for added fields, a nested `columns` record.
+
+Treat modules and their dependencies as trusted code. Enable each engine separately with `--allow-js` or `--allow-wasm`. Quarto uses `AVENGER_ALLOW_JS=1` and `AVENGER_ALLOW_WASM=1`. A fully baked result needs no browser module. Interactive calls run in the query worker.
+
+Each external call accepts up to 1,000,000 input and output rows. The host checks the retained input, argument data and result against separate 64 MiB budgets. The result includes repeated source values. Bridge framing and engine limits can reduce the usable space. An invalid row index, mismatched lengths or an over-budget result fails the call before it can emit any rows.
+
 ## JavaScript function values
 
 Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.

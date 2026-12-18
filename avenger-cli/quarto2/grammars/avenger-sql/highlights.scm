@@ -492,6 +492,7 @@
   "EXTEND"
   "EXTERNAL"
   "EXTRACT"
+  "FILE"
   "FILES"
   "FIRST"
   "FOLLOWING"
@@ -515,7 +516,9 @@
   "INTO"
   "IS"
   "JOIN"
+  "JS"
   "JSON"
+  "LANGUAGE"
   "LAST"
   "LATERAL"
   "LEFT"
@@ -534,6 +537,7 @@
   "NOT"
   "NULLS"
   "NUMERIC"
+  "OF"
   "OFFSET"
   "ON"
   "OPTIONS"
@@ -590,6 +594,7 @@
   "USING"
   "VALUE"
   "VIEW"
+  "WASM"
   "WEIGHT"
   "WHEN"
   "WHERE"
@@ -598,3 +603,8 @@
   "ZONE"
 ] @keyword
 ; end generated
+
+(selector_type (name_ref) @variable.parameter)
+(return_star (name_ref) @variable.parameter)
+(column_name (name_ref) @variable.parameter)
+(columns_ref (name_ref) @variable.parameter)
