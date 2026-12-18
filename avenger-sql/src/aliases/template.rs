@@ -125,6 +125,9 @@ pub(super) struct Template {
 struct Expansion {
     checks: Vec<Shape>,
     work: usize,
+    // A bare slot can disappear through several nested applications.
+    // Keep one availability check for that slot in the enclosing scope.
+    discarded_slots: std::collections::BTreeSet<usize>,
 }
 
 impl Expansion {
@@ -137,6 +140,11 @@ impl Expansion {
     }
 
     fn discarded(&mut self, shape: Shape, at: TextRange) -> Result<()> {
+        if let Kind::Slot(i) = shape.0.kind {
+            if !self.discarded_slots.insert(i) {
+                return Ok(());
+            }
+        }
         self.charge(&shape, at)?;
         if shape.0.open {
             self.checks.push(shape);
@@ -152,11 +160,12 @@ impl Template {
         at: TextRange,
         expansion: &mut Expansion,
     ) -> Result<Shape> {
+        let supplied = args.len();
         args.extend_from_slice(&self.defaults[args.len() - self.required..]);
         for check in &self.checks {
             expansion.discarded(check.apply(&args, at)?, at)?;
         }
-        for (arg, used) in args.iter().zip(&self.used) {
+        for (arg, used) in args[..supplied].iter().zip(&self.used) {
             if !used {
                 expansion.discarded(arg.clone(), at)?;
             }
@@ -173,6 +182,12 @@ struct Compiler<'a, 'm> {
 
 impl Compiler<'_, '_> {
     fn template(&mut self, decl: &ast::CreateTypeStmt) -> Result<Rc<Template>> {
+        self.dependency(decl, 0)
+    }
+
+    // Keep the enclosing type depth when crossing a declaration boundary.
+    // Independent limits on these two stacks would multiply on a cold cache.
+    fn dependency(&mut self, decl: &ast::CreateTypeStmt, depth: usize) -> Result<Rc<Template>> {
         if let Some(t) = self.aliases.resolved.borrow().get(decl.syntax()) {
             return Ok(t.clone());
         }
@@ -195,7 +210,7 @@ impl Compiler<'_, '_> {
             ));
         }
         self.active.push(decl.clone());
-        let result = self.compile(decl);
+        let result = self.compile(decl, depth);
         self.active.pop();
         let template = Rc::new(result?);
         self.aliases
@@ -205,7 +220,7 @@ impl Compiler<'_, '_> {
         Ok(template)
     }
 
-    fn compile(&mut self, decl: &ast::CreateTypeStmt) -> Result<Template> {
+    fn compile(&mut self, decl: &ast::CreateTypeStmt, depth: usize) -> Result<Template> {
         let params: Vec<_> = decl
             .alias_param_list()
             .into_iter()
@@ -244,16 +259,19 @@ impl Compiler<'_, '_> {
         let mut expansion = Expansion::default();
         let mut defaults = Vec::new();
         for ty in params.iter().filter_map(|p| p.ty()) {
-            let default = self.expand(&ty, &slots, true, &mut expansion, 0)?;
+            let default = self.expand(&ty, &slots, true, &mut expansion, depth)?;
             expansion.charge(&default, ty.range())?;
             defaults.push(default);
         }
         let ty = decl
             .ty()
             .ok_or_else(|| TypeError::new(decl.range(), "A type alias requires a type"))?;
-        let body = self.expand(&ty, &slots, false, &mut expansion, 0)?;
+        let body = self.expand(&ty, &slots, false, &mut expansion, depth)?;
         let mut used = vec![false; slots.len()];
         body.mark(&mut used);
+        for check in &expansion.checks {
+            check.mark(&mut used);
+        }
         let template = Template {
             required,
             defaults,
@@ -348,7 +366,7 @@ impl Compiler<'_, '_> {
                         .map(|t| child(Some(t)))
                         .collect::<Result<Vec<_>>>()?;
                     let binding = self.aliases.binding(n)?;
-                    let template = self.template(&binding.decl).map_err(|mut e| {
+                    let template = self.dependency(&binding.decl, depth + 1).map_err(|mut e| {
                         if let Some(module) = &binding.module {
                             e.message = format!(
                                 "In {}.{}: {}",

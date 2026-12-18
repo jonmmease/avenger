@@ -213,6 +213,16 @@ fn report_a_broken_definition_once_and_bound_repeated_expansion() {
         .iter()
         .any(|e| e.0.contains("too large")));
 
+    let mut wrappers =
+        String::from("CREATE TYPE Unused<A,B> AS INT64; CREATE TYPE W0<T> AS Unused<T,T>;");
+    for i in 1..20 {
+        wrappers.push_str(&format!(
+            "CREATE TYPE W{i}<T> AS Unused<W{0}<T>, W{0}<T>>;",
+            i - 1
+        ));
+    }
+    assert!(pass::errors(&wrappers).is_empty());
+
     // A small number of declarations can describe billions of fields.
     let mut sql = String::from("CREATE TYPE P0 AS INT64;");
     for i in 0..32 {
@@ -344,10 +354,10 @@ async fn aliases_expand_in_their_defining_scope_and_substitute_once() {
         )
         .with_module(&["lib"], "MODULE lib; IMPORT PUBLIC MODULE g.Pair AS P;");
     let sql = "IMPORT MODULE lib.*; IMPORT MODULE g AS geo; CREATE TYPE Number AS BOOL;
-        CREATE TYPE Id<A> AS A;
+        CREATE TYPE Id<A> AS A; CREATE TYPE Qualified<Geo> AS geo.Pair<Geo>;
         FROM one_row |> SELECT NEW P{a:1,b:NULL} AS p,
         NEW geo.Reversed<INT64, STRING>{b:3,a:'x'} AS r,
-        NEW P<Id<Id<INT64>>>{a:2,b:NULL} AS q
+        NEW Qualified<Id<Id<INT64>>>{a:2,b:NULL} AS q
         |> SELECT p.a, r.a AS s, r.b AS i, q.a AS n, q.b AS d";
     let rows = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
     let schema = rows[0].schema();
