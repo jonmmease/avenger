@@ -909,3 +909,73 @@ async fn table_generator_obeys_policy_and_checks_all_return_fields() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn same_module_at_different_widths_and_types() {
+    use arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let sql = r#"CREATE TABLE FUNCTION describe_fields(src ANY TABLE, fields COLUMNS OF src, expected STRING)
+        RETURNS TABLE<description STRING> LANGUAGE js AS r"""
+            if (src.rows !== 2) throw Error('lost rows');
+            const types = fields.map(c => typeof c.get(0)).join(',');
+            if (types !== expected) throw Error('wrong reader');
+            if (fields.some(c => typeof c.get(0) === 'bigint' && c.get(1) !== null))
+                throw Error('lost null');
+            return {columns:{description:[types]}};
+        """;
+        CREATE TABLE t AS (FROM UNNEST([1,NULL]) AS i |> EXTEND 'a' AS s);
+        FROM describe_fields(TABLE t,[i,s],'bigint,string')
+        |> UNION ALL (FROM t |> CALL describe_fields([s,i],'string,bigint'))
+        |> UNION ALL (FROM t |> CALL describe_fields([],''))"#;
+    let result = p
+        .run_chart("mixed", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let mut values = result
+        .iter()
+        .flat_map(|r| r.column(0).as_string_view().iter().flatten())
+        .collect::<Vec<_>>();
+    values.sort();
+    assert_eq!(values, vec!["", "bigint,string", "string,bigint"]);
+
+    // All three readers must survive publication under a single definition ID.
+    use avenger_query_graph::{chart_graph::ChartGraph, javascript};
+    let reactive = format!(
+        "DECLARE factor INT64 DEFAULT 1; IMPORT MODULE avenger.controls.slider; {}
+        |> AGGREGATE mark_symbol(x=>description,y=>factor,
+             controls=>[slider(&factor,domain=>[1,5],step=>1)]) AS chart",
+        sql.replace("[1,NULL]", "[factor,NULL]")
+    );
+    let live = p
+        .run_chart("publication", &reactive)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let ctx = avenger_sql::bake::baked_session().unwrap();
+    let mut state = ctx.state();
+    let mut baked = live.bake(&state).await.unwrap();
+    let policy = avenger_sql_js_functions_quickjs::policy();
+    let modules = baked.authorize_export(policy.clone()).unwrap();
+    assert_eq!(modules.len(), 1);
+    assert_eq!(modules.values().next().unwrap().layouts.len(), 3);
+    let file = baked.encode().await.unwrap();
+    javascript::install(
+        &mut state,
+        modules,
+        Some(javascript::digest(&file.bytes)),
+        policy,
+    )
+    .unwrap();
+    let graph = ChartGraph::decode(&file.bytes, &state).unwrap();
+    let vars = [(
+        "factor".to_owned(),
+        datafusion::common::ScalarValue::from(3_i64),
+    )]
+    .into();
+    let outputs = graph.run(&Default::default(), &vars, None).await.unwrap();
+    assert_eq!(outputs.len(), 1);
+}

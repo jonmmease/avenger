@@ -2545,7 +2545,7 @@ impl Pass<'_> {
             create.js_language()?.syntax().text_range()
         };
         let table = if function.kind == Kind::Table {
-            Some(self.table_signature(function, create, at, true)?)
+            Some(self.table_signature(function, create, at, wasm)?)
         } else {
             None
         };

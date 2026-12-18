@@ -1415,7 +1415,7 @@ impl Pass<'_> {
             .collect::<Vec<_>>();
         let Some(names) = using
             .name_list()
-            .and_then(|list| self.column_names(list, &cols))
+            .and_then(|list| self.column_names(list, &cols, true))
         else {
             return left.fail();
         };
@@ -1854,9 +1854,11 @@ impl Pass<'_> {
         let mut ok = true;
         if let Some(except) = wildcard.except_list() {
             let visible = items.iter().map(Item::col).collect::<Vec<_>>();
-            for (name, at, selected) in
-                self.column_names(except.name_list()?, &visible.iter().collect::<Vec<_>>())?
-            {
+            for (name, at, selected) in self.column_names(
+                except.name_list()?,
+                &visible.iter().collect::<Vec<_>>(),
+                false,
+            )? {
                 let before = items.len();
                 items.retain(|item| match &selected {
                     Some(column) => item.col().column != *column,

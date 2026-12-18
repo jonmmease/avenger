@@ -135,6 +135,15 @@ async fn selectors_bind_fields_through_aliases_and_grouping() {
         errors.iter().any(|e| e.0.contains("no longer available")),
         "{errors:?}"
     );
+    let errors = pass::errors(
+        "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+        FROM src AS a |> CROSS JOIN src AS b |> SELECT * EXCEPT(COLUMN(k)));
+        FROM UNNEST([2,3]) AS x |> CALL f(x)",
+    );
+    assert!(
+        errors.iter().any(|e| e.0.contains("ambiguous")),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]
