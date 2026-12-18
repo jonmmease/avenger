@@ -136,7 +136,7 @@ CreateTableStmt =
 /// [RETURNS type] [OPTIONS (...)] AS body [OPTIONS (...)]`
 CreateFunctionStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList CallerWindow?
+  ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path GenericList? ParamList CallerWindow?
   ReturnsClause? JsLanguage? WasmLanguage? (Options FunctionBody | FunctionBody Options?)
 
 // A component or a tool has the header and the body of a GoogleSQL procedure, with `COMPONENT`
@@ -235,6 +235,9 @@ Options =
 /// `name = value`. As in GoogleSQL, an option's name can also be `HASH`, `PROTO` or `PARTITION`.
 OptionEntry =
   Name '=' Expr
+
+GenericList = '<' GenericParam (',' GenericParam)* '>'
+GenericParam = Name
 
 /// `(parameter, ...)`
 ParamList =

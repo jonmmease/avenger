@@ -341,7 +341,7 @@ fn error_range(error: &CallError, ranges: &[TextRange], range: TextRange) -> Tex
     }
 }
 
-fn is_chart_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
+pub(super) fn is_chart_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
     schema.is_some_and(|schema| {
         expr.to_field(schema)
             .is_ok_and(|(_, field)| crate::functions::composition::is_chart(&field))
@@ -379,11 +379,75 @@ impl Pass<'_> {
         Some((ty, Some(expr)))
     }
 
+    pub(super) fn call_input(
+        &self,
+        value: &Expr,
+        syntax: Option<&ast::Expr>,
+        scope: Scope,
+    ) -> Option<library::inference::Input> {
+        let ty = if is_chart_expr(value, scope.schema) {
+            Ty::Chart
+        } else {
+            library::observed_type(value, &self.type_of(value, scope)?)?
+        };
+        let mut input = library::inference::Input::new(ty, Some(value));
+        fn annotate(input: &mut library::inference::Input, s: &ast::Expr) {
+            input.literal = match &input.ty {
+                Ty::Array(_) => inferred_list(s),
+                Ty::Float64 => number_token(s.clone()).is_some(),
+                Ty::String => matches!(unparen(s.clone()), Some(ast::Expr::Literal(_))),
+                _ => input.literal,
+            };
+            if let Some(fields) = struct_arguments(s) {
+                for (child, expr) in input.fields.iter_mut().zip(fields) {
+                    annotate(child, &expr);
+                }
+            }
+        }
+        if let Some(s) = syntax {
+            annotate(&mut input, s);
+        }
+        Some(input)
+    }
+
     /// `expr` cast to `ty`, when its type is another.
     pub(crate) fn coerce_to(&self, expr: Expr, ty: &Ty, scope: Scope) -> Option<Expr> {
+        if *ty == Ty::Chart && is_null_literal(&expr) {
+            let field = avenger_chart::chart_field("", true);
+            return Some(Expr::Literal(
+                ScalarValue::BinaryView(None),
+                Some(field.metadata().clone().into()),
+            ));
+        }
         let current = self.type_of(&expr, scope)?;
         if let Some(empty) = library::typed_empty(&expr, ty) {
             return Some(empty);
+        }
+        // A physical INT64 list can still stand for an untyped [] in a
+        // constructor. Seal its type before inlining the enclosing struct.
+        if let (Ty::Struct(fs), Expr::ScalarFunction(f)) = (ty, &expr) {
+            let stride = match f.name() {
+                "named_struct" => 2,
+                "struct" => 1,
+                _ => 0,
+            };
+            if stride != 0
+                && f.args.len() == stride * fs.len()
+                && fs
+                    .iter()
+                    .any(|(_, t)| matches!(t, Ty::Array(_) | Ty::Struct(_)))
+            {
+                let mut call = f.clone();
+                for ((_, t), args) in fs.iter().zip(call.args.chunks_exact_mut(stride)) {
+                    if matches!(t, Ty::Array(_) | Ty::Struct(_)) {
+                        args[stride - 1] = self.coerce_to(args[stride - 1].clone(), t, scope)?;
+                    }
+                }
+                return Some(library::structure::positional(
+                    Expr::ScalarFunction(call),
+                    ty.arrow(),
+                ));
+            }
         }
         if library::exact(&current, ty) {
             return Some(expr);
@@ -2344,6 +2408,39 @@ impl Pass<'_> {
         value: &mut Expr,
         at: TextRange,
     ) -> Option<()> {
+        if let (Ty::Array(a), Ty::Array(b)) = (actual, target) {
+            if a != b && inferred_list(&probe) {
+                let mut list = (value.clone(), at);
+                self.array_literals(probe, (**b).clone(), a, &mut list)?;
+                *value = list.0;
+            }
+            return Some(());
+        }
+        if let (Ty::Struct(a), Ty::Struct(b), Some(fields)) =
+            (actual, target, struct_arguments(&probe))
+        {
+            if let Expr::ScalarFunction(f) = value {
+                let width = match f.name() {
+                    "named_struct" => 2,
+                    "struct" => 1,
+                    _ => return Some(()),
+                };
+                for ((((_, a), (_, b)), field), args) in a
+                    .iter()
+                    .zip(b)
+                    .zip(fields)
+                    .zip(f.args.chunks_exact_mut(width))
+                {
+                    self.contextual_literal(
+                        field.clone(),
+                        a,
+                        b,
+                        &mut args[width - 1],
+                        field.syntax().text_range(),
+                    )?;
+                }
+            }
+        }
         let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
         let decimal = |t: &Ty| matches!(t, Ty::Numeric | Ty::BigNumeric);
         if decimal(target) && *actual == Ty::Float64 {
@@ -6152,7 +6249,17 @@ pub(super) fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
     matches!(lit.kind()?, LiteralKind::Float | LiteralKind::Int).then_some((lit, negative))
 }
 
-fn inferred_list(expr: &ast::Expr) -> bool {
+fn struct_arguments(s: &ast::Expr) -> Option<Vec<ast::Expr>> {
+    match unparen(s.clone())? {
+        ast::Expr::StructExpr(e) if e.struct_fields().next().is_none() => {
+            e.aliased_exprs().map(|a| a.expr()).collect()
+        }
+        ast::Expr::TupleExpr(e) => Some(e.exprs().collect()),
+        _ => None,
+    }
+}
+
+pub(super) fn inferred_list(expr: &ast::Expr) -> bool {
     fn literal(expr: ast::Expr) -> bool {
         match unparen(expr) {
             // Typed literals fix the element type even without ARRAY<T>.

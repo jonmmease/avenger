@@ -1179,8 +1179,27 @@ impl Parser<'_> {
         body.complete(self, COMPONENT_BODY);
     }
 
+    fn generics(&mut self) {
+        if !self.at(LT) {
+            return;
+        }
+        let list = self.start();
+        self.bump();
+        loop {
+            let param = self.start();
+            self.name(NameRole::Type);
+            param.complete(self, GENERIC_PARAM);
+            if !self.eat(COMMA) {
+                break;
+            }
+        }
+        self.expect(GT, "`>`");
+        list.complete(self, GENERIC_LIST);
+    }
+
     /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
     fn create_function(&mut self, kind: FunctionKind) {
+        self.generics();
         let list = self.start();
         let table = kind == FunctionKind::Table;
         self.paren_list(|p| p.parameter(table), true);

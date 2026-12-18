@@ -52,6 +52,7 @@ use crate::{
 };
 
 pub(super) mod table;
+use super::generic::{self, Evidence, Generics};
 use table::{Binding, Columns, ReturnTable, Selector};
 
 /// A script variable.
@@ -277,6 +278,7 @@ pub(crate) struct Param {
     /// `DEFAULT` gives.
     pub default: Option<Expr>,
     default_origin: super::pipe_if::Origin,
+    default_syntax: Option<ast::Expr>,
     /// The values that an argument can take, in the parameter's type, which the `values` of its
     /// `OPTIONS` gives.
     pub values: Option<Vec<ScalarValue>>,
@@ -337,6 +339,7 @@ struct ResultField {
 /// A temporary function, or a function of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
+    generics: Generics,
     /// The name as its `CREATE` writes it.
     pub name: String,
     pub kind: Kind,
@@ -2250,6 +2253,15 @@ impl Pass<'_> {
             ast::FunctionKind::Window => Kind::Window,
             ast::FunctionKind::Table => Kind::Table,
         };
+        let generics = Generics::declare(self, create.generic_list())?;
+        if !generics.is_empty()
+            && (create.js_language().is_some()
+                || create.wasm_language().is_some()
+                || kind == Kind::Table)
+        {
+            self.error(range, "Type parameters require a SQL expression body");
+            return None;
+        }
         let window = (create.caller_window())
             .and_then(|window| window.name())
             .and_then(|name| name.text());
@@ -2281,16 +2293,7 @@ impl Pass<'_> {
                         None => None,
                     })
                 }
-                Some(ast::ParamType::Type(ty)) => match types::arrow_type(&ty) {
-                    Ok(ty) => match Ty::of_arrow(&ty) {
-                        Some(ty) => ParamTy::Value(ty),
-                        None => return None,
-                    },
-                    Err(error) => {
-                        self.error(error.range, error.message);
-                        return None;
-                    }
-                },
+                Some(ast::ParamType::Type(ty)) => ParamTy::Value(generics.pattern(self, &ty)?),
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
                 Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
                 None => return None,
@@ -2305,6 +2308,13 @@ impl Pass<'_> {
             };
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
+            if options.values.is_some() && matches!(&ty,ParamTy::Value(t) if generic::symbolic(t)) {
+                self.error(
+                    parameter.range(),
+                    "OPTIONS(values) requires a concrete parameter type",
+                );
+                return None;
+            }
             let values = match options.values {
                 Some((exprs, at)) => Some(self.param_values(
                     &exprs,
@@ -2333,6 +2343,7 @@ impl Pass<'_> {
                 name: param_name,
                 ty,
                 not_aggregate: parameter.aggregate_kw().is_some(),
+                default_syntax: parameter.expr(),
                 default_origin: parameter
                     .expr()
                     .filter(|_| default.is_some())
@@ -2348,14 +2359,15 @@ impl Pass<'_> {
         } else {
             None
         };
-        let returns = match create.returns_clause().and_then(|returns| returns.ty()) {
-            Some(ty) => match types::arrow_type(&ty) {
-                Ok(ty) => Ty::of_arrow(&ty),
-                Err(error) => {
-                    self.error(error.range, error.message);
-                    return None;
-                }
-            },
+        generics.check_inputs(
+            self,
+            params.iter().filter_map(|p| match &p.ty {
+                ParamTy::Value(t) => Some(t),
+                _ => None,
+            }),
+        )?;
+        let returns = match create.returns_clause().and_then(|r| r.ty()) {
+            Some(ty) => Some(generics.pattern(self, &ty)?),
             None => None,
         };
         let body = create.function_body()?;
@@ -2446,6 +2458,7 @@ impl Pass<'_> {
             return None;
         }
         let function = TempFunction {
+            generics,
             name,
             kind,
             params,
@@ -2790,7 +2803,7 @@ impl Pass<'_> {
             .zip(&function.params)
             .filter_map(|(parameter, param)| {
                 let ty = match &param.ty {
-                    ParamTy::Value(ty) => Some(ty.arrow()),
+                    ParamTy::Value(ty) => (!generic::symbolic(ty)).then(|| ty.arrow()),
                     ParamTy::Any => None,
                     ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
                 };
@@ -2833,6 +2846,9 @@ impl Pass<'_> {
         });
         // The body, with each parameter of a type, planned once for its errors and the model. A
         // function with a parameter of any type or a table plans its body at each call.
+        if !function.generics.is_empty() {
+            return true;
+        }
         let typed: Option<Vec<(String, DataType)>> = (function.params.iter())
             .map(|param| match &param.ty {
                 ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow())),
@@ -3460,7 +3476,9 @@ impl Pass<'_> {
         let found = self
             .type_of(&planned, scope)
             .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
-        if coercion(&found, matches!(planned, Expr::Literal(..)), returns).is_none() {
+        if !(*returns == Ty::Chart && super::expr::is_chart_expr(&planned, scope.schema))
+            && coercion(&found, matches!(planned, Expr::Literal(..)), returns).is_none()
+        {
             self.error(
                 expr.syntax().text_range(),
                 format!(
@@ -3566,11 +3584,16 @@ impl Pass<'_> {
             return None;
         }
         match ty {
+            ParamTy::Value(want) if generic::symbolic(want) => Some(value),
             ParamTy::Value(want) => {
                 let found = self
                     .type_of(&value, scope)
                     .and_then(|ty| crate::library::observed_type(&value, &ty))?;
-                if coercion(&found, true, want).is_none() {
+                if self
+                    .call_input(&value, Some(default), scope)?
+                    .cost(want)
+                    .is_none()
+                {
                     self.error(
                         range,
                         format!(
@@ -3579,6 +3602,8 @@ impl Pass<'_> {
                     );
                     return None;
                 }
+                let mut value = value;
+                self.contextual_literal(default.clone(), &found, want, &mut value, range)?;
                 self.coerce_to(value, want, scope)
             }
             ParamTy::Any => Some(value),
@@ -3991,6 +4016,29 @@ impl Pass<'_> {
             .map(|(name, planned, at)| Some((name, planned?, at)))
             .collect::<Option<_>>()?;
         let bound = self.bind(&function, args, range)?;
+        let mut function = function;
+        if !function.generics.is_empty() {
+            let mut evidence = Evidence::default();
+            for (arg, p) in bound.iter().zip(&function.params) {
+                if let (Some(((value, _), at)), ParamTy::Value(t)) = (arg, &p.ty) {
+                    if generic::symbolic(t) {
+                        let syntax = originals.iter().find(|(pos, _)| pos == at).map(|(_, e)| e);
+                        let input = self.call_input(value, syntax, arg_scope)?;
+                        evidence.add(self, t, input, *at)?;
+                    }
+                }
+            }
+            let types = function.generics.resolve(self, &evidence, range)?;
+            for param in &mut function.params {
+                if let ParamTy::Value(t) = &mut param.ty {
+                    *t = generic::concrete(self, t, &types, range)?;
+                }
+            }
+            if let Some(t) = &mut function.returns {
+                *t = generic::concrete(self, t, &types, range)?;
+            }
+        }
+
         // The record of each argument, and of each parameter that the call leaves out with a `NULL`
         // default.
         let mut records = Vec::new();
@@ -4032,13 +4080,18 @@ impl Pass<'_> {
                 param.default_origin
             };
             origins.push((param.name.clone(), origin));
-            let found = self
-                .type_of(&value, scope)
-                .and_then(|ty| crate::library::observed_type(&value, &ty))?;
+            let syntax = originals.iter().find(|(pos, _)| *pos == at).map(|(_, e)| e);
+            let syntax = if given {
+                syntax
+            } else {
+                param.default_syntax.as_ref()
+            };
+            let input = self.call_input(&value, syntax, arg_scope)?;
+            let found = input.ty.clone();
             types.push(found.to_string());
             let value = match &param.ty {
                 ParamTy::Value(want) => {
-                    if coercion(&found, matches!(value, Expr::Literal(..)), want).is_none() {
+                    if input.cost(want).is_none() {
                         self.error(
                             at,
                             format!(
@@ -4064,7 +4117,11 @@ impl Pass<'_> {
                     {
                         value
                     } else {
-                        self.coerce_to(value, want, scope)?
+                        let mut value = value;
+                        if let Some(s) = syntax {
+                            self.contextual_literal(s.clone(), &found, want, &mut value, at)?;
+                        }
+                        self.coerce_to(value, want, arg_scope)?
                     }
                 }
                 ParamTy::Any => value,
@@ -4197,7 +4254,12 @@ impl Pass<'_> {
                 marked: false,
                 ..scope
             },
-            None => scope,
+            None => Scope {
+                aggregates: function.kind == Kind::Aggregate,
+                windows: false,
+                marked: false,
+                ..scope
+            },
         };
         // Remember the caller's clause before entering the function.
         let clause = self.mr_correlated_clause().or(self.capture_clause);

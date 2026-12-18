@@ -56,6 +56,7 @@ mod encoding;
 pub(crate) mod error;
 pub mod form;
 pub(crate) mod generate;
+pub(crate) mod inference;
 pub(crate) mod interval;
 mod like;
 pub(crate) mod match_recognize;
@@ -1605,6 +1606,26 @@ pub(crate) fn columnar(
 /// is an `ARRAY<NULL>`, which coerces to any array, as GoogleSQL's does, though its own type is
 /// `ARRAY<INT64>`.
 pub(crate) fn observed_type(expr: &Expr, ty: &DataType) -> Option<Ty> {
+    // A struct constructor still has the argument expressions that
+    // distinguish an empty array from an explicitly typed INT64 array.
+    if let (Expr::ScalarFunction(f), DataType::Struct(fields)) = (expr, ty) {
+        let stride = match f.name() {
+            "named_struct" => 2,
+            "struct" => 1,
+            _ => return Ty::of_arrow(ty),
+        };
+        let mut result = Vec::new();
+        for (i, field) in fields.iter().enumerate() {
+            let child = f.args.get((i + 1) * stride - 1)?;
+            let t = if crate::functions::composition::is_chart(field) {
+                Ty::Chart
+            } else {
+                observed_type(child, field.data_type())?
+            };
+            result.push((field.name().clone(), t));
+        }
+        return Some(Ty::Struct(result));
+    }
     if let Expr::Literal(ScalarValue::List(list), _) = expr {
         use datafusion::arrow::array::Array;
         if list.len() == 1 && list.value_length(0) == 0 && !list.is_null(0) {

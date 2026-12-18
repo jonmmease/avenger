@@ -202,6 +202,7 @@ pub(crate) fn call_at(root: &SyntaxNode, offset: Offset) -> Option<(ast::ArgList
 /// help and the completion of a call's parameters read.
 #[derive(Clone, Debug)]
 pub(crate) struct Header {
+    generics: Option<ast::GenericList>,
     pub(crate) path: Option<ast::Path>,
     pub(crate) params: Option<ast::ParamList>,
     pub(crate) returns: Option<ast::ReturnsClause>,
@@ -211,6 +212,7 @@ pub(crate) struct Header {
 impl From<&ast::CreateFunctionStmt> for Header {
     fn from(create: &ast::CreateFunctionStmt) -> Self {
         Header {
+            generics: create.generic_list(),
             path: create.name_path(),
             params: create.param_list(),
             returns: create.returns_clause(),
@@ -222,6 +224,7 @@ impl From<&ast::CreateFunctionStmt> for Header {
 impl From<&ast::CreateComponentStmt> for Header {
     fn from(create: &ast::CreateComponentStmt) -> Self {
         Header {
+            generics: None,
             path: create.path(),
             params: create.param_list(),
             returns: None,
@@ -424,7 +427,12 @@ fn temporary_signature(header: &Header, list: &ast::ArgList, offset: Offset) -> 
     let name = (header.path.as_ref())
         .map(|path| path.syntax().to_string())
         .unwrap_or_default();
-    let mut label = format!("{name}(");
+    let generic = header
+        .generics
+        .as_ref()
+        .map(|g| collapse(&g.syntax().to_string()))
+        .unwrap_or_default();
+    let mut label = format!("{name}{generic}(");
     let mut parameters = Vec::new();
     let mut names = Vec::new();
     for (index, parameter) in (header.params.iter())

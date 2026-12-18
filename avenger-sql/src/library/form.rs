@@ -144,6 +144,22 @@ impl Ty {
     /// The type of a value of the Arrow type `ty`, or `None` for a type that GoogleSQL lacks.
     /// Integers and floats of any width are `INT64` and `FLOAT64`, and every string type is a
     /// `STRING`.
+    fn of_field(field: &Field) -> Option<Self> {
+        if crate::functions::composition::is_chart(field) {
+            Some(Ty::Chart)
+        } else {
+            Self::of_arrow(field.data_type())
+        }
+    }
+
+    fn field(&self, name: &str) -> Field {
+        if *self == Ty::Chart {
+            avenger_chart::chart_field(name, true)
+        } else {
+            Field::new(name, self.arrow(), true)
+        }
+    }
+
     pub fn of_arrow(ty: &DataType) -> Option<Ty> {
         let ty = match ty {
             DataType::Null => Ty::Null,
@@ -176,13 +192,11 @@ impl Ty {
             DataType::List(field)
             | DataType::LargeList(field)
             | DataType::ListView(field)
-            | DataType::FixedSizeList(field, _) => {
-                Ty::Array(Box::new(Ty::of_arrow(field.data_type())?))
-            }
+            | DataType::FixedSizeList(field, _) => Ty::Array(Box::new(Ty::of_field(field)?)),
             DataType::Struct(fields) => Ty::Struct(
                 fields
                     .iter()
-                    .map(|field| Some((field.name().clone(), Ty::of_arrow(field.data_type())?)))
+                    .map(|field| Some((field.name().clone(), Ty::of_field(field)?)))
                     .collect::<Option<_>>()?,
             ),
             DataType::Dictionary(_, value) => Ty::of_arrow(value)?,
@@ -209,13 +223,11 @@ impl Ty {
             Ty::Calendar => DataType::Interval(IntervalUnit::YearMonth),
             Ty::Fixed => DataType::Duration(TimeUnit::Microsecond),
             Ty::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
-            Ty::Array(element) => {
-                DataType::List(Arc::new(Field::new("item", element.arrow(), true)))
-            }
+            Ty::Array(element) => DataType::List(Arc::new(element.field("item"))),
             Ty::Struct(fields) => DataType::Struct(Fields::from(
                 fields
                     .iter()
-                    .map(|(name, ty)| Field::new(name, ty.arrow(), true))
+                    .map(|(name, ty)| ty.field(name))
                     .collect::<Vec<_>>(),
             )),
         }
@@ -232,7 +244,7 @@ impl Ty {
     }
 
     /// The type with the variables of `vars` replaced, and other variables kept.
-    fn substitute(&self, vars: &BTreeMap<String, Ty>) -> Ty {
+    pub(crate) fn substitute(&self, vars: &BTreeMap<String, Ty>) -> Ty {
         match self {
             Ty::Var(name) => vars.get(name).cloned().unwrap_or_else(|| self.clone()),
             Ty::Array(element) => Ty::Array(Box::new(element.substitute(vars))),

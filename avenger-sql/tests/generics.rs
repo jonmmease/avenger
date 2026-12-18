@@ -1,0 +1,97 @@
+//! Generic SQL declarations specialize independently at each call.
+mod pass;
+
+#[test]
+fn defaults_and_nested_literals_use_the_resolved_signature() {
+    let sql = "CREATE FUNCTION fallback<T>(x T, y T DEFAULT -1.5) RETURNS T AS (y);
+FROM t |> SELECT fallback(NUMERIC '1')";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let errors = pass::errors(
+        "CREATE FUNCTION element<T>(s STRUCT<a ARRAY<T>>) AS (s.a);
+FROM t |> SELECT element(STRUCT([] AS a))",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn the_caller_does_not_grant_a_scalar_body_aggregate_scope() {
+    let sql = "CREATE FUNCTION f<T>(x T) AS (MIN(x)); FROM u |> AGGREGATE f(x) AS m";
+    assert!(!pass::errors(sql).is_empty());
+    let sql = "CREATE FUNCTION f<T>(a ARRAY<T>, b T) AS (a);
+        CREATE FUNCTION g<T>(a ARRAY<T>, b ARRAY<T> DEFAULT [1]) AS (b);
+        FROM u |> SELECT f([1.0], NUMERIC '2') AS d, g([1.5]) AS f";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+}
+
+#[tokio::test]
+async fn scalar_types_follow_each_call() {
+    let sql="CREATE FUNCTION pair<T>(lo T, hi T DEFAULT NULL) RETURNS STRUCT<low T, high T> AS (STRUCT(lo AS low, hi AS high));
+CREATE FUNCTION first<T>(a ARRAY<T>) RETURNS T AS (a[SAFE_OFFSET(0)]);
+FROM UNNEST([1]) AS n |> SELECT pair(n,2.5).low AS widened, pair('a').low AS text, first(ARRAY<INT64>[]) AS missing, pair(NULL,2).high AS other";
+    let rows = pass::run(sql).await.unwrap();
+    let schema = rows[0].schema();
+    use arrow::datatypes::DataType;
+    assert_eq!(schema.field(0).data_type(), &DataType::Float64);
+    assert_eq!(schema.field(2).data_type(), &DataType::Int64);
+    assert_eq!(schema.field(3).data_type(), &DataType::Int64);
+}
+
+#[tokio::test]
+async fn aggregate_and_window_calls_use_the_concrete_type() {
+    let sql="CREATE AGGREGATE FUNCTION smallest<T>(v T) RETURNS T AS (MIN(v));
+CREATE FUNCTION running_min<T>(x T) OVER w RETURNS T AS (MIN(x) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
+FROM UNNEST([2,1]) AS n |> SELECT running_min(n) OVER (ORDER BY n) AS m |> AGGREGATE smallest(m) AS result";
+    let rows = pass::run(sql).await.unwrap();
+    assert_eq!(rows[0].num_rows(), 1);
+}
+
+#[test]
+fn reject_unbound_types_and_conflicting_arguments() {
+    for (sql, message) in [
+        (
+            "CREATE FUNCTION f<T>(x T DEFAULT NULL) AS (x); FROM t |> SELECT f()",
+            "Cannot infer",
+        ),
+        (
+            "CREATE FUNCTION f<T>(x T,y T) AS (x); FROM t |> SELECT f(1,'x')",
+            "Cannot infer",
+        ),
+        (
+            "CREATE FUNCTION f<T,t>(x T) AS (x); FROM t",
+            "Duplicate type",
+        ),
+        (
+            "CREATE FUNCTION f<T>(x INT64) RETURNS T AS (x); FROM t",
+            "must occur",
+        ),
+    ] {
+        let errors = pass::errors(sql);
+        assert!(
+            errors.iter().any(|e| e.0.contains(message)),
+            "{sql}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn literal_inference_is_independent_of_argument_order() {
+    use arrow::datatypes::DataType;
+    let decl = "CREATE FUNCTION choose<T>(a T, b T) RETURNS T AS (a);";
+    let rows=pass::run(&format!("{decl} FROM t |> SELECT choose(1.0,BIGNUMERIC '2') AS a, choose(BIGNUMERIC '2',1.0) AS b, choose(NULL,NULL) AS n, choose([1],[1.5]) AS arr, choose(CAST(1 AS FLOAT64),BIGNUMERIC '2') AS f")).await.unwrap();
+    let schema = rows[0].schema();
+    for i in [0, 1] {
+        assert!(matches!(
+            schema.field(i).data_type(),
+            DataType::Decimal256(..)
+        ))
+    }
+    assert_eq!(schema.field(2).data_type(), &DataType::Int64);
+    assert!(
+        matches!(schema.field(3).data_type(),DataType::List(f) if f.data_type()==&DataType::Float64)
+    );
+    assert_eq!(schema.field(4).data_type(), &DataType::Float64);
+    assert!(!pass::errors(&format!(
+        "{decl} FROM t |> SELECT choose(ARRAY<INT64>[1],[1.5])"
+    ))
+    .is_empty());
+}
