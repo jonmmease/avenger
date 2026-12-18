@@ -1948,25 +1948,43 @@ pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<
 
 /// Grows the floor of each strip of `lowered` to the answers that the solution of `measured`
 /// counts for it, and removes the floors of the strips that the chart no longer has.
-pub(crate) fn grow_floors(floors: &mut Floors, lowered: &Lowered, measured: &Measured<SlabId>) {
-    for (id, measurement) in measured.measurements() {
-        let Some(key) = lowered.strips.get(id) else {
-            continue;
-        };
-        let answered = Floor {
-            height: measurement.height.unwrap_or(0.0),
-            width: measurement.width.unwrap_or(0.0),
-            overhang: measurement.overhang,
-        };
-        match floors.strips.get_mut(key) {
-            Some(floor) => *floor = floor.max(answered),
-            None => {
-                floors.strips.insert(key.clone(), answered);
+/// Return whether a control grew a floor hidden behind its cached host slab.
+pub(crate) fn grow_floors(
+    floors: &mut Floors,
+    lowered: &Lowered,
+    measured: &Measured<SlabId>,
+    placed: &Placed<'_>,
+) -> bool {
+    let mut control_grew = false;
+    for (i, layout) in std::iter::once(measured)
+        .chain(placed.controls())
+        .enumerate()
+    {
+        for (id, measurement) in layout.measurements() {
+            let Some(key) = lowered.strips.get(id) else {
+                continue;
+            };
+            let answered = Floor {
+                height: measurement.height.unwrap_or(0.0),
+                width: measurement.width.unwrap_or(0.0),
+                overhang: measurement.overhang,
+            };
+            match floors.strips.get_mut(key) {
+                Some(floor) => {
+                    let next = floor.max(answered);
+                    control_grew |= i != 0 && next != *floor;
+                    *floor = next;
+                }
+                None => {
+                    floors.strips.insert(key.clone(), answered);
+                    control_grew |= i != 0;
+                }
             }
         }
     }
     let present: HashSet<&StripKey> = lowered.strips.values().collect();
     floors.strips.retain(|key, _| present.contains(key));
+    control_grew
 }
 
 impl Measurer<'_> {

@@ -639,10 +639,12 @@ impl ChartEvaluator {
             (Some(previous), _) => layout.measure_reusing(&previous, &options, &mut measurer)?,
             (None, _) => layout.measure(&options, &mut measurer)?,
         };
+        measurer.check_controls()?;
         // An answer that the layout kept from before a floor grew can stand below the floor.
         if reused && layout::below_floors(&floors, &measured) {
             measurer.raised = false;
             measured = layout.measure(&options, &mut measurer)?;
+            measurer.check_controls()?;
             reused = false;
         }
         // The host may pass this natural size straight back as a fixed viewport.
@@ -652,15 +654,18 @@ impl ChartEvaluator {
             let width = measured.solution().size().width;
             let at_width = layout::solve_options([Some(width), None], &styles[self.nodes.chart]);
             measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
+            measurer.check_controls()?;
         }
         let canvas = measured.solution().size();
-        layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
-        let solution = layout::Placed::new(
-            measured.solution(),
-            &prepared.lowered,
-            &mut measurer,
+        let solution = layout::Placed::new(measured.solution(), &prepared.lowered, &mut measurer)?;
+        // The host caches only the thickness of each control. Its local
+        // strips are invisible to below_floors on the next resize.
+        self.asks_again |= layout::grow_floors(
             &mut self.state.floors,
-        )?;
+            &prepared.lowered,
+            &measured,
+            &solution,
+        );
         self.raised = (reused && self.raised) || measurer.raised;
         let stopped = solution.stopped_at_limit();
 
@@ -1384,9 +1389,7 @@ impl ChartEvaluator {
             raised: false,
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
-        if let Some(error) = measurer.error {
-            return Err(error.into());
-        }
+        measurer.check_controls()?;
         let size = measured.solution().size();
         Ok(Some([size.width, size.height]))
     }

@@ -54,6 +54,11 @@ impl Control {
 }
 
 impl Measurer<'_> {
+    // The layout callback can record an error but cannot return it.
+    pub(crate) fn check_controls(&mut self) -> Result<(), LayoutError> {
+        self.error.take().map_or(Ok(()), Err)
+    }
+
     pub(super) fn control_measure(&mut self, index: usize, length: f32) -> Option<Measurement> {
         let control = &self.controls[index];
         match control.solve(length, self) {
@@ -75,7 +80,7 @@ impl Measurer<'_> {
 /// boxes once at lookup for drawing, focus and input.
 pub(crate) struct Placed<'a> {
     host: &'a Solution<SlabId>,
-    controls: Vec<(Rect, Solution<SlabId>)>,
+    controls: Vec<(Rect, Measured<SlabId>)>,
     owners: HashMap<SlabId, usize>,
 }
 
@@ -91,7 +96,6 @@ impl<'a> Placed<'a> {
         host: &'a Solution<SlabId>,
         lowered: &Lowered,
         measurer: &mut Measurer,
-        floors: &mut Floors,
     ) -> Result<Self, LayoutError> {
         let mut placed = Self {
             host,
@@ -103,28 +107,28 @@ impl<'a> Placed<'a> {
                 continue;
             };
             let (measured, frame) = control.place(i, slot.content, measurer)?;
-            grow_floors(floors, lowered, &measured);
-            let solution = measured.into_solution();
             let owner = placed.controls.len();
             placed.owners.extend(
-                solution
+                measured
+                    .solution()
                     .regions()
                     .filter_map(|r| r.id.map(|id| (id, owner))),
             );
-            placed.controls.push((frame, solution));
+            placed.controls.push((frame, measured));
         }
-        if let Some(error) = measurer.error.take() {
-            return Err(error);
-        }
+        measurer.check_controls()?;
         Ok(placed)
+    }
+
+    pub(super) fn controls(&self) -> impl Iterator<Item = &Measured<SlabId>> {
+        self.controls.iter().map(|(_, measured)| measured)
     }
 
     pub fn stopped_at_limit(&self) -> bool {
         self.host.explanation().stopped_at_limit
             || self
-                .controls
-                .iter()
-                .any(|(_, s)| s.explanation().stopped_at_limit)
+                .controls()
+                .any(|m| m.solution().explanation().stopped_at_limit)
     }
 
     pub fn region(&self, id: &SlabId) -> Option<PlacedRegion<'_>> {
@@ -138,7 +142,7 @@ impl<'a> Placed<'a> {
     fn lookup(&self, id: &SlabId, representative: bool) -> Option<PlacedRegion<'_>> {
         let owner = self.owners.get(id).copied();
         let (origin, solution) = match owner {
-            Some(i) => (self.controls[i].0, &self.controls[i].1),
+            Some(i) => (self.controls[i].0, self.controls[i].1.solution()),
             None => (Rect::default(), self.host),
         };
         let r = if representative {
