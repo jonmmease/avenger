@@ -51,7 +51,7 @@ use crate::{
     types,
 };
 
-mod table;
+pub(super) mod table;
 use table::{Binding, Columns, ReturnTable, Selector};
 
 /// A script variable.
@@ -2008,6 +2008,7 @@ impl Pass<'_> {
                 let name = column.field.name();
                 let options = self.column_options(name, None, &column.channel);
                 Col {
+                    origins: Vec::new(),
                     name: name.clone(),
                     column: Column::from_name(name),
                     definition: Some(column.range),
@@ -3494,6 +3495,7 @@ impl Pass<'_> {
         records: Vec<(String, usize)>,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let saved_columns = std::mem::take(&mut self.table_columns);
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_records = std::mem::replace(&mut self.param_records, records);
@@ -3511,6 +3513,7 @@ impl Pass<'_> {
         self.bodies -= 1;
         self.outers = saved_outers;
         self.params = saved_params;
+        self.table_columns = saved_columns;
         self.with_names = saved_with;
         self.param_records = saved_records;
         result
@@ -4785,10 +4788,22 @@ impl Pass<'_> {
             None
         };
         self.in_body(function, bindings, Vec::new(), |pass| {
+            pass.table_columns = columns;
             let saved_tables = pass.temp_tables.len();
-            pass.temp_tables.extend(tables);
-            let rows = pass.query(query);
+            for mut table in tables {
+                if let Some(source) = function.params.iter().position(|p| p.name == table.name) {
+                    for (index, col) in table.rows.columns.iter_mut().enumerate() {
+                        col.origins.push((pass.bodies, source, index));
+                    }
+                }
+                pass.temp_tables.push(table);
+            }
+            let mut rows = pass.query(query);
             pass.temp_tables.truncate(saved_tables);
+            for col in &mut rows.columns {
+                col.origins.retain(|id| id.0 != pass.bodies);
+            }
+
             let Some(fields) = &fields else {
                 return rows;
             };

@@ -33,6 +33,8 @@ use datafusion::{
 /// A column of the rows, visible or of a range variable.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Col {
+    /// The table function depth, formal slot and visible input ordinal of each selected source.
+    pub origins: Vec<(usize, usize, usize)>,
     /// The name as the query writes it, or the empty string for a column without a name.
     pub name: String,
     /// The column of the plan.
@@ -100,6 +102,7 @@ impl Item {
             Item::Compute {
                 name, definition, ..
             } => Col {
+                origins: Vec::new(),
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: *definition,
@@ -272,6 +275,9 @@ pub(crate) fn project(
             } => {
                 let description = carried_description(&rows.columns, &rows.vars, &expr);
                 let record = carried_record(&rows.columns, &rows.vars, &expr);
+                let origins = carried(&rows.columns, &rows.vars, &expr)
+                    .map(|c| c.origins.clone())
+                    .unwrap_or_default();
                 let field = plan_name(&name, index);
                 let mut q = qualifier
                     .get_or_insert_with(|| qualifiers.fresh("_"))
@@ -283,6 +289,7 @@ pub(crate) fn project(
                 seen.insert(column.clone());
                 exprs.push(expr.alias_qualified(Some(q), field));
                 columns.push(Col {
+                    origins,
                     name,
                     column,
                     definition,

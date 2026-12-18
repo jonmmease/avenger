@@ -258,6 +258,7 @@ impl Pass<'_> {
         };
         let columns: Vec<Col> = (layout.names.iter())
             .map(|(name, definition)| Col {
+                origins: Vec::new(),
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: *definition,
@@ -317,6 +318,9 @@ impl Pass<'_> {
                     descriptions.all(|other| other.as_deref() == Some(first.as_ref()))
                 });
                 Col {
+                    origins: layout.columns[0][position]
+                        .map(|i| inputs[0].0.columns[i].origins.clone())
+                        .unwrap_or_default(),
                     name: String::new(),
                     column: Column::from_name(format!("$set{}", position + 1)),
                     definition: None,

@@ -24,12 +24,17 @@ enum FieldName {
 #[derive(Clone, Debug)]
 pub(crate) struct Selected {
     pub index: usize,
+    pub ty: Option<Ty>,
     pub name: String,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Binding {
-    Columns { fields: Vec<Selected> },
+    Columns {
+        source: usize,
+        many: bool,
+        fields: Vec<Selected>,
+    },
     Name(Option<String>),
 }
 
@@ -265,11 +270,16 @@ impl Pass<'_> {
                 }
             }
             fields.push(Selected {
+                ty: selector.ty.clone(),
                 index,
                 name: col.name.clone(),
             });
         }
-        Some(Binding::Columns { fields })
+        Some(Binding::Columns {
+            source: selector.source,
+            many: selector.many,
+            fields,
+        })
     }
 
     pub(super) fn expand_result(
@@ -336,5 +346,189 @@ impl Pass<'_> {
             return None;
         }
         Some(fields)
+    }
+}
+
+impl Columns {
+    fn lookup(&self, name: &str) -> Option<&Binding> {
+        self.0
+            .iter()
+            .find(|(_, n, _)| n.eq_ignore_ascii_case(name))
+            .map(|b| &b.2)
+    }
+    pub(crate) fn presence(&self, is: &ast::IsExpr) -> Option<bool> {
+        is.null_kw()?;
+        let Binding::Name(name) = self.lookup(&identifier(&is.expr()?)?)? else {
+            return None;
+        };
+        Some(name.is_some() == is.not_kw().is_some())
+    }
+
+    /// A bare formal, or its explicit COLUMN(k) / COLUMNS(ks) spelling.
+    fn read(&self, e: &ast::Expr) -> Option<(&Binding, Option<bool>)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        if let Some(name) = identifier(e) {
+            return Some((self.lookup(&name)?, None));
+        }
+        let ast::Expr::CallExpr(call) = e else {
+            return None;
+        };
+        let path = call.path()?.names()?;
+        let [word] = path.as_slice() else { return None };
+        let many = word.eq_ignore_ascii_case("columns");
+        if !many && !word.eq_ignore_ascii_case("column") {
+            return None;
+        }
+        let args = call.arg_list()?;
+        let mut args = args.arguments();
+        let ast::Argument::Arg(arg) = args.next()? else {
+            return None;
+        };
+        if args.next().is_some() {
+            return None;
+        }
+        Some((self.lookup(&identifier(&arg.expr()?)?)?, Some(many)))
+    }
+}
+
+impl Pass<'_> {
+    pub(crate) fn column_alias(&mut self, alias: &ast::ColumnAlias) -> Option<String> {
+        let id = alias.name_ref()?;
+        let name = id.text()?;
+        match self.table_columns.lookup(&name) {
+            Some(Binding::Columns {
+                many: false,
+                fields,
+                ..
+            }) => Some(fields[0].name.clone()),
+            Some(Binding::Name(Some(name))) => Some(name.clone()),
+            _ => {
+                self.error(
+                    alias.range(),
+                    format!("COLUMN({name}) requires a bound output name or a single column"),
+                );
+                None
+            }
+        }
+    }
+
+    pub(crate) fn read_selector(&self, e: &ast::Expr) -> bool {
+        self.table_columns.read(e).is_some()
+    }
+    pub(crate) fn plural(&self, e: &ast::Expr) -> bool {
+        matches!(
+            self.table_columns.read(e),
+            Some((Binding::Columns { many: true, .. }, _))
+        )
+    }
+    pub(crate) fn selected_items(
+        &mut self,
+        e: &ast::Expr,
+        scope: Scope,
+    ) -> Option<Vec<(String, Expr)>> {
+        let (binding, expected) = self.table_columns.read(e)?;
+        let Binding::Columns {
+            source,
+            many,
+            fields,
+        } = binding
+        else {
+            self.error(
+                e.range(),
+                "A COLUMN NAME parameter is only valid as an output name or in a pipe IF null test",
+            );
+            return None;
+        };
+        if expected.is_some_and(|x| x != *many) {
+            self.error(
+                e.range(),
+                "COLUMN and COLUMNS must match the declared selector cardinality",
+            );
+            return None;
+        }
+        let mut items = Vec::new();
+        for field in fields {
+            let origin = (self.bodies, *source, field.index);
+            let mut candidates = scope.columns.iter().filter(|c| c.origins.contains(&origin));
+            let Some(col) = candidates.next() else {
+                self.error(
+                    e.range(),
+                    format!("Selected column {} is no longer available", field.name),
+                );
+                return None;
+            };
+            if candidates.next().is_some() {
+                self.error(
+                    e.range(),
+                    format!("Selected column {} is ambiguous", field.name),
+                );
+                return None;
+            }
+            let mut expr = Expr::Column(col.column.clone());
+            if let Some(ty) = &field.ty {
+                expr = self.coerce_to(expr, ty, scope)?;
+            }
+            items.push((field.name.clone(), expr));
+        }
+        Some(items)
+    }
+
+    pub(crate) fn column_names(
+        &mut self,
+        list: ast::NameList,
+        cols: &[&Col],
+    ) -> Option<Vec<(String, TextRange, Option<Column>)>> {
+        let mut names = Vec::new();
+        for node in list.syntax().children() {
+            if let Some(id) = ast::NameRef::cast(node.clone()) {
+                names.push((id.text()?, id.range(), None));
+                continue;
+            }
+            let alias = ast::ColumnAlias::cast(node)?;
+            let name = alias.name_ref()?.text()?;
+            let Some(Binding::Columns {
+                fields,
+                source,
+                many,
+            }) = self.table_columns.lookup(&name)
+            else {
+                self.error(alias.range(), "Expected a column selector");
+                return None;
+            };
+            if *many != alias.columns_kw().is_some() {
+                self.error(
+                    alias.range(),
+                    "COLUMN and COLUMNS must match the declared selector cardinality",
+                );
+                return None;
+            }
+            for f in fields {
+                let mut matches = cols
+                    .iter()
+                    .filter(|c| c.origins.contains(&(self.bodies, *source, f.index)));
+                let Some(first) = matches.next() else {
+                    self.error(
+                        alias.range(),
+                        format!("Selected column {} is no longer available", f.name),
+                    );
+                    return None;
+                };
+                if matches.any(|c| !c.name.eq_ignore_ascii_case(&first.name)) {
+                    self.error(
+                        alias.range(),
+                        format!("Selected column {} is ambiguous", f.name),
+                    );
+                    return None;
+                }
+                names.push((
+                    first.name.clone(),
+                    alias.range(),
+                    Some(first.column.clone()),
+                ));
+            }
+        }
+        Some(names)
     }
 }

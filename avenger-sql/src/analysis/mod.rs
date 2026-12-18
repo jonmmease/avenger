@@ -2322,6 +2322,7 @@ impl<'a> Round<'a> {
 /// The state of the pass over a script.
 #[derive(Clone)]
 pub(crate) struct Pass<'a> {
+    table_columns: script::table::Columns,
     static_args: Vec<(String, pipe_if::Origin)>,
     conditional_bodies: bool,
     /// Number of independent diagnostics before a formal postponed a schema.
@@ -2568,6 +2569,7 @@ impl<'a> Pass<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
         let mut pass = Pass {
+            table_columns: Default::default(),
             static_args: Vec::new(),
             conditional_bodies: pipe_if::has_conditional_body(root),
             deferred: None,

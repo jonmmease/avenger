@@ -237,6 +237,7 @@ impl Pass<'_> {
         });
         let columns: Vec<Col> = (base.columns.iter().zip(&fields))
             .map(|(col, field)| Col {
+                origins: Vec::new(),
                 name: col.name.clone(),
                 column: Column::new(Some(work.clone()), field),
                 definition: col.definition,
@@ -314,6 +315,7 @@ impl Pass<'_> {
         }
         let output: Vec<Col> = (base.columns.iter().zip(&fields))
             .map(|(col, field)| Col {
+                origins: Vec::new(),
                 name: col.name.clone(),
                 column: Column::from_name(field),
                 definition: col.definition,

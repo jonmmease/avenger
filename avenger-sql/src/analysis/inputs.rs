@@ -122,6 +122,7 @@ impl Pass<'_> {
                     .map(|p| p.definition),
                 description: None,
                 record: Some(*record),
+                origins: Default::default(),
             })
             .collect();
         self.inputs

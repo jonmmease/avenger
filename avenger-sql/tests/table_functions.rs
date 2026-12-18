@@ -85,3 +85,54 @@ async fn a_relation_parameter_shadows_the_callers_with_name() {
     let batches = pass::run(sql).await.unwrap();
     assert_eq!(batches[0].num_rows(), 3);
 }
+
+#[tokio::test]
+async fn name_presence_changes_the_declared_schema() {
+    let decl = "CREATE TABLE FUNCTION f(src ANY TABLE, flag COLUMN NAME DEFAULT NULL)
+        RETURNS TABLE<src.*, COLUMN(flag) BOOL>
+        AS (FROM src |> IF flag IS NOT NULL THEN (|> EXTEND TRUE AS COLUMN(flag)));";
+    for (args, width) in [
+        ("", 2),
+        ("NULL", 2),
+        ("flag => active", 3),
+        ("flag => 'active'", 3),
+    ] {
+        let batches = pass::run(&format!("{decl} FROM u |> CALL f({args})"))
+            .await
+            .unwrap();
+        let schema = batches[0].schema();
+        assert_eq!(schema.fields().len(), width);
+        if width == 3 {
+            assert_eq!(schema.field(2).name(), "active");
+        }
+    }
+    let errors = pass::errors(&format!("{decl} FROM u |> CALL f(x)"));
+    assert!(
+        errors.iter().any(|e| e.0.contains("Duplicate column")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn selectors_bind_fields_through_aliases_and_grouping() {
+    let decl="CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN<FLOAT64> OF src, keys COLUMNS OF src DEFAULT []) AS (
+        FROM src |> SELECT v AS renamed, COLUMNS(keys)
+        |> AGGREGATE SUM(COLUMN(v)) AS COLUMN(v) GROUP BY keys |> ORDER BY keys
+    );";
+    for (args, width) in [("x, [s]", 2), ("x", 1)] {
+        let batches = pass::run(&format!("{decl} FROM u |> CALL f({args})"))
+            .await
+            .unwrap();
+        let schema = batches[0].schema();
+        assert_eq!(schema.fields().len(), width);
+        assert_eq!(schema.field(width - 1).name(), "x");
+    }
+    let errors = pass::errors(
+        "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+        FROM src |> SELECT 1 AS x |> SELECT k); FROM u |> CALL f(x)",
+    );
+    assert!(
+        errors.iter().any(|e| e.0.contains("no longer available")),
+        "{errors:?}"
+    );
+}

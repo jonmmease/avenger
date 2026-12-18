@@ -640,6 +640,7 @@ impl Pass<'_> {
         let mut columns = rows.columns.clone();
         if let Some((flag, at)) = flag {
             columns.push(Col {
+                origins: Vec::new(),
                 name: flag.clone(),
                 column: Column::from_name(flag),
                 definition: Some(at),

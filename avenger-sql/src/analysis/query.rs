@@ -712,6 +712,7 @@ impl Pass<'_> {
                     .map(|column| {
                         let options = column_options(&defined.options, column);
                         Col {
+                            origins: Vec::new(),
                             name: column.clone(),
                             column: Column::new(Some(qualifier.clone()), column),
                             definition: Some(path_range),
@@ -798,6 +799,7 @@ impl Pass<'_> {
         let qualifier = self.qualifiers.fresh(&name);
         let names = std::iter::once(avenger_streaming::SEQ).chain(events::SCRIPT_COLUMNS);
         let col = |column: &str| Col {
+            origins: Vec::new(),
             name: column.to_string(),
             column: Column::new(Some(qualifier.clone()), column),
             definition: Some(path_range),
@@ -1150,6 +1152,7 @@ impl Pass<'_> {
             .map(|field| {
                 let options = column_options(options, field.name());
                 Col {
+                    origins: Vec::new(),
                     name: field.name().clone(),
                     column: Column::new(Some(qualifier.clone()), field.name()),
                     definition: Some(path_range),
@@ -1214,6 +1217,7 @@ impl Pass<'_> {
                 Expr::Column(col.column.clone()).alias_qualified(Some(qualifier.clone()), &field),
             );
             columns.push(Col {
+                origins: col.origins.clone(),
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier), field),
                 definition: col.definition,
@@ -1404,12 +1408,22 @@ impl Pass<'_> {
         if let Some(list) = using.name_list() {
             self.place_without_scope(list.syntax().text_range(), PlaceKind::ColumnList);
         }
-        for name_ref in using.name_list().iter().flat_map(|list| list.name_refs()) {
-            let at = name_ref.syntax().text_range();
-            let Some(name) = name_ref.text() else {
-                ok = false;
-                continue;
-            };
+        let cols = left
+            .columns
+            .iter()
+            .chain(&right.columns)
+            .collect::<Vec<_>>();
+        let Some(names) = using
+            .name_list()
+            .and_then(|list| self.column_names(list, &cols))
+        else {
+            return left.fail();
+        };
+        if names.is_empty() {
+            self.error(using.range(), "USING needs at least one column");
+            return left.fail();
+        }
+        for (name, at, _) in names {
             let side = |rows: &Rows| -> Vec<Col> {
                 (rows.columns.iter())
                     .filter(|col| col.name.eq_ignore_ascii_case(&name))
@@ -1530,7 +1544,16 @@ impl Pass<'_> {
         };
         items.extend(columns[keys.len()..].iter().cloned().map(Item::Carry));
         let joined = Rows::new(plan, Vec::new(), vars);
-        self.projected(joined, items, true, false, range)
+        let mut output = self.projected(joined, items, true, false, range);
+        for (col, (left, right, _)) in output.columns.iter_mut().zip(keys) {
+            col.origins = left.origins;
+            for id in right.origins {
+                if !col.origins.contains(&id) {
+                    col.origins.push(id);
+                }
+            }
+        }
+        output
     }
 
     // --- Pipe operators ---
@@ -1556,6 +1579,20 @@ impl Pass<'_> {
 
     /// The rows of a pipe `SELECT`, or of a pipe `EXTEND` when `extend`, which adds its items to
     /// the columns and keeps the range variables.
+    fn result_name(
+        &mut self,
+        alias: Option<ast::Alias>,
+        expr: Option<&ast::Expr>,
+    ) -> (String, Option<TextRange>) {
+        if let Some(name) = alias.as_ref().and_then(|a| a.column_alias()) {
+            return (
+                self.column_alias(&name).unwrap_or_default(),
+                Some(name.range()),
+            );
+        }
+        output_name(alias, expr)
+    }
+
     fn select(
         &mut self,
         rows: Rows,
@@ -1594,18 +1631,75 @@ impl Pass<'_> {
         };
         // The record that the value of an item carries, by the item's place.
         let mut records: Vec<(usize, usize)> = Vec::new();
+        let mut selected_origins = Vec::new();
         let scope = Scope::of(&rows, clause).windows();
         self.place(range, PlaceKind::SelectItem, &scope, None);
         for entry in entries {
             match entry {
                 ast::SelectEntry::SelectItem(item) => {
                     let expr = item.expr();
-                    let (name, definition) = output_name(item.alias(), expr.as_ref());
+                    if let Some(e) = expr.as_ref().filter(|e| self.read_selector(e)) {
+                        if self.plural(e) && item.alias().is_some() {
+                            self.error(e.range(), "COLUMNS cannot take a single alias");
+                            ok = false;
+                            continue;
+                        }
+                        let Some(selected) = self.selected_items(e, scope) else {
+                            ok = false;
+                            continue;
+                        };
+                        for (input, expr) in selected {
+                            let (name, definition) = if item.alias().is_some() {
+                                self.result_name(item.alias(), Some(e))
+                            } else {
+                                (input, Some(e.range()))
+                            };
+                            let source = match &expr {
+                                Expr::Cast(c) => &*c.expr,
+                                other => other,
+                            };
+                            if let Expr::Column(column) = source {
+                                if let Some(c) = rows.columns.iter().find(|c| c.column == *column) {
+                                    selected_origins.push((items.len(), c.origins.clone()));
+                                }
+                            }
+                            if extend
+                                && item.alias().and_then(|a| a.column_alias()).is_some()
+                                && items.iter().any(|i| i.name().eq_ignore_ascii_case(&name))
+                            {
+                                self.error(
+                                    item.range(),
+                                    format!("Duplicate column {name} in EXTEND"),
+                                );
+                                ok = false;
+                            }
+                            items.push(Item::Compute {
+                                name,
+                                expr,
+                                definition,
+                            });
+                        }
+                        continue;
+                    }
+                    let (name, definition) = self.result_name(item.alias(), expr.as_ref());
+                    if extend
+                        && item.alias().and_then(|a| a.column_alias()).is_some()
+                        && items.iter().any(|i| i.name().eq_ignore_ascii_case(&name))
+                    {
+                        self.error(item.range(), format!("Duplicate column {name} in EXTEND"));
+                        ok = false;
+                    }
                     let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
                     records.extend(record.map(|record| (items.len(), record)));
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
                     items.push(match planned {
                         Some(Expr::Column(column)) if column.name == name => Item::Carry(Col {
+                            origins: rows
+                                .columns
+                                .iter()
+                                .find(|c| c.column == column)
+                                .map(|c| c.origins.clone())
+                                .unwrap_or_default(),
                             description: rows::carried_description(
                                 &rows.columns,
                                 &rows.vars,
@@ -1645,7 +1739,16 @@ impl Pass<'_> {
             };
             return Rows::failed(items.iter().map(Item::col).collect(), vars);
         }
+        if items.is_empty() {
+            self.error(range, "A projection needs at least one column");
+            return rows.fail();
+        }
         let mut rows = self.projected(rows, items, extend, true, range);
+        for (place, origins) in selected_origins {
+            if let Some(col) = rows.columns.get_mut(place) {
+                col.origins = origins;
+            }
+        }
         for (place, record) in records {
             if let Some(col) = rows.columns.get_mut(place) {
                 col.record.get_or_insert(record);
@@ -1750,13 +1853,18 @@ impl Pass<'_> {
     ) -> Option<Vec<Item>> {
         let mut ok = true;
         if let Some(except) = wildcard.except_list() {
-            for name_ref in except.name_list().iter().flat_map(|list| list.name_refs()) {
-                let name = name_ref.text()?;
+            let visible = items.iter().map(Item::col).collect::<Vec<_>>();
+            for (name, at, selected) in
+                self.column_names(except.name_list()?, &visible.iter().collect::<Vec<_>>())?
+            {
                 let before = items.len();
-                items.retain(|item| !item.name().eq_ignore_ascii_case(&name));
+                items.retain(|item| match &selected {
+                    Some(column) => item.col().column != *column,
+                    None => !item.name().eq_ignore_ascii_case(&name),
+                });
                 if items.len() == before {
                     self.error(
-                        name_ref.syntax().text_range(),
+                        at,
                         format!("Column {name} in SELECT * EXCEPT list does not exist"),
                     );
                     ok = false;
@@ -2004,6 +2112,17 @@ impl Pass<'_> {
             };
             let at = expr.syntax().text_range();
             let (asc, nulls_first) = direction(&key);
+            if self.plural(&expr) {
+                let scope = Scope::of(&rows, "pipe ORDER BY clause").windows();
+                let Some(values) = self.selected_items(&expr, scope) else {
+                    return rows.fail();
+                };
+                for (_, e) in values {
+                    ok &= self.check_key(&e, scope, at, "ORDER BY").is_some();
+                    keys.push(SortExpr::new(e, asc, nulls_first));
+                }
+                continue;
+            }
             let planned = match &expr {
                 ast::Expr::Literal(literal) if literal.kind() == Some(LiteralKind::Int) => {
                     let position = literal.int_value().unwrap_or(0) as usize;
@@ -2042,6 +2161,9 @@ impl Pass<'_> {
             return rows.fail();
         }
         let fallback = rows.clone().fail();
+        if keys.is_empty() {
+            return rows;
+        }
         let result = rows::order_by(&mut self.qualifiers, rows, keys);
         self.built(result, range, fallback)
     }
@@ -2107,7 +2229,7 @@ impl Pass<'_> {
         order: Option<(bool, bool)>,
         range: TextRange,
     ) -> usize {
-        let (name, definition) = output_name(alias, expr.as_ref());
+        let (name, definition) = self.result_name(alias, expr.as_ref());
         let scope = Scope::of(rows, "GROUP BY");
         let planned = expr
             .and_then(|expr| self.expr(&expr, scope))
@@ -2252,6 +2374,44 @@ impl Pass<'_> {
                         }
                     }
                     let order = suffix(item.order_suffix(), ascending);
+                    if let Some(e) = expr.as_ref().filter(|e| self.read_selector(e)) {
+                        if self.plural(e) && item.alias().is_some() {
+                            self.error(item_range, "COLUMNS cannot take a single alias");
+                            ok = false;
+                            continue;
+                        }
+                        let scope = Scope::of(&rows, "GROUP BY");
+                        let Some(values) = self.selected_items(e, scope) else {
+                            ok = false;
+                            continue;
+                        };
+                        for (input, expr) in values {
+                            ok &= self
+                                .check_key(&expr, scope, item_range, "GROUP BY")
+                                .is_some();
+                            let (name, definition) = if item.alias().is_some() {
+                                self.result_name(item.alias(), Some(e))
+                            } else {
+                                (input, Some(item_range))
+                            };
+                            let index = groups
+                                .iter()
+                                .position(|g| g.expr.as_ref() == Some(&expr))
+                                .unwrap_or_else(|| {
+                                    groups.push(Output {
+                                        expr: Some(expr),
+                                        name,
+                                        definition,
+                                        order,
+                                        range: item_range,
+                                        record: None,
+                                    });
+                                    groups.len() - 1
+                                });
+                            item_sets.push(vec![vec![index]]);
+                        }
+                        continue;
+                    }
                     let index = self.group_output(
                         &rows,
                         &mut groups,
@@ -2442,7 +2602,7 @@ impl Pass<'_> {
                 }
                 continue;
             }
-            let (name, definition) = output_name(item.alias(), expr.as_ref());
+            let (name, definition) = self.result_name(item.alias(), expr.as_ref());
             let scope = item_scope(AGGREGATE_ITEMS);
             let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
             let planned = expr.and_then(|expr| self.expr(&expr, scope));
@@ -2519,6 +2679,25 @@ impl Pass<'_> {
         };
         let names: Vec<Col> = (output_groups.iter().chain(&items))
             .map(|output| Col {
+                origins: output
+                    .expr
+                    .as_ref()
+                    .and_then(|e| {
+                        let e = match e {
+                            Expr::Cast(c) => &*c.expr,
+                            other => other,
+                        };
+                        if let Expr::Column(c) = e {
+                            rows.columns
+                                .iter()
+                                .chain(rows.vars.iter().flat_map(|v| &v.columns))
+                                .find(|col| col.column == *c)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|c| c.origins.clone())
+                    .unwrap_or_default(),
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
                 definition: output.definition,
@@ -2751,6 +2930,7 @@ impl Pass<'_> {
             };
             let column = output[index].clone();
             let key = Col {
+                origins: Vec::new(),
                 name: group.name.clone(),
                 column: column.clone(),
                 definition: group.definition,
@@ -2811,6 +2991,9 @@ impl Pass<'_> {
         // The keys, by which a projection of a key under another name keeps its description.
         let aggregated = Rows::new(plan, keys, Vec::new());
         let mut rows = self.projected(aggregated, projection, false, false, range);
+        for (col, original) in rows.columns.iter_mut().zip(&names) {
+            col.origins.clone_from(&original.origins);
+        }
         let outputs = output_groups.iter().chain(&items);
         for (output, col) in outputs.clone().zip(&mut rows.columns) {
             col.record = col.record.or(output.record);

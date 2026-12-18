@@ -598,6 +598,7 @@ impl Pass<'_> {
                     std::sync::Arc::new(Field::new(label, DataType::Utf8, false)),
                 ));
                 after.columns.push(Col {
+                    origins: Vec::new(),
                     name: label.clone(),
                     column: Column::from_name(label),
                     definition: Some(live.syntax().text_range()),
@@ -1164,6 +1165,7 @@ impl Pass<'_> {
                         .alias_qualified(Some(qualifier.clone()), &field),
                 );
                 columns.push(Col {
+                    origins: col.origins.clone(),
                     name: col.name.clone(),
                     column: Column::new(Some(qualifier.clone()), field),
                     definition: col.definition,
