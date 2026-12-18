@@ -21,6 +21,21 @@ const FILLED: &str = "a setting of the mark that chooses between filling and out
 
 /// The style fields that are not a leaf of their node by name, with the reason.
 const EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "Layout",
+        "wrap_mode",
+        "The CSS extension uses the -avenger- prefix.",
+    ),
+    (
+        "LayoutItem",
+        "length",
+        "The CSS extension is -avenger-flex-length.",
+    ),
+    (
+        "LayoutItem",
+        "auto_basis",
+        "The auto keyword of flex-basis shares the basis oneof.",
+    ),
     ("SymbolMark", "filled", FILLED),
     ("PolarSymbolMark", "filled", FILLED),
     ("GeoSymbolMark", "filled", FILLED),

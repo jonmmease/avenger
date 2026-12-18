@@ -224,7 +224,11 @@ message Node {
     Wrap wrap = 3;
     Empty empty = 4;
     WidgetNode widget = 5;
+    Layout layout = 6;
+    TextBox text = 8;
   }
+  // Sparse overrides for this occurrence of a direct layout child.
+  LayoutItem item = 9;
 }
 
 // A child of a row, a column, or a wrap that keeps its position in the tracks and draws nothing.
@@ -415,6 +419,7 @@ message Concat {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
+  ViewScope view_scope = 15;
 }
 
 enum Direction {
@@ -471,6 +476,7 @@ message Wrap {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
+  ViewScope view_scope = 15;
 }
 
 // The size of a child along the direction of its concat, or of a row of a wrap.
@@ -488,6 +494,7 @@ message Track {
   // The largest length of a track with a share, in pixels, more than 0 and finite. When unset,
   // the track has no maximum. A track without a share has no maximum, so it does not set it.
   optional float max = 3;
+
 }
 
 enum Distribute {
@@ -506,4 +513,151 @@ enum Distribute {
   DISTRIBUTE_SPACE_AROUND = 5;
   // The same length in every gap, before the first track, and after the last.
   DISTRIBUTE_SPACE_EVENLY = 6;
+}
+
+// A component owns the outer box even if its view has no plot.
+message ViewScope {
+  repeated Scope scopes = 1;
+  bool focusable = 2;
+  bool own_focus_ring = 3;
+}
+
+enum CrossAlignment {
+  CROSS_ALIGNMENT_UNSPECIFIED = 0;
+  CROSS_ALIGNMENT_START = 1;
+  CROSS_ALIGNMENT_CENTER = 2;
+  CROSS_ALIGNMENT_END = 3;
+  CROSS_ALIGNMENT_STRETCH = 4;
+}
+enum ItemAlignment {
+  ITEM_ALIGNMENT_UNSPECIFIED = 0;
+  ITEM_ALIGNMENT_START = 1;
+  ITEM_ALIGNMENT_CENTER = 2;
+  ITEM_ALIGNMENT_END = 3;
+  ITEM_ALIGNMENT_STRETCH = 4;
+  ITEM_ALIGNMENT_AUTO = 5;
+}
+enum FlexDirection {
+  FLEX_DIRECTION_UNSPECIFIED = 0;
+  FLEX_DIRECTION_ROW = 1;
+  FLEX_DIRECTION_COLUMN = 2;
+}
+enum FlexWrap {
+  FLEX_WRAP_UNSPECIFIED = 0;
+  FLEX_WRAP_NOWRAP = 1;
+  FLEX_WRAP_WRAP = 2;
+}
+enum WrapMode {
+  WRAP_MODE_UNSPECIFIED = 0;
+  WRAP_MODE_GREEDY = 1;
+  WRAP_MODE_COLUMN = 2;
+}
+enum LayoutDisplay {
+  LAYOUT_DISPLAY_UNSPECIFIED = 0;
+  LAYOUT_DISPLAY_FLEX = 1;
+  LAYOUT_DISPLAY_NONE = 2;
+}
+enum JustifyContent {
+  JUSTIFY_CONTENT_UNSPECIFIED = 0;
+  JUSTIFY_CONTENT_NORMAL = 1;
+  JUSTIFY_CONTENT_START = 2;
+  JUSTIFY_CONTENT_CENTER = 3;
+  JUSTIFY_CONTENT_END = 4;
+  JUSTIFY_CONTENT_SPACE_BETWEEN = 5;
+  JUSTIFY_CONTENT_SPACE_AROUND = 6;
+  JUSTIFY_CONTENT_SPACE_EVENLY = 7;
+  JUSTIFY_CONTENT_STRETCH = 8;
+}
+
+// Independent children in source order. Omitted layout properties come from the cascade.
+message Layout {
+  repeated Node children = 1;
+  // Flex by default. Set none to hide the layout.
+  LayoutDisplay display = 2;
+  // Main axis. Defaults to row.
+  FlexDirection flex_direction = 3;
+  // Break a row into lines when it runs out of space. Defaults to nowrap.
+  FlexWrap flex_wrap = 4;
+  // Space between adjacent items and lines in CSS pixels. Defaults to zero.
+  optional float gap = 5;
+  // Override the gap between rows.
+  optional float row_gap = 6;
+  // Override the gap between columns.
+  optional float column_gap = 7;
+  // Inset all four edges in CSS pixels.
+  optional float padding = 8;
+  // Override the top inset.
+  optional float padding_top = 9;
+  // Override the right inset.
+  optional float padding_right = 10;
+  // Override the bottom inset.
+  optional float padding_bottom = 11;
+  // Override the left inset.
+  optional float padding_left = 12;
+  // Cross-axis alignment. Defaults to stretch.
+  CrossAlignment align_items = 13;
+  // Distribute spare main-axis space after flex sizing.
+  JustifyContent justify_content = 14;
+  // Wrap greedily or switch to a single column if the row cannot fit.
+  WrapMode wrap_mode = 15;
+  // The name of the container.
+  string id = 16;
+  // The role for styling and events.
+  string role = 17;
+  // Style classes of the layout.
+  repeated string classes = 18;
+  // Capture hits behind children. Requires an id.
+  bool interactive = 19;
+  // Columns that identify each occurrence.
+  repeated string keys = 20;
+  repeated PartitionValue key_values = 21;
+  repeated PartitionValue partition = 22;
+  ViewScope view_scope = 23;
+}
+
+message LayoutItem {
+  optional float length = 1;
+  optional float flex_grow = 2;
+  optional float flex_shrink = 3;
+  oneof basis {
+    float flex_basis = 4;
+    bool auto_basis = 5;
+  }
+  optional float min_width = 6;
+  optional float max_width = 7;
+  optional float min_height = 8;
+  optional float max_height = 9;
+  ItemAlignment align_self = 10;
+  repeated string classes = 11;
+  bool reserve = 12;
+}
+
+// A scalar label with an intrinsic size and optional measurement candidates.
+message TextBox {
+  ValueRef value = 1 [(avenger.chart.v1.required) = true];
+  ValueRef measure_over = 2;
+  // The minimum space for the text in CSS pixels. Wider labels expand the box.
+  optional float min_width = 3;
+  // Plain text by default. Use plain_lines for explicit line breaks or typst for markup.
+  TextSyntax syntax = 4;
+  // The number or datetime pattern for the displayed value and each measurement candidate.
+  string format = 5 [(avenger.chart.v1.format_pattern) = true];
+  // Align the text within its reserved width. Defaults to start.
+  TextAlign text_align = 6;
+  // The font family of the label.
+  string font_family = 7;
+  // The size of the font in CSS pixels.
+  optional float font_size = 8;
+  // The weight of the font, such as 400 or 700.
+  optional float font_weight = 9;
+  // The text color.
+  string color = 10;
+  // The name of this node, unique within its partition and item keys.
+  string id = 11;
+  // The role of this node, for styling and events.
+  string role = 12;
+  // Style classes of this node.
+  repeated string classes = 13;
+  repeated PartitionValue partition = 14;
+  ViewScope view_scope = 15;
 }

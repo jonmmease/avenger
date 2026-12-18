@@ -621,7 +621,7 @@ impl Polars {
     /// this fit.
     pub(crate) fn fit(
         &self,
-        sizes: &[[f32; 2]],
+        sizes: &[Option<[f32; 2]>],
         name: &dyn Fn(usize) -> String,
         floors: &mut HashMap<String, Reach>,
         warnings: &mut Vec<EvalWarning>,
@@ -631,14 +631,17 @@ impl Polars {
             let mut radius = f32::INFINITY;
             let mut held: BTreeMap<usize, Reach> = BTreeMap::new();
             for plot in group {
+                let Some(size) = sizes[*plot] else {
+                    continue;
+                };
                 let polar = &self.plots[plot];
                 let mut floor = (floors.get(&name(*plot)).copied()).unwrap_or_default();
-                let (mut fitted, mut fits) = self.outer_radius(polar, sizes[*plot], floor)?;
+                let (mut fitted, mut fits) = self.outer_radius(polar, size, floor)?;
                 // The floors of the sides come from different contents, and together they can
                 // need more room than the plot has. The circle then fits its contents alone.
                 if !fits && floor != Reach::default() {
                     floor = Reach::default();
-                    (fitted, fits) = self.outer_radius(polar, sizes[*plot], floor)?;
+                    (fitted, fits) = self.outer_radius(polar, size, floor)?;
                 }
                 held.insert(*plot, floor);
                 if !fits {
@@ -652,9 +655,12 @@ impl Polars {
                 radius = radius.min(fitted);
             }
             for plot in group {
+                let Some(size) = sizes[*plot] else {
+                    continue;
+                };
                 let polar = &self.plots[plot];
                 let extents = self.extents(polar, radius, held[plot])?;
-                let center = center(&extents, radius, sizes[*plot]);
+                let center = center(&extents, radius, size);
                 let reach = reach_past_box(&extents, polar.sector, radius);
                 let floor = [0, 1, 2, 3].map(|side| reach[side].max(held[plot][side]));
                 floors.insert(name(*plot), floor);
@@ -959,15 +965,27 @@ fn center(extents: &[Extent], radius: f32, size: [f32; 2]) -> [f32; 2] {
     })
 }
 
-/// Polar axis labels use the plot area's background at [`HALO_OPACITY`]. A transparent
-/// area falls back to the chart's background. If both are transparent, omit the halo.
+/// Contrast with the closest painted surface, from the area through each item to the chart.
 fn label_halo(inputs: &PolarInputs, index: usize) -> Option<TextHalo> {
-    let plot = style_color(
+    let mut path = inputs.resolved.tree.plots[index].path.as_str();
+    let mut surface = style_color(
         &inputs.styles[inputs.nodes.plot_areas[index]],
         Property::Background,
     );
-    let chart = style_color(&inputs.styles[inputs.nodes.chart], Property::Background);
-    let [r, g, b, a] = if plot[3] > 0.0 { plot } else { chart };
+    while surface[3] == 0. {
+        if let Some(&id) = inputs.nodes.items.get(path) {
+            surface = style_color(&inputs.styles[id], Property::Background);
+        }
+        let Some((parent, _)) = path.rsplit_once(".children[") else {
+            break;
+        };
+        path = parent;
+    }
+    let [r, g, b, a] = if surface[3] > 0. {
+        surface
+    } else {
+        style_color(&inputs.styles[inputs.nodes.chart], Property::Background)
+    };
     (a > 0.0).then(|| TextHalo {
         color: [r, g, b, a * HALO_OPACITY].into(),
         width: HALO_WIDTH,

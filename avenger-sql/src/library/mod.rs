@@ -1951,7 +1951,11 @@ impl Library {
                         true => format!("[{}(...)]", builds.name),
                         false => format!("{}(...)", builds.name),
                     };
-                    let place = format!("`{} => {call}` in `{name}(...)`", param.name);
+                    let place = if param.name == "chart" {
+                        format!("`{name}({call})`")
+                    } else {
+                        format!("`{} => {call}` in `{name}(...)`", param.name)
+                    };
                     let list = places.entry(builds.name.to_ascii_lowercase()).or_default();
                     if list.len() < 3 && !list.contains(&place) {
                         list.push(place);

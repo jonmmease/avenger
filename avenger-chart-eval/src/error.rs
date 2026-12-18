@@ -10,6 +10,8 @@ pub enum EvalError {
     /// A part of the chart that this version of the evaluator does not draw, such as a geo plot.
     #[error("the evaluator does not draw {0} yet")]
     Unsupported(String),
+    #[error("invalid layout at {0}")]
+    InvalidLayout(String),
     /// A custom scale whose type the registry does not name.
     #[error("the registry has no custom scale `{0}`")]
     UnknownScale(String),

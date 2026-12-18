@@ -1010,6 +1010,35 @@ pub(crate) fn expand(shorthand: Shorthand, text: &str) -> Option<Vec<(Property, 
             }
             expanded
         }
+        Shorthand::Flex => {
+            let [grow, shrink, basis] = match parser.try_parse(|p| p.expect_ident_cloned()).ok() {
+                Some(word) if word.eq_ignore_ascii_case("auto") => ["1", "1", "auto"],
+                Some(word) if word.eq_ignore_ascii_case("none") => ["0", "0", "auto"],
+                _ => {
+                    let props = [
+                        Property::FlexGrow,
+                        Property::FlexShrink,
+                        Property::FlexBasis,
+                    ];
+                    let mut result = Vec::new();
+                    for prop in props {
+                        let value = values::parse(prop.syntax(), &mut parser).ok()?;
+                        result.push((prop, Declared::Value(value)));
+                    }
+                    parser.expect_exhausted().ok()?;
+                    return Some(result);
+                }
+            };
+            parser.expect_exhausted().ok()?;
+            [
+                (Property::FlexGrow, grow),
+                (Property::FlexShrink, shrink),
+                (Property::FlexBasis, basis),
+            ]
+            .into_iter()
+            .map(|(p, v)| Some((p, Declared::Value(p.parse_value(v)?))))
+            .collect::<Option<_>>()?
+        }
         Shorthand::Gap => {
             let lengths = values(&Syntax::Repeat(&SIZE_FOR_PADDING, 1, 2), &mut parser)?;
             let (row, column) = match lengths.as_slice() {
@@ -1135,6 +1164,7 @@ fn invalid_shorthand(shorthand: Shorthand, text: &str) -> Problem {
         return Problem::new(message).with_help(CONTAINER_UNIT_HELP);
     }
     match shorthand {
+        Shorthand::Flex => Problem::new(message).with_help("Use auto, none, or a grow factor, shrink factor and basis. For a grow factor alone, use flex-grow."),
         Shorthand::Gap => Problem::new(format!("{message}; use one length or two")),
         Shorthand::Padding => Problem::new(format!("{message}; use one to four lengths")),
         Shorthand::All => Problem::new(format!("`{name}` takes only initial, inherit, or unset")),

@@ -151,6 +151,7 @@ pub(super) fn functions() -> Vec<Function> {
             })
         }));
     }
+    functions.push(text_box());
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -210,6 +211,7 @@ pub(super) fn constructors() -> Vec<Function> {
             Ok(udf.call(positional(call.values())))
         }));
     }
+    functions.push(item());
     functions.extend(channel_functions().iter().map(channel));
     functions
 }
@@ -1130,6 +1132,103 @@ fn runs(ty: &DataType) -> bool {
     }
 }
 
+/// Omission defers to CSS. Only child values can be NULL.
+fn check_layout_options(
+    call: &super::Call<'_>,
+    start: usize,
+    names: impl Iterator<Item = &'static str>,
+) -> Result<(), super::CallError> {
+    for (i, name) in (start..).zip(names) {
+        if let Some(expr) = call.value(i) {
+            if call.type_of(expr)? == DataType::Null
+                || matches!(expr,Expr::Literal(value,_) if value.is_null())
+            {
+                return Err(call.error_at(
+                    i,
+                    format!("`{name}` cannot be NULL. Omit it to use the stylesheet."),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn item() -> Function {
+    use avenger_chart_datafusion::functions::ITEM_OPTIONS;
+    let udf = avenger_chart_datafusion::functions::item();
+    let mut function = Function::scalar(
+        "item",
+        "Style a direct child of layout or layout_agg, including its guides.",
+    )
+    .family(Family::Constructor)
+    .param(
+        "child",
+        "The chart to place. A NULL chart is omitted unless reserve is true.",
+    );
+    let mut args = vec![any("child", true)];
+    for (name, doc) in ITEM_OPTIONS.into_iter().zip([
+        "Fixed main-axis slot in CSS pixels. Use without flex sizing or bounds.",
+        "Relative weight for distributing spare space. Defaults to zero.",
+        "Relative shrink factor. Defaults to one.",
+        "Initial main-axis size in pixels or 'auto' for the measured size.",
+        "Minimum outer width for a row item.",
+        "Maximum outer width for a row item.",
+        "Minimum outer height for a column item.",
+        "Maximum outer height for a column item.",
+        "Cross-axis alignment: auto, start, center, end or stretch.",
+        "Additional style classes for this occurrence.",
+        "Keep a blank slot for a NULL or hidden child.",
+    ]) {
+        function = function.param(name, doc);
+        let ty = match name {
+            "align_self" => Ty::String,
+            "classes" => Ty::Array(Box::new(Ty::String)),
+            "reserve" => Ty::Bool,
+            "flex_basis" => Ty::Any,
+            _ => Ty::Float64,
+        };
+        args.push(FormArg {
+            named_only: true,
+            ..arg(name, Accept::Value(ty), false)
+        });
+    }
+    function.with_signature(
+        Signature {
+            args,
+            result: Ty::Any,
+            vars: vec![],
+        },
+        move |call| {
+            check_layout_options(call, 1, ITEM_OPTIONS.into_iter())?;
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    ).example(
+        "FROM UNNEST([1]) AS n |> SELECT layout(item(text_box(n), flex_grow => 1), text_box('end')) AS chart",
+        "Give the first item the remaining width of the row.",
+    )
+}
+
+fn child_param(function: Function, spec: &Composition, doc: &str) -> Function {
+    if spec.kind.is_layout() {
+        function.chart_param(
+            "chart",
+            doc,
+            Takes {
+                values: vec![Ty::Any],
+                constructors: vec![own_builds("item", "item", false)],
+                ..Takes::default()
+            },
+        )
+    } else {
+        function.param("chart", doc)
+    }
+}
+
 /// The aggregate of a composition, which composes the charts of the rows of a group: the charts,
 /// the key of a facet, then the options of its composition.
 fn aggregate_composition(spec: &'static Composition) -> Function {
@@ -1145,7 +1244,7 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
     if !spec.kind.takes_key() {
         function = function.note(ORDER_NOTE);
     }
-    function = function.param("chart", CHART_DOC);
+    function = child_param(function, spec, CHART_DOC);
     let mut args = vec![any("chart", true)];
     if spec.kind.takes_key() {
         function = function.param("key", KEY_DOC);
@@ -1161,6 +1260,9 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
         vars: Vec::new(),
     };
     function.with_signature(signature, move |call| {
+        if spec.kind.is_layout() {
+            check_layout_options(call, 1, spec.params.iter().map(|p| p.name))?;
+        }
         Ok(Planned::Aggregate {
             having: None,
             func: udaf.clone(),
@@ -1173,6 +1275,43 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
 
 /// The scalar of a layer or a concat, which composes the charts of a row: its charts by position,
 /// in their order, then the options of its composition by name.
+fn text_box() -> Function {
+    let udf = crate::functions::text_box::udf();
+    let mut function=Function::scalar("text_box","Display one formatted value as a chart with no axes.")
+        .family(Family::Composition)
+        .param("value","The value to display. NULL reserves an empty line.")
+        .param("measure_over","Additional values to measure in the same style. The widest and tallest labels determine the minimum size.");
+    let mut args = vec![
+        any("value", true),
+        FormArg {
+            named_only: true,
+            ..any("measure_over", false)
+        },
+    ];
+    for param in avenger_chart::functions::text_options() {
+        function = function.chart_param(param.name, param.doc, takes(param));
+        args.push(FormArg {
+            named_only: true,
+            ..arg(param.name, ty_of(param.accepts), false)
+        });
+    }
+    function.with_signature(
+        Signature {
+            args,
+            result: Ty::Chart,
+            vars: Vec::new(),
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
 fn scalar_composition(spec: &'static Composition) -> Function {
     let udf = Arc::new(ScalarUDF::new_from_impl(CombineFunction::new(spec)));
     let mut function = Function::scalar(spec.name, summary(spec.doc))
@@ -1181,11 +1320,12 @@ fn scalar_composition(spec: &'static Composition) -> Function {
             "A scalar composes the charts of a row, in the order of its arguments, and the \
              aggregate of the same name with `_agg` composes the charts of a group.",
         )
-        .family(Family::Composition)
-        .param(
-            "chart",
-            "The charts to compose, in their order. A `NULL` chart is no child.",
-        );
+        .family(Family::Composition);
+    function = child_param(
+        function,
+        spec,
+        "The charts to compose, in their order. A `NULL` chart is no child.",
+    );
     let mut args = vec![FormArg {
         arity: Arity::Repeated,
         ..any("chart", true)
@@ -1211,6 +1351,9 @@ fn scalar_composition(spec: &'static Composition) -> Function {
         vars: Vec::new(),
     };
     function.with_signature(signature, move |call| {
+        if spec.kind.is_layout() {
+            check_layout_options(call, 1, spec.params.iter().map(|p| p.name))?;
+        }
         // The options, one for each parameter of `spec`, then the charts, as the function reads
         // them (`controls` is lowered into additional charts before planning).
         let options = (call.values().into_iter().skip(1).take(option_count))

@@ -19,6 +19,53 @@ use crate::EvalWarning;
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     (
+        "Layout",
+        &[Element::Plot],
+        &[
+            "padding",
+            "padding_top",
+            "padding_right",
+            "padding_bottom",
+            "padding_left",
+            "gap",
+            "row_gap",
+            "column_gap",
+            "align_items",
+            "justify_content",
+            "flex_direction",
+            "flex_wrap",
+            "display",
+            "wrap_mode",
+        ],
+    ),
+    (
+        "LayoutItem",
+        &[Element::Plot, Element::Widget, Element::Empty],
+        &[
+            "length",
+            "flex_basis",
+            "auto_basis",
+            "flex_grow",
+            "flex_shrink",
+            "min_width",
+            "min_height",
+            "max_width",
+            "max_height",
+            "align_self",
+        ],
+    ),
+    (
+        "TextBox",
+        &[Element::Plot],
+        &[
+            "text_align",
+            "font_family",
+            "font_size",
+            "font_weight",
+            "color",
+        ],
+    ),
+    (
         "Chart",
         &[Element::Chart],
         &[
@@ -1198,4 +1245,153 @@ pub(crate) fn scale(
         }
         _ => {}
     }
+}
+
+pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
+    px(tree, node, Property::ColumnGap, p.column_gap.or(p.gap));
+    px(tree, node, Property::RowGap, p.row_gap.or(p.gap));
+    px(
+        tree,
+        node,
+        Property::PaddingTop,
+        p.padding_top.or(p.padding),
+    );
+    px(
+        tree,
+        node,
+        Property::PaddingRight,
+        p.padding_right.or(p.padding),
+    );
+    px(
+        tree,
+        node,
+        Property::PaddingBottom,
+        p.padding_bottom.or(p.padding),
+    );
+    px(
+        tree,
+        node,
+        Property::PaddingLeft,
+        p.padding_left.or(p.padding),
+    );
+    keyword(
+        tree,
+        node,
+        Property::Display,
+        match p.display() {
+            proto::LayoutDisplay::Flex => Some("flex"),
+            proto::LayoutDisplay::None => Some("none"),
+            _ => None,
+        },
+    );
+    keyword(
+        tree,
+        node,
+        Property::FlexDirection,
+        match p.flex_direction() {
+            proto::FlexDirection::Row => Some("row"),
+            proto::FlexDirection::Column => Some("column"),
+            _ => None,
+        },
+    );
+    keyword(
+        tree,
+        node,
+        Property::FlexWrap,
+        match p.flex_wrap() {
+            proto::FlexWrap::Wrap => Some("wrap"),
+            proto::FlexWrap::Nowrap => Some("nowrap"),
+            _ => None,
+        },
+    );
+    keyword(
+        tree,
+        node,
+        Property::WrapMode,
+        match p.wrap_mode() {
+            proto::WrapMode::Column => Some("column"),
+            proto::WrapMode::Greedy => Some("greedy"),
+            _ => None,
+        },
+    );
+    keyword(
+        tree,
+        node,
+        Property::AlignItems,
+        match p.align_items() {
+            proto::CrossAlignment::Start => Some("start"),
+            proto::CrossAlignment::Center => Some("center"),
+            proto::CrossAlignment::End => Some("end"),
+            proto::CrossAlignment::Stretch => Some("stretch"),
+            _ => None,
+        },
+    );
+    keyword(
+        tree,
+        node,
+        Property::JustifyContent,
+        match p.justify_content() {
+            proto::JustifyContent::Normal => Some("normal"),
+            proto::JustifyContent::Start => Some("start"),
+            proto::JustifyContent::Center => Some("center"),
+            proto::JustifyContent::End => Some("end"),
+            proto::JustifyContent::SpaceBetween => Some("space-between"),
+            proto::JustifyContent::SpaceAround => Some("space-around"),
+            proto::JustifyContent::SpaceEvenly => Some("space-evenly"),
+            proto::JustifyContent::Stretch => Some("stretch"),
+            _ => None,
+        },
+    );
+}
+
+pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
+    for class in &p.classes {
+        tree.add_class(node, class.clone());
+    }
+    px(tree, node, Property::MinWidth, p.min_width);
+    px(tree, node, Property::MaxWidth, p.max_width);
+    px(tree, node, Property::MinHeight, p.min_height);
+    px(tree, node, Property::MaxHeight, p.max_height);
+    px(tree, node, Property::FlexLength, p.length);
+    for (prop, value) in [
+        (Property::FlexGrow, p.flex_grow),
+        (Property::FlexShrink, p.flex_shrink),
+    ] {
+        if let Some(value) = value {
+            set(tree, node, prop, &value.to_string());
+        }
+    }
+    use proto::layout_item::Basis;
+    match p.basis {
+        Some(Basis::FlexBasis(v)) => px(tree, node, Property::FlexBasis, Some(v)),
+        Some(Basis::AutoBasis(_)) => keyword(tree, node, Property::FlexBasis, Some("auto")),
+        None => {}
+    }
+    keyword(
+        tree,
+        node,
+        Property::AlignSelf,
+        match p.align_self() {
+            proto::ItemAlignment::Start => Some("start"),
+            proto::ItemAlignment::Center => Some("center"),
+            proto::ItemAlignment::End => Some("end"),
+            proto::ItemAlignment::Stretch => Some("stretch"),
+            proto::ItemAlignment::Auto => Some("auto"),
+            _ => None,
+        },
+    );
+}
+
+pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
+    font(
+        tree,
+        node,
+        Font {
+            family: &p.font_family,
+            size: p.font_size,
+            weight: p.font_weight,
+            color: &p.color,
+        },
+    );
+    keyword(tree, node, Property::TextAlign, text_align(p.text_align));
 }

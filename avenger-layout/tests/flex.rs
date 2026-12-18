@@ -705,3 +705,22 @@ fn many_single_item_lines_and_empty_rows() {
     assert_eq!(lines(&result), 1000);
     assert_eq!(slot(&result, 999).y, 999.);
 }
+
+#[test]
+fn a_placed_outer_box_excludes_unused_slot_space_and_includes_padding() {
+    let leaf = Leaf::new()
+        .id(0)
+        .max_width(60.)
+        .padding(Edges::all(5.))
+        .place(Direction::Horizontal, Placement::stretch(Position::Center));
+    let result = solve(
+        Flex::row().item(FlexItem::new(leaf).length(200.)),
+        200.,
+        40.,
+    );
+    let r = result.region(&0).unwrap();
+    assert_eq!(r.slot.width, 200.);
+    assert_eq!(r.outer.width, r.content.width + 10.);
+    assert_eq!(r.outer.x, r.content.x - 5.);
+    assert!(r.outer.x > r.slot.x && r.outer.right() < r.slot.right());
+}

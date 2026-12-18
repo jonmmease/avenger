@@ -35,7 +35,7 @@ const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
 /// The composition nodes, each with its structural fields: its children, its partition, what a
 /// composition sets, such as the direction of a concat, and the widgets of a plot. Their other
 /// fields are the options of the compositions.
-pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
+pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
     (
         "Plot",
         &[
@@ -49,8 +49,19 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
             "guides",
         ],
     ),
-    ("Concat", &["direction", "children", "partition"]),
-    ("Wrap", &["children", "partition"]),
+    (
+        "Concat",
+        &["direction", "children", "partition", "view_scope"],
+    ),
+    ("Wrap", &["children", "partition", "view_scope"]),
+    (
+        "Layout",
+        &["children", "partition", "key_values", "view_scope"],
+    ),
+    (
+        "TextBox",
+        &["value", "measure_over", "partition", "view_scope"],
+    ),
 ];
 
 /// The messages of the widget functions, each with its structural fields: the kind of a widget,

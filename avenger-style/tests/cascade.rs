@@ -1492,3 +1492,42 @@ fn a_tree_adds_only_the_parts_of_an_element() {
     let axis = tree.add(plot, Element::Axis);
     tree.add(axis, Element::Swatch);
 }
+
+#[test]
+fn layout_defaults_and_item_shorthands_use_the_cascade() {
+    let mut tree = StyleTree::new(Element::Chart);
+    let row = tree.add(tree.root(), Element::Plot);
+    tree.set_attribute(row, "type", "layout");
+    let [a, b] = [1, 2].map(|n| {
+        let id = tree.add(row, Element::Plot);
+        tree.set_inline(
+            id,
+            Property::FlexGrow,
+            Property::FlexGrow.parse_value(&n.to_string()).unwrap(),
+        );
+        id
+    });
+    let blank = tree.add(row, Element::Empty);
+    let widget = tree.add(row, Element::Widget);
+    let host = HostInputs::default();
+    for table in [
+        StyleTable::new(),
+        StyleTable::new().with_author(table::reset().clone(), Env::new()),
+    ] {
+        let s = styles(&table, &tree, &host);
+        assert_eq!(s[row].keyword(Property::Display), Some("flex"));
+        assert_eq!(s[row].keyword(Property::FlexDirection), Some("row"));
+        assert_eq!(s[row].number(Property::ColumnGap), Some(0.));
+        assert_eq!(s[a].number(Property::FlexGrow), Some(1.));
+        assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
+    }
+    let s = styles(
+        &with("empty {flex: /* fixed */ none} widget {flex:auto} plot > plot {flex:3 0 0px}"),
+        &tree,
+        &host,
+    );
+    assert_eq!(s[blank].number(Property::FlexShrink), Some(0.));
+    assert_eq!(s[widget].number(Property::FlexGrow), Some(1.));
+    assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
+    assert_eq!(s[b].number(Property::FlexBasis), Some(0.));
+}

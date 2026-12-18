@@ -362,7 +362,7 @@ impl GeoPlots {
     /// small for the inset fits its whole rectangle, with a warning.
     pub(crate) fn fit(
         &self,
-        sizes: &[[f32; 2]],
+        sizes: &[Option<[f32; 2]>],
         state: &mut ProjectionState,
         warnings: &mut Vec<EvalWarning>,
     ) -> Result<BTreeMap<usize, GeoFit>> {
@@ -372,7 +372,9 @@ impl GeoPlots {
             let Some(first) = group.plots.first() else {
                 continue;
             };
-            let size = sizes[*first];
+            let Some(size) = sizes[*first] else {
+                continue;
+            };
             let (fitted, fits_inset) = group.fit(size)?;
             // A view shows in place of the fit, scaled and moved with the fit as the plots resize.
             let shown = (state.views.get_mut(&index)).map(|view| {

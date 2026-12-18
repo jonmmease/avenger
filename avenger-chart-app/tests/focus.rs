@@ -660,3 +660,80 @@ async fn a_focusable_tool_draws_a_ring_styled_by_tool_focus_visible() {
     app.refresh().await;
     assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_component_has_one_focus_ring_without_a_plot() {
+    use avenger_chart::proto::{Layout, ScopeKind, TextBox};
+    let view = Chart::builder(
+        Layout::builder()
+            .gap(6.)
+            .padding(4.)
+            .children([TextBox::new("check"), TextBox::new("label")]),
+    )
+    .build()
+    .unwrap()
+    .with_scope("choice", ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(view).await;
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app).len(), 1);
+    let rows = app.state_mut().take_events();
+    assert!(
+        rows.iter()
+            .any(|r| r.ty == types::FOCUS && r.mark_id.as_deref() == Some("choice")),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_tab_order_includes_a_plotless_concat_after_a_plot() {
+    use avenger_chart::proto::{ScopeKind, TextBox};
+    let last = Chart::builder(
+        Concat::new(Direction::Row).children([TextBox::new("a"), TextBox::new("b")]),
+    )
+    .build()
+    .unwrap()
+    .with_scope("last", ScopeKind::Component)
+    .focusable();
+    assert!(last.instances().contains("last"));
+    let mut app = capturing(column([instance(cars(), "first", true), last])).await;
+    for id in ["first", "last"] {
+        let rows = moves(&mut app, [tab()]).await;
+        assert!(
+            rows.contains(&row(types::FOCUS, Some(id), Some(id))),
+            "{rows:?}"
+        );
+        assert_eq!(rings(&app).len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_reserved_blanks_are_not_tab_stops() {
+    use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox};
+    let button = |id: &str| {
+        Chart::builder(Layout::builder().padding(4.).children([TextBox::new(id)]))
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+    };
+    let view =
+        Chart::builder(
+            Layout::builder().gap(8.).children([
+                NodeBuilder::from(button("back")),
+                NodeBuilder::from(Empty::builder())
+                    .item(LayoutItem::builder().length(64.).reserve(true)),
+                NodeBuilder::from(button("next")),
+            ]),
+        )
+        .build()
+        .unwrap();
+    let mut app = capturing(view).await;
+    for id in ["back", "next"] {
+        let rows = moves(&mut app, [tab()]).await;
+        assert!(
+            rows.contains(&row(types::FOCUS, Some(id), Some(id))),
+            "{rows:?}"
+        );
+    }
+}

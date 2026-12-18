@@ -4479,6 +4479,58 @@ impl Pass<'_> {
                 false => Owner::Composition,
             };
             self.owner_id(list.as_ref(), None, owner, range);
+            if matches!(function.name.as_str(), "layout" | "layout_agg") {
+                self.event_mark(fname, list.as_ref(), None, &[], arg_scope, range);
+                if let Some(keys) = super::selection::named(list.as_ref(), "keys") {
+                    let range = keys.syntax().text_range();
+                    if function.name.ends_with("_agg") {
+                        self.error(range, "put keys on a scalar layout inside the aggregate");
+                        return None;
+                    }
+                    let ast::Expr::ArrayExpr(array) = keys else {
+                        self.error(range, "layout keys must be an array of column names");
+                        return None;
+                    };
+                    self.mark_keys(list.as_ref(), &[], arg_scope.schema);
+                    // Bind before grouping so aggregate rebasing also sees each key column.
+                    let mut names = Vec::new();
+                    for key in array.exprs() {
+                        let Some(name) = literal_string(&key) else {
+                            self.error(
+                                key.syntax().text_range(),
+                                "a layout key must be a literal column name",
+                            );
+                            return None;
+                        };
+                        let (relation, field) = arg_scope
+                            .schema?
+                            .qualified_field_with_unqualified_name(&name)
+                            .ok()?;
+                        let column = datafusion::common::Column::new(
+                            relation.cloned(),
+                            field.name().clone(),
+                        );
+                        let at = names.len();
+                        args.insert(at, (None, Arg::Value(Expr::Column(column))));
+                        ranges.insert(at, key.syntax().text_range());
+                        strings.insert(at, None);
+                        names.push(ScalarValue::from(name));
+                    }
+                    // The count is needed by return-field checking before expression folding.
+                    if let Some((_, arg)) = args.iter_mut().find(|(name, _)| {
+                        name.as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case("keys"))
+                    }) {
+                        *arg = Arg::Value(Expr::Literal(
+                            ScalarValue::List(ScalarValue::new_list_nullable(
+                                &names,
+                                &DataType::Utf8,
+                            )),
+                            None,
+                        ));
+                    }
+                }
+            }
             if super::events::is_facet(fname) {
                 // The key of a facet is its second argument, or the argument `key`.
                 let key = (args.iter())

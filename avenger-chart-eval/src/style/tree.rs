@@ -41,6 +41,7 @@ pub(crate) enum GuideNodes {
 /// the subtitle below the title.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
+    pub(crate) component: Option<NodeId>,
     pub(crate) plot: NodeId,
     pub(crate) title: Option<NodeId>,
     pub(crate) subtitle: Option<NodeId>,
@@ -55,6 +56,8 @@ pub(crate) struct NodeNodes {
 /// The nodes of the style tree that stand for the parts of a chart.
 #[derive(Clone, Debug)]
 pub(crate) struct StyleNodes {
+    /// The direct child of each independent layout, keyed by its full path.
+    pub(crate) items: HashMap<String, NodeId>,
     /// The root `chart`.
     pub(crate) chart: NodeId,
     /// The nodes of each plot, concat, and wrap, by its path, such as `root.concat` or
@@ -125,6 +128,7 @@ pub(crate) fn build(
     let chart_node = tree.root();
     inline::chart(&mut tree, chart_node, chart.message());
 
+    let mut items = HashMap::new();
     let mut nodes = HashMap::new();
     let mut facets = HashMap::new();
     composition(
@@ -136,6 +140,7 @@ pub(crate) fn build(
         kinds,
         &mut nodes,
         &mut facets,
+        &mut items,
     );
 
     // The scale groups that fit categories with a NULL category, and the layers of their members.
@@ -264,7 +269,11 @@ pub(crate) fn build(
                 path => nodes[owner_path(&nodes, path)].plot,
             },
         };
-        let node = tree.add(parent, Element::Widget);
+        let existing = match group.members[0].site {
+            WidgetSite::Leaf(i) => items.get(&resolved.tree.leaves[i].path).copied(),
+            WidgetSite::Plot(_) => None,
+        };
+        let node = existing.unwrap_or_else(|| tree.add(parent, Element::Widget));
         if let Some(kind) = &group.widget.kind {
             tree.set_attribute(node, "type", crate::widgets::kind_name(kind));
         }
@@ -288,6 +297,7 @@ pub(crate) fn build(
         .collect();
 
     let nodes = StyleNodes {
+        items,
         chart: chart_node,
         plot_areas,
         nodes,
@@ -327,6 +337,7 @@ fn guide_plot_nodes(
         path.to_string(),
         NodeNodes {
             plot: plot_node,
+            component: None,
             title: None,
             subtitle: None,
             sphere: None,
@@ -378,6 +389,7 @@ fn composition(
     kinds: &[FitKind],
     nodes: &mut HashMap<String, NodeNodes>,
     facets: &mut HashMap<String, FacetNodes>,
+    items: &mut HashMap<String, NodeId>,
 ) {
     let kind = node.node.as_ref().expect("a valid node has a kind");
     let (path, title, children, facet) = match kind {
@@ -394,12 +406,17 @@ fn composition(
             &wrap.children[..],
             wrap.facet.as_ref(),
         ),
+        Node::Layout(p) => (format!("{path}.layout"), None, &p.children[..], None),
+        Node::Text(_) => (format!("{path}.text"), None, &[][..], None),
         // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
         Node::Empty(_) | Node::Widget(_) => return,
     };
+    // A direct item owns its title. Elsewhere the chart owns both title and plot.
+    let direct = (tree.node(chart_node).attribute_str("type") == Some("layout"))
+        .then(|| tree.add(chart_node, Element::Plot));
     let (title_node, subtitle_node) = match title {
         Some(title) => {
-            let title_node = tree.add(chart_node, Element::Title);
+            let title_node = tree.add(direct.unwrap_or(chart_node), Element::Title);
             let subtitle_node = (title.subtitle.as_ref())
                 .filter(|subtitle| !subtitle.text.is_empty())
                 .map(|_| tree.add(title_node, Element::Subtitle));
@@ -408,7 +425,7 @@ fn composition(
         }
         None => (None, None),
     };
-    let plot_node = tree.add(chart_node, Element::Plot);
+    let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, Element::Plot));
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
@@ -443,6 +460,18 @@ fn composition(
             role(tree, plot_node, &wrap.role);
             inline::wrap(tree, plot_node, wrap);
         }
+        Node::Layout(p) => {
+            tree.set_attribute(plot_node, "type", "layout");
+            identify(tree, plot_node, &p.id, &p.classes);
+            role(tree, plot_node, &p.role);
+            inline::layout(tree, plot_node, p);
+        }
+        Node::Text(p) => {
+            tree.set_attribute(plot_node, "type", "text_box");
+            identify(tree, plot_node, &p.id, &p.classes);
+            role(tree, plot_node, &p.role);
+            inline::text_box(tree, plot_node, p);
+        }
         Node::Empty(_) | Node::Widget(_) => {
             unreachable!("an empty node and a widget leaf have no nodes here")
         }
@@ -473,9 +502,16 @@ fn composition(
         inline::facet(tree, &facet_nodes, facet);
         facets.insert(path.clone(), facet_nodes);
     }
+    let scope = kind.view().and_then(|v| v.scopes.first());
+    let component = scope.map(|scope| {
+        let node = tree.add(plot_node, Element::Component);
+        identify(tree, node, &scope.id, &[]);
+        node
+    });
     nodes.insert(
         path.clone(),
         NodeNodes {
+            component,
             plot: plot_node,
             title: title_node,
             subtitle: subtitle_node,
@@ -499,20 +535,29 @@ fn composition(
         }
     }
     for (index, child) in children.iter().enumerate() {
-        let child_chart = match child.node {
-            Some(Node::Empty(_) | Node::Widget(_)) => continue,
-            _ => tree.add(plot_node, Element::Chart),
-        };
-        composition(
-            tree,
-            child_chart,
-            child,
-            &format!("{path}.children[{index}]"),
-            resolved,
-            kinds,
-            nodes,
-            facets,
-        );
+        let slot = format!("{path}.children[{index}]");
+        if matches!(kind, Node::Layout(_)) {
+            let child_path = crate::guides::node_path(child, &slot);
+            let id = match child.node {
+                Some(Node::Empty(_)) => tree.add(plot_node, Element::Empty),
+                Some(Node::Widget(_)) => tree.add(plot_node, Element::Widget),
+                _ => {
+                    composition(
+                        tree, plot_node, child, &slot, resolved, kinds, nodes, facets, items,
+                    );
+                    nodes[&child_path].plot
+                }
+            };
+            if let Some(item) = &child.item {
+                inline::item(tree, id, item);
+            }
+            items.insert(child_path, id);
+        } else if !matches!(child.node, Some(Node::Empty(_) | Node::Widget(_))) {
+            let chart = tree.add(plot_node, Element::Chart);
+            composition(
+                tree, chart, child, &slot, resolved, kinds, nodes, facets, items,
+            );
+        }
     }
 }
 

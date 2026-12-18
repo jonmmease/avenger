@@ -47,6 +47,7 @@ pub(crate) mod composition;
 pub(crate) mod constructor;
 pub(crate) mod declaration;
 pub(crate) mod kind;
+pub(crate) mod text_box;
 pub(crate) mod widget;
 
 use avenger_chart::functions::Arg;

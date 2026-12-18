@@ -206,7 +206,11 @@ impl Chart {
     /// The chart with each of its layers focusable, as `focusable` of the format describes:
     /// the view of an instance of a component that takes the keyboard focus.
     pub fn focusable(mut self) -> Self {
-        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+        if let Some(view) = self.root_view() {
+            view.focusable = true;
+        } else {
+            self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+        }
         self
     }
 
@@ -214,8 +218,22 @@ impl Chart {
     /// format describes: the view of a focusable instance that draws its own ring, around which
     /// the app draws none.
     pub fn own_focus_ring(mut self) -> Self {
-        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.own_focus_ring = true));
+        if let Some(view) = self.root_view() {
+            view.own_focus_ring = true;
+        } else {
+            self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.own_focus_ring = true));
+        }
         self
+    }
+
+    fn root_view(&mut self) -> Option<&mut proto::ViewScope> {
+        self.message
+            .root
+            .as_mut()?
+            .node
+            .as_mut()?
+            .view_mut()?
+            .as_mut()
     }
 
     /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
@@ -264,7 +282,9 @@ impl Chart {
             id: id.to_string(),
             kind: kind as i32,
         };
+        let mut has_plot = false;
         self.each_plot(&mut |plot| {
+            has_plot = true;
             qualify(&mut plot.id);
             (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
             each_layer!(plot, |layer| {
@@ -276,21 +296,39 @@ impl Chart {
                 }
             });
         });
-        self.each_node(&mut |node| match &mut node.node {
-            Some(Node::Plot(_)) => {}
-            Some(Node::Widget(leaf)) => leaf
-                .widget
-                .iter_mut()
-                .for_each(|each| qualify(&mut each.id)),
-            Some(Node::Concat(concat)) => {
-                qualify(&mut concat.id);
-                (concat.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+        let mut root = true;
+        self.each_node(&mut |node| {
+            // Existing plot-based concats and wraps keep their per-plot rings.
+            let owns_box = !has_plot || matches!(node.node, Some(Node::Layout(_) | Node::Text(_)));
+            if let Some(view) = node.node.as_mut().and_then(Node::view_mut) {
+                if root && owns_box {
+                    view.get_or_insert_with(Default::default);
+                }
+                if let Some(view) = view {
+                    view.scopes.insert(0, scope.clone());
+                    view.focusable = false;
+                    view.own_focus_ring = false;
+                }
             }
-            Some(Node::Wrap(wrap)) => {
-                qualify(&mut wrap.id);
-                (wrap.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+            root = false;
+            match &mut node.node {
+                Some(Node::Plot(_)) => {}
+                Some(Node::Layout(p)) => qualify(&mut p.id),
+                Some(Node::Text(p)) => qualify(&mut p.id),
+                Some(Node::Widget(leaf)) => leaf
+                    .widget
+                    .iter_mut()
+                    .for_each(|each| qualify(&mut each.id)),
+                Some(Node::Concat(concat)) => {
+                    qualify(&mut concat.id);
+                    (concat.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+                }
+                Some(Node::Wrap(wrap)) => {
+                    qualify(&mut wrap.id);
+                    (wrap.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+                }
+                Some(Node::Empty(_)) | None => {}
             }
-            Some(Node::Empty(_)) | None => {}
         });
         self
     }
@@ -342,14 +380,21 @@ impl Chart {
         }
         fn node(each: &proto::Node, found: &mut BTreeSet<String>, key: Option<&str>) {
             use proto::node::Node;
+            if let Some(view) = each.node.as_ref().and_then(Node::view) {
+                add_scopes(found, &view.scopes, key);
+            }
             match &each.node {
                 Some(Node::Plot(each)) => plot(each, found, key),
-                Some(Node::Concat(concat)) => {
-                    (concat.children.iter()).for_each(|child| node(child, found, key))
+                Some(
+                    Node::Layout(proto::Layout { children, .. })
+                    | Node::Concat(proto::Concat { children, .. })
+                    | Node::Wrap(proto::Wrap { children, .. }),
+                ) => {
+                    for child in children {
+                        node(child, found, key);
+                    }
                 }
-                Some(Node::Wrap(wrap)) => {
-                    (wrap.children.iter()).for_each(|child| node(child, found, key))
-                }
+                Some(Node::Text(_)) => {}
                 Some(Node::Widget(leaf)) => {
                     if let Some(w) = leaf.widget.as_ref() {
                         widget(w, found);
@@ -384,6 +429,7 @@ impl Chart {
             use proto::node::Node;
             visit(node);
             match &mut node.node {
+                Some(Node::Layout(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
                 Some(Node::Concat(concat)) => {
                     (concat.children.iter_mut()).for_each(|child| walk(child, visit))
                 }
@@ -421,6 +467,8 @@ fn node_is_interactive(node: &proto::Node) -> bool {
         Some(Node::Plot(plot)) => plot_is_interactive(plot),
         Some(Node::Concat(concat)) => concat.children.iter().any(node_is_interactive),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(node_is_interactive),
+        Some(Node::Layout(p)) => p.interactive || p.children.iter().any(node_is_interactive),
+        Some(Node::Text(_)) => false,
         Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,
     }
@@ -443,4 +491,26 @@ fn plot_is_interactive(plot: &proto::Plot) -> bool {
             Some(Coord::Geo(geo)) => (geo.layers.iter()).any(|layer| !layer.tools.is_empty()),
             None => false,
         }
+}
+
+impl proto::node::Node {
+    /// The component that owns this layout box. Plots keep scope on each layer.
+    pub fn view(&self) -> Option<&proto::ViewScope> {
+        match self {
+            Self::Layout(p) => p.view_scope.as_ref(),
+            Self::Text(p) => p.view_scope.as_ref(),
+            Self::Concat(p) => p.view_scope.as_ref(),
+            Self::Wrap(p) => p.view_scope.as_ref(),
+            _ => None,
+        }
+    }
+    fn view_mut(&mut self) -> Option<&mut Option<proto::ViewScope>> {
+        match self {
+            Self::Layout(p) => Some(&mut p.view_scope),
+            Self::Text(p) => Some(&mut p.view_scope),
+            Self::Concat(p) => Some(&mut p.view_scope),
+            Self::Wrap(p) => Some(&mut p.view_scope),
+            _ => None,
+        }
+    }
 }

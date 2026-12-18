@@ -21,7 +21,7 @@ struct Spec {
     doc: &'static str,
 }
 
-const SPECS: [Spec; 6] = [
+const SPECS: [Spec; 7] = [
     Spec {
         name: "layer",
         kind: "Layer",
@@ -49,6 +49,13 @@ const SPECS: [Spec; 6] = [
         omit: &["facet"],
         doc: "A concat of the charts one above another, from top to bottom, in their order. The \
               options are those of the concat.",
+    },
+    Spec {
+        name: "layout",
+        kind: "Layout",
+        node: "Layout",
+        omit: &[],
+        doc: "Arrange independent children in a row by default. Use flex_direction => 'column' for a column or flex_wrap => 'wrap' for a wrapping row. Use item(child, flex_grow => 1) to grow one child. NULL children are omitted unless reserved.",
     },
     Spec {
         name: "facet_row",
@@ -110,6 +117,9 @@ pub(super) fn compositions(model: &Model) -> Result<String, String> {
             if !message.params.iter().any(|param| param.name == *omitted) {
                 return Err(format!("`{}` has no parameter `{omitted}`", spec.node));
             }
+        }
+        if spec.name == message.function && spec.omit.is_empty() {
+            continue;
         }
         let own = format!("PARAMS_{}", spec.name.to_uppercase());
         let items: Vec<String> = (indices.iter())

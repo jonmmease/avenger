@@ -1304,3 +1304,98 @@ fn a_slider_of_a_variable_runs_over_dates_and_timestamps() {
         &TimestampMicrosecondArray::from(vec![2 * hour]) as &dyn Array
     );
 }
+
+#[test]
+fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    use avenger_style::Property;
+    let row = Layout::builder().classes(["tools"]).children([
+        Node::widget(WidgetNode::new(origin_boxes())),
+        Node::plot(cars_plot().title("Efficiency")).item(LayoutItem::builder().min_width(300.)),
+        NodeBuilder::from(Empty::builder()).item(LayoutItem::builder().length(10.)),
+        Node::layout(Layout::builder().padding(3.)),
+    ]);
+    let chart = Chart::builder(row).selections(filter()).build().unwrap();
+    let sheet = cascade_with(
+        ".tools > widget + plot { min-width:1px; background:red }
+        .tools > :nth-child(2 of plot, widget, empty) > plot-area {min-width:240px !important}
+        .tools > empty + plot { flex-grow:2 }",
+    );
+    let mut eval = ChartEvaluator::new(chart, sheet, engine(), Registry::new()).unwrap();
+    let tree = eval.style_tree();
+    let parent = tree.children(tree.root())[0];
+    let ids = tree.children(parent).to_vec();
+    assert_eq!(
+        ids.iter()
+            .map(|&id| tree.node(id).element)
+            .collect::<Vec<_>>(),
+        [
+            Element::Widget,
+            Element::Plot,
+            Element::Empty,
+            Element::Plot
+        ]
+    );
+    assert!(tree
+        .children(ids[1])
+        .iter()
+        .any(|&id| tree.node(id).element == Element::Title));
+    let area = *tree
+        .children(ids[1])
+        .iter()
+        .find(|&&id| tree.node(id).element == Element::PlotArea)
+        .unwrap();
+    let size = host([850., 400.]);
+    let styles = eval.styles(&size);
+    assert_eq!(styles[ids[1]].number(Property::MinWidth), Some(300.));
+    assert_eq!(styles[area].number(Property::MinWidth), Some(240.));
+    assert_eq!(styles[ids[3]].number(Property::FlexGrow), Some(2.));
+    let out = eval.evaluate(&size).unwrap();
+    assert_eq!(out.widgets.len(), 1);
+    assert!(out.plots[0].rect[2] >= 240.);
+    assert!(out.scene.marks.iter().any(|m|matches!(m,avenger_scenegraph::marks::mark::SceneMark::Rect(r) if r.name.ends_with("/item") && r.interactive==Some(false))));
+}
+
+#[test]
+fn layout_hidden_subtrees_drop_targets_and_reappear_on_resize() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let children = [
+        Node::widget(WidgetNode::new(origin_boxes())),
+        Node::plot(cars_plot()),
+        NodeBuilder::from(TextBox::new("Edit")),
+    ];
+    let hidden = Layout::builder()
+        .id("edit")
+        .interactive(true)
+        .children(children);
+    let row = Layout::builder().id("tools").gap(8.).children([
+        Node::layout(hidden).item(LayoutItem::builder().reserve(true).length(400.)),
+        Node::layout(Layout::builder().id("next").interactive(true).padding(8.)),
+    ]);
+    let chart = Chart::builder(row)
+        .selections(filter())
+        .padding_left(0.)
+        .build()
+        .unwrap();
+    let sheet = cascade_with(
+        "@container (width < 800px) {#edit {display:none}}
+        @container (width < 500px) {#tools {display:none}}",
+    );
+    let mut eval = ChartEvaluator::new(chart, sheet, engine(), Registry::new()).unwrap();
+    for w in [900., 700., 400., 900.] {
+        let out = eval.evaluate(&host([w, 400.])).unwrap();
+        assert_eq!(out.widgets.len(), usize::from(w >= 800.));
+        assert_eq!(out.plots[0].input_bounds().is_some(), w >= 800.);
+        assert_eq!(
+            out.boxes.len(),
+            usize::from(w >= 800.) + usize::from(w >= 500.)
+        );
+        if w >= 500. {
+            assert_eq!(out.boxes.last().unwrap().rect[0], 408.);
+        }
+        assert_eq!(
+            scene_texts(&out.scene.marks).contains(&"Edit".to_string()),
+            w >= 800.
+        );
+    }
+}

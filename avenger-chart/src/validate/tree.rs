@@ -38,10 +38,65 @@ impl Scope {
 
 impl Checker<'_> {
     pub(super) fn node(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
+        if node.item.is_some() {
+            return Err(fail(path, "item() requires a direct child of layout()"));
+        }
+        self.child(node, path, scope)
+    }
+
+    fn child(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
+        let view = node.node.as_ref().and_then(Node::view);
+        if let Some(view) = view {
+            scopes(&view.scopes, path)?;
+            if view.scopes.is_empty() || (view.own_focus_ring && !view.focusable) {
+                return Err(fail(path,"a component view needs a scope, and only a focusable view can draw its own ring"));
+            }
+        }
         match node.node.as_ref() {
             Some(Node::Plot(plot)) => self.plot(plot, &format!("{path}.plot"), scope),
             Some(Node::Concat(concat)) => self.concat(concat, &format!("{path}.concat"), scope),
             Some(Node::Wrap(wrap)) => self.wrap(wrap, &format!("{path}.wrap"), scope),
+            Some(Node::Text(t)) => {
+                let path = &format!("{path}.text");
+                self.values.partition(&t.partition, path)?;
+                classes(&t.classes, path)?;
+                role(&t.role, path)?;
+                non_negative(t.min_width.map(f64::from), path)?;
+                positive(t.font_size.map(f64::from), path)?;
+                let value = self.values.scalar(t.value.as_ref(), path)?;
+                if let Some(candidates) = &t.measure_over {
+                    if self.values.list(candidates, path)?.data_type() != value.data_type() {
+                        return Err(fail(
+                            path,
+                            "measure_over needs the type of the displayed value",
+                        ));
+                    }
+                }
+                self.pattern(&t.format, value.data_type(), path)
+            }
+            Some(Node::Layout(p)) => {
+                let path = &format!("{path}.layout");
+                p.check_options(path)?;
+                self.values.partition(&p.partition, path)?;
+                self.values.partition(&p.key_values, path)?;
+                if p.keys.len() != p.key_values.len()
+                    || p.keys.iter().zip(&p.key_values).any(|(name, key)| {
+                        *name != key.column
+                            || self.chart.partition_value(key).logical_null_count() != 0
+                    })
+                {
+                    return Err(fail(path, "each layout key needs one non-null value"));
+                }
+                let scope = scope.with(&p.partition, false);
+                for (i, child) in p.children.iter().enumerate() {
+                    let slot = format!("{path}.children[{i}]");
+                    if let Some(item) = &child.item {
+                        item.check().map_err(|e| fail(&slot, e))?;
+                    }
+                    self.child(child, &slot, &scope)?;
+                }
+                Ok(())
+            }
             Some(Node::Empty(empty)) => self
                 .values
                 .partition(&empty.partition, &format!("{path}.empty")),
@@ -1041,13 +1096,14 @@ fn type_name(builtin: ProjectionType) -> String {
 
 /// Checks the size of a track: a length of 0 pixels or more, or a share of a positive weight,
 /// and a positive maximum only with a share. An empty track holds the tracks of a nested concat.
-fn track_size(track: &proto::Track, path: &str) -> Result<()> {
+pub(crate) fn track_size(track: &proto::Track, path: &str) -> Result<()> {
     match &track.size {
         Some(track::Size::Length(length)) => {
             non_negative(Some(f64::from(*length)), &format!("{path}.length"))?
         }
         Some(track::Size::Share(share)) => {
-            positive(Some(f64::from(*share)), &format!("{path}.share"))?
+            let name = "share";
+            positive(Some(f64::from(*share)), &format!("{path}.{name}"))?
         }
         None => {}
     }
@@ -1116,4 +1172,76 @@ fn navigates_selection(plot: &proto::Plot, kind: CoordKind, layers: &[LayerRef])
 fn facet_labels(labels: Option<&proto::Labels>, path: &str) -> Result<()> {
     shown_labels(labels, path, "a facet")?;
     label_settings(labels, path, "a facet", &["angle", "margin"])
+}
+
+impl proto::Layout {
+    /// Check declarations shared by SQL binding and chart validation. The
+    /// active direction and wrapping combination depends on the cascade.
+    pub(crate) fn check_options(&self, path: &str) -> Result<()> {
+        if self.interactive && self.id.is_empty() {
+            return Err(fail(path, "an interactive layout needs an id"));
+        }
+        if !self.keys.is_empty() && !self.interactive {
+            return Err(fail(path, "layout keys require interactive => TRUE"));
+        }
+        for (i, key) in self.keys.iter().enumerate() {
+            if self.keys[..i].contains(key) {
+                return Err(fail(path, format!("duplicate layout key `{key}`")));
+            }
+        }
+        for (name, value) in [
+            ("row_gap", self.row_gap),
+            ("column_gap", self.column_gap),
+            ("padding_top", self.padding_top),
+            ("padding_right", self.padding_right),
+            ("padding_bottom", self.padding_bottom),
+            ("padding_left", self.padding_left),
+        ] {
+            non_negative(value.map(f64::from), &format!("{path}.{name}"))?;
+        }
+        classes(&self.classes, path)?;
+        role(&self.role, path)?;
+        non_negative(self.gap.map(f64::from), &format!("{path}.gap"))?;
+        non_negative(self.padding.map(f64::from), &format!("{path}.padding"))?;
+        Ok(())
+    }
+}
+
+impl proto::LayoutItem {
+    pub fn check(&self) -> std::result::Result<(), &'static str> {
+        use proto::layout_item::Basis;
+        if self
+            .classes
+            .iter()
+            .any(|class| class.is_empty() || class.chars().any(char::is_whitespace))
+        {
+            return Err("each item class must be nonempty and contain no whitespace");
+        }
+        let basis = match self.basis {
+            Some(Basis::AutoBasis(false)) => return Err("auto_basis must be true"),
+            Some(Basis::FlexBasis(n)) => Some(n),
+            _ => None,
+        };
+        let flexible = [
+            self.flex_grow,
+            self.flex_shrink,
+            basis,
+            self.min_width,
+            self.max_width,
+            self.min_height,
+            self.max_height,
+        ];
+        if self.length.is_some() && (self.basis.is_some() || flexible.iter().any(Option::is_some)) {
+            return Err("item length cannot be combined with flex sizing or bounds");
+        }
+        if flexible
+            .into_iter()
+            .chain([self.length])
+            .flatten()
+            .any(|n| !n.is_finite() || n < 0.)
+        {
+            return Err("item dimensions and flex factors must be finite and nonnegative");
+        }
+        Ok(())
+    }
 }

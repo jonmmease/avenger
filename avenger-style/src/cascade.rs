@@ -638,7 +638,24 @@ impl Computer<'_> {
                     properties = winners(unforced).0;
                 }
             }
-            let winner = match property.applies_to(data.element) {
+            // A plot accepts outer decoration and bounds only as a layout item.
+            let outer = data.element == Element::Plot
+                && matches!(
+                    property,
+                    Property::Background
+                        | Property::BorderColor
+                        | Property::BorderWidth
+                        | Property::BorderRadius
+                        | Property::BorderStyle
+                        | Property::MaxHeight
+                        | Property::MaxWidth
+                );
+            let item = || {
+                self.tree
+                    .parent(node)
+                    .is_some_and(|id| self.tree.node(id).attribute_str("type") == Some("layout"))
+            };
+            let winner = match property.applies_to(data.element) && (!outer || item()) {
                 true => properties[*property as usize],
                 false => None,
             };
@@ -971,6 +988,7 @@ fn node_initial(tree: &StyleTree, node: NodeId, property: Property) -> Option<&'
     // The attributes are read only for the few properties and elements that need them.
     let kind = || data.attribute_str("type");
     match (property, element) {
+        (Property::Display, Element::Plot) if kind() == Some("layout") => Some("flex"),
         (Property::Orient, Element::Axis) => match data.attribute_str("channel") {
             Some("y" | "radius") => Some("left"),
             _ => Some("bottom"),

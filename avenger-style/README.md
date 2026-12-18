@@ -93,11 +93,23 @@ plot.sales > plot-area { width: 240px; background: white; border: 1px solid #ddd
 plot.sales > mark { fill: steelblue; }
 ```
 
-The area takes the plot's dimensions, maximum sizes, intrinsic size, aspect ratio, alignment, background and border. Its width excludes the axes and other guides. A guide plot keeps its background and draws no frame. The area is the last child of its plot, alongside marks and guides. Use `mark:last-of-type` to select the last mark. A sibling of `plot-area` cannot match `:last-child` or `:only-child`.
+The area takes the plot's dimensions, minimum and maximum sizes, intrinsic size, aspect ratio, alignment, background and border. Its width excludes the axes and other guides. A guide plot keeps its background and draws no frame. The area is the last child of its plot, alongside marks and guides. Use `mark:last-of-type` to select the last mark. A sibling of `plot-area` cannot match `:last-child` or `:only-child`.
 
 The fields of the chart format follow the tree, so a field reads as a selector and a property. A part with text of its own, such as a title or labels, is a message in its holder, and its fields are properties of the part's element: `Axis.labels.angle` is `axis > label { angle }`. A part that only draws is a prefix of its holder's fields: `Axis.tick_stroke` is `axis > tick { stroke }`. A field's leaf is a property of this vocabulary with its hyphens as underscores, and no property starts with the name of an element, so a property of a part is a property of the part's element. `avenger-chart-eval/tests/naming.rs` checks both rules against these parts and the elements that `STYLE_FIELDS` gives each message of the format.
 
 An attribute selector on `mark[type]` or `scale[marks]` matches a node when it matches either form. `mark[type=bar]` selects the bars of Cartesian and polar plots, `mark[type=polar_bar]` selects the polar ones, and `mark[type^=polar_]` selects every mark of a polar plot. Either form gives the selector the same specificity.
+
+### Independent layouts
+
+The direct children of `plot[type=layout]` are plots, widgets and reserved blanks. A direct plot contains its own title. A child selector can style the outer box, including its guides. Use `plot-area` to style the drawing surface separately.
+
+```css
+.tools { flex-wrap: wrap; gap: 10px; align-items: center; }
+.tools > plot { flex: 1 1 120px; min-width: 90px; }
+.tools > plot > plot-area { background: white; }
+```
+
+A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Use `-avenger-wrap-mode: column` to place one item on each line when a wrapping row runs out of room. Use `-avenger-flex-length` for a fixed slot. A hidden child keeps its place only when its chart reserves a slot.
 
 ## Selectors
 
@@ -191,6 +203,18 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-columns` | `<integer [1,∞]> \| none` | `none` | no | `plot` |
 | `min-column-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot` |
 | `align` | `true \| false \| auto \| left \| center \| right` | `auto` | no | `plot-area`, `mark` |
+| `flex-direction` | `row \| column` | `row` | no | `plot` |
+| `flex-wrap` | `nowrap \| wrap` | `nowrap` | no | `plot` |
+| `-avenger-wrap-mode` | `greedy \| column` | `greedy` | no | `plot` |
+| `align-items` | `start \| center \| end \| stretch` | `stretch` | no | `plot` |
+| `justify-content` | `normal \| start \| center \| end \| space-between \| space-around \| space-evenly \| stretch` | `normal` | no | `plot` |
+| `align-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `widget`, `empty` |
+| `flex-grow` | `<number [0,∞]>` | `0` | no | `plot`, `widget`, `empty` |
+| `flex-shrink` | `<number [0,∞]>` | `1` | no | `plot`, `widget`, `empty` |
+| `flex-basis` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `-avenger-flex-length` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `min-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `plot`, `widget`, `empty` |
+| `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `plot`, `widget`, `empty` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
 | `color` | `<color>` | `black` | yes | `chart`, `title`, `subtitle`, `plot`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
@@ -228,10 +252,10 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `font-family` | `<family-name>#` | `sans-serif` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
 | `font-style` | `normal \| italic` | `normal` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `label`, `widget`, `readout` |
 | `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `chart`, `plot`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
-| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area`, `mark`, `title`, `subtitle`, `label` |
-| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
+| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area`, `mark`, `title`, `subtitle`, `label`, `plot`, `widget`, `empty` |
+| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area`, `plot`, `widget`, `empty` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
-| `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution` |
+| `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution`, `plot` |
 | `vertical-align` | `top \| middle \| bottom \| alphabetic \| auto` | `auto` | no | `label` |
 | `orient` | `top \| bottom \| left \| right \| top-left \| top-right \| bottom-left \| bottom-right` | `bottom` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget` |
 | `wrap` | `flow \| grid` | `flow` | no | `legend` |
@@ -248,17 +272,17 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `separator` | `<string>` | `" · "` | no | `attribution` |
 | `separator-space` | `<length [0,∞]>` | `4` | no | `attribution` |
 | `line-gap` | `<length [0,∞]>` | `2` | no | `attribution` |
-| `background` | `<color>` | `transparent` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
-| `border-width` | `<length [0,∞]>` | `1` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
-| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
-| `border-color` | `<color>` | `currentColor` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
-| `border-radius` | `<length [0,∞]>` | `0` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
+| `background` | `<color>` | `transparent` | no | `chart`, `plot`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-width` | `<length [0,∞]>` | `1` | no | `chart`, `plot`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `chart`, `plot`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-color` | `<color>` | `currentColor` | no | `chart`, `plot`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-radius` | `<length [0,∞]>` | `0` | no | `chart`, `plot`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
 | `outline-width` | `<length [0,∞]>` | `2` | no | `widget`, `component`, `tool` |
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
-| `display` | `true \| false \| block \| none` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
-| `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `plot-area` |
+| `display` | `true \| false \| block \| none \| flex` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
+| `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty`, `plot-area` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
 | `unknown` | `auto \| <output>` | `auto` | no | `scale` |

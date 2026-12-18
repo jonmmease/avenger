@@ -1226,3 +1226,24 @@ fn canvas_events_have_float_positions_even_for_integer_and_constant_inputs() {
         ["ball {i: Int64}", "ball {x: Float64, y: Float64}"]
     );
 }
+
+#[test]
+fn layout_events_expose_typed_keys_but_no_positions() {
+    let script="FROM penguins |> SELECT layout(text_box(species),id=>'choice',interactive=>TRUE,keys=>['species']) AS chart;";
+    assert_eq!(
+        columns(&format!(
+            "{script} FROM NEW_EVENTS(avenger.events) |> SELECT keys.choice"
+        )),
+        ["choice {species: Utf8}"]
+    );
+    for field in ["inverted", "domain"] {
+        let (_, message) = error(&format!(
+            "{script} FROM NEW_EVENTS(avenger.events) |> SELECT {field}.choice"
+        ));
+        assert!(message.contains("no positions"), "{message}");
+    }
+    let (_, message) = error(
+        "FROM one_row |> SELECT layout(text_box('A'),id=>'box') AS chart; FROM NEW_EVENTS(avenger.events) |> SELECT keys.box",
+    );
+    assert!(message.contains("interactive"), "{message}");
+}

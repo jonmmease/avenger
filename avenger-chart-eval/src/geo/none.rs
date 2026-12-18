@@ -73,7 +73,7 @@ impl GeoPlots {
 
     pub(crate) fn fit(
         &self,
-        _sizes: &[[f32; 2]],
+        _sizes: &[Option<[f32; 2]>],
         _state: &mut ProjectionState,
         _warnings: &mut Vec<EvalWarning>,
     ) -> Result<BTreeMap<usize, GeoFit>> {

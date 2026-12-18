@@ -1,4 +1,4 @@
-//! The scalar compositions `layer`, `hconcat`, and `vconcat`, which compose the charts of their
+//! The scalar compositions `layer`, `layout`, `hconcat`, and `vconcat`, which compose the charts of their
 //! arguments, one composed chart for each row: [`combine`], which a library's declarations of the
 //! functions call, and [`Combine`], the function of one composition in the registry of a session
 //! that runs a host's plans.
@@ -10,9 +10,8 @@ use arrow::{
     datatypes::{DataType, FieldRef},
 };
 use avenger_chart::{
-    chart_field, charts_from_arrow,
-    functions::{compositions, Arg, Child, ChildOrder, Composition, CompositionKind},
-    Decode,
+    chart_field,
+    functions::{compositions, Arg, Child, Composition},
 };
 use datafusion_common::{exec_datafusion_err, plan_err, Result};
 use datafusion_expr::{
@@ -30,31 +29,25 @@ pub fn combine(
 ) -> Result<ColumnarValue> {
     let name = spec.name;
     let mut charts = Vec::new();
+    let mut values = values.into_iter();
+    let keys = values
+        .by_ref()
+        .take(spec.key_count(options))
+        .map(|v| v.into_array(rows))
+        .collect::<Result<Vec<_>>>()?;
     for value in values {
         let array: ArrayRef = value.into_array(rows)?;
-        match array.data_type() {
-            DataType::Null => charts.push(vec![None; rows]),
-            _ => charts.push(
-                charts_from_arrow(array.as_ref(), Decode::Auto)
-                    .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?,
-            ),
-        }
+        charts.push(super::item::children(spec, &array, None)?);
     }
     let mut builder = BinaryViewBuilder::with_capacity(rows);
     for row in 0..rows {
-        let children: Vec<Child> = (charts.iter())
-            .map(|column| Child {
-                chart: column[row].clone(),
-                key: None,
-            })
-            .collect();
+        let children: Vec<Child> = (charts.iter()).map(|column| column[row].clone()).collect();
         let chart = spec
-            .compose(
-                None,
+            .compose_row(
                 children,
-                ChildOrder::AsGiven,
                 options,
                 super::FORMAT_SYNTAXES,
+                keys.iter().map(|k| k.slice(row, 1)).collect(),
             )
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
         let bytes = chart
@@ -75,19 +68,18 @@ pub struct Combine {
 }
 
 impl Combine {
-    /// The functions of the scalar compositions: `layer`, `hconcat`, and `vconcat`.
+    /// The functions of the scalar compositions: `layer`, `layout`, `hconcat`, and `vconcat`.
     pub fn all() -> Vec<Arc<ScalarUDF>> {
         (compositions().iter())
-            .filter(|spec| {
-                matches!(
-                    spec.kind,
-                    CompositionKind::Layer | CompositionKind::HConcat | CompositionKind::VConcat
-                )
-            })
+            .filter(|spec| !spec.kind.takes_key())
             .map(|spec| {
                 Arc::new(ScalarUDF::from(Combine {
                     name: spec.name,
-                    signature: Signature::user_defined(Volatility::Immutable),
+                    signature: Signature::user_defined(if spec.kind.is_layout() {
+                        Volatility::Stable
+                    } else {
+                        Volatility::Immutable
+                    }),
                 }))
             })
             .collect()
@@ -124,9 +116,11 @@ impl ScalarUDFImpl for Combine {
         let rows = args.number_rows;
         let mut values = args.args.into_iter();
         let mut options = Vec::with_capacity(spec.params.len());
-        for value in values.by_ref().take(spec.params.len()) {
+        for (param, value) in spec.params.iter().zip(values.by_ref()) {
             match value {
-                ColumnarValue::Scalar(value) => options.push(super::arg(&value)?),
+                ColumnarValue::Scalar(value) => {
+                    options.push(super::composition_option(spec, param.name, &value)?)
+                }
                 ColumnarValue::Array(_) => {
                     return plan_err!("{}() takes constants as its options", self.name)
                 }
