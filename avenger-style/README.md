@@ -156,7 +156,9 @@ The lengths are `px`, `rem`, and `em`. A number without a unit is a number of pi
 
 Colors are the named colors, `transparent`, hexadecimal colors, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color(srgb ...)`, `currentColor`, the system colors `Canvas`, `CanvasText`, `Highlight`, `HighlightText`, `GrayText`, and `LinkText`, `color-mix()` in `srgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, or `oklch` with a hue interpolation method, and `contrast-color()`. The components of a color can be `calc()` expressions. A component or an alpha written as `none` is missing, and it draws as zero. `color-mix()` takes the other color's value for a missing component, also when the mix converts the color to another space, for the components of the same kind, such as the hues of `hsl()` and `oklch()`. Colors are normalized as CSS Color 4 specifies: the chroma of `lch()` and `oklch()` and the saturation of `hsl()` are at least zero, the lightness of `lab()`, `lch()`, `oklab()`, and `oklch()` is within its range, the channels of `rgb()` are from 0 to 255, and in its comma syntax they are all numbers or all percentages, and the alpha is from 0 to 1.
 
-The shorthands are `padding` (one to four lengths, and with one number the paddings of a band or point scale), `border`, `outline` (a width, `none` or `solid`, and a color), `gap` (one length, or two for rows and then columns), `contain-intrinsic-size` (`none`, or one length, or two for the width and then the height), and `all`, which takes only a CSS-wide keyword.
+The box shorthands are `padding` (one to four lengths, and with one number the paddings of a band or point scale), `border`, `outline` (a width, `none` or `solid`, and a color), `gap` (one length, or two for rows and then columns), `contain-intrinsic-size` (`none`, or one length, or two for the width and then the height), and `all`, which takes only a CSS-wide keyword.
+
+Use `flex: auto`, `flex: none` or all three parts such as `flex: 1 1 120px`. The `grid-column` and `grid-row` shorthands take an automatic or positive start and an optional span, such as `grid-row: 2 / span 3`. A single `span 2` lets the grid choose the start. The end longhand takes `auto` or `span n`.
 
 ## Properties
 
@@ -206,6 +208,14 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `flex-direction` | `row \| column` | `row` | no | `plot` |
 | `flex-wrap` | `nowrap \| wrap` | `nowrap` | no | `plot` |
 | `-avenger-wrap-mode` | `greedy \| column` | `greedy` | no | `plot` |
+| `grid-template-columns` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
+| `grid-template-rows` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
+| `grid-column-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-column-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-row-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-row-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `justify-items` | `start \| center \| end \| stretch` | `stretch` | no | `plot` |
+| `justify-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `widget`, `empty` |
 | `align-items` | `start \| center \| end \| stretch` | `stretch` | no | `plot` |
 | `justify-content` | `normal \| start \| center \| end \| space-between \| space-around \| space-evenly \| stretch` | `normal` | no | `plot` |
 | `align-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `widget`, `empty` |
@@ -281,7 +291,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
-| `display` | `true \| false \| block \| none \| flex` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
+| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
 | `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty`, `plot-area` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |

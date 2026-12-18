@@ -107,7 +107,32 @@ impl AppBuild<ChartAppState> for ChartBuild {
             preferences: state.preferences.clone(),
             theme: None,
         };
-        let evaluated = (state.evaluator).evaluate(&host).map_err(app_error)?;
+        let evaluated = match state.evaluator.evaluate(&host) {
+            Ok(result) => result,
+            Err(error @ EvalError::InvalidLayout(_)) => {
+                // Keep the chart and its data, but never dispatch into a previous
+                // breakpoint while the current layout is invalid.
+                state.plots.clear();
+                state.boxes.clear();
+                state.stops.clear();
+                state.capture.cancel_geometry();
+                state
+                    .controls
+                    .set(Vec::new(), &mut state.keyboard, state.host_focused);
+                state.keyboard = None;
+                state.capture.sync_focus(&state.keyboard);
+                selections::refocus(state);
+                state.content_size = None;
+                state.min_width = None;
+                state.warnings = vec![avenger_chart_eval::EvalWarning::NotDrawn {
+                    path: "root".into(),
+                    reason: error.to_string(),
+                }];
+                scenes.clear(CHART_SCENE)?;
+                return Err(app_error(error));
+            }
+            Err(error) => return Err(app_error(error)),
+        };
         state.content_size = match state.free_height {
             true => Some([evaluated.scene.width, evaluated.scene.height]),
             false => (state.evaluator).content_size(&host).map_err(app_error)?,

@@ -489,13 +489,9 @@ fn the_options_of_the_composition_nodes_have_constructors() {
     let length = call("track", vec![("length", Arg::Int(120))]).unwrap();
     let length = proto::Track::decode(length.message).unwrap();
     assert_eq!(length.size, Some(proto::track::Size::Length(120.0)));
-    let share = call(
-        "track",
-        vec![("share", Arg::Int(2)), ("max", Arg::Int(600))],
-    )
-    .unwrap();
+    let share = call("track", vec![("fr", Arg::Int(2)), ("max", Arg::Int(600))]).unwrap();
     let share = proto::Track::decode(share.message).unwrap();
-    assert_eq!(share.size, Some(proto::track::Size::Share(2.0)));
+    assert_eq!(share.size, Some(proto::track::Size::Fr(2.0)));
     assert_eq!(share.max, Some(600.0));
 
     let parts = call("part_rules", vec![("legend", Arg::Str("keep".into()))]).unwrap();
@@ -515,7 +511,7 @@ fn the_options_of_the_composition_nodes_have_constructors() {
 fn a_track_takes_a_length_or_a_share() {
     let error = call(
         "track",
-        vec![("length", Arg::Int(200)), ("share", Arg::Int(2))],
+        vec![("length", Arg::Int(200)), ("fr", Arg::Int(2))],
     )
     .unwrap_err();
     assert!(
@@ -524,7 +520,7 @@ fn a_track_takes_a_length_or_a_share() {
     );
     assert_eq!(
         error.to_string(),
-        "`share` sets the same choice as `length`, so a call gives one of them"
+        "`fr` sets the same choice as `length`, so a call gives one of them"
     );
 }
 

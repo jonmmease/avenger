@@ -28,7 +28,7 @@ pub enum Reason {
     /// A required parameter without an argument.
     Required,
     /// An argument of a parameter that sets the choice that the argument of the parameter
-    /// `other` sets, such as `share` and `length` of a track, of which a call gives one.
+    /// `other` sets, such as `fr` and `length` of a track, of which a call gives one.
     Exclusive { other: &'static str },
     /// An argument of a parameter that the first argument, a shorthand, already fills.
     Twice,

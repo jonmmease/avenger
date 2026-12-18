@@ -1178,10 +1178,16 @@ fn item() -> Function {
         "Cross-axis alignment: auto, start, center, end or stretch.",
         "Additional style classes for this occurrence.",
         "Keep a blank slot for a NULL or hidden child.",
+        "One-based grid row. Supply with column or omit both for automatic placement.",
+        "One-based grid column. Supply with row.",
+        "Number of grid rows to occupy. Defaults to one.",
+        "Number of grid columns to occupy. Defaults to one.",
+        "Horizontal grid alignment within a cell. Use auto, start, center, end or stretch.",
     ]) {
         function = function.param(name, doc);
         let ty = match name {
-            "align_self" => Ty::String,
+            "align_self" | "justify_self" => Ty::String,
+            "row" | "column" | "row_span" | "column_span" => Ty::Int64,
             "classes" => Ty::Array(Box::new(Ty::String)),
             "reserve" => Ty::Bool,
             "flex_basis" => Ty::Any,

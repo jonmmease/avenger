@@ -606,16 +606,20 @@ fn three_nested_levels_align_without_counting_tracks() {
     let region = |ids: [Id; 4], first_width: f32, low_height: f32| {
         VConcat::new([
             HConcat::new([panel(ids[0], first_width, 10.0), panel(ids[1], 20.0, 10.0)])
+                .tracks(Track::auto())
                 .gap(Gap::new(4.0)),
             HConcat::new([panel(ids[2], 20.0, low_height), panel(ids[3], 20.0, 10.0)])
+                .tracks(Track::auto())
                 .gap(Gap::new(4.0)),
         ])
+        .tracks(Track::auto())
         .gap(Gap::new(6.0))
     };
     let figure = HConcat::new([
         region(["a0", "a1", "a2", "a3"], 20.0, 30.0),
         region(["b0", "b1", "b2", "b3"], 40.0, 10.0),
     ])
+    .tracks(Track::auto())
     .gap(Gap::new(10.0));
     let solution = no_canvas(figure);
     let x = |id| content(&solution, id).x;
@@ -710,14 +714,18 @@ fn share_false_separates_children_whose_own_sequences_still_share() {
             HConcat::new([
                 leaf(first.width, first.height).id(ids[0]),
                 leaf(20.0, 10.0).id(ids[1]),
-            ]),
-            HConcat::new([leaf(20.0, 10.0).id(ids[2]), leaf(20.0, 10.0).id(ids[3])]),
+            ])
+            .tracks(Track::auto()),
+            HConcat::new([leaf(20.0, 10.0).id(ids[2]), leaf(20.0, 10.0).id(ids[3])])
+                .tracks(Track::auto()),
         ])
+        .tracks(Track::auto())
     };
     let page = HConcat::new([
         facet(["a0", "a1", "a2", "a3"], Size::new(50.0, 10.0)),
         facet(["b0", "b1", "b2", "b3"], Size::new(20.0, 30.0)),
     ])
+    .tracks(Track::auto())
     .share(false)
     .gap(Gap::new(10.0));
     let solution = no_canvas(page);
@@ -806,7 +814,7 @@ fn one_fraction_sizes_rows_inside_and_outside_a_span() {
 }
 
 #[test]
-fn a_grid_and_a_concat_treat_a_partial_fraction_differently() {
+fn a_grid_and_a_concat_agree_on_a_partial_fraction() {
     let grid = Grid::new([Track::fr(0.5)], auto(1))
         .child(GridSlot::new(0, 0), leaf(10., 10.))
         .id("grid");
@@ -814,7 +822,7 @@ fn a_grid_and_a_concat_treat_a_partial_fraction_differently() {
         .track(0, Track::fr(0.5))
         .id("row");
     assert_eq!(widths(&sized(grid, 200., 10.), "grid"), [100.]);
-    assert_eq!(widths(&sized(row, 200., 10.), "row"), [200.]);
+    assert_eq!(widths(&sized(row, 200., 10.), "row"), [100.]);
 }
 
 #[test]
@@ -874,11 +882,13 @@ fn a_sequence_in_a_grid_cell_starts_its_own_table() {
     let grid = Grid::new(auto(1), auto(2))
         .child(
             GridSlot::new(0, 0),
-            HConcat::new([leaf(50.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")]),
+            HConcat::new([leaf(50.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")])
+                .tracks(Track::auto()),
         )
         .child(
             GridSlot::new(0, 1),
-            HConcat::new([leaf(10.0, 10.0).id("c"), leaf(10.0, 10.0).id("d")]),
+            HConcat::new([leaf(10.0, 10.0).id("c"), leaf(10.0, 10.0).id("d")])
+                .tracks(Track::auto()),
         );
     let solution = no_canvas(grid);
     // The second row shares its cell's width equally instead of lining up with the first.
@@ -1653,9 +1663,12 @@ fn a_container_maximum_is_placed_in_a_larger_slot() {
 fn a_joined_sequences_minimum_spreads_over_its_tracks() {
     let small = |id: Id| leaf(10.0, 10.0).id(id);
     let column = VConcat::new([
-        HConcat::new([small("a"), small("b")]).min_width(100.0),
-        HConcat::new([small("c"), small("d"), small("e")]),
+        HConcat::new([small("a"), small("b")])
+            .tracks(Track::auto())
+            .min_width(100.0),
+        HConcat::new([small("c"), small("d"), small("e")]).tracks(Track::auto()),
     ])
+    .tracks(Track::auto())
     .id("table");
     let solution = no_canvas(column);
     assert_eq!(widths(&solution, "table"), [50.0, 50.0, 10.0]);
@@ -1718,11 +1731,10 @@ fn an_fr_column_takes_its_max_content_width_without_a_canvas() {
         widths(&no_canvas(row(Track::fr(1.0))), "row"),
         [150.0, 150.0]
     );
-    // With twice the weight, the text column alone needs the unit, and the plot keeps its
-    // minimum.
+    // The plot sets a 100-pixel fraction. The text gets two fractions.
     assert_eq!(
         widths(&no_canvas(row(Track::fr(2.0))), "row"),
-        [150.0, 100.0]
+        [200.0, 100.0]
     );
     // With a canvas, the weights share the width as before.
     let solution = L::solve(&row(Track::fr(1.0)), &width_only(260.0)).unwrap();

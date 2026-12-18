@@ -117,7 +117,7 @@ async fn facet_wrap_takes_the_options_of_a_wrap() {
            chart, \
            species, \
            max_columns => 2, \
-           row_height => row_height(share => 1, max => 300), \
+           row_height => row_height(fr => 1, max => 300), \
          ) AS chart",
         scatter("species")
     ))
@@ -127,7 +127,7 @@ async fn facet_wrap_takes_the_options_of_a_wrap() {
     };
     assert_eq!(wrap.max_columns, Some(2));
     let row = wrap.row_height.as_ref().unwrap();
-    assert_eq!(row.size, Some(proto::track::Size::Share(1.0)));
+    assert_eq!(row.size, Some(proto::track::Size::Fr(1.0)));
     assert_eq!(row.max, Some(300.0));
     assert_eq!(wrap.children.len(), 3);
     // A number is the length of the row.
@@ -195,11 +195,17 @@ async fn the_tracks_of_a_concat_take_lengths_or_tracks() {
             (Some(Size::Length(400.0)), None)
         ]
     );
+    let removed = error(&format!(
+        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(share => 1), track(400)]) AS chart",
+        three()
+    ))
+    .await;
+    assert!(removed.contains("share"), "{removed}");
     let mixed = chart(&format!(
         "FROM ({}) |> SELECT hconcat(\
            a, \
            b, \
-           tracks => [track(200), track(share => 2, max => 600)], \
+           tracks => [track(200), track(fr => 2, max => 600)], \
          ) AS chart",
         three()
     ))
@@ -208,17 +214,17 @@ async fn the_tracks_of_a_concat_take_lengths_or_tracks() {
         sizes(&mixed),
         [
             (Some(Size::Length(200.0)), None),
-            (Some(Size::Share(2.0)), Some(600.0))
+            (Some(Size::Fr(2.0)), Some(600.0))
         ]
     );
     let message = error(&format!(
-        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(200, share => 2), track(400)]) \
+        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(200, fr => 2), track(400)]) \
          AS chart",
         three()
     ))
     .await;
     assert!(
-        message.contains("`share` sets the same choice as `length`"),
+        message.contains("`fr` sets the same choice as `length`"),
         "{message}"
     );
 }
@@ -664,6 +670,31 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
         ("text_box(1,measure_over=>['hello'])", "measure_over"),
         ("text_box(1,measure_over=>[1.5])", "measure_over"),
         ("text_box(1,min_width=>n)", "constant"),
+        ("layout(text_box(1), columns=>0)", "columns"),
+        (
+            "layout(text_box(1), grid_template_rows=>[])",
+            "grid_template_rows",
+        ),
+        (
+            "layout(text_box(1), columns=>2, grid_template_columns=>[track()])",
+            "columns",
+        ),
+        (
+            "layout(text_box(1), grid_template_columns=>[track(fr=>1,max=>2)])",
+            "max",
+        ),
+        (
+            "layout(text_box(1), grid_template_columns=>'240px 1fr')",
+            "grid_template_columns",
+        ),
+        (
+            "layout(text_box(1), grid_template_columns=>[NULL])",
+            "grid_template_columns",
+        ),
+        ("layout(item(text_box(1),row=>-1,column=>1))", "positive"),
+        ("layout(item(text_box(1),column_span=>-2))", "positive"),
+        ("layout(item(text_box(1),row=>1))", "column"),
+        ("layout(item(text_box(1),column_span=>0))", "positive"),
         ("layout(123,text_box('x'))", "chart"),
         ("layout(text_box('x'), tracks => [10])", "tracks"),
         ("layout(item(1, flex_grow => 1))", "chart"),
@@ -805,4 +836,36 @@ async fn layout_aggregate_rejects_a_typed_null_after_folding() {
     )
     .await;
     assert!(msg.contains("gap") && msg.contains("NULL"), "{msg}");
+}
+
+#[tokio::test]
+async fn grid_templates_and_item_placement() {
+    let c = chart(
+        "FROM UNNEST([1]) AS n |> SELECT layout(
+        item(text_box('Tile'), row=>n, column=>1, column_span=>2,justify_self=>'center'),
+        display=>'grid', grid_template_columns=>[track(240),track(fr=>1),track()],
+        grid_template_rows=>[track()], justify_items=>'end') AS chart",
+    )
+    .await;
+    let Some(proto::node::Node::Layout(p)) = &c.root().node else {
+        panic!()
+    };
+    use proto::track::Size;
+    assert_eq!(
+        p.grid_template_columns
+            .as_ref()
+            .unwrap()
+            .tracks
+            .iter()
+            .map(|t| t.size)
+            .collect::<Vec<_>>(),
+        [Some(Size::Length(240.)), Some(Size::Fr(1.)), None]
+    );
+    assert_eq!(p.justify_items(), proto::CrossAlignment::End);
+    let item = p.children[0].item.as_ref().unwrap();
+    assert_eq!(
+        (item.row, item.column, item.column_span, item.row_span),
+        (Some(1), Some(1), Some(2), None)
+    );
+    assert_eq!(item.justify_self(), proto::ItemAlignment::Center);
 }

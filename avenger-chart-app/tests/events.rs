@@ -1214,3 +1214,61 @@ async fn layout_capture_follows_the_pressed_key_and_only_clicks_the_same_item() 
         assert!(rows.iter().all(|r| r.ty != types::CLICK), "{rows:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_grid_clears_pointer_targets_and_recovers_on_resize() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    use avenger_chart_app::{ChartApp, ChartUpdates};
+    let tile = Node::layout(Layout::builder().id("tile").interactive(true).padding(10.))
+        .item(LayoutItem::builder().column_span(2));
+    let chart = Chart::builder(Layout::builder().classes(["grid"]).children([tile]))
+        .build()
+        .unwrap();
+    let updates = ChartUpdates::new();
+    let css = ".grid { display:grid; grid-template-columns:1fr 1fr }
+             @container (width < 600px) { .grid { grid-template-columns:1fr } }";
+    let mut app = ChartApp::new(chart, cascade_with(css), engine())
+        .size([600., 100.])
+        .updates(&updates)
+        .build()
+        .await
+        .unwrap()
+        .with_runtime(tokio::runtime::Handle::current())
+        .unwrap();
+    updates.capture_events(true);
+    app.refresh().await;
+    let resize = |width| {
+        WindowEvent::WindowResize(avenger_eventstream::window::WindowResizeEvent {
+            size: [width, 100.],
+        })
+    };
+    send(&mut app, [moved([40., 40.]), mouse(ElementState::Pressed)]).await;
+    assert!(events(&mut app)
+        .iter()
+        .any(|e| e.mark_id.as_deref() == Some("tile")));
+    send(
+        &mut app,
+        [
+            resize(599.),
+            moved([50., 40.]),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(!app.state().warnings().is_empty());
+    assert!(events(&mut app).iter().all(|e| e.mark_id.is_none()));
+    send(
+        &mut app,
+        [
+            resize(600.),
+            moved([60., 40.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(app.state().warnings().is_empty());
+    assert!(events(&mut app)
+        .iter()
+        .any(|e| e.ty == types::CLICK && e.mark_id.as_deref() == Some("tile")));
+}

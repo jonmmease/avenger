@@ -1503,11 +1503,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 .collect(),
         };
         let gaps = self.states[direction.index()].owners[owner].gaps.clone();
-        let fractions = match tree.grid(node).expect("owners are grids").kind {
-            GridKind::Grid { .. } => tracks::FrSizing::Grid,
-            _ => tracks::FrSizing::Proportional,
-        };
-        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, fractions, self.options.explain);
+        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, self.options.explain);
         let (content, fit) = if direction == H && tree.wrap(node).is_some() {
             self.wrap_lengths(node, &sizes)
         } else {
@@ -2135,7 +2131,6 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let overflowed = between.iter().map(|&member| overflowed[member]).collect();
         let tracks: Vec<TrackSize> = line.iter().map(|&member| stack.tracks[member]).collect();
         let sizes = TrackSizes {
-            fractions: tracks::FrSizing::Proportional,
             base: line.iter().map(|&member| base[member]).collect(),
             limits: line.iter().map(|&member| limits[member]).collect(),
             provenance: None,

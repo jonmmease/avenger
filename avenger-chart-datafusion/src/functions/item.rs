@@ -1,4 +1,4 @@
-//! A flex item and its sizing expressions travel in one column, including
+//! A layout item and its sizing expressions travel in one column, including
 //! through the ordering and partial states of an aggregate composition.
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use datafusion_expr::{
 };
 
 /// The named arguments after the chart, in the order of the struct fields.
-pub const ITEM_OPTIONS: [&str; 11] = [
+pub const ITEM_OPTIONS: [&str; 16] = [
     "length",
     "flex_grow",
     "flex_shrink",
@@ -35,6 +35,11 @@ pub const ITEM_OPTIONS: [&str; 11] = [
     "align_self",
     "classes",
     "reserve",
+    "row",
+    "column",
+    "row_span",
+    "column_span",
+    "justify_self",
 ];
 
 /// Each supplied expression retains its Arrow type through sorting and partial merges.
@@ -90,6 +95,15 @@ impl ScalarUDFImpl for Item {
         if !is_chart_field(child) && child.data_type() != &DataType::Null {
             return plan_err!("item() requires a chart as its first argument");
         }
+        let supplied = |key| {
+            ITEM_OPTIONS
+                .iter()
+                .zip(&types[1..])
+                .any(|(&name, t)| name == key && *t != DataType::Null)
+        };
+        if supplied("row") != supplied("column") {
+            return plan_err!("item row and column must be supplied together");
+        }
         // A conflict between supplied options is independent of their values,
         // even when the input relation is empty.
         if types[1] != DataType::Null
@@ -117,6 +131,9 @@ impl ScalarUDFImpl for Item {
             if *ty == DataType::Null {
                 continue;
             }
+            if matches!(name, "row" | "column" | "row_span" | "column_span") && !ty.is_integer() {
+                return plan_err!("item(): {name} requires a positive integer");
+            }
             if name == "flex_basis"
                 && !ty.is_numeric()
                 && !matches!(
@@ -130,7 +147,8 @@ impl ScalarUDFImpl for Item {
                 set(&mut item, name, v).map_err(|e| plan_datafusion_err!("{e}"))?;
             }
         }
-        item.check().map_err(|e| plan_datafusion_err!("{e}"))?;
+        item.check_values()
+            .map_err(|e| plan_datafusion_err!("{e}"))?;
         Ok(Arc::new(Field::new(self.name(), ty, false)))
     }
     fn simplify(&self, args: Vec<Expr>, _info: &SimplifyContext) -> Result<ExprSimplifyResult> {
@@ -142,7 +160,8 @@ impl ScalarUDFImpl for Item {
                 }
             }
         }
-        item.check().map_err(|e| plan_datafusion_err!("{e}"))?;
+        item.check_values()
+            .map_err(|e| plan_datafusion_err!("{e}"))?;
         Ok(ExprSimplifyResult::Original(args))
     }
 
@@ -194,15 +213,36 @@ fn set(item: &mut LayoutItem, name: &str, v: &ScalarValue) -> Result<()> {
         "max_width" => item.max_width = Some(number()?),
         "min_height" => item.min_height = Some(number()?),
         "max_height" => item.max_height = Some(number()?),
-        "align_self" => {
-            item.align_self = match v.try_as_str().flatten() {
+        "row" | "column" | "row_span" | "column_span" => {
+            if !v.data_type().is_integer() {
+                return exec_err!("item(): {name} requires a positive integer");
+            }
+            let ScalarValue::Int64(Some(n)) = v.cast_to(&DataType::Int64)? else {
+                return exec_err!("item(): {name} requires a positive integer");
+            };
+            let index = u32::try_from(n)
+                .map_err(|_| exec_datafusion_err!("item(): {name} requires a positive integer"))?;
+            match name {
+                "row" => item.row = Some(index),
+                "column" => item.column = Some(index),
+                "row_span" => item.row_span = Some(index),
+                _ => item.column_span = Some(index),
+            }
+        }
+        "align_self" | "justify_self" => {
+            let alignment = match v.try_as_str().flatten() {
                 Some("start") => ItemAlignment::Start,
                 Some("center") => ItemAlignment::Center,
                 Some("end") => ItemAlignment::End,
                 Some("stretch") => ItemAlignment::Stretch,
                 Some("auto") => ItemAlignment::Auto,
-                _ => return exec_err!("item(): invalid align_self"),
-            } as i32
+                _ => return exec_err!("item(): invalid {name}"),
+            } as i32;
+            if name == "align_self" {
+                item.align_self = alignment;
+            } else {
+                item.justify_self = alignment;
+            }
         }
         "reserve" => {
             if let ScalarValue::Boolean(Some(value)) = v {
@@ -292,6 +332,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grid_lines_accept_integer_columns_without_truncating_values() {
+        let mut item = LayoutItem::default();
+        set(&mut item, "row", &ScalarValue::UInt32(Some(2))).unwrap();
+        set(&mut item, "column", &ScalarValue::Int16(Some(1))).unwrap();
+        assert_eq!((item.row, item.column), (Some(2), Some(1)));
+        for bad in [
+            ScalarValue::UInt64(Some(u64::MAX)),
+            ScalarValue::Int32(Some(-1)),
+            ScalarValue::Float64(Some(1.2)),
+        ] {
+            assert!(set(&mut item, "row", &bad).is_err());
+        }
+    }
+
+    #[test]
     fn a_null_struct_masks_even_non_null_child_buffers() {
         use arrow::array::{BinaryViewArray, BooleanArray, NullArray};
         let mut fields: Vec<ArrayRef> = vec![Arc::new(BinaryViewArray::from(vec![Some(
@@ -302,7 +357,11 @@ mod tests {
                 .iter()
                 .map(|_| Arc::new(NullArray::new(1)) as ArrayRef),
         );
-        *fields.last_mut().unwrap() = Arc::new(BooleanArray::from(vec![true]));
+        let reserve = ITEM_OPTIONS
+            .iter()
+            .position(|&name| name == "reserve")
+            .unwrap();
+        fields[1 + reserve] = Arc::new(BooleanArray::from(vec![true]));
         let types = fields
             .iter()
             .map(|f| f.data_type().clone())

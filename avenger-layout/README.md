@@ -213,6 +213,12 @@ track in a shared table must agree.
 | `Track::px(length)` | Use a fixed length. Larger content can overflow it. |
 | `Track::aspect(column, ratio)` | Set a `Grid` row's height to the named column's width divided by `ratio`. |
 
+Grids, concats, wraps and guide stacks use the same CSS Grid fraction rule.
+When the factors sum to less than one, the tracks take only that fraction of
+the available space, subject to their minimums. A lone `0.5fr` track with a
+small minimum takes 100 pixels out of 200. Use `1fr` and `3fr` to divide
+the full width in a 1-to-3 ratio.
+
 `Track::fr_max` caps a fractional track's growth. `Track::fr_basis` adds a fixed
 basis to its weighted share. For example, `fr_basis(band_count, padding)` can give
 panels equal band steps while reserving fixed padding in each panel.

@@ -115,7 +115,7 @@ impl Tables {
     }
 
     /// The size that the concats and the plots give a track, a track with a size, or `None` when
-    /// none gives one, which is a share of weight 1.
+    /// none gives one, which is 1fr.
     pub fn size(&self, table: usize, direction: usize, index: usize) -> Option<&proto::Track> {
         self.sizes
             .get(&(table, direction, index))
@@ -123,7 +123,7 @@ impl Tables {
     }
 
     /// Gives a track the size of `track` from the node at `path`: a fixed length takes the largest
-    /// of the lengths that it gets and wins over a share, and two different shares, by weight or
+    /// of the lengths that it gets and wins over a share, and two different fractional sizes, by weight or
     /// by maximum, are a conflict.
     fn give(&mut self, key: (usize, usize, usize), track: proto::Track, path: &str) -> Result<()> {
         use track::Size;
@@ -135,15 +135,15 @@ impl Tables {
             (Some(Size::Length(a)), Some(Size::Length(b))) => {
                 known.size = Some(Size::Length(a.max(*b)))
             }
-            (Some(Size::Share(_)), Some(Size::Length(_))) => *known = track,
-            (Some(Size::Length(_)), Some(Size::Share(_))) => {}
-            (Some(Size::Share(_)), Some(Size::Share(_)))
+            (Some(Size::Fr(_)), Some(Size::Length(_))) => *known = track,
+            (Some(Size::Length(_)), Some(Size::Fr(_))) => {}
+            (Some(Size::Fr(_)), Some(Size::Fr(_)))
                 if size_key(Some(known)) == size_key(Some(&track)) => {}
-            (Some(Size::Share(_)), Some(Size::Share(_))) => {
+            (Some(Size::Fr(_)), Some(Size::Fr(_))) => {
                 return Err(ChartError::invalid(
                     path,
                     format!(
-                        "`{first}` and `{path}` give {} {} of their table different shares, which is a conflict",
+                        "`{first}` and `{path}` give {} {} of their table different fractional sizes, which is a conflict",
                         tracks_name(key.1),
                         key.2
                     ),
@@ -162,7 +162,7 @@ type SizeKey = (Option<f32>, (f32, Option<f32>));
 fn size_key(track: Option<&proto::Track>) -> SizeKey {
     match track.and_then(|track| track.size.as_ref()) {
         Some(track::Size::Length(length)) => (Some(*length), (0.0, None)),
-        Some(track::Size::Share(share)) => (None, (*share, track.and_then(|track| track.max))),
+        Some(track::Size::Fr(share)) => (None, (*share, track.and_then(|track| track.max))),
         None => (None, (1.0, None)),
     }
 }

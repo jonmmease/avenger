@@ -30,7 +30,7 @@ use prost_types::{
 use super::{model::is_map_entry, Messages, PACKAGE};
 
 /// The messages where the tree stops.
-const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
+const STOPS: [&str; 5] = ["ValueRef", "TableRef", "Table", "Encoding", "GridTemplate"];
 
 /// The composition nodes, each with its structural fields: its children, its partition, what a
 /// composition sets, such as the direction of a concat, and the widgets of a plot. Their other

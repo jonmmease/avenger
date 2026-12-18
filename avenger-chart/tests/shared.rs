@@ -621,7 +621,7 @@ fn plots_that_share_x_fix_equal_widths() {
 #[test]
 fn the_shares_of_a_track_are_equal() {
     let share = |weight, max| proto::Track {
-        size: Some(track::Size::Share(weight)),
+        size: Some(track::Size::Fr(weight)),
         max,
     };
     let row = |weight, max| {
@@ -646,7 +646,7 @@ fn the_shares_of_a_track_are_equal() {
             vec![],
         ),
         "root.concat.children[1].concat",
-        "different shares",
+        "different fractional sizes",
     );
     // Shares of one weight with different maximums differ.
     invalid(
@@ -658,7 +658,7 @@ fn the_shares_of_a_track_are_equal() {
             vec![],
         ),
         "root.concat.children[1].concat",
-        "different shares",
+        "different fractional sizes",
     );
 }
 
@@ -944,9 +944,9 @@ fn tracks_of_one_size_match_in_any_spelling() {
         concat_mut(&mut row).tracks = tracks;
         row
     };
-    // A track without a size is a share of weight 1.
+    // A track without a size is 1fr.
     let share = |weight: Option<f32>| proto::Track {
-        size: weight.map(track::Size::Share),
+        size: weight.map(track::Size::Fr),
         max: None,
     };
     let length = |length: f32| proto::Track {
@@ -1341,7 +1341,7 @@ mod panels {
         let inner = panel(Direction::Row).tracks([Track::length(80.0), Track::length(120.0)]);
         let row = Concat::new(Direction::Row)
             .children([NodeBuilder::from(inner), symbols().into()])
-            .tracks([Track::length(250.0), Track::share(1.0)]);
+            .tracks([Track::length(250.0), Track::fr(1.0)]);
         let chart = build(row).unwrap();
         assert_eq!(place(&chart, "root.concat.children[0]"), (0, [0..1, 0..1]));
         assert_eq!(place(&chart, "root.concat.children[1]"), (0, [1..2, 0..1]));

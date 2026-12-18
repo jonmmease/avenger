@@ -26,6 +26,18 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "wrap_mode",
         "The CSS extension uses the -avenger- prefix.",
     ),
+    ("LayoutItem", "row", "The start line is grid-row-start."),
+    (
+        "LayoutItem",
+        "column",
+        "The start line is grid-column-start.",
+    ),
+    ("LayoutItem", "row_span", "The span sets grid-row-end."),
+    (
+        "LayoutItem",
+        "column_span",
+        "The span sets grid-column-end.",
+    ),
     (
         "LayoutItem",
         "length",
@@ -182,6 +194,18 @@ fn excepted(message: &str, field: &str) -> bool {
 fn no_property_starts_with_the_name_of_an_element() {
     let starting: Vec<&str> = (Property::ALL.iter())
         .map(|property| property.name())
+        // CSS Grid uses the same word as the grid lines of an axis.
+        .filter(|name| {
+            !matches!(
+                *name,
+                "grid-template-columns"
+                    | "grid-template-rows"
+                    | "grid-column-start"
+                    | "grid-column-end"
+                    | "grid-row-start"
+                    | "grid-row-end"
+            )
+        })
         .filter(|name| element_prefix(name).is_some())
         .collect();
     assert!(
@@ -215,6 +239,14 @@ fn a_word_that_names_an_element_starts_only_the_settings_of_that_part() {
     for (message, names) in fields() {
         let parts = holders(&message).map(|holders| parts(&holders));
         for field in &names {
+            if message == "Layout"
+                && matches!(
+                    field.as_str(),
+                    "grid_template_columns" | "grid_template_rows"
+                )
+            {
+                continue;
+            }
             let Some((element, _)) = element_prefix(field) else {
                 continue;
             };

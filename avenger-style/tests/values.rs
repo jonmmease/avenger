@@ -223,7 +223,7 @@ fn keywords_and_the_values_of_scales() {
     rejects(Property::Pattern, &["stripes", "\"zigzag\""]);
     accepts(Property::Align, &["true", "false", "left"]);
     accepts(Property::Display, &["none", "block", "true", "false"]);
-    rejects(Property::Display, &["grid", "inline", "contents"]);
+    rejects(Property::Display, &["inline", "contents"]);
     accepts(Property::Separator, &["\" · \""]);
 
     let Some(Value::List(families)) =
@@ -314,4 +314,27 @@ fn colors_keep_their_missing_components_and_normalize_as_css_does() {
         absolute("hsl(200grad 100% 50%)").0,
         [180.0, 100.0, 50.0, 1.0],
     );
+}
+
+#[test]
+fn grid_templates_and_lines() {
+    accepts(
+        Property::GridTemplateColumns,
+        &["none", "auto 0 2em 0.5fr", "calc(2px + 1em) 1FR"],
+    );
+    rejects(
+        Property::GridTemplateRows,
+        &[
+            "none auto",
+            "0fr",
+            "-1fr",
+            "2px, 1fr",
+            "repeat(2, auto)",
+            "minmax(1px,1fr)",
+            "10%",
+            "-1px",
+        ],
+    );
+    rejects(Property::GridRowStart, &["0", "span 2", "2.5"]);
+    rejects(Property::GridColumnEnd, &["2", "span 0", "span -2"]);
 }

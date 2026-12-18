@@ -710,7 +710,7 @@ fn a_track_sizes_the_cell_of_a_leaf_and_a_wrap_of_leaves_has_a_natural_size() {
             NodeBuilder::from(WidgetNode::new(origin_boxes())),
             cars_plot().into(),
         ])
-        .tracks([Track::length(250.0), Track::share(1.0)]);
+        .tracks([Track::length(250.0), Track::fr(1.0)]);
     let chart = Chart::builder(row).selections(filter()).build().unwrap();
     let evaluated = evaluate(&chart, [600.0, 300.0]);
     assert_eq!(leaf_rect(&evaluated, "origin")[2], 250.0);
@@ -1396,6 +1396,60 @@ fn layout_hidden_subtrees_drop_targets_and_reappear_on_resize() {
         assert_eq!(
             scene_texts(&out.scene.marks).contains(&"Edit".to_string()),
             w >= 800.
+        );
+    }
+}
+
+#[test]
+fn dashboard_reflows_with_the_same_filter_and_style_nodes() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let layout = Layout::builder().classes(["dashboard"]).children([
+        Node::widget(WidgetNode::new(origin_boxes())),
+        Node::plot(cars_plot().title("Fuel economy")),
+        NodeBuilder::from(Empty::builder())
+            .item(LayoutItem::builder().reserve(true).classes(["blank"])),
+    ]);
+    let chart = Chart::builder(layout)
+        .selections(filter())
+        .padding_left(0.)
+        .padding_right(0.)
+        .padding_top(0.)
+        .padding_bottom(0.)
+        .build()
+        .unwrap();
+    let sheet=cascade_with(concat!(include_str!("../../../examples/canvas/styles/main.css"),
+        ".dashboard > empty {grid-column:1;grid-row:2;} .dashboard > plot { grid-row:1 / span 2;grid-column:2; }"));
+    let mut eval = ChartEvaluator::new(chart, sheet, engine(), Registry::new()).unwrap();
+    let tree = eval.style_tree();
+    let parent = tree.children(tree.root())[0];
+    let ids = tree.children(parent).to_vec();
+    let first = eval.evaluate(&host([600., 400.])).unwrap();
+    let selected = WidgetValue::Items(vec![1]);
+    eval.write_widget(&first.widgets[0], &selected);
+    for width in [599., 320., 600.] {
+        let out = eval.evaluate(&host([width, 400.])).unwrap();
+        assert_eq!(eval.style_tree().children(parent), ids);
+        assert_eq!(out.widgets.len(), 1);
+        assert_eq!(eval.widget_value(&out.widgets[0]), selected);
+        assert!(out.boxes.is_empty());
+        let [x, y, _, _] = out.plots[0].rect;
+        let [left, top, w, h] = out.widgets[0].rect;
+        if width == 600. {
+            assert!(x >= 264. && left + w <= 248.);
+            assert_eq!(first.plots[0].rect, out.plots[0].rect);
+        } else {
+            assert!(y >= top + h + 16.);
+        }
+        if width == 599. {
+            continue;
+        }
+        assert_image(
+            &out,
+            if width == 600. {
+                "dashboard-grid"
+            } else {
+                "dashboard-column"
+            },
         );
     }
 }

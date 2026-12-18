@@ -41,7 +41,7 @@ use avenger_layout::{
     Placement, Position, Rect, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
     VConcat, Wrap,
 };
-use avenger_layout::{Flex, FlexItem, FlexWrap};
+use avenger_layout::{Flex, FlexItem, FlexWrap, Grid, GridSlot};
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
 use avenger_style::{Computed, ComputedStyle, ComputedStyles, Property};
@@ -269,6 +269,7 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
 
 /// What the lowering reads.
 pub(crate) struct Lowering<'a> {
+    pub(crate) grids: &'a Grids,
     pub(crate) chart: &'a Chart,
     pub(crate) resolved: &'a Resolved<'a>,
     pub(crate) guides: &'a Guides,
@@ -485,19 +486,89 @@ fn node_rules<'a>(chart: &'a Chart, path: &str) -> Option<(Option<&'a proto::Par
     }
 }
 
-/// Check only active declarations. A media query can change which axis
-/// supplies the bounds, or hide an entire subtree.
+/// Placement stays valid until a cascade or chart change invalidates the prepared layout.
+pub(crate) type Grids = HashMap<String, GridPlan>;
+
+pub(crate) struct GridPlan {
+    columns: Vec<Track>,
+    rows: Vec<Track>,
+    cells: Vec<avenger_chart::grid::Cell>,
+}
+
+fn grid_tracks(style: &ComputedStyle, property: Property) -> Result<Vec<Track>, String> {
+    let Computed::Sequence(tracks) = style.get(property) else {
+        return Ok(vec![]);
+    };
+    if tracks.len() > avenger_chart::grid::MAX_TRACKS {
+        return Err(format!("{} exceeds the grid track limit", property.name()));
+    }
+    tracks
+        .iter()
+        .map(|v| match v {
+            Computed::Keyword("auto") => Ok(Track::auto()),
+            Computed::Number(px) if px.is_finite() && *px >= 0. => Ok(Track::px(*px)),
+            Computed::Fraction(fr) if fr.is_finite() && *fr > 0. => Ok(Track::fr(*fr)),
+            _ => Err(format!("invalid track in {}", property.name())),
+        })
+        .collect()
+}
+
+fn grid_plan<'a>(
+    style: &ComputedStyle,
+    items: impl Iterator<Item = (usize, &'a ComputedStyle)>,
+) -> Result<GridPlan, String> {
+    let mut columns = grid_tracks(style, Property::GridTemplateColumns)?;
+    if columns.is_empty() {
+        columns.push(Track::auto());
+    }
+    let mut rows = grid_tracks(style, Property::GridTemplateRows)?;
+    let items = items
+        .map(|(index, item)| {
+            // Oversized values must also fail on 32-bit hosts.
+            let line = |prop| {
+                item.integer(prop)
+                    .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+            };
+            avenger_chart::grid::Item {
+                index,
+                row: line(Property::GridRowStart),
+                column: line(Property::GridColumnStart),
+                rows: line(Property::GridRowEnd).unwrap_or(1),
+                columns: line(Property::GridColumnEnd).unwrap_or(1),
+            }
+        })
+        .collect::<Vec<_>>();
+    let (cells, n) = avenger_chart::grid::place(
+        columns.len(),
+        (!rows.is_empty()).then_some(rows.len()),
+        &items,
+    )?;
+    rows.resize(n.max(1), Track::auto());
+    Ok(GridPlan {
+        columns,
+        rows,
+        cells,
+    })
+}
+
+/// Check only active declarations. A container query can switch modes,
+/// change which axis supplies the bounds, or hide an entire subtree.
 pub(crate) fn validate_layouts(
     chart: &Chart,
     tree: &avenger_style::StyleTree,
     nodes: &StyleNodes,
     styles: &ComputedStyles,
     host: &avenger_style::HostInputs,
-) -> Result<(), crate::EvalError> {
-    for (path, node) in &nodes.nodes {
-        if !path.ends_with(".layout") {
-            continue;
-        }
+) -> Result<Grids, crate::EvalError> {
+    let mut grids = Grids::new();
+    // Report the first invalid layout in style-tree order.
+    let mut layouts = nodes
+        .nodes
+        .iter()
+        .filter(|(path, _)| path.ends_with(".layout"))
+        .collect::<Vec<_>>();
+    layouts.sort_unstable_by_key(|(_, node)| node.plot);
+    for (path, node) in layouts {
         if std::iter::successors(Some(node.plot), |&n| tree.parent(n))
             .any(|n| styles[n].is_hidden())
         {
@@ -506,11 +577,30 @@ pub(crate) fn validate_layouts(
         let style = &styles[node.plot];
         let column = style.keyword(Property::FlexDirection) == Some("column");
         let invalid = |reason: &str| {
+            let dimension = |v: Option<f32>| v.map_or_else(|| "auto".into(), |n| n.to_string());
             crate::EvalError::InvalidLayout(format!(
-                "{path} at {:?} × {:?}: {reason}",
-                host.width, host.height
+                "{path} at {} × {}: {reason}",
+                dimension(host.width),
+                dimension(host.height)
             ))
         };
+        let Some(Node::Layout(layout)) = node_at(chart, path).and_then(|node| node.node.as_ref())
+        else {
+            continue;
+        };
+        let items = layout.children.iter().enumerate().filter_map(|(i, child)| {
+            let slot = format!("{path}.children[{i}]");
+            let item = &styles[nodes.items[&node_path(child, &slot)]];
+            (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve))
+                .then_some((i, item))
+        });
+        if style.keyword(Property::Display) == Some("grid") {
+            grids.insert(
+                path.clone(),
+                grid_plan(style, items).map_err(|e| invalid(&e))?,
+            );
+            continue;
+        }
         if column && style.keyword(Property::FlexWrap) == Some("wrap") {
             return Err(invalid("flex-wrap: wrap requires flex-direction: row"));
         }
@@ -519,15 +609,8 @@ pub(crate) fn validate_layouts(
         } else {
             (Property::MinWidth, Property::MaxWidth)
         };
-        let Some(Node::Layout(layout)) = node_at(chart, path).and_then(|node| node.node.as_ref())
-        else {
-            continue;
-        };
-        for (i, child) in layout.children.iter().enumerate() {
-            let slot = format!("{path}.children[{i}]");
-            let item = &styles[nodes.items[&node_path(child, &slot)]];
-            if (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve))
-                && item.number(Property::FlexLength).is_none()
+        for (_, item) in items {
+            if item.number(Property::FlexLength).is_none()
                 && item
                     .number(min)
                     .zip(item.number(max))
@@ -537,7 +620,7 @@ pub(crate) fn validate_layouts(
             }
         }
     }
-    Ok(())
+    Ok(grids)
 }
 
 fn alignment(value: Option<&str>) -> Placement {
@@ -547,6 +630,31 @@ fn alignment(value: Option<&str>) -> Placement {
         Some("start") => Placement::fit(Position::Start),
         _ => Placement::stretch(Position::Start),
     }
+}
+
+/// A non-stretch alignment fits the entire child, including its guides.
+/// Keep its internal placement and size limits on the child.
+fn grid_item(
+    child: Layout<SlabId>,
+    parent: &ComputedStyle,
+    item: &ComputedStyle,
+) -> Layout<SlabId> {
+    let align = |this, default| {
+        item.keyword(this)
+            .filter(|v| *v != "auto")
+            .or_else(|| parent.keyword(default))
+    };
+    let x = align(Property::JustifySelf, Property::JustifyItems);
+    let y = align(Property::AlignSelf, Property::AlignItems);
+    if x == Some("stretch") && y == Some("stretch") {
+        return child;
+    }
+    Grid::new([Track::auto()], [Track::auto()])
+        .independent_cells()
+        .place(Direction::Horizontal, alignment(x))
+        .place(Direction::Vertical, alignment(y))
+        .child(GridSlot::new(0, 0), child)
+        .into()
 }
 
 fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> FlexItem<SlabId> {
@@ -591,8 +699,8 @@ pub(crate) fn padding(style: &ComputedStyle) -> Edges {
 fn track(track: Option<&proto::Track>) -> Track {
     match track.and_then(|track| track.size.as_ref().map(|size| (size, track.max))) {
         Some((track::Size::Length(length), _)) => Track::px(*length),
-        Some((track::Size::Share(share), Some(max))) => Track::fr_max(*share, max),
-        Some((track::Size::Share(share), None)) => Track::fr(*share),
+        Some((track::Size::Fr(share), Some(max))) => Track::fr_max(*share, max),
+        Some((track::Size::Fr(share), None)) => Track::fr(*share),
         None => Track::fr(1.0),
     }
 }
@@ -805,6 +913,39 @@ impl Lowering<'_> {
                 if style.is_hidden() {
                     return Leaf::new().into();
                 }
+                let justify = |default| match style.keyword(Property::JustifyContent) {
+                    Some("start") => Distribute::Start,
+                    Some("center") => Distribute::Center,
+                    Some("end") => Distribute::End,
+                    Some("space-between") => Distribute::SpaceBetween,
+                    Some("space-around") => Distribute::SpaceAround,
+                    Some("space-evenly") => Distribute::SpaceEvenly,
+                    _ => default,
+                };
+                if let Some(plan) = self.grids.get(&path) {
+                    let mut grid =
+                        Grid::new(plan.columns.iter().cloned(), plan.rows.iter().cloned())
+                            .independent_cells()
+                            .id(ids.node(&path))
+                            .padding(padding(style))
+                            .column_gap(Gap::new(style_number(style, Property::ColumnGap)))
+                            .row_gap(Gap::new(style_number(style, Property::RowGap)))
+                            .distribute(Direction::Horizontal, justify(Distribute::Stretch));
+                    for cell in &plan.cells {
+                        let child = &p.children[cell.index];
+                        let slot = format!("{path}.children[{}]", cell.index);
+                        let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
+                        let content = if item.is_hidden() {
+                            Leaf::new().into()
+                        } else {
+                            self.node(child, &slot, true, ids)
+                        };
+                        let slot =
+                            GridSlot::new(cell.column, cell.row).span(cell.columns, cell.rows);
+                        grid = grid.child(slot, grid_item(content, style, item));
+                    }
+                    return boxed!(grid, []);
+                }
                 let column = style.keyword(Property::FlexDirection) == Some("column");
                 let mut flex = if column {
                     Flex::column()
@@ -822,14 +963,7 @@ impl Lowering<'_> {
                 .column_gap(style_number(style, Property::ColumnGap))
                 .row_gap(style_number(style, Property::RowGap))
                 .align_items(alignment(style.keyword(Property::AlignItems)))
-                .justify_content(match style.keyword(Property::JustifyContent) {
-                    Some("center") => Distribute::Center,
-                    Some("end") => Distribute::End,
-                    Some("space-between") => Distribute::SpaceBetween,
-                    Some("space-around") => Distribute::SpaceAround,
-                    Some("space-evenly") => Distribute::SpaceEvenly,
-                    _ => Distribute::Start,
-                });
+                .justify_content(justify(Distribute::Start));
                 for (i, child) in p.children.iter().enumerate() {
                     let slot = format!("{path}.children[{i}]");
                     let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];

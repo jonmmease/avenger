@@ -863,6 +863,7 @@ impl Computer<'_> {
         .unwrap_or([0.0, 0.0, 0.0, 1.0]);
         match value {
             Value::Numeric(calc) => numeric(calc, property, &sizes),
+            Value::Fraction(n) => Computed::Fraction(*n),
             Value::Integer(value) => Computed::Integer(*value),
             Value::Color(color) => Computed::Color(resolve_color(color, current, self.host)),
             Value::Keyword(keyword) => Computed::Keyword(keyword),

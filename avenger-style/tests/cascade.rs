@@ -1531,3 +1531,26 @@ fn layout_defaults_and_item_shorthands_use_the_cascade() {
     assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
     assert_eq!(s[b].number(Property::FlexBasis), Some(0.));
 }
+
+#[test]
+fn grid_shorthands_set_both_lines_and_tracks_resolve_units() {
+    let mut tree = StyleTree::new(Element::Chart);
+    let grid = tree.add(tree.root(), Element::Plot);
+    let child = tree.add(grid, Element::Plot);
+    let s=styles(&with("plot { --tracks: auto 2em 0.5fr; font-size: 14px; grid-template-columns:var(--tracks) } plot > plot { grid-row: 2 / span 3; grid-column-start: 4; grid-column: span 2 }"),&tree,&HostInputs::default());
+    let Computed::Sequence(tracks) = s[grid].get(Property::GridTemplateColumns) else {
+        panic!()
+    };
+    assert_eq!(
+        tracks.as_ref(),
+        [
+            Computed::Keyword("auto"),
+            Computed::Number(28.),
+            Computed::Fraction(0.5)
+        ]
+    );
+    assert_eq!(s[child].integer(Property::GridRowStart), Some(2));
+    assert_eq!(s[child].integer(Property::GridRowEnd), Some(3));
+    assert_eq!(s[child].keyword(Property::GridColumnStart), Some("auto"));
+    assert_eq!(s[child].integer(Property::GridColumnEnd), Some(2));
+}

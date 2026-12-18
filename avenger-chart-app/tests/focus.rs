@@ -717,23 +717,58 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
             .with_scope(id, ScopeKind::Component)
             .focusable()
     };
-    let view =
-        Chart::builder(
-            Layout::builder().gap(8.).children([
-                NodeBuilder::from(button("back")),
+    let view = Chart::builder(
+        Layout::builder()
+            .gap(8.)
+            .classes(["buttons"])
+            .columns(3)
+            .children([
+                NodeBuilder::from(button("back")).item(LayoutItem::builder().row(1).column(3)),
                 NodeBuilder::from(Empty::builder())
                     .item(LayoutItem::builder().length(64.).reserve(true)),
                 NodeBuilder::from(button("next")),
             ]),
-        )
+    )
+    .build()
+    .unwrap();
+    use avenger_chart_app::{ChartApp, ChartUpdates};
+    let updates = ChartUpdates::new();
+    let css = ".buttons {display:grid}
+        @container (width < 600px) {.buttons {display:flex;flex-direction:column}}
+        @container (width < 400px) {.buttons {display:grid;grid-template-columns:1fr !important}}";
+    let mut app = ChartApp::new(view, cascade_with(css), engine())
+        .size([600., 160.])
+        .updates(&updates)
         .build()
+        .await
+        .unwrap()
+        .with_runtime(tokio::runtime::Handle::current())
         .unwrap();
-    let mut app = capturing(view).await;
-    for id in ["back", "next"] {
+    updates.capture_events(true);
+    app.refresh().await;
+    let resize = |width| {
+        WindowEvent::WindowResize(avenger_eventstream::window::WindowResizeEvent {
+            size: [width, 160.],
+        })
+    };
+    // Placement is reversed on screen. Tab still follows source order.
+    for (width, id) in [(600., "back"), (599., "next")] {
+        send(&mut app, [resize(width)]).await;
         let rows = moves(&mut app, [tab()]).await;
         assert!(
             rows.contains(&row(types::FOCUS, Some(id), Some(id))),
             "{rows:?}"
         );
     }
+    // A focused instance cannot receive keys while its grid is invalid.
+    let keys = moves(&mut app, [resize(350.), press(Key::Character('a'))]).await;
+    assert!(
+        keys.contains(&row(types::KEY_PRESS, None, None)),
+        "{keys:?}"
+    );
+    let restored = moves(&mut app, [resize(600.), tab()]).await;
+    assert!(
+        restored.contains(&row(types::FOCUS, Some("back"), Some("back"))),
+        "{restored:?}"
+    );
 }

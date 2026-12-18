@@ -36,6 +36,10 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "flex_wrap",
             "display",
             "wrap_mode",
+            "columns",
+            "grid_template_columns",
+            "grid_template_rows",
+            "justify_items",
         ],
     ),
     (
@@ -52,6 +56,11 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "max_width",
             "max_height",
             "align_self",
+            "row",
+            "column",
+            "row_span",
+            "column_span",
+            "justify_self",
         ],
     ),
     (
@@ -1248,6 +1257,40 @@ pub(crate) fn scale(
 }
 
 pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
+    use avenger_style::{
+        values::{Calc, Unit},
+        Value,
+    };
+    use proto::track::Size;
+    if let Some(n) = p.columns {
+        tree.set_inline(
+            node,
+            Property::GridTemplateColumns,
+            Value::Sequence(vec![Value::Keyword("auto"); n as usize]),
+        );
+    }
+    for (prop, template) in [
+        (Property::GridTemplateColumns, &p.grid_template_columns),
+        (Property::GridTemplateRows, &p.grid_template_rows),
+    ] {
+        if let Some(template) = template {
+            let tracks = &template.tracks;
+            tree.set_inline(
+                node,
+                prop,
+                Value::Sequence(
+                    tracks
+                        .iter()
+                        .map(|track| match track.size {
+                            None => Value::Keyword("auto"),
+                            Some(Size::Length(px)) => Value::Numeric(Calc::Leaf(px, Unit::Px)),
+                            Some(Size::Fr(n)) => Value::Fraction(n),
+                        })
+                        .collect(),
+                ),
+            );
+        }
+    }
     px(tree, node, Property::ColumnGap, p.column_gap.or(p.gap));
     px(tree, node, Property::RowGap, p.row_gap.or(p.gap));
     px(
@@ -1280,6 +1323,7 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
         Property::Display,
         match p.display() {
             proto::LayoutDisplay::Flex => Some("flex"),
+            proto::LayoutDisplay::Grid => Some("grid"),
             proto::LayoutDisplay::None => Some("none"),
             _ => None,
         },
@@ -1314,18 +1358,23 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
             _ => None,
         },
     );
-    keyword(
-        tree,
-        node,
-        Property::AlignItems,
-        match p.align_items() {
-            proto::CrossAlignment::Start => Some("start"),
-            proto::CrossAlignment::Center => Some("center"),
-            proto::CrossAlignment::End => Some("end"),
-            proto::CrossAlignment::Stretch => Some("stretch"),
-            _ => None,
-        },
-    );
+    for (property, alignment) in [
+        (Property::AlignItems, p.align_items()),
+        (Property::JustifyItems, p.justify_items()),
+    ] {
+        keyword(
+            tree,
+            node,
+            property,
+            match alignment {
+                proto::CrossAlignment::Start => Some("start"),
+                proto::CrossAlignment::Center => Some("center"),
+                proto::CrossAlignment::End => Some("end"),
+                proto::CrossAlignment::Stretch => Some("stretch"),
+                _ => None,
+            },
+        );
+    }
     keyword(
         tree,
         node,
@@ -1348,6 +1397,16 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
     for class in &p.classes {
         tree.add_class(node, class.clone());
     }
+    for (property, line) in [
+        (Property::GridRowStart, p.row),
+        (Property::GridColumnStart, p.column),
+        (Property::GridRowEnd, p.row_span),
+        (Property::GridColumnEnd, p.column_span),
+    ] {
+        if let Some(n) = line {
+            tree.set_inline(node, property, avenger_style::Value::Integer(i64::from(n)));
+        }
+    }
     px(tree, node, Property::MinWidth, p.min_width);
     px(tree, node, Property::MaxWidth, p.max_width);
     px(tree, node, Property::MinHeight, p.min_height);
@@ -1367,19 +1426,24 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
         Some(Basis::AutoBasis(_)) => keyword(tree, node, Property::FlexBasis, Some("auto")),
         None => {}
     }
-    keyword(
-        tree,
-        node,
-        Property::AlignSelf,
-        match p.align_self() {
-            proto::ItemAlignment::Start => Some("start"),
-            proto::ItemAlignment::Center => Some("center"),
-            proto::ItemAlignment::End => Some("end"),
-            proto::ItemAlignment::Stretch => Some("stretch"),
-            proto::ItemAlignment::Auto => Some("auto"),
-            _ => None,
-        },
-    );
+    for (property, alignment) in [
+        (Property::AlignSelf, p.align_self()),
+        (Property::JustifySelf, p.justify_self()),
+    ] {
+        keyword(
+            tree,
+            node,
+            property,
+            match alignment {
+                proto::ItemAlignment::Start => Some("start"),
+                proto::ItemAlignment::Center => Some("center"),
+                proto::ItemAlignment::End => Some("end"),
+                proto::ItemAlignment::Stretch => Some("stretch"),
+                proto::ItemAlignment::Auto => Some("auto"),
+                _ => None,
+            },
+        );
+    }
 }
 
 pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
