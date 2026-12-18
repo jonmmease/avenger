@@ -1944,6 +1944,24 @@ fn stylesheets_select_the_marks_of_a_private_part_of_an_instance_under_its_insta
 }
 
 #[test]
+fn a_text_box_keeps_its_private_component_scopes() {
+    use avenger_chart::proto::{ScopeKind, TextBox};
+    let chart = Chart::builder(TextBox::new("Ready"))
+        .build()
+        .unwrap()
+        .with_scope("label", ScopeKind::Component)
+        .with_scope("player", ScopeKind::Component);
+    let mut eval = evaluator(
+        chart,
+        cascade("text-box > component#player > component#label { offset: 7px; }"),
+    );
+    let nodes = nodes_of(eval.style_tree(), Element::Component);
+    assert_eq!(nodes.len(), 2);
+    let styles = eval.styles(&HostInputs::sized(400., 300.));
+    assert_eq!(styles[nodes[1]].number(Property::Offset), Some(7.));
+}
+
+#[test]
 fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_components() {
     use avenger_chart::proto::{Scope, ScopeKind};
     let scoped = |id: &str, scopes: &[(&str, ScopeKind)]| {

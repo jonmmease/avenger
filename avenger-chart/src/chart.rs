@@ -209,7 +209,24 @@ impl Chart {
         if let Some(view) = self.root_view() {
             view.focusable = true;
         } else {
-            self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+            self.each_plot(&mut |plot| {
+                each_layer!(plot, |layer| layer.focusable = true);
+                // A private guide can receive a press outside the plot. Route
+                // it to the outer scope, whose plots already draw the ring.
+                for guide in &mut plot.guide_views {
+                    if let Some(view) = guide
+                        .node
+                        .as_mut()
+                        .and_then(proto::node::Node::view_mut)
+                        .and_then(Option::as_mut)
+                    {
+                        if view.scopes.len() > 1 {
+                            view.focusable = true;
+                            view.own_focus_ring = true;
+                        }
+                    }
+                }
+            });
         }
         self
     }

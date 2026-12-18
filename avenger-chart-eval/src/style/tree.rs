@@ -159,10 +159,7 @@ pub(crate) fn build(
         let mut instance = None;
         let mut parent = plot_node;
         for scope in layer.layer.scopes() {
-            let element = match proto::ScopeKind::try_from(scope.kind) {
-                Ok(proto::ScopeKind::Tool) => Element::Tool,
-                _ => Element::Component,
-            };
+            let element = scope_element(scope);
             parent =
                 *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
                     let node = tree.add(parent, element);
@@ -369,6 +366,13 @@ fn plot_attributes(
     }
 }
 
+fn scope_element(scope: &proto::Scope) -> Element {
+    match proto::ScopeKind::try_from(scope.kind) {
+        Ok(proto::ScopeKind::Tool) => Element::Tool,
+        _ => Element::Component,
+    }
+}
+
 fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
     let side = match guide.orient() {
         proto::Side::Top => "top",
@@ -516,12 +520,17 @@ fn composition(
         inline::facet(tree, &facet_nodes, facet);
         facets.insert(path.clone(), facet_nodes);
     }
-    let scope = kind.view().and_then(|v| v.scopes.first());
-    let component = scope.map(|scope| {
-        let node = tree.add(plot_node, Element::Component);
-        identify(tree, node, &scope.id, &[]);
-        node
-    });
+    // The outer instance owns placement and focus. Preserve the private
+    // parts beneath it for selectors, as for scopes on a plot layer.
+    let mut component = None;
+    if let Some(view) = kind.view() {
+        let mut parent = plot_node;
+        for scope in &view.scopes {
+            parent = tree.add(parent, scope_element(scope));
+            identify(tree, parent, &scope.id, &[]);
+            component.get_or_insert(parent);
+        }
+    }
     nodes.insert(
         path.clone(),
         NodeNodes {

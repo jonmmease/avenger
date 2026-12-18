@@ -891,12 +891,11 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
         .unwrap(),
         "slider",
     );
-    let mut app = capturing(
-        Chart::builder(host.overlay([label, slider]))
-            .build()
-            .unwrap(),
-    )
-    .await;
+    let chart = Chart::builder(host.overlay([label, slider]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart.clone()).await;
+    let mut label_center = None;
     for id in ["check", "slider"] {
         let rows = moves(&mut app, [tab(), press(Key::Named(NamedKey::End))]).await;
         assert!(
@@ -909,5 +908,24 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
             "{rows:?}"
         );
         assert_eq!(rings(&app).len(), 1);
+        if id == "check" {
+            let [x, y, w, h, _] = rings(&app)[0];
+            label_center = Some([x + w / 2., y + h / 2.]);
+        }
     }
+    // When the host itself is a component, its private label belongs to it.
+    let mut app = capturing(chart.with_scope("player", ScopeKind::Component).focusable()).await;
+    let rows = moves(
+        &mut app,
+        [
+            moved(label_center.unwrap()),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(
+        rows.contains(&row(types::FOCUS, Some("player"), Some("player"))),
+        "{rows:?}"
+    );
 }
