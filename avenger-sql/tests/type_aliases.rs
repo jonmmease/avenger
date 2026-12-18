@@ -580,3 +580,38 @@ fn private_alias_arguments_must_be_available_before_the_view() {
         "{errors:?}"
     );
 }
+
+#[tokio::test]
+async fn geometry_defaults_and_explicit_arguments() {
+    use arrow::{
+        array::{BooleanArray, Int64Array},
+        datatypes::DataType,
+    };
+    let catalog = pass::catalog().with_module(&["geometry"], GEOMETRY);
+    let rows = pass::run_in(
+        &pass::session(),
+        &catalog,
+        include_str!("../../examples/sql-generics/charts/coordinates.av.sql"),
+    )
+    .await
+    .unwrap();
+    let batch = &rows[0];
+    assert_eq!(batch.column(0).data_type(), &DataType::Float64);
+    for (i, expected) in [(1, 7), (2, 3)] {
+        assert_eq!(
+            batch
+                .column(i)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            expected
+        );
+    }
+    assert!(batch
+        .column(3)
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .unwrap()
+        .value(0));
+}

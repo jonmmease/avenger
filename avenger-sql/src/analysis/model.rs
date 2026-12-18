@@ -244,6 +244,13 @@ pub struct NameUse {
     pub definition: Definition,
 }
 
+/// A single declaration, shared across uses with different arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AliasTemplate {
+    pub parameters: String,
+    pub body: crate::library::Ty,
+}
+
 /// What a name refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Definition {
@@ -252,6 +259,9 @@ pub enum Definition {
         name: String,
         definition: Option<TextRange>,
         item: Option<ModuleItem>,
+        template: Option<std::sync::Arc<AliasTemplate>>,
+        /// The expansion at this lexical occurrence. May contain function variables.
+        expansion: Option<std::sync::Arc<crate::library::Ty>>,
         ty: Option<DataType>,
         description: Option<String>,
     },

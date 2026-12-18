@@ -223,6 +223,23 @@ impl<'a> Resolver<'a> {
         let scope = self.scope(n.syntax());
         let at = n.range().start();
         if parts.len() == 1 {
+            if n.syntax()
+                .ancestors()
+                .find_map(ast::CreateTypeStmt::cast)
+                .and_then(|a| a.alias_param_list())
+                .is_some_and(|list| {
+                    list.alias_params().any(|p| {
+                        p.name()
+                            .and_then(|p| p.text())
+                            .is_some_and(|s| s.eq_ignore_ascii_case(&text))
+                    })
+                })
+            {
+                return Err(TypeError::new(
+                    n.range(),
+                    format!("Type parameter {text} shadows this alias"),
+                ));
+            }
             for list in n
                 .syntax()
                 .ancestors()
@@ -360,7 +377,9 @@ impl<'a> Resolver<'a> {
 impl Resolver<'_> {
     pub(crate) fn record_names(&self, root: &SyntaxNode, model: &mut crate::analysis::Model) {
         use crate::analysis::{Definition, ModuleItem, NameUse};
-        let mut record = |range, b: Binding| {
+        use std::sync::Arc;
+        let mut templates = HashMap::new();
+        let mut record = |range, b: Binding, application: Option<&ast::NamedType>| {
             let Some(name) = b.name() else { return };
             let definition = if b.module.is_none() {
                 b.decl.path().map(|p| p.range())
@@ -368,7 +387,62 @@ impl Resolver<'_> {
                 None
             };
             let description = b.description();
-            let ty = self.declaration(&b.decl);
+            let template = templates
+                .entry(b.decl.syntax().clone())
+                .or_insert_with(|| self.description(&b.decl).map(Arc::new))
+                .clone();
+            let expansion = application
+                .filter(|n| n.type_args().is_some())
+                .and_then(|n| {
+                    let args = n.type_args()?;
+                    args.gt()?;
+                    let commas = args
+                        .syntax()
+                        .children_with_tokens()
+                        .filter(|t| t.kind() == avenger_sql_syntax::SyntaxKind::COMMA)
+                        .count();
+                    if args.types().count() != commas + 1 {
+                        return None;
+                    }
+                    let vars = n
+                        .syntax()
+                        .ancestors()
+                        .find_map(|owner| {
+                            if let Some(list) = owner.children().find_map(ast::GenericList::cast) {
+                                Some(
+                                    list.generic_params()
+                                        .filter_map(|p| p.name()?.text())
+                                        .collect::<Vec<_>>(),
+                                )
+                            } else {
+                                let list = owner.children().find_map(ast::AliasParamList::cast)?;
+                                Some(
+                                    list.alias_params()
+                                        .filter_map(|p| p.name()?.text())
+                                        .collect(),
+                                )
+                            }
+                        })
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| s.to_ascii_uppercase())
+                        .collect::<Vec<_>>();
+                    let (ty, _) = self
+                        .pattern(
+                            &ast::Type::NamedType(n.clone()),
+                            &vars.iter().collect::<Vec<_>>(),
+                        )
+                        .ok()?;
+                    Some(Arc::new(ty))
+                });
+            let ty = if application.is_some_and(|n| n.type_args().is_some()) {
+                expansion
+                    .as_ref()
+                    .filter(|t| !crate::analysis::generic::symbolic(t))
+                    .map(|t| t.arrow())
+            } else {
+                self.declaration(&b.decl)
+            };
             let item = b.module.map(|module| ModuleItem {
                 module,
                 name: name.clone(),
@@ -380,13 +454,15 @@ impl Resolver<'_> {
                     definition,
                     item,
                     description,
+                    template,
+                    expansion,
                     ty,
                 },
             });
         };
         for decl in root.children().filter_map(ast::CreateTypeStmt::cast) {
             if let Some(path) = decl.path() {
-                record(path.range(), Binding { decl, module: None });
+                record(path.range(), Binding { decl, module: None }, None);
             }
         }
         for named in root.descendants().filter_map(ast::NamedType::cast) {
@@ -402,7 +478,7 @@ impl Resolver<'_> {
                 continue;
             }
             if let Ok(binding) = self.binding(&named) {
-                record(last.range(), binding);
+                record(last.range(), binding, Some(&named));
             }
         }
         for import in root
@@ -421,7 +497,7 @@ impl Resolver<'_> {
                 continue;
             };
             for b in self.imported(&import, &[alias]) {
-                record(last.range(), b);
+                record(last.range(), b, None);
             }
         }
     }

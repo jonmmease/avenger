@@ -232,7 +232,7 @@ pub(super) struct Generics {
     checks: Vec<Ty>,
 }
 
-pub(super) fn symbolic(ty: &Ty) -> bool {
+pub(crate) fn symbolic(ty: &Ty) -> bool {
     match ty {
         Ty::Var(_) => true,
         Ty::Array(element) => symbolic(element),
@@ -616,6 +616,36 @@ pub(super) use crate::library::form::same_type;
 /// directly from the signature, independently of which bodies the pass planned.
 pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_syntax::SyntaxNode) {
     use super::model::{Definition, NameUse};
+    for decl in root.children().filter_map(ast::CreateTypeStmt::cast) {
+        let Some(list) = decl.alias_param_list() else {
+            continue;
+        };
+        let mut parameters = BTreeMap::new();
+        for p in list.alias_params() {
+            let Some(name) = p.name() else { continue };
+            let Some(key) = name.text() else { continue };
+            let definition = Definition::TypeParameter {
+                declaration: p.syntax().to_string(),
+                definition: name.range(),
+            };
+            parameters.insert(key.to_ascii_uppercase(), definition.clone());
+            model.names.push(NameUse {
+                range: name.range(),
+                definition,
+            });
+        }
+        let Some(body) = decl.ty() else { continue };
+        for n in body.syntax().descendants().filter_map(ast::NamedType::cast) {
+            let Some(name) = n.name_ref() else { continue };
+            let Some(key) = name.text() else { continue };
+            if let Some(definition) = parameters.get(&key.to_ascii_uppercase()) {
+                model.names.push(NameUse {
+                    range: name.range(),
+                    definition: definition.clone(),
+                });
+            }
+        }
+    }
     for list in root.descendants().filter_map(ast::GenericList::cast) {
         let Some(owner) = list.syntax().parent() else {
             continue;

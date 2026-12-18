@@ -43,8 +43,8 @@ CREATE PRIVATE TABLE hidden AS (FROM shop.sales)",
         "MODULE util OPTIONS (description = 'Helpers');
 CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')]);
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
-CREATE PUBLIC TYPE Amount AS FLOAT64;
-CREATE PUBLIC AGGREGATE FUNCTION total(x Amount) RETURNS Amount AS (SUM(x));
+CREATE PUBLIC TYPE Amount<T = FLOAT64> AS T;
+CREATE PUBLIC AGGREGATE FUNCTION total(x Amount<Amount>) RETURNS Amount<FLOAT64> AS (SUM(x));
 CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
 CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, amount COLUMN OF t, n INT64) AS (FROM t |> WHERE amount > n);
 CREATE PRIVATE FUNCTION secret() AS (1);
@@ -247,7 +247,7 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
         [
             "util |  | twice | util |  | twice | FUNCTION | INT64 | SQL | x * 2 | -",
             "util |  | add_any | util |  | add_any | FUNCTION | - | SQL | x + y | -",
-            "util |  | total | util |  | total | AGGREGATE FUNCTION | Amount | SQL | SUM(x) | -",
+            "util |  | total | util |  | total | AGGREGATE FUNCTION | Amount<FLOAT64> | SQL | SUM(x) | -",
             "util |  | change | util |  | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
             "util |  | above | util |  | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
         ]
@@ -273,8 +273,8 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
             "add_any | 0 | YES | - | -",
             "add_any | 1 | NO | x | ANY TYPE",
             "add_any | 2 | NO | y | ANY TYPE",
-            "total | 0 | YES | - | Amount",
-            "total | 1 | NO | x | Amount",
+            "total | 0 | YES | - | Amount<FLOAT64>",
+            "total | 1 | NO | x | Amount<Amount>",
             "change | 0 | YES | - | FLOAT64",
             "change | 1 | NO | v | FLOAT64",
             "change | 2 | NO | n | INT64",

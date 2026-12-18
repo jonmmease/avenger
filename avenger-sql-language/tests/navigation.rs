@@ -542,3 +542,13 @@ fn generic_body_references_do_not_depend_on_calls_or_branch_selection() {
         assert!(doc.rename(at, "Point").is_err());
     }
 }
+
+#[test]
+fn alias_parameters_have_lexical_references_and_rename_protection() {
+    let doc = document("CREATE TYPE DateKey AS DATE; CREATE TYPE Pair<Item,Other = DateKey> AS STRUCT<x Item, y ARRAY<Item>>;");
+    let at = find(&doc, "Item", 0);
+    assert_eq!(target(&doc, "Item", 2), Some(("Item", usize::from(at))));
+    assert_eq!(doc.rename(at, "Element").unwrap().len(), 3);
+    assert!(doc.rename(at, "DateKey").is_err());
+    assert!(doc.rename(at, "Other").is_err());
+}

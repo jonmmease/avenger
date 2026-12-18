@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use avenger_sql::library::Ty;
 use avenger_sql::{
     analysis::{
         match_recognize_part, Column, Definition, OperatorScope, Place, PlaceKind, RangeVariable,
@@ -380,7 +381,7 @@ impl Document {
             for expected in expected_at(&self.text, start, self.role) {
                 match expected {
                     Expected::Expression => values = true,
-                    Expected::Type if accepts_type(token) => {
+                    Expected::Type if accepts_type(self, token) => {
                         let context = AliasContext::at(Some(token));
                         self.aliases_at(start, context, &mut items);
                         generic_items(token, &mut items, self);
@@ -412,7 +413,7 @@ impl Document {
                 }
             }
             if values {
-                type_test_items(token, &mut items);
+                type_test_items(self, token, &mut items);
                 for word in ["TRUE", "FALSE", "NULL", "CAST", "SAFE_CAST"] {
                     items.simple(word.into(), CompletionKind::Keyword, None, rank::KEYWORD);
                 }
@@ -633,7 +634,10 @@ impl Document {
                     }
                 }
                 Expected::Type => {
-                    if before.as_ref().is_some_and(|token| !accepts_type(token)) {
+                    if before
+                        .as_ref()
+                        .is_some_and(|token| !accepts_type(self, token))
+                    {
                         continue;
                     }
                     let context = AliasContext::at(before.as_ref());
@@ -749,7 +753,7 @@ impl Document {
                     }
                 }
                 if calls {
-                    type_test_items(before, &mut items);
+                    type_test_items(self, before, &mut items);
                 }
                 self.argument_values(&root, start, place, before, calls, &mut items);
             }
@@ -1075,6 +1079,7 @@ impl Document {
             if let Definition::TypeAlias {
                 name,
                 definition: Some(at),
+                template,
                 ty,
                 ..
             } = &usage.definition
@@ -1083,12 +1088,15 @@ impl Document {
                     && defining != Some(*at)
                     && !shadows_type(before.as_ref(), name)
                     && (self.role == Role::Module || at.end() < start)
-                    && context.accepts(ty.as_ref())
+                    && context.alias(ty.as_ref(), template.as_deref())
                 {
                     items.simple(
                         quote(name),
                         CompletionKind::Type,
-                        ty.as_ref().map(googlesql_name),
+                        template
+                            .as_ref()
+                            .map(|t| format!("{}{} AS {}", name, t.parameters, t.body))
+                            .or_else(|| ty.as_ref().map(googlesql_name)),
                         rank::KEYWORD,
                     );
                 }
@@ -2971,9 +2979,22 @@ fn parameters_at(token: &SyntaxToken) -> impl Iterator<Item = ast::GenericParam>
         .flat_map(|g| g.generic_params())
 }
 
+fn alias_parameters(token: &SyntaxToken) -> impl Iterator<Item = ast::AliasParam> {
+    token
+        .parent_ancestors()
+        .find_map(ast::CreateTypeStmt::cast)
+        .and_then(|decl| decl.alias_param_list())
+        .into_iter()
+        .flat_map(|l| l.alias_params())
+}
+
 pub(crate) fn shadows_type(before: Option<&SyntaxToken>, name: &str) -> bool {
     before.is_some_and(|token| {
-        parameters_at(token).any(|p| {
+        alias_parameters(token).any(|p| {
+            p.name()
+                .and_then(|n| n.text())
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) || parameters_at(token).any(|p| {
             p.name()
                 .and_then(|n| n.text())
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
@@ -2983,7 +3004,18 @@ pub(crate) fn shadows_type(before: Option<&SyntaxToken>, name: &str) -> bool {
 
 // The final query sees the row types. State can only use types that a
 // non-row argument can bind before that query runs.
-fn available_parameters(token: &SyntaxToken) -> impl Iterator<Item = ast::GenericParam> {
+fn available_parameters<'a>(
+    token: &'a SyntaxToken,
+    doc: &'a Document,
+) -> impl Iterator<Item = ast::GenericParam> + 'a {
+    fn mentions(ty: &Ty, name: &str) -> bool {
+        match ty {
+            Ty::Var(n) => n.eq_ignore_ascii_case(name),
+            Ty::Array(t) => mentions(t, name),
+            Ty::Struct(fields) => fields.iter().any(|(_, t)| mentions(t, name)),
+            _ => false,
+        }
+    }
     let private = token
         .parent_ancestors()
         .find_map(ast::ComponentBody::cast)
@@ -3004,26 +3036,30 @@ fn available_parameters(token: &SyntaxToken) -> impl Iterator<Item = ast::Generi
             let Some(ast::ParamType::Type(t)) = p.param_type() else {
                 return false;
             };
-            t.syntax()
-                .descendants()
-                .filter_map(ast::NamedType::cast)
-                .any(|n| {
-                    n.name_ref()
-                        .and_then(|r| r.text())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&name))
-                })
+            pattern(doc, &t).is_some_and(|ty| mentions(&ty, &name))
         })
     })
 }
 
-fn generic_names(token: &SyntaxToken) -> impl Iterator<Item = String> {
-    available_parameters(token).filter_map(|param| param.name()?.text())
+fn generic_names<'a>(
+    token: &'a SyntaxToken,
+    doc: &'a Document,
+) -> impl Iterator<Item = String> + 'a {
+    available_parameters(token, doc).filter_map(|param| param.name()?.text())
 }
 
 fn generic_items(token: &SyntaxToken, items: &mut Items, document: &Document) {
     let context = AliasContext::at(Some(token));
     if token.kind() == SyntaxKind::DOT || context == AliasContext::Constructor {
         return;
+    }
+    if !token
+        .parent_ancestors()
+        .any(|n| ast::AliasParamList::can_cast(n.kind()))
+    {
+        for name in alias_parameters(token).filter_map(|p| p.name()?.text()) {
+            items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
+        }
     }
     let slot = token.parent_ancestors().find(|n| {
         matches!(
@@ -3045,13 +3081,14 @@ fn generic_items(token: &SyntaxToken, items: &mut Items, document: &Document) {
             SyntaxKind::DECLARE_STMT
             | SyntaxKind::COLUMN_DEF
             | SyntaxKind::TYPE_TEST_EXPR
+            | SyntaxKind::BRACED_EXPR
             | SyntaxKind::CAST_EXPR
             | SyntaxKind::ARRAY_EXPR
             | SyntaxKind::STRUCT_EXPR,
         ) if in_body(token) => (),
         _ => return,
     }
-    for p in available_parameters(token) {
+    for p in available_parameters(token, document) {
         let Some(name) = p.name().and_then(|n| n.text()) else {
             continue;
         };
@@ -3090,9 +3127,9 @@ fn in_body(token: &SyntaxToken) -> bool {
     })
 }
 
-fn type_test_items(token: &SyntaxToken, items: &mut Items) {
+fn type_test_items(doc: &Document, token: &SyntaxToken, items: &mut Items) {
     if in_body(token) {
-        for name in generic_names(token) {
+        for name in generic_names(token, doc) {
             items.simple(
                 format!("{} IS", quote(&name)),
                 CompletionKind::Keyword,
@@ -3103,7 +3140,7 @@ fn type_test_items(token: &SyntaxToken, items: &mut Items) {
     }
 }
 
-pub(crate) fn accepts_type(token: &SyntaxToken) -> bool {
+pub(crate) fn accepts_type(doc: &Document, token: &SyntaxToken) -> bool {
     let test = if matches!(token.kind(), SyntaxKind::IS_KW | SyntaxKind::NOT_KW) {
         token.parent()
     } else {
@@ -3128,7 +3165,7 @@ pub(crate) fn accepts_type(token: &SyntaxToken) -> bool {
     let Some(names) = path.path().and_then(|p| p.names()) else {
         return false;
     };
-    matches!(names.as_slice(), [name] if generic_names(token).any(|n| n.eq_ignore_ascii_case(name)))
+    matches!(names.as_slice(), [name] if generic_names(token, doc).any(|n| n.eq_ignore_ascii_case(name)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3141,6 +3178,12 @@ pub(crate) enum AliasContext {
 impl AliasContext {
     pub(crate) fn at(token: Option<&SyntaxToken>) -> Self {
         let Some(token) = token else { return Self::Any };
+        if token
+            .parent_ancestors()
+            .any(|node| ast::TypeArgs::can_cast(node.kind()))
+        {
+            return Self::Any;
+        }
         if token.kind() == SyntaxKind::NEW_KW
             || token
                 .parent_ancestors()
@@ -3165,6 +3208,28 @@ impl AliasContext {
         } else {
             Self::Any
         }
+    }
+
+    pub(crate) fn alias(
+        self,
+        ty: Option<&DataType>,
+        template: Option<&avenger_sql::analysis::AliasTemplate>,
+    ) -> bool {
+        if let Some(t) = template {
+            match (self, &t.body) {
+                (_, Ty::Var(_)) => return true,
+                (Self::Constructor, Ty::Struct(fields)) => {
+                    let mut seen = HashSet::new();
+                    return !fields.is_empty()
+                        && fields
+                            .iter()
+                            .all(|(k, _)| !k.is_empty() && seen.insert(k.to_ascii_lowercase()));
+                }
+                (Self::GuardCast, Ty::String | Ty::Int64 | Ty::Float64 | Ty::Bool) => return true,
+                _ => {}
+            }
+        }
+        self.accepts(ty)
     }
 
     pub(crate) fn accepts(self, ty: Option<&DataType>) -> bool {
@@ -3204,13 +3269,18 @@ fn constructor_shape(
     enum Shape {
         Fields(Vec<ast::StructField>),
         Data(DataType),
+        Pattern(Ty),
     }
     let from_type = |ty: ast::Type| match ty {
         ast::Type::StructType(s) => Some(Shape::Fields(s.struct_fields().collect())),
         ast::Type::NamedType(n) => {
             let at = n.name_refs().last()?.range();
             model.names.iter().find_map(|u| match &u.definition {
-                Definition::TypeAlias { ty, .. } if u.range == at => ty.clone().map(Shape::Data),
+                Definition::TypeAlias { ty, expansion, .. } if u.range == at => expansion
+                    .as_deref()
+                    .cloned()
+                    .map(Shape::Pattern)
+                    .or_else(|| ty.clone().map(Shape::Data)),
                 _ => None,
             })
         }
@@ -3242,6 +3312,11 @@ fn constructor_shape(
     };
     for name in path.into_iter().rev() {
         shape = match shape {
+            Shape::Pattern(Ty::Struct(fs)) => Shape::Pattern(
+                fs.into_iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&name))?
+                    .1,
+            ),
             Shape::Data(DataType::Struct(fs)) => Shape::Data(
                 fs.iter()
                     .find(|f| f.name().eq_ignore_ascii_case(&name))?
@@ -3266,10 +3341,49 @@ fn constructor_shape(
                 .filter_map(|f| Some((f.name()?.text()?, f.ty()?.syntax().to_string())))
                 .collect(),
         ),
+        Shape::Pattern(Ty::Struct(fs)) => {
+            Some(fs.into_iter().map(|(k, t)| (k, t.to_string())).collect())
+        }
+        Shape::Pattern(_) => None,
         Shape::Data(ty) => struct_fields(&ty),
     }
 }
 
+fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
+    match ty {
+        ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
+        ast::Type::StructType(s) => {
+            return Some(Ty::Struct(
+                s.struct_fields()
+                    .map(|f| {
+                        Some((
+                            f.name().and_then(|n| n.text()).unwrap_or_default(),
+                            pattern(doc, &f.ty()?)?,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ))
+        }
+        ast::Type::NamedType(n) => {
+            if let Some(usage) = doc.model().name_at(n.name_refs().last()?.range().start()) {
+                match &usage.definition {
+                    Definition::TypeAlias { expansion, ty, .. } => {
+                        return expansion
+                            .as_deref()
+                            .cloned()
+                            .or_else(|| Ty::of_arrow(ty.as_ref()?))
+                    }
+                    Definition::TypeParameter { .. } => {
+                        return Some(Ty::Var(n.name_ref()?.text()?.to_ascii_uppercase()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    Ty::of_arrow(&avenger_sql::types::arrow_type(ty).ok()?)
+}
 fn accepts_chain(
     document: &Document,
     create: &ast::CreateFunctionStmt,
@@ -3285,36 +3399,6 @@ fn accepts_chain(
     let Some(ast::ParamType::Type(ty)) = first.param_type() else {
         return true;
     };
-    fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
-        match ty {
-            ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
-            ast::Type::StructType(s) => {
-                return Some(Ty::Struct(
-                    s.struct_fields()
-                        .map(|f| {
-                            Some((
-                                f.name().and_then(|n| n.text()).unwrap_or_default(),
-                                pattern(doc, &f.ty()?)?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()?,
-                ))
-            }
-            ast::Type::NamedType(n) => {
-                if let Some(usage) = doc.model().name_at(n.name_refs().last()?.range().start()) {
-                    match &usage.definition {
-                        Definition::TypeAlias { ty, .. } => return Ty::of_arrow(ty.as_ref()?),
-                        Definition::TypeParameter { .. } => {
-                            return Some(Ty::Var(n.name_ref()?.text()?.to_ascii_uppercase()))
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ty::of_arrow(&avenger_sql::types::arrow_type(ty).ok()?)
-    }
     let Some(receiver) = pattern(document, &ty) else {
         return true;
     };

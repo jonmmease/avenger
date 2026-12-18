@@ -1000,3 +1000,34 @@ fn imported_types_complete_only_on_the_type_side_of_a_test() {
         assert_eq!(items.iter().any(|i| i.label == "Point"), expected, "{sql}");
     }
 }
+
+#[test]
+fn nested_imported_aliases_preserve_arguments_and_hide_private_names() {
+    let sql = "IMPORT MODULE weather AS w; FROM one_row |> SELECT w.wrap(NULL)";
+    let module = "MODULE weather;
+        CREATE PUBLIC TYPE Boxed<T> AS STRUCT<v T>;
+        CREATE PRIVATE TYPE Hidden<T> AS STRUCT<inner_v T>;
+        CREATE PUBLIC FUNCTION wrap(v Boxed<Hidden<Boxed<INT64>>>) RETURNS Boxed<INT64> AS (v.v.inner_v);";
+    let p = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_files([
+        (
+            MODULE,
+            FileRole::Module {
+                names: vec!["weather".into()],
+            },
+            module,
+        ),
+        (PLAIN, FileRole::Chart, sql),
+    ]);
+    let help = p
+        .signature_help(PLAIN, at(&p, PLAIN, "wrap(NULL", 0, 6))
+        .unwrap();
+    assert_eq!(
+        help.signatures[0].label,
+        "w.wrap(v: w.Boxed<STRUCT<inner_v STRUCT<v INT64>>>) -> w.Boxed<INT64>"
+    );
+}

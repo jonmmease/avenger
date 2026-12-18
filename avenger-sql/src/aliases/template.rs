@@ -458,6 +458,25 @@ impl Resolver<'_> {
         )
     }
 
+    pub(super) fn description(
+        &self,
+        decl: &ast::CreateTypeStmt,
+    ) -> Option<crate::analysis::AliasTemplate> {
+        let list = decl.alias_param_list()?;
+        let names = list
+            .alias_params()
+            .filter_map(|p| p.name()?.text())
+            .collect::<Vec<_>>();
+        let template = self.compiler().template(decl).ok()?;
+        if template.used.len() != names.len() {
+            return None;
+        }
+        Some(crate::analysis::AliasTemplate {
+            parameters: list.syntax().to_string(),
+            body: template.body.lower(&names.iter().collect::<Vec<_>>()),
+        })
+    }
+
     pub(super) fn check_template(&self, decl: &ast::CreateTypeStmt) -> Result<()> {
         self.compiler().template(decl).map(drop)
     }
