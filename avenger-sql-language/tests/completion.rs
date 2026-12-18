@@ -1609,3 +1609,29 @@ fn a_selector_source_quotes_the_table_name() {
         complete("CREATE TABLE FUNCTION f<T>(`source table` ANY TABLE, keep COLUMNS<T> OF $0");
     assert_eq!(labels(&items, CompletionKind::Table), ["`source table`"]);
 }
+
+#[test]
+fn constructor_completion_filters_aliases_and_supplied_fields() {
+    let header =
+        "CREATE TYPE Point AS STRUCT<x FLOAT64, y FLOAT64>; CREATE TYPE Distance AS FLOAT64;
+        CREATE TYPE Unnamed AS STRUCT<INT64>;";
+    let (guard, _) = complete(&format!(
+        "{header} FROM one_row |> IF CAST(1 AS $0) > 0 THEN ()"
+    ));
+    let types = labels(&guard, CompletionKind::Type);
+    assert!(types.contains(&"Distance"));
+    assert!(!types.contains(&"Point"));
+    let (types, _) = complete(&format!("{header} FROM one_row |> SELECT NEW $0"));
+    assert_eq!(labels(&types, CompletionKind::Type), ["Point"]);
+    let (fields, _) = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Point {{x:1, $0}}"
+    ));
+    assert_eq!(labels(&fields, CompletionKind::Field), ["y"]);
+    for expr in [
+        "STRUCT<p Point> {p: {x: 1, $0}}",
+        "CAST({p: {x: 1, $0}} AS STRUCT<p Point>)",
+    ] {
+        let (fields, _) = complete(&format!("{header} FROM one_row |> SELECT {expr}"));
+        assert_eq!(labels(&fields, CompletionKind::Field), ["y"], "{expr}");
+    }
+}

@@ -259,3 +259,39 @@ async fn generic_project_specializes_the_daily_chart() {
     assert!(project.diagnostics(DAILY).is_empty());
     assert_eq!(project.charts(DAILY).await.unwrap().len(), 1);
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn chart_state_tracks_imported_type_changes() {
+    let module = "modules/geometry.av.sql";
+    let source = "MODULE geometry; CREATE PUBLIC TYPE Point AS STRUCT<x FLOAT64, y FLOAT64>;";
+    let chart = "IMPORT MODULE geometry AS g;
+        DECLARE p g.Point DEFAULT NEW g.Point { y: 2, x: 1 };
+        FROM one_row |> SELECT p.x AS x, p.y AS y
+        |> AGGREGATE mark_symbol(x => x, y => y) AS chart;";
+    let project = SqlProject::open(
+        "points",
+        vec![
+            ("avenger.toml".into(), vec![]),
+            (module.into(), source.as_bytes().to_vec()),
+            (CHART.into(), chart.as_bytes().to_vec()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(
+        project.diagnostics(CHART).is_empty(),
+        "{:?}",
+        project.diagnostics(CHART)
+    );
+    let original = project.charts(CHART).await.unwrap();
+    assert_eq!(original.len(), 1);
+    project
+        .set_text(module, source.replace("y FLOAT64", "z FLOAT64"))
+        .await
+        .unwrap();
+    assert!(!project.diagnostics(CHART).is_empty());
+    project.set_text(module, source.into()).await.unwrap();
+    assert!(project.diagnostics(CHART).is_empty());
+    assert_eq!(project.charts(CHART).await.unwrap().len(), 1);
+}

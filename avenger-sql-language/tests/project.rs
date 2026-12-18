@@ -339,3 +339,82 @@ fn a_module_statement_in_a_script_names_the_file_of_its_module() {
         assert_eq!(help(project.with_modules_root("lib"), statement), None);
     }
 }
+
+#[test]
+fn type_imports_keep_their_identity() {
+    let module = "MODULE geo; CREATE PUBLIC TYPE Point AS STRUCT<x FLOAT64,y FLOAT64> OPTIONS(description='Coordinates'); CREATE PUBLIC FUNCTION point(v INT64) AS (v); CREATE PRIVATE TYPE Hidden AS STRING;";
+    let sql = "IMPORT MODULE geo AS g; CREATE TYPE P AS g.Point; FROM one_row |> SELECT NEW P {x: 1, y: 2} AS v, g.point(2) AS n";
+    let mut project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_modules_root("modules")
+    .with_files([
+        (
+            "modules/geo.av.sql",
+            FileRole::Module {
+                names: vec!["geo".into()],
+            },
+            module,
+        ),
+        ("test.av.sql", FileRole::Chart, sql),
+    ]);
+    let path = "test.av.sql";
+    assert_eq!(project.diagnostics(path), []);
+    let at = |s: &str| Offset::from(sql.find(s).unwrap() as u32);
+    let link = project.definition(path, at("Point")).unwrap();
+    assert_eq!(&module[link.target], "Point");
+    assert_eq!(
+        &module[project.definition(path, at("point")).unwrap().target],
+        "point"
+    );
+    let hover = project.hover(path, at("Point")).unwrap();
+    assert!(hover.markdown.contains("Coordinates"), "{hover:?}");
+    let items = project.completions(path, at("Point")).items;
+    assert!(
+        items.iter().any(|i| i.label == "Point")
+            && !items
+                .iter()
+                .any(|i| i.label == "point" || i.label == "Hidden"),
+        "{items:?}"
+    );
+    let qualifier = project.rename(path, at("g.Point"), "shapes").unwrap();
+    assert_eq!(qualifier[path].len(), 3);
+    let local = project.rename(path, at("P AS"), "Position").unwrap();
+    assert_eq!(local[path].len(), 2);
+    let edits = project.rename(path, at("Point"), "Vector").unwrap();
+    assert_eq!(edits[path].len(), 1);
+    assert_eq!(edits["modules/geo.av.sql"].len(), 1);
+    let references = project.references(path, at("Point"));
+    assert_eq!(references.len(), 2, "{references:?}");
+    project.set_texts([(
+        "modules/geo.av.sql",
+        module.replace("y FLOAT64", "z STRING"),
+    )]);
+    assert!(project
+        .diagnostics(path)
+        .iter()
+        .any(|d| d.message.contains("Unknown field")));
+    let captured = "IMPORT MODULE geo.*; CREATE FUNCTION f<T>(a T, b Point) RETURNS T AS (a);";
+    project.set_texts([("modules/geo.av.sql", module), (path, captured)]);
+    assert_eq!(project.diagnostics(path), []);
+    let at_point = Offset::from(captured.find("Point").unwrap() as u32);
+    assert!(project
+        .rename(path, at_point, "T")
+        .unwrap_err()
+        .contains("type aliases"));
+    let mixed = "IMPORT MODULE geo.Point AS Pt; FROM one_row |> SELECT NEW Pt {x: 1, y: 2} AS p, Pt(2) AS n";
+    project.set_texts([("modules/geo.av.sql", module), (path, mixed)]);
+    assert_eq!(project.diagnostics(path), []);
+    let use_site = Offset::from(mixed.find("Pt {").unwrap() as u32);
+    assert!(project
+        .hover(path, use_site)
+        .unwrap()
+        .markdown
+        .contains("TYPE Pt AS"));
+    assert!(project
+        .rename(path, use_site, "Other")
+        .unwrap_err()
+        .contains("both"));
+}

@@ -27,7 +27,7 @@ use avenger_sql_syntax::{
 use crate::{
     completion::{
         argument_list, component_detail, host_array_of, member_sort, merge, reads_rows,
-        sql_parameters, CompletionItem, CompletionKind, Completions, HostArray,
+        sql_parameters, AliasContext, CompletionItem, CompletionKind, Completions, HostArray,
     },
     hover::{component_header, create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
@@ -40,6 +40,7 @@ use crate::{
 /// The statement of a member.
 #[derive(Clone, Debug)]
 pub(crate) enum Statement {
+    Type(ast::CreateTypeStmt),
     Function(ast::CreateFunctionStmt),
     Component(ast::CreateComponentStmt),
     Constant(ast::CreateConstantStmt),
@@ -77,6 +78,7 @@ impl Member {
 /// of an import of one member.
 #[derive(Clone, Debug)]
 pub(crate) struct Qualified {
+    is_type: bool,
     /// The range of the qualifier and the import that it names, for a qualified name.
     pub(crate) qualifier: Option<(TextRange, ast::ImportStmt)>,
     /// The range of the member's name as the document writes it.
@@ -187,6 +189,11 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
                 Statement::Component(create.clone()),
                 create.scope_kind(),
             ),
+            ast::Stmt::CreateTypeStmt(create) => member(
+                create.path(),
+                Statement::Type(create.clone()),
+                create.scope_kind(),
+            ),
             ast::Stmt::CreateConstantStmt(create) => member(
                 create.name_path(),
                 Statement::Constant(create.clone()),
@@ -234,6 +241,19 @@ fn leading_comment(node: &SyntaxNode) -> Option<String> {
 fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
     let model = document.model();
     let parents: &[SyntaxKind] = match member.statement {
+        Statement::Type(_) => {
+            return model
+                .names
+                .iter()
+                .filter_map(|u| match &u.definition {
+                    Definition::TypeAlias {
+                        definition: Some(at),
+                        ..
+                    } if *at == member.range && u.range != member.range => Some(u.range),
+                    _ => None,
+                })
+                .collect()
+        }
         Statement::Function(_) => &[
             SyntaxKind::CALL_EXPR,
             SyntaxKind::TVF_SOURCE,
@@ -298,12 +318,18 @@ impl Project {
 
     /// The public member `item`, of a standard module or of the project's.
     fn exported_member(&self, item: &ModuleItem) -> Option<Member> {
+        self.exported_item(item, false)
+    }
+    fn exported_item(&self, item: &ModuleItem, is_type: bool) -> Option<Member> {
         let root = match standard::module(&item.module) {
             Some(module) => avenger_sql_syntax::parse_module(module.text).syntax(),
             None => self.module_file(&item.module)?.1.root(),
         };
-        (module_members(&root).into_iter())
-            .find(|member| member.public && member.matches(&[], &item.name))
+        (module_members(&root).into_iter()).find(|member| {
+            member.public
+                && matches!(member.statement, Statement::Type(_)) == is_type
+                && member.matches(&[], &item.name)
+        })
     }
 
     /// The header of the public function, component, or tool `item`, of a standard module or of
@@ -312,7 +338,7 @@ impl Project {
         match self.exported_member(item)?.statement {
             Statement::Function(create) => Some(Header::from(&create)),
             Statement::Component(create) => Some(Header::from(&create)),
-            Statement::Constant(_) | Statement::Relation(..) => None,
+            Statement::Type(_) | Statement::Constant(_) | Statement::Relation(..) => None,
         }
     }
 
@@ -375,6 +401,7 @@ impl Project {
                         None
                     };
                     return Some(Qualified {
+                        is_type: false,
                         qualifier,
                         member: last.syntax().text_range(),
                         name: last.text()?,
@@ -390,6 +417,7 @@ impl Project {
                         None => self.relation_item(&path.names()?)?,
                     };
                     return Some(Qualified {
+                        is_type: false,
                         qualifier: None,
                         member,
                         name: last.text()?,
@@ -410,6 +438,7 @@ impl Project {
                     [name] => {
                         let member = name.syntax().text_range();
                         Some(Qualified {
+                            is_type: false,
                             qualifier: None,
                             member,
                             name: name.text()?,
@@ -432,9 +461,11 @@ impl Project {
                         let (_, import) = imports.iter().find(|(name, _)| *name == text)?;
                         let name = second.text()?;
                         let module = import.path()?.names()?;
-                        let export = (self.exports(&module).into_iter())
-                            .find(|export| export.name.eq_ignore_ascii_case(&name))?;
+                        let export = (self.exports(&module).into_iter()).find(|export| {
+                            !export.is_type && export.name.eq_ignore_ascii_case(&name)
+                        })?;
                         Some(Qualified {
+                            is_type: false,
                             qualifier: Some((qualifier, import.clone())),
                             member: second.syntax().text_range(),
                             name,
@@ -445,6 +476,41 @@ impl Project {
                     _ => None,
                 }
             })
+            .chain(model.names.iter().filter_map(|usage| {
+                let Definition::TypeAlias {
+                    item: Some(item), ..
+                } = &usage.definition
+                else {
+                    return None;
+                };
+                let member = usage.range;
+                let token = root.token_at_offset(member.start()).right_biased()?;
+                let qualifier = token
+                    .parent_ancestors()
+                    .find_map(ast::NamedType::cast)
+                    .and_then(|n| {
+                        let first = n.name_refs().next()?;
+                        if first.range() == member {
+                            return None;
+                        }
+                        let text = first.text()?;
+                        let (_, import) = imports
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&text))?;
+                        Some((first.range(), import.clone()))
+                    });
+                Some(Qualified {
+                    is_type: true,
+                    qualifier,
+                    member,
+                    name: token
+                        .parent_ancestors()
+                        .find_map(ast::NameRef::cast)?
+                        .text()?,
+                    reaches: item.clone(),
+                    schema: vec![],
+                })
+            }))
             .collect()
     }
 
@@ -479,7 +545,11 @@ impl Project {
         let (module, document) = self.module_file(&item.module)?;
         let member = module_members(&document.root())
             .into_iter()
-            .find(|member| member.public && member.matches(&qualified.schema, &item.name))?;
+            .find(|member| {
+                member.public
+                    && matches!(member.statement, Statement::Type(_)) == qualified.is_type
+                    && member.matches(&qualified.schema, &item.name)
+            })?;
         Some((module.to_string(), member))
     }
 
@@ -506,8 +576,19 @@ impl Project {
         if !matches!(self.role(path), Some(FileRole::Module { .. })) {
             return None;
         }
-        let member = (module_members(&document.root()).into_iter())
-            .find(|member| member.public && member.range.contains_inclusive(offset))?;
+        let local = document
+            .model()
+            .name_at(offset)
+            .and_then(|usage| match usage.definition {
+                Definition::TypeAlias {
+                    definition: Some(range),
+                    ..
+                } => Some(range),
+                _ => None,
+            });
+        let member = module_members(&document.root())
+            .into_iter()
+            .find(|m| m.public && (m.range.contains_inclusive(offset) || Some(m.range) == local))?;
         Some(Found {
             module: path.to_string(),
             member,
@@ -568,6 +649,30 @@ impl Project {
         }
         let member = &found.member;
         let (header, node, options) = match &member.statement {
+            Statement::Type(create) => {
+                let expansion = self
+                    .document(&found.module)
+                    .and_then(|doc| doc.module_analysis())
+                    .and_then(|a| {
+                        a.members.iter().find(|m| {
+                            m.kind == avenger_sql::analysis::MemberKind::Type
+                                && m.name.eq_ignore_ascii_case(&member.name)
+                        })
+                    })
+                    .and_then(|m| m.ty.as_ref())
+                    .map(crate::hover::alias_expansion)
+                    .unwrap_or_else(|| {
+                        create
+                            .ty()
+                            .map(|t| t.syntax().to_string())
+                            .unwrap_or_default()
+                    });
+                (
+                    format!("TYPE {} AS {expansion}", document.slice(qualified.member)),
+                    create.syntax().clone(),
+                    create.options(),
+                )
+            }
             Statement::Function(create) => (
                 create_header(create),
                 create.syntax().clone(),
@@ -603,6 +708,7 @@ impl Project {
             Statement::Function(_) => "A function",
             Statement::Component(create) if create.is_tool() => "A tool",
             Statement::Component(_) => "A component",
+            Statement::Type(_) => "A type alias",
             Statement::Constant(_) => "A constant",
             Statement::Relation(..) => "A module relation",
         };
@@ -772,7 +878,15 @@ impl Project {
             .and_then(|path| path.names())
             .unwrap_or_default();
         let guard = crate::completion::static_guard(&dot);
+        let in_type = dot
+            .parent_ancestors()
+            .any(|n| ast::NamedType::can_cast(n.kind()));
+        let context = AliasContext::at(Some(&dot));
+        if in_type {
+            completions.items.clear();
+        }
         let members: Vec<CompletionItem> = (self.exports(&names).iter())
+            .filter(|e| e.is_type == in_type && (!in_type || context.accepts(self.export_type(e))))
             .filter(|export| match (host_array, self.export_is_tool(export)) {
                 (Some(HostArray::Tools), Some(true)) => true,
                 (Some(HostArray::Tools), _) => false,
@@ -782,7 +896,7 @@ impl Project {
                 (None, _) => true,
             })
             .filter_map(|export| self.export_item(export))
-            .filter(|item| !guard || item.kind == CompletionKind::Constant)
+            .filter(|item| in_type || !guard || item.kind == CompletionKind::Constant)
             .collect();
         let labels: Vec<String> = members
             .iter()
@@ -793,6 +907,20 @@ impl Project {
             .retain(|item| !labels.contains(&item.label.to_lowercase()));
         merge(&mut completions, members);
         completions
+    }
+
+    fn export_type(&self, export: &Export) -> Option<&datafusion::arrow::datatypes::DataType> {
+        self.module_file(&export.item.module)?
+            .1
+            .module_analysis()?
+            .members
+            .iter()
+            .find(|m| {
+                m.kind == avenger_sql::analysis::MemberKind::Type
+                    && m.name.eq_ignore_ascii_case(&export.item.name)
+            })?
+            .ty
+            .as_ref()
     }
 
     /// The item of the name `export` that a module gives its importers, from the statement of
@@ -819,8 +947,22 @@ impl Project {
                 sort: member_sort(kind, &export.name),
             });
         }
-        let member = self.exported_member(&export.item)?;
+        let member = self.exported_item(&export.item, export.is_type)?;
         let (kind, detail, options) = match &member.statement {
+            Statement::Type(create) => (
+                CompletionKind::Type,
+                format!(
+                    "TYPE {} AS {}",
+                    export.name,
+                    self.export_type(export)
+                        .map(crate::hover::alias_expansion)
+                        .unwrap_or_else(|| create
+                            .ty()
+                            .map(|t| t.syntax().to_string())
+                            .unwrap_or_default())
+                ),
+                create.options(),
+            ),
             Statement::Function(create) => {
                 let role = FunctionRole::from(create.function_kind());
                 let header = create_header(create);
@@ -870,10 +1012,18 @@ impl Project {
             .and_then(|node| host_array_of(&node, &document.library));
         let in_tools = host_array == Some(HostArray::Tools);
         let in_controls = host_array == Some(HostArray::Controls);
-        let guard = token_before(&document.root(), completions.range.start())
-            .as_ref()
-            .is_some_and(crate::completion::static_guard);
+        let before = token_before(&document.root(), completions.range.start());
+        let guard = before.as_ref().is_some_and(crate::completion::static_guard);
+        let context = AliasContext::at(before.as_ref());
+        let constructor = context == AliasContext::Constructor;
         let offers = |kind: &CompletionKind| {
+            if *kind == CompletionKind::Type {
+                return constructor
+                    || completions
+                        .items
+                        .iter()
+                        .any(|i| i.kind == CompletionKind::Type);
+            }
             if guard {
                 // The document offers Boolean literals only at the start of a value.
                 return *kind == CompletionKind::Constant
@@ -902,7 +1052,18 @@ impl Project {
             .and_then(|token| document.model().place_at(token.text_range().start()))
             .is_some_and(|place| place.aggregates);
         let mut bound: Vec<CompletionItem> = (imports(&document.root()).iter())
+            .filter(|import| {
+                document.module_analysis().is_some()
+                    || import.range().end() <= completions.range.start()
+            })
             .flat_map(|import| self.import_exports(import))
+            .filter(|export| {
+                if export.is_type {
+                    context.accepts(self.export_type(export))
+                } else {
+                    !constructor
+                }
+            })
             .filter(|export| rows || !self.export_reads_rows(export))
             .filter(|export| match self.export_is_tool(export) {
                 Some(is_tool) => is_tool == in_tools,
@@ -924,6 +1085,9 @@ impl Project {
     /// Whether `export` names a component or widget (`Some(false)`) or a tool (`Some(true)`), or
     /// `None` for a function or constant.
     fn export_is_tool(&self, export: &Export) -> Option<bool> {
+        if export.is_type {
+            return None;
+        }
         if let Some(builtin) = standard::builtin_in_module(&export.item.module, &export.item.name) {
             return Some(builtin.is_tool());
         }
@@ -936,6 +1100,9 @@ impl Project {
 
     /// Whether `export` names a component or tool that takes a row parameter.
     fn export_reads_rows(&self, export: &Export) -> bool {
+        if export.is_type {
+            return false;
+        }
         if let Some(function) = self
             .library
             .standard_builtin(&export.item.module, &export.item.name)
@@ -1097,25 +1264,47 @@ impl Project {
                     .filter(|(_, other)| other.syntax().text_range().start() == start)
                     .map(|(qualifier, _)| TextEdit::new(qualifier, replacement.clone())),
             );
+            edits.sort_by_key(|e| e.range.start());
+            edits.dedup_by_key(|e| e.range);
             return Ok(BTreeMap::from([(path.to_string(), edits)]));
         }
         // A name that an import's alias gives: the alias and its names in its file.
         if let Some((qualified, Part::Member)) = found.at.as_ref().filter(|(q, _)| !q.own_name()) {
             let document = self.document(path).expect("the file of the name");
-            let alias = (imports(&document.root()).into_iter())
+            if qualified.qualifier.is_some() {
+                return Err("Rename the re-export in its defining module".into());
+            }
+            let (import, alias) = imports(&document.root())
+                .into_iter()
                 .filter(|import| import.star().is_none())
-                .filter_map(|import| import.alias()?.name())
-                .find(|alias| {
+                .find_map(|import| {
+                    let alias = import.alias()?.name()?;
+                    if !self
+                        .import_exports(&import)
+                        .iter()
+                        .any(|e| e.item == qualified.reaches && e.is_type == qualified.is_type)
+                    {
+                        return None;
+                    }
                     alias
-                        .text()
-                        .is_some_and(|text| text.eq_ignore_ascii_case(&qualified.name))
+                        .text()?
+                        .eq_ignore_ascii_case(&qualified.name)
+                        .then_some((import, alias))
                 })
                 .ok_or("The import of the alias is not in the file")?;
+            if self
+                .import_exports(&import)
+                .iter()
+                .any(|e| e.is_type != qualified.is_type)
+            {
+                return Err("This import binds both a type and another member. Qualify the references before renaming.".into());
+            }
             let mut edits = vec![TextEdit::new(trimmed(alias.syntax()), replacement.clone())];
             edits.extend(
                 (self.qualified_names(document).into_iter())
                     .filter(|other| {
                         other.qualifier.is_none()
+                            && other.is_type == qualified.is_type
                             && other.reaches == qualified.reaches
                             && same_path(&other.schema, &qualified.schema)
                             && other.name.eq_ignore_ascii_case(&qualified.name)
@@ -1126,13 +1315,17 @@ impl Project {
         }
         let module = self.document(&found.module).expect("the module's file");
         let collision = (module_members(&module.root()).into_iter()).find(|other| {
-            other.range != found.member.range && other.matches(&found.member.schema, name)
+            matches!(other.statement, Statement::Type(_))
+                == matches!(found.member.statement, Statement::Type(_))
+                && other.range != found.member.range
+                && other.matches(&found.member.schema, name)
         });
         if let Some(other) = collision {
             let kind = match other.statement {
                 Statement::Function(_) => "function",
                 Statement::Component(create) if create.is_tool() => "tool",
                 Statement::Component(_) => "component",
+                Statement::Type(_) => "type",
                 Statement::Constant(_) => "constant",
                 Statement::Relation(..) => "relation",
             };
@@ -1142,15 +1335,27 @@ impl Project {
                 other.name
             ));
         }
-        Ok((self
-            .member_references(&found.module, &found.member)
-            .into_iter())
-        .map(|(path, references)| {
-            let edits = (references.into_iter())
-                .map(|reference| TextEdit::new(reference.range, replacement.clone()))
-                .collect();
-            (path, edits)
-        })
-        .collect())
+        let references = self.member_references(&found.module, &found.member);
+        for (file, uses) in &references {
+            if let Some(document) = self.document(file) {
+                let names = self.qualified_names(document);
+                if uses.iter().any(|u| {
+                    names.iter().any(|other| {
+                        other.member == u.range
+                            && other.is_type != matches!(found.member.statement, Statement::Type(_))
+                    })
+                }) {
+                    return Err("This import binds both a type and another member. Qualify the references before renaming.".into());
+                }
+            }
+        }
+        Ok((references.into_iter())
+            .map(|(path, references)| {
+                let edits = (references.into_iter())
+                    .map(|reference| TextEdit::new(reference.range, replacement.clone()))
+                    .collect();
+                (path, edits)
+            })
+            .collect())
     }
 }

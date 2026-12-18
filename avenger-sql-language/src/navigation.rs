@@ -471,7 +471,7 @@ fn moved_cells(cells: &[Offset], edits: &[TextEdit]) -> std::sync::Arc<[Offset]>
 
 /// Where `range` is after `edits`: an edited range becomes the range of its replacement, and
 /// another range moves by the edits before it.
-fn moved(edits: &[TextEdit], range: TextRange) -> TextRange {
+pub(crate) fn moved(edits: &[TextEdit], range: TextRange) -> TextRange {
     let mut shift: i64 = 0;
     for edit in edits {
         if edit.range == range {
