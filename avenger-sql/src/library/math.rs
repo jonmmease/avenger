@@ -41,8 +41,9 @@ pub(super) fn functions() -> Vec<Function> {
             .safe(),
         Function::scalar("FARM_FINGERPRINT", "Returns the signed 64-bit FarmHash fingerprint of the bytes of a value.")
             .param("value", "Bytes, or a string encoded as UTF-8.")
-            .form("(value: STRING) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
+            // GoogleSQL selects BYTES when an untyped NULL fits both forms.
             .form("(value: BYTES) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
+            .form("(value: STRING) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
             .safe()
             .example("FARM_FINGERPRINT('hello world')", "6381520714923946011"),
         Function::scalar("PI", "Returns the ratio of the circumference of a circle to its diameter.")

@@ -689,6 +689,23 @@ impl fmt::Debug for Form {
     }
 }
 
+/// The winning form, before the analyzer applies contextual literal conversions.
+pub(crate) struct SelectedForm {
+    index: usize,
+    binding: Vec<usize>,
+    resolution: Resolution,
+    observed: Vec<Observed>,
+    star: bool,
+    safe: bool,
+}
+impl SelectedForm {
+    pub(crate) fn target(&self, function: &Function, i: usize) -> Option<Ty> {
+        function.forms[self.index]
+            .signature
+            .arg_type(self.binding[i], &self.resolution)
+    }
+}
+
 /// A function of the library.
 #[derive(Clone, Debug)]
 pub struct Function {
@@ -1174,6 +1191,18 @@ impl Function {
         nulls: Option<NullTreatment>,
         context: PlanContext,
     ) -> Result<(Planned, Resolved), CallError> {
+        let selected = self.select(&args, star, safe, context.schema, &[])?;
+        self.finish(args, selected, nulls, context)
+    }
+
+    pub(crate) fn select(
+        &self,
+        args: &[(Option<String>, Arg)],
+        star: bool,
+        safe: bool,
+        schema: &DFSchema,
+        inputs: &[Option<inference::Input>],
+    ) -> Result<SelectedForm, CallError> {
         if safe && !self.safe {
             return Err(CallError::call(format!(
                 "SAFE. doesn't apply to {}",
@@ -1183,10 +1212,14 @@ impl Function {
         if star && !self.clauses.star {
             return Err(CallError::call(format!("{} takes no `*`", self.name)));
         }
-        self.check_names(&args)?;
+        self.check_names(args)?;
         let observed = args
             .iter()
-            .map(|(_, arg)| observe(arg, context.schema))
+            .enumerate()
+            .map(|(i, (_, arg))| match inputs.get(i) {
+                Some(Some(v)) => Ok(Observed::Value(v.clone())),
+                _ => observe(arg, schema),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // The cheapest form that the arguments fit, or the reasons that none fits.
         let mut best: Option<(usize, Vec<usize>, Resolution)> = None;
@@ -1196,16 +1229,28 @@ impl Function {
             if !matches!(form.mapping, Mapping::Values(_)) {
                 continue;
             }
-            let binding = match bind(&self.name, &form.signature, &args, star) {
+            let binding = match bind(&self.name, &form.signature, args, star) {
                 Ok(binding) => binding,
                 Err(error) => {
                     failures.push(error);
                     continue;
                 }
             };
-            let bound: Vec<(usize, Observed)> = (binding.iter().enumerate())
+            let mut bound: Vec<(usize, Observed)> = (binding.iter().enumerate())
                 .map(|(at, &arg)| (arg, observed[at].clone()))
                 .collect();
+            // COUNT(*) has no value expression. Treat the star as an
+            // occupied slot, without adding a source argument to the call.
+            if star && bound.is_empty() && !form.signature.args.is_empty() {
+                bound.push((0, Observed::Value(inference::Input::new(Ty::Int64, None))));
+            }
+            // IN UNNEST compares scalar elements, so a typed array may
+            // widen for comparison even when a function could not take it.
+            if self.name == "$in_array" {
+                if let Some((_, Observed::Value(input))) = bound.get_mut(1) {
+                    input.literal = true;
+                }
+            }
             match form.signature.resolve(&bound) {
                 Some(resolution) => {
                     if best
@@ -1221,6 +1266,31 @@ impl Function {
         let Some((index, binding, resolution)) = best else {
             return Err(self.no_form(failures, unresolved, &observed));
         };
+        Ok(SelectedForm {
+            index,
+            binding,
+            resolution,
+            observed,
+            star,
+            safe,
+        })
+    }
+
+    pub(crate) fn finish(
+        &self,
+        args: Vec<(Option<String>, Arg)>,
+        selection: SelectedForm,
+        nulls: Option<NullTreatment>,
+        context: PlanContext,
+    ) -> Result<(Planned, Resolved), CallError> {
+        let SelectedForm {
+            index,
+            binding,
+            resolution,
+            observed,
+            star,
+            safe,
+        } = selection;
         let form = &self.forms[index];
         let mut resolved = Resolved {
             form: index,
@@ -1228,8 +1298,12 @@ impl Function {
                 .map(|(&slot, observed)| {
                     match (form.signature.arg_type(slot, &resolution), observed) {
                         (_, Observed::Part(part)) => part.name(),
-                        (Some(Ty::Any), Observed::Value { ty: Ty::Null, .. }) => "INT64".into(),
-                        (Some(Ty::Any), Observed::Value { ty, .. }) => ty.to_string(),
+                        (Some(Ty::Any), Observed::Value(inference::Input { ty: Ty::Null, .. })) => {
+                            "INT64".into()
+                        }
+                        (Some(Ty::Any), Observed::Value(inference::Input { ty, .. })) => {
+                            ty.to_string()
+                        }
                         (Some(ty), _) => ty.to_string(),
                         (None, _) => "ANY".into(),
                     }
@@ -1336,7 +1410,7 @@ impl Function {
         let types: Vec<String> = observed
             .iter()
             .map(|observed| match observed {
-                Observed::Value { ty, .. } => ty.to_string(),
+                Observed::Value(inference::Input { ty, .. }) => ty.to_string(),
                 Observed::Part(part) => part.name(),
             })
             .collect();
@@ -1538,10 +1612,7 @@ fn observe(arg: &Arg, schema: &DFSchema) -> Result<Observed, CallError> {
             let ty = expr.get_type(schema)?;
             let ty = observed_type(expr, &ty)
                 .ok_or_else(|| CallError::call(format!("avenger-sql has no type for {ty}")))?;
-            Ok(Observed::Value {
-                ty,
-                literal: matches!(expr, Expr::Literal(..)),
-            })
+            Ok(Observed::Value(inference::Input::new(ty, Some(expr))))
         }
     }
 }
@@ -1638,6 +1709,9 @@ fn bind(
         .map(|b| b.slots)
         .map_err(|error| {
             let message = match error {
+                binding::Failure::Missing(_) if name == "ARRAY_CONCAT" => {
+                    "ARRAY_CONCAT requires at least one array".to_string()
+                }
                 binding::Failure::Missing(i) if slots.iter().any(|s| s.named && !s.positional) => {
                     format!("{name} needs its argument `{}`", slots[i].name)
                 }
@@ -1667,7 +1741,7 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(decimal::to_float(expr));
     }
     // A `NULL` of an array or a struct takes its type from the cast below.
-    if ty.has_general() && current != DataType::Null {
+    if (ty.has_general() || ty.contains_struct()) && current != DataType::Null {
         return Ok(structure::positional(expr, ty.arrow()));
     }
     Ok(cast(expr, ty.arrow()))

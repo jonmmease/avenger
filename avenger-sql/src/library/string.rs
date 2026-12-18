@@ -25,20 +25,22 @@ use super::{cast, error::guard, lit_i64, lit_str, null_when, Call, CallError, Fu
 const BYTE_NOTE: &str = "`\\C`, which matches one byte, is an error. GoogleSQL accepts it, and a \
                          match of part of a character gives a string of invalid UTF-8.";
 
+fn concat(call: &super::Call) -> Result<Expr, CallError> {
+    // `||` returns NULL for a NULL value, as GoogleSQL's CONCAT does, where
+    // DataFusion's `concat` skips it.
+    let mut values = call.rest().into_iter();
+    let first = values
+        .next()
+        .ok_or_else(|| CallError::call("CONCAT needs a value"))?;
+    Ok(values.fold(first, |a, b| binary_expr(a, Operator::StringConcat, b)))
+}
 pub(super) fn functions() -> Vec<Function> {
     vec![
         Function::scalar("CONCAT", "Joins strings, or bytes, into one.")
             .description("Returns `NULL` when any value is `NULL`.")
             .param("values", "The strings, or the bytes, in order.")
-            .form("(values: T...) -> T where T: STRING | BYTES", |call| {
-                // `||` returns NULL for a NULL value, as GoogleSQL's CONCAT does, where
-                // DataFusion's `concat` skips it.
-                let mut values = call.rest().into_iter();
-                let first = values
-                    .next()
-                    .ok_or_else(|| CallError::call("CONCAT needs a value"))?;
-                Ok(values.fold(first, |a, b| binary_expr(a, Operator::StringConcat, b)))
-            })
+            .form("(values: STRING...) -> STRING",concat)
+            .form("(values: BYTES...) -> BYTES",concat)
             .safe()
             .example("CONCAT('a', 'b', 'c')", "'abc'")
             .example("CONCAT('a', NULL)", "NULL"),

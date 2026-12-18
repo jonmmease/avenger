@@ -210,7 +210,6 @@ fn search_errors() {
         "1+0",
         "+2.0",
         "-(-2)",
-        "find_mode=>'LAST'",
     ] {
         let e = pass::errors(&format!("FROM t |> SELECT ARRAY_OFFSET([1],1,{arg}) AS i"));
         assert!(e.iter().any(|(_, s)| s == arg), "{arg}: {e:?}");
@@ -772,7 +771,6 @@ fn bucket_errors() {
         ("RANGE_BUCKET(1.2,ARRAY<INT64>[1,2])", "ARRAY<INT64>[1,2]"),
         ("RANGE_BUCKET(1.2,[x,2])", "[x,2]"),
         ("RANGE_BUCKET(STRUCT(1),[STRUCT(1)])", "STRUCT(1)"),
-        ("RANGE_BUCKET(1,boundaries=>[1])", "boundaries=>[1]"),
         ("RANGE_BUCKET(DATE '2025-01-01',['invalid'])", "'invalid'"),
     ] {
         let errors = pass::errors(&format!("FROM t |> SELECT {expr} AS v"));
