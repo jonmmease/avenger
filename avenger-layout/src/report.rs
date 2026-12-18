@@ -90,7 +90,7 @@ impl std::fmt::Display for Warning {
 /// What lies under one point of a solution.
 #[derive(Clone, Debug)]
 pub struct PointExplanation<'a, Id> {
-    /// The regions whose slot holds the point, in drawing order.
+    /// The regions whose slot or placed box contains the point, in drawing order.
     pub regions: Vec<&'a Region<Id>>,
     /// The explained flex lines with an item under this point.
     pub flex: Vec<&'a crate::FlexLineExplanation>,
@@ -191,13 +191,13 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
         warnings
     }
 
-    /// The regions, tracks and gaps under `point`, with the explanation of each track and gap
-    /// when the solve explained.
+    /// The regions whose slots or placed boxes contain `point`, and the tracks and gaps there,
+    /// with their explanations when the solve explained.
     pub fn explain_at(&self, point: [f32; 2]) -> PointExplanation<'_, Id> {
         let regions: Vec<_> = self
             .regions
             .iter()
-            .filter(|region| region.slot.contains(point))
+            .filter(|region| region.slot.contains(point) || region.outer.contains(point))
             .collect();
         let mut tracks = Vec::new();
         let mut gaps = Vec::new();

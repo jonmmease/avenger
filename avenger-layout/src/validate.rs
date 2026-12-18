@@ -237,6 +237,9 @@ pub(crate) fn validate<Id: Eq + Hash>(
     }
     let mut ids = HashSet::new();
     for node in &tree.nodes {
+        if let Some(offsets) = node.relative {
+            check_offsets(&node.path, offsets)?;
+        }
         let path = &node.path[..];
         if let Some(id) = &node.id
             && !ids.insert(id)
@@ -347,16 +350,43 @@ pub(crate) fn validate<Id: Eq + Hash>(
     }
     check_shared_slabs(tree)?;
     for overlay in &tree.overlays {
-        let [left, top, right, bottom] = overlay.rect;
         let path = &tree.nodes[overlay.root].path;
-        if overlay.rect.iter().any(|value| !value.is_finite()) {
+        if let Some(axes) = overlay.axes {
+            if overlay.rect.is_some() {
+                return Err(LayoutError::InvalidValue {
+                    path: path.clone(),
+                    field: "fractional rect with positioning axes",
+                });
+            }
+            for (axis, direction) in axes.into_iter().zip(Direction::BOTH) {
+                check_offsets(path, [axis.start, axis.end].into_iter().flatten())?;
+                for (field, value) in [
+                    ("positioned size", axis.size),
+                    ("positioned minimum", axis.min),
+                    ("positioned maximum", axis.max),
+                ] {
+                    if let Some(value) = value {
+                        non_negative(path, field, value)?;
+                    }
+                }
+                if axis.min.zip(axis.max).is_some_and(|(min, max)| min > max) {
+                    return Err(LayoutError::MaxBelowMin {
+                        path: path.clone(),
+                        direction,
+                    });
+                }
+            }
+        }
+        let Some(bounds) = overlay.rect else { continue };
+        let [left, top, right, bottom] = bounds;
+        if bounds.iter().any(|value| !value.is_finite()) {
             return Err(LayoutError::NonFiniteInput {
                 path: path.clone(),
                 field: "overlay fraction",
             });
         }
         let in_unit = |value: f32| (0.0..=1.0).contains(&value);
-        if !overlay.rect.into_iter().all(in_unit) || left >= right || top >= bottom {
+        if !bounds.into_iter().all(in_unit) || left >= right || top >= bottom {
             return Err(LayoutError::InvalidOverlayRect { path: path.clone() });
         }
     }
@@ -709,6 +739,19 @@ fn check_size(path: &[PathStep], min: Size, max: Size) -> Result<(), LayoutError
                 direction,
             });
         }
+    }
+    Ok(())
+}
+
+fn check_offsets(
+    path: &[PathStep],
+    offsets: impl IntoIterator<Item = crate::Offset>,
+) -> Result<(), LayoutError> {
+    if offsets.into_iter().any(|o| !o.resolve(1.).is_finite()) {
+        return Err(LayoutError::NonFiniteInput {
+            path: path.to_vec(),
+            field: "positioning offset",
+        });
     }
     Ok(())
 }

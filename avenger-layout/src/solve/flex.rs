@@ -15,7 +15,7 @@ pub(super) struct FlexState {
     natural: f64,
     // Recorded only for explanations. Columns resolve the cross axis first.
     free: Vec<f32>,
-    cross: Vec<(f64, f64)>,
+    pub(super) cross: Vec<(f64, f64)>,
 }
 
 /// A line's cross size is the largest contribution on it.
