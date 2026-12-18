@@ -67,6 +67,10 @@ impl Lower for Value {
         }
         Ok(Self(a))
     }
+    fn bytes(bytes: &[u8]) -> Result<Self> {
+        u32::try_from(bytes.len()).map_err(|_| failed())?;
+        Ok(Self(js_sys::Uint8Array::from(bytes).into()))
+    }
     fn record(fields: impl Iterator<Item = Result<(String, Self)>>) -> Result<Self> {
         let record = Object::new();
         for f in fields {
@@ -110,6 +114,17 @@ impl Lift for Value {
         Reflect::get_u32(&self.0, i as u32)
             .map(Self)
             .map_err(|_| failed())
+    }
+    fn bytes(&self) -> Result<Vec<u8>> {
+        match self.0.dyn_ref::<js_sys::Uint8Array>() {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => (0..self.length()?)
+                .map(|i| match self.item(i)?.atom(&Type::U8)? {
+                    ScalarValue::UInt8(Some(x)) => Ok(x),
+                    _ => Err(failed()),
+                })
+                .collect(),
+        }
     }
     fn field(&self, _: usize, name: &str) -> Result<Self> {
         Reflect::get(&self.0, &key(name))

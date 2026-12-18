@@ -202,7 +202,7 @@ pub(super) fn bitmap<V: Lower>(
         mask.clear()
     }
     c.slots(mask.len())?;
-    let validity = V::list(&T::U8, mask.into_iter().map(|b| Ok(V::atom(Atom::U8(b)))))?;
+    let validity = V::bytes(&mask)?;
     V::record(
         [
             Ok(("values".into(), values)),
@@ -295,7 +295,7 @@ fn cell<V: Lower>(a: &ArrayRef, i: usize, s: &S, t: &T, c: &mut Cost) -> Result<
                 _ => return Err(invalid()),
             };
             c.slots(bytes.len())?;
-            V::list(&T::U8, bytes.iter().map(|b| Ok(V::atom(Atom::U8(*b)))))
+            V::bytes(bytes)
         }
         (S::Float64, _) => Ok(V::atom(Atom::F64(number(a, i)?))),
         _ => {
@@ -322,7 +322,7 @@ fn cell<V: Lower>(a: &ArrayRef, i: usize, s: &S, t: &T, c: &mut Cost) -> Result<
                 }
                 8 => {
                     c.slots(data.len() - 4)?;
-                    V::list(&T::U8, data[4..].iter().map(|b| Ok(V::atom(Atom::U8(*b)))))?
+                    V::bytes(&data[4..])?
                 }
                 _ => return Err(invalid()),
             })
