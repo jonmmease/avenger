@@ -43,7 +43,7 @@ pub(crate) struct Options {
     #[arg(long)]
     profile: bool,
     /// Write one row per frame to a new local .parquet file and report the summary.
-    #[arg(long, value_name = "FILE.parquet")]
+    #[arg(long, value_name = "profile.parquet")]
     profile_out: Option<PathBuf>,
     /// Draw the input chart every frame and include offscreen render timings.
     #[arg(long, conflicts_with = "record")]

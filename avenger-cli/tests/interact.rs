@@ -790,7 +790,7 @@ fn short_help_points_to_the_full_interaction_reference() {
         "scroll 300 200 -3 over 1s",
         "two notches per event",
         "PNG snapshots, videos and profiled draws use the CPU by default",
-        "--profile-out frames.parquet implies --profile",
+        "--profile-out profile.parquet implies --profile",
         "--profile-render implies --profile",
         "--profile-scale 2 doubles both pixel dimensions",
         "--wgpu to use a WGPU adapter",
