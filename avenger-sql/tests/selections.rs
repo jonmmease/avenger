@@ -851,6 +851,19 @@ FROM penguins |> WHERE f
         );
     }
     assert!(warnings(indirect)[0].0.contains("exclude => 'cutoff'"));
+    let derived = indirect
+        .replace(
+            "SET f =",
+            "DECLARE cutoff FLOAT64; SET cutoff = minimum; SET f =",
+        )
+        .replace("body_mass_g >= minimum", "body_mass_g >= cutoff");
+    let nested = indirect.replace(
+        "FROM penguins |> WHERE f",
+        "FROM (FROM penguins |> WHERE f)",
+    );
+    for sql in [derived, nested] {
+        assert_eq!(warnings(&sql).len(), 1, "{sql}");
+    }
     let hosted = indirect.replace(
         "slider(&minimum, body_mass_g)",
         "mark_symbol(x => body_mass_g, controls => [slider(&minimum, body_mass_g)])",
@@ -875,6 +888,22 @@ FROM penguins |> WHERE f
         assert!(errors.is_empty(), "{other}: {errors:?}");
         assert!(warnings(&other).is_empty(), "{other}");
     }
+}
+
+#[test]
+fn a_fitted_control_only_inherits_filters_from_its_own_group_rows() {
+    let sql = "DECLARE minimum FLOAT64;
+DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
+CREATE COMPONENT panel(INOUT n FLOAT64, mass FLOAT64) BEGIN
+    FROM GROUP ROWS |> AGGREGATE slider(&n, mass) AS control;
+END;
+SET f = IF(minimum IS NOT NULL, body_mass_g >= minimum, NULL) OPTIONS (id = 'cutoff');
+FROM penguins |> WHERE f |> AGGREGATE panel(&minimum, body_mass_g) AS chart";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    assert_eq!(warnings(sql).len(), 1);
+    let skipped = sql.replace("WHERE f", "WHERE selected(f, exclude => 'cutoff')");
+    assert!(warnings(&skipped).is_empty());
 }
 
 #[test]
