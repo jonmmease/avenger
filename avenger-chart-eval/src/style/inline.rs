@@ -851,12 +851,21 @@ pub(crate) struct WidgetNodes {
 /// labels of its items and of its readout.
 pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Widget) {
     use proto::widget::Kind;
-    px(
-        tree,
-        nodes.widget,
-        Property::Width,
-        widget.width.map(|width| width as f32),
-    );
+    // A leaf shares its style node with its outer item, which wins.
+    if !tree
+        .tree
+        .node(nodes.widget)
+        .inline
+        .iter()
+        .any(|(p, _)| *p == Property::Width)
+    {
+        px(
+            tree,
+            nodes.widget,
+            Property::Width,
+            widget.width.map(|width| width as f32),
+        );
+    }
     guide_title(tree, nodes.title, widget.title.as_ref());
     let (labels, readout) = match &widget.kind {
         Some(Kind::Radio(radio)) => (radio.labels.as_ref(), None),

@@ -119,6 +119,7 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let mut scope = Scope::default();
+        scope.name(self.plot_style(path), ids.nodes[path], Frame::Outer);
         scope.collect(self, ids, layout, path);
         let parent = ids.layer;
         for (child, slot, node) in scope.attachments {

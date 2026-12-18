@@ -662,14 +662,14 @@ fn grid_item(
     let x = align(Property::JustifySelf, Property::JustifyItems);
     let y = align(Property::AlignSelf, Property::AlignItems);
     if x == Some("stretch") && y == Some("stretch") {
-        return child;
+        return position::relative(child, item);
     }
-    Grid::new([Track::auto()], [Track::auto()])
+    let aligned = Grid::new([Track::auto()], [Track::auto()])
         .independent_cells()
         .place(Direction::Horizontal, alignment(x))
         .place(Direction::Vertical, alignment(y))
-        .child(GridSlot::new(0, 0), child)
-        .into()
+        .child(GridSlot::new(0, 0), child);
+    position::relative(aligned.into(), item)
 }
 
 // Apply bounds outside the chart, keeping plot-area sizing independent.
@@ -716,7 +716,7 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
         (Property::Width, Direction::Vertical)
     };
     let child = sized(child, style, Some(cross));
-    let mut item = FlexItem::new(child);
+    let mut item = FlexItem::new(position::relative(child, style));
     let (min, max) = if column {
         (Property::MinHeight, Property::MaxHeight)
     } else {
@@ -935,8 +935,13 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
-        let layout = self.in_flow(node, slot, table_root, ids);
         let item = self.nodes.items.get(&path).map(|&i| &self.styles[i]);
+        let parent = ids.layer;
+        if item.is_some_and(|style| style.keyword(Property::Position) == Some("relative")) {
+            ids.next_layer += 1;
+            ids.layer = ids.next_layer;
+        }
+        let layout = self.in_flow(node, slot, table_root, ids);
         let layout = if let Some(Node::Layout(group)) = &node.node {
             let style = self.plot_style(&path);
             if !style.is_hidden()
@@ -949,8 +954,11 @@ impl Lowering<'_> {
         } else {
             layout
         };
-        if let Some(style) = item {
-            position::relative(layout, style)
+        ids.layer = parent;
+        // Direct layout children get the offset on their outer sizing
+        // wrapper so percentages resolve against the actual parent.
+        if item.is_none() && matches!(node.node, Some(Node::Layout(_))) {
+            position::relative(layout, self.plot_style(&path))
         } else {
             layout
         }
@@ -1062,6 +1070,7 @@ impl Lowering<'_> {
                 .row_gap(style_number(style, Property::RowGap))
                 .align_items(alignment(style.keyword(Property::AlignItems)))
                 .justify_content(justify(Distribute::Start));
+                let mut in_flow = false;
                 for (i, child) in p.children.iter().enumerate() {
                     let slot = format!("{path}.children[{i}]");
                     let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
@@ -1076,7 +1085,11 @@ impl Lowering<'_> {
                     } else {
                         self.node(child, &slot, true, ids)
                     };
+                    in_flow = true;
                     flex = flex.item(flex_item(content, item, column));
+                }
+                if !in_flow {
+                    return boxed!(flex, []);
                 }
                 boxed!(
                     flex,
@@ -1108,6 +1121,7 @@ impl Lowering<'_> {
                 };
                 let id = ids.slab(SlabId::Leaf(widget));
                 let content = self.widget_strip(widget, id, ids);
+                let in_layout = self.nodes.items.contains_key(&path);
                 ids.nodes.insert(path, id);
                 // The leaf fills the width of its cell, from the top of the cell, at the height
                 // that its widget needs at that width. An empty slab on each of its sides keeps
@@ -1116,7 +1130,7 @@ impl Lowering<'_> {
                     .id(id)
                     .content_key(content)
                     .place(Direction::Vertical, Placement::fit(Position::Start));
-                if let Some(width) = self.widgets[widget].width {
+                if let Some(width) = self.widgets[widget].width.filter(|_| !in_layout) {
                     leaf = leaf.min_width(width).max_width(width);
                 }
                 for side in Side::ALL {

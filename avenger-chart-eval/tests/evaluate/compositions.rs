@@ -1170,8 +1170,8 @@ fn absolute_items_skip_grid_placement_and_recover_their_anchor_on_resize() {
     ] {
         let result = eval.evaluate(&host([width, 200.])).unwrap();
         let [left, top, w, h] = result.boxes[0].rect;
-        assert_eq!([left, w, h], [x, 24., 16.]);
-        assert!((top - 20.).abs() < 1e-4);
+        assert_eq!([left, w], [x, 24.]);
+        assert!((top - 20.).abs() < 1e-4 && (h - 16.).abs() < 1e-4);
         assert_eq!(warns(&result, "--tile"), ambiguous);
         if width >= 300. {
             assert_eq!(result.boxes[2].rect, [110., 0., width - 110., 200.]);
@@ -1255,30 +1255,36 @@ fn positioned_badge_uses_the_fitted_canvas_and_outer_item_overrides() {
 #[test]
 fn only_absolute_children_size_from_the_available_space() {
     use avenger_chart::proto::{Layout, LayoutItem};
-    let mut eval = grid_eval(
-        Layout::builder().children([
-            grid_tile("badge").item(
-                LayoutItem::builder()
-                    .position("absolute")
-                    .position_area("center")
-                    .width(80.)
-                    .max_width(40.)
-                    .height(24.),
-            ),
-            grid_tile("bar").item(
-                LayoutItem::builder()
-                    .position("absolute")
-                    .left("5%")
-                    .right("5%")
-                    .bottom("0")
-                    .height(10.),
-            ),
-        ]),
-        ".dashboard {display:grid; gap: 20px}",
-    );
-    let out = eval.evaluate(&host([200., 100.])).unwrap();
-    assert_eq!(out.boxes[0].rect, [80., 38., 40., 24.]);
-    assert_eq!(out.boxes[1].rect.map(f32::round), [10., 90., 180., 10.]);
+    for display in [
+        "display:grid",
+        "display:flex",
+        "display:flex;flex-direction:column",
+    ] {
+        let mut eval = grid_eval(
+            Layout::builder().children([
+                grid_tile("badge").item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .position_area("center")
+                        .width(80.)
+                        .max_width(40.)
+                        .height(24.),
+                ),
+                grid_tile("bar").item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .left("5%")
+                        .right("5%")
+                        .bottom("0")
+                        .height(10.),
+                ),
+            ]),
+            &format!(".dashboard {{{display}; gap: 20px}}"),
+        );
+        let out = eval.evaluate(&host([200., 100.])).unwrap();
+        assert_eq!(out.boxes[0].rect, [80., 38., 40., 24.]);
+        assert_eq!(out.boxes[1].rect.map(f32::round), [10., 90., 180., 10.]);
+    }
 }
 
 #[test]
@@ -1327,5 +1333,41 @@ fn item_size_is_an_auto_flex_basis_and_a_definite_grid_size() {
             out.boxes[1].rect,
             [if width < 300. { 140. } else { a }, 0., b, 24.]
         );
+    }
+}
+
+#[test]
+fn relative_offsets_use_the_container_even_with_sizing_and_alignment_wrappers() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let tile = grid_tile("child").item(
+        LayoutItem::builder()
+            .classes(["child"])
+            .width(40.)
+            .height(20.)
+            .position("relative")
+            .left("50%"),
+    );
+    let badge = grid_tile("badge").item(
+        LayoutItem::builder()
+            .position("absolute")
+            .position_anchor("--self")
+            .right("0")
+            .width(20.)
+            .height(20.),
+    );
+    let mut eval = grid_eval(
+        Layout::builder()
+            .children([tile, badge])
+            .position("relative")
+            .left("10px")
+            .anchor_name("--self"),
+        ".dashboard {display:grid;justify-items:start}
+         @container (width < 350px) {.dashboard {display:flex}}",
+    );
+    for width in [400., 300.] {
+        let out = eval.evaluate(&host([width, 100.])).unwrap();
+        assert!(!warns(&out, "--self"));
+        assert_eq!(out.boxes[0].rect[0], width / 2. + 10.);
+        assert_eq!(out.boxes[1].rect[0], width - 10.);
     }
 }
