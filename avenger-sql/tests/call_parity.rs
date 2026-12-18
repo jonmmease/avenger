@@ -81,3 +81,22 @@ async fn common_types_and_contextual_casts_agree() {
         );
     }
 }
+
+#[test]
+fn resolved_parameters_keep_their_source_and_target_types() {
+    use avenger_sql::analysis::CallSignature;
+    let sql = "CREATE FUNCTION f(x FLOAT64,y INT64 DEFAULT 1) AS (x);
+        FROM t |> SELECT f(x => 1) AS v";
+    let analysis = pass::analysis(sql);
+    let call = analysis.model.calls.last().unwrap();
+    let CallSignature::Bound {
+        arguments, result, ..
+    } = &call.form
+    else {
+        panic!("missing signature")
+    };
+    assert_eq!(arguments[0].ty, "FLOAT64");
+    assert!(arguments[0].range.is_some());
+    assert!(arguments[1].range.is_none());
+    assert_eq!(result, "FLOAT64");
+}

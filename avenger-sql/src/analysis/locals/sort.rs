@@ -93,7 +93,7 @@ impl Pass<'_> {
         self.model.calls.push(model::CallForm {
             range: call.range(),
             index: Some(index),
-            form: function.signatures()[index].text.clone(),
+            form: function.signatures()[index].text.clone().into(),
         });
         let udf = options
             .udf()

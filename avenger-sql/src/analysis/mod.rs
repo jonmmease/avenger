@@ -70,8 +70,9 @@ pub use held::{
     Tick, PREVIOUS,
 };
 pub use model::{
-    match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
-    MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
+    match_recognize_part, CallArgument, CallForm, CallSignature, Column, ConstructorUse,
+    Definition, EnumValue, FieldBase, MatchRecognizePart, Model, ModuleItem, NameUse,
+    OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub(crate) use module::analyze_standard;
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};

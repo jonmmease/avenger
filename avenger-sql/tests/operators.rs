@@ -99,8 +99,8 @@ async fn operators_resolve_and_compute_as_googlesql_does() {
         let form = analysis
             .model
             .call_at(item.syntax().text_range())
-            .unwrap_or("-")
-            .to_string();
+            .map(|c| c.form.to_string())
+            .unwrap_or_else(|| "-".to_owned());
         if form != normalized(&case.form) {
             failures.push(format!(
                 "{}: the form {form}, not {}",
