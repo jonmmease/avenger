@@ -205,6 +205,10 @@
 (caller_window
   (name) @label)
 
+(generic_param (name) @type)
+(generic_param ":" @punctuation.delimiter)
+(type_test_expr (path_expr (path (name_ref) @type)))
+
 (parameter
   (name) @variable.parameter)
 

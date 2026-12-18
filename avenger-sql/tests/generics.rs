@@ -349,3 +349,42 @@ END;";
         assert!(errors.is_empty(), "{errors:?}");
     }
 }
+
+#[tokio::test]
+async fn import_generic_module_from_the_daily_chart() {
+    let catalog = pass::catalog().with_module(
+        &["activity"],
+        include_str!("../../examples/sql-generics/modules/activity.av.sql"),
+    );
+    let chart = include_str!("../../examples/sql-generics/charts/daily.av.sql");
+    let (query, _) = chart.split_once("|> AGGREGATE").unwrap();
+    let ctx = pass::session();
+    let batches = pass::run_in(&ctx, &catalog, &format!("{query} |> ORDER BY day"))
+        .await
+        .unwrap();
+    assert_eq!(
+        batches[0].schema().field(0).data_type(),
+        &arrow::datatypes::DataType::Date32
+    );
+    let counts = batches
+        .iter()
+        .flat_map(|b| {
+            b.column(1)
+                .as_any()
+                .downcast_ref::<arrow::array::Int64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [2, 1]);
+    pass::run_in(&ctx, &catalog, chart).await.unwrap();
+    let control = "IMPORT MODULE activity.*;
+        DECLARE team STRING DEFAULT 'blue';
+        FROM one_row |> SELECT preset(&team, 'red') AS chart";
+    let charts = pass::run_in(&ctx, &catalog, control).await.unwrap();
+    assert_eq!(charts[0].num_rows(), 1);
+    let mismatch = control.replace("'red'", "42");
+    assert!(pass::run_in(&ctx, &catalog, &mismatch).await.is_err());
+}
