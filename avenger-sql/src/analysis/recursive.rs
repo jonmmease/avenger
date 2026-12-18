@@ -237,7 +237,7 @@ impl Pass<'_> {
         });
         let columns: Vec<Col> = (base.columns.iter().zip(&fields))
             .map(|(col, field)| Col {
-                origins: Vec::new(),
+                origins: col.origins.clone(),
                 name: col.name.clone(),
                 column: Column::new(Some(work.clone()), field),
                 definition: col.definition,
@@ -315,7 +315,7 @@ impl Pass<'_> {
         }
         let output: Vec<Col> = (base.columns.iter().zip(&fields))
             .map(|(col, field)| Col {
-                origins: Vec::new(),
+                origins: col.origins.clone(),
                 name: col.name.clone(),
                 column: Column::from_name(field),
                 definition: col.definition,
@@ -415,8 +415,12 @@ impl Pass<'_> {
                 definition: Some(depth.definition),
             });
         }
+        let mut output = output;
+        for (col, index) in output.iter_mut().zip(order) {
+            col.merge_origins(&term.columns[index]);
+        }
         let rows = self.projected(
-            Rows::new(plan, Vec::new(), Vec::new()),
+            Rows::new(plan, output, Vec::new()),
             items,
             false,
             false,

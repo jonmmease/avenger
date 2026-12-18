@@ -49,6 +49,7 @@ use crate::{
 
 pub(super) enum SubqueryKind {
     Scalar,
+    Array,
     Membership,
     Exists,
 }
@@ -615,7 +616,8 @@ impl Pass<'_> {
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
             ast::Expr::SubqueryExpr(subquery) => {
-                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope, true)?;
+                let (rows, read) =
+                    self.subquery_rows(subquery.paren_query()?, scope, SubqueryKind::Scalar)?;
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
@@ -661,7 +663,8 @@ impl Pass<'_> {
                 }
             }
             ast::Expr::ExistsExpr(exists) => {
-                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope, false)?;
+                let (rows, read) =
+                    self.subquery_rows(exists.paren_query()?, scope, SubqueryKind::Exists)?;
                 if let Some(read) = read {
                     return self.group_rows_exists(rows, read, range);
                 }
@@ -716,7 +719,8 @@ impl Pass<'_> {
                 Some(Expr::Exists(Exists::new(subquery, false)))
             }
             ast::Expr::ArraySubqueryExpr(array) => {
-                let (rows, read) = self.subquery_rows(array.paren_query()?, scope, false)?;
+                let (rows, read) =
+                    self.subquery_rows(array.paren_query()?, scope, SubqueryKind::Array)?;
                 if let Some(read) = read {
                     return self.group_rows_array(rows, read, range);
                 }
@@ -1268,7 +1272,7 @@ impl Pass<'_> {
         &mut self,
         paren: ast::ParenQuery,
         scope: Scope,
-        scalar: bool,
+        kind: SubqueryKind,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         if self.in_lambda() {
             let message = if scope.clause == "ARRAY_SORT ORDER BY" {
@@ -1287,11 +1291,22 @@ impl Pass<'_> {
         let rows = self.query(&query);
         self.subqueries -= 1;
         let outer = self.outers.pop().expect("the outer of the subquery");
+        if !matches!(kind, SubqueryKind::Exists) && rows.columns.iter().any(Col::passthrough) {
+            self.error(
+                paren.range(),
+                "Select a field with a column selector before using a table argument as a value",
+            );
+            return None;
+        }
         if !self.locals.is_empty() {
             use datafusion::common::tree_node::TreeNode;
             let plan = rows.plan.as_ref()?;
             let input = match plan {
-                LogicalPlan::Projection(p) if scalar && outer.group_rows.is_none() => &p.input,
+                LogicalPlan::Projection(p)
+                    if matches!(kind, SubqueryKind::Scalar) && outer.group_rows.is_none() =>
+                {
+                    &p.input
+                }
                 _ => plan,
             };
             if input
@@ -2612,7 +2627,8 @@ impl Pass<'_> {
                 self.operator("$in_array", operands, range, scope)?
             }
             ast::InSet::InQuery(query) => {
-                let rows = self.subquery_rows(query.paren_query()?, scope, false);
+                let rows =
+                    self.subquery_rows(query.paren_query()?, scope, SubqueryKind::Membership);
                 let (value, value_range) = value?.pop()?;
                 let rows = match rows? {
                     (_, Some(_)) => {

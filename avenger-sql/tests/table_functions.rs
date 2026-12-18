@@ -219,6 +219,10 @@ fn passthrough_does_not_grant_name_lookup() {
         "FROM src |> DROP enabled",
         "FROM src |> ORDER BY 1",
         "FROM src |> SELECT AS STRUCT *",
+        "FROM one |> SELECT (FROM src) AS leaked",
+        "FROM one |> SELECT 0 AS n |> FULL UNION ALL BY NAME (FROM src) |> WHERE enabled",
+        "FROM src |> EXTEND 1 AS a, 2 AS b |> UNPIVOT (v FOR g IN (a,b)) |> WHERE enabled",
+        "FROM src |> RECURSIVE UNION ALL (|> WHERE FALSE) |> WHERE enabled",
     ] {
         let sql = format!(
             "CREATE TABLE FUNCTION active(t ANY TABLE, flag COLUMN OF t) AS (FROM t |> WHERE flag);
@@ -227,6 +231,13 @@ fn passthrough_does_not_grant_name_lookup() {
         );
         assert!(!pass::errors(&sql).is_empty(), "{body}");
     }
+    let sql = "CREATE TABLE FUNCTION widen(t ANY TABLE) RETURNS TABLE<n FLOAT64> AS (FROM t);
+        CREATE TABLE FUNCTION f(src ANY TABLE) AS (FROM src |> CALL widen() |> WHERE n > 0);
+        FROM one |> SELECT 1 AS n |> CALL f()";
+    assert!(
+        !pass::errors(sql).is_empty(),
+        "return casts must preserve input identity"
+    );
     let sql = "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src)
         AS (FROM src |> SELECT k AS local_value |> SELECT k |> WHERE enabled);
         FROM one |> SELECT TRUE AS enabled |> CALL f(enabled)";
@@ -248,6 +259,15 @@ fn passthrough_does_not_grant_name_lookup() {
 
 #[tokio::test]
 async fn caller_names_do_not_capture_selectors_or_local_columns() {
+    let positive = "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src)
+        AS (FROM src |> EXTEND 0 AS v |> SET v = k |> WHERE v = 1
+            |> SELECT (k) AS local_value |> WHERE local_value = 1);
+        FROM one |> SELECT 1 AS n |> CALL f(n)";
+    assert!(
+        pass::errors(positive).is_empty(),
+        "{:?}",
+        pass::errors(positive)
+    );
     let sql = "CREATE TABLE FUNCTION active(src ANY TABLE, enabled COLUMN<BOOL> OF src)
         AS (FROM src |> WHERE enabled);
         CREATE TABLE FUNCTION keep(src ANY TABLE, flag COLUMN OF src)

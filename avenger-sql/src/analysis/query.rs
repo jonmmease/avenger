@@ -1557,11 +1557,7 @@ impl Pass<'_> {
         let mut output = self.projected(joined, items, true, false, range);
         for (col, (left, right, _)) in output.columns.iter_mut().zip(keys) {
             col.origins = left.origins;
-            for id in right.origins {
-                if !col.origins.contains(&id) {
-                    col.origins.push(id);
-                }
-            }
+            col.merge_origins(&right);
         }
         output
     }
@@ -1642,6 +1638,7 @@ impl Pass<'_> {
         // The record that the value of an item carries, by the item's place.
         let mut records: Vec<(usize, usize)> = Vec::new();
         let mut selected_origins = Vec::new();
+        let mut local_names = Vec::new();
         let scope = Scope::of(&rows, clause).windows();
         self.place(range, PlaceKind::SelectItem, &scope, None);
         for entry in entries {
@@ -1703,6 +1700,9 @@ impl Pass<'_> {
                         self.error(item.range(), format!("Duplicate column {name} in EXTEND"));
                         ok = false;
                     }
+                    if item.alias().is_some_and(|alias| alias.name().is_some()) {
+                        local_names.push(items.len());
+                    }
                     let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
                     records.extend(record.map(|record| (items.len(), record)));
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
@@ -1740,7 +1740,14 @@ impl Pass<'_> {
                     });
                 }
                 ast::SelectEntry::Wildcard(wildcard) => match self.wildcard(&wildcard, scope) {
-                    Some(expanded) => items.extend(expanded),
+                    Some(expanded) => {
+                        for item in expanded {
+                            if matches!(item, Item::Compute { .. }) {
+                                selected_origins.push((items.len(), Vec::new()));
+                            }
+                            items.push(item);
+                        }
+                    }
                     None => ok = false,
                 },
             }
@@ -1758,6 +1765,11 @@ impl Pass<'_> {
             return rows.fail();
         }
         let mut rows = self.projected(rows, items, extend, true, range);
+        for place in local_names {
+            if let Some(col) = rows.columns.get_mut(place) {
+                col.origins = col.projected_origins(&col.name, true);
+            }
+        }
         for (place, origins) in selected_origins {
             if let Some(col) = rows.columns.get_mut(place) {
                 col.origins = origins;
@@ -1995,7 +2007,13 @@ impl Pass<'_> {
         if !ok {
             return rows.fail();
         }
-        self.projected(rows, items, true, true, range)
+        let mut rows = self.projected(rows, items, true, true, range);
+        for index in assigned {
+            if let Some(col) = rows.columns.get_mut(index) {
+                col.origins.clear();
+            }
+        }
+        rows
     }
 
     /// The rows of a pipe `DROP`: the rows without the named columns, which the range variables
@@ -2144,7 +2162,7 @@ impl Pass<'_> {
                         .checked_sub(1)
                         .and_then(|index| rows.columns.get(index))
                     {
-                        Some(col) if col.selector_only() => {
+                        Some(col) if col.passthrough() => {
                             self.error(at, "Use a column selector to order a table argument");
                             None
                         }

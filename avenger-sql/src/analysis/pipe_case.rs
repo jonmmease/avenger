@@ -516,6 +516,15 @@ impl Pass<'_> {
                 );
                 return false;
             }
+            if branch.columns.iter().zip(first).any(|(col, want)| {
+                (col.selector_only() || want.selector_only()) && col.origins != want.origins
+            }) {
+                self.error(
+                    *at,
+                    "Use the same input columns in every CASE branch or give them local aliases",
+                );
+                return false;
+            }
             let differs = (branch.columns.iter().zip(first))
                 .find(|(col, want)| !col.name.eq_ignore_ascii_case(&want.name));
             if let Some((col, want)) = differs {

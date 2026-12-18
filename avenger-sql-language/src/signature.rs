@@ -79,27 +79,16 @@ impl Document {
         let root = self.root();
         let (list, call) = call_at(&root, offset)?;
         let name = callee(&call)?;
-        let mut at = at(&list, offset);
         // A constructor of a chart's option comes before a temporary function of its name.
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
         if let (false, Some(header)) = (contextual, temporary_header(&root, &name, offset)) {
-            if call.kind() == SyntaxKind::PIPE_CALL {
-                let table = header.params.as_ref().and_then(|list| {
-                    list.parameters()
-                        .position(|p| matches!(p.param_type(), Some(ast::ParamType::AnyTable(_))))
-                });
-                if let (Some(slot), Some(index)) = (table, at.position.as_mut()) {
-                    if *index >= slot {
-                        *index += 1;
-                    }
-                }
-            }
             return Some(SignatureHelp {
-                signatures: vec![temporary_signature(&header, &at)],
+                signatures: vec![temporary_signature(&header, &list, offset)],
                 active_signature: 0,
             });
         }
+        let mut at = at(&list, offset);
         let called = called?;
         let function = called.function;
         let mut resolved = (self.model().calls.iter())
@@ -250,7 +239,7 @@ pub(crate) fn function_help(
     list: &ast::ArgList,
     offset: Offset,
 ) -> SignatureHelp {
-    let mut signature = temporary_signature(header, &at(list, offset));
+    let mut signature = temporary_signature(header, list, offset);
     let written = (header.path.as_ref())
         .map(|path| path.syntax().to_string())
         .unwrap_or_default();
@@ -414,7 +403,24 @@ pub(crate) fn temporary_header(root: &SyntaxNode, name: &str, offset: Offset) ->
 
 /// The signature of a temporary function, component, or tool, as its `CREATE` writes its
 /// parameters.
-fn temporary_signature(header: &Header, at: &At) -> SignatureInfo {
+fn temporary_signature(header: &Header, list: &ast::ArgList, offset: Offset) -> SignatureInfo {
+    let mut at = at(list, offset);
+    if list
+        .syntax()
+        .parent()
+        .is_some_and(|call| call.kind() == SyntaxKind::PIPE_CALL)
+    {
+        let table = header.params.as_ref().and_then(|list| {
+            list.parameters()
+                .position(|p| matches!(p.param_type(), Some(ast::ParamType::AnyTable(_))))
+        });
+        if let (Some(slot), Some(index)) = (table, at.position.as_mut()) {
+            if *index >= slot {
+                *index += 1;
+            }
+        }
+    }
+
     let name = (header.path.as_ref())
         .map(|path| path.syntax().to_string())
         .unwrap_or_default();

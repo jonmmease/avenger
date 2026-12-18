@@ -35,12 +35,23 @@ use datafusion::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct InputColumn {
     pub id: (usize, usize, usize),
-    pub selector_only: bool,
+    pub access: Access,
+}
+
+/// A star can forward an input field. A selector can also consume its value.
+/// Only a name introduced in the body participates in ordinary SQL lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Access {
+    Passthrough,
+    Selected,
+    Local,
 }
 
 impl Col {
     pub fn selector_only(&self) -> bool {
-        self.origins.iter().any(|origin| origin.selector_only)
+        self.origins
+            .iter()
+            .any(|origin| origin.access != Access::Local)
     }
 
     pub fn named(&self, name: &str) -> bool {
@@ -52,10 +63,32 @@ impl Col {
     pub fn projected_origins(&self, name: &str, local_alias: bool) -> Vec<InputColumn> {
         let mut origins = self.origins.clone();
         for origin in &mut origins {
-            origin.selector_only =
-                !local_alias && (origin.selector_only || !self.name.eq_ignore_ascii_case(name));
+            origin.access = if local_alias
+                || (origin.access == Access::Local && self.name.eq_ignore_ascii_case(name))
+            {
+                Access::Local
+            } else {
+                Access::Selected
+            };
         }
         origins
+    }
+
+    pub fn passthrough(&self) -> bool {
+        self.origins
+            .iter()
+            .any(|origin| origin.access == Access::Passthrough)
+    }
+
+    /// A set operation cannot make a caller field readable by putting a
+    /// locally named column first or by adding the field on a later input.
+    pub fn merge_origins(&mut self, other: &Self) {
+        for origin in &other.origins {
+            match self.origins.iter_mut().find(|o| o.id == origin.id) {
+                Some(o) => o.access = o.access.min(origin.access),
+                None => self.origins.push(*origin),
+            }
+        }
     }
 
     pub fn has_input(&self, id: (usize, usize, usize)) -> bool {

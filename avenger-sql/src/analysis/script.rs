@@ -4332,7 +4332,7 @@ impl Pass<'_> {
             let Some(want) = want else {
                 let mut passthrough = col.clone();
                 passthrough.name = name.clone();
-                metadata.push((col.description.clone(), col.record));
+                metadata.push((col.description.clone(), col.record, col.origins.clone()));
                 items.push(super::rows::Item::Carry(passthrough));
                 continue;
             };
@@ -4361,7 +4361,7 @@ impl Pass<'_> {
                 );
                 return None;
             };
-            metadata.push((col.description.clone(), col.record));
+            metadata.push((col.description.clone(), col.record, col.origins.clone()));
             items.push(super::rows::Item::Compute {
                 name: name.clone(),
                 expr,
@@ -4369,7 +4369,8 @@ impl Pass<'_> {
             });
         }
         let mut rows = self.projected(rows, items, false, true, at);
-        for (column, (description, record)) in rows.columns.iter_mut().zip(metadata) {
+        for (column, (description, record, origins)) in rows.columns.iter_mut().zip(metadata) {
+            column.origins = origins;
             column.description = description;
             column.record = record;
         }
@@ -4754,7 +4755,7 @@ impl Pass<'_> {
                     for (index, col) in table.rows.columns.iter_mut().enumerate() {
                         col.origins.push(super::rows::InputColumn {
                             id: (pass.bodies, source, index),
-                            selector_only: true,
+                            access: super::rows::Access::Passthrough,
                         });
                     }
                 }
@@ -4768,7 +4769,11 @@ impl Pass<'_> {
                     Err(err) => pass.datafusion_error(query.range(), err),
                 }
             }
-            for col in &mut rows.columns {
+            for col in rows
+                .columns
+                .iter_mut()
+                .chain(rows.vars.iter_mut().flat_map(|v| &mut v.columns))
+            {
                 col.origins.retain(|origin| origin.id.0 != pass.bodies);
             }
 
