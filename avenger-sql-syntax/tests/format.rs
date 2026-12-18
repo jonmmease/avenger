@@ -342,3 +342,62 @@ fn aliases_and_braces_preserve_paths_and_named_fields() {
         assert!(!formatted.contains(" :"), "{formatted}");
     }
 }
+
+#[test]
+fn alias_arguments_are_angles_only_in_type_positions() {
+    let sql = "CREATE TYPE Pair < X, Y = g.Vec < DATE > > AS STRUCT<V<X>, x g.Vec<Y>>;
+    CREATE FUNCTION f<T,U>(x T) AS (IF(T IS g.Extent<U>, NEW g.Vec<DATE>{x:NULL}, NULL));
+    FROM one_row |> SELECT 2 <> 1, 8 >> 2, 3 >= 2, CAST(NULL AS A<B<C<D>>>);";
+    let text = format(sql, Role::Script);
+    assert!(text.contains("Pair<X, Y = g.Vec<DATE>>"), "{text}");
+    assert!(
+        avenger_sql_syntax::parse(&text).ok(),
+        "{text} {:?}",
+        avenger_sql_syntax::parse(&text).diagnostics()
+    );
+    assert_eq!(format(&text, Role::Script), text);
+    assert_eq!(tokens(sql, Role::Script), tokens(&text, Role::Script));
+}
+
+#[test]
+fn alias_errors_recover_at_the_next_statement() {
+    let deep = format!("{}DATE{}", "A<".repeat(500), ">".repeat(500));
+    for bad in ["A<>", "A<,B>", "A<B,>", "A<B", &deep] {
+        let sql = format!("CREATE TYPE X AS {bad}; CREATE TYPE Y AS DATE;");
+        let parsed = avenger_sql_syntax::parse(&sql);
+        assert!(!parsed.ok(), "{bad}");
+        assert_eq!(
+            parsed
+                .syntax()
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::CREATE_TYPE_STMT)
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn malformed_alias_arguments_leave_the_surrounding_declaration_intact() {
+    for (sql, kind) in [
+        (
+            "CREATE FUNCTION f<T: g.Extent<(x T) AS (x);",
+            SyntaxKind::PARAM_LIST,
+        ),
+        (
+            "CREATE TYPE Pair<T: INT64, U> AS STRUCT<x T, y U>;",
+            SyntaxKind::STRUCT_TYPE,
+        ),
+        (
+            "CREATE TYPE X AS Pair<1, ARRAY<DATE>>;",
+            SyntaxKind::ARRAY_TYPE,
+        ),
+    ] {
+        let parsed = avenger_sql_syntax::parse(sql);
+        assert!(!parsed.ok());
+        assert!(
+            parsed.syntax().descendants().any(|n| n.kind() == kind),
+            "{sql}"
+        );
+    }
+}

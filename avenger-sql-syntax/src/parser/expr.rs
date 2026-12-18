@@ -840,10 +840,7 @@ impl Parser<'_> {
                 self.bump_keyword();
                 let ty = self.start();
                 self.record(Expected::Type);
-                self.name_ref(NameRole::Type);
-                while self.eat(DOT) {
-                    self.name_ref(NameRole::Type);
-                }
+                self.named_type_path();
                 ty.complete(self, NAMED_TYPE);
                 self.braced_fields();
                 BRACED_EXPR
@@ -1381,6 +1378,9 @@ impl Parser<'_> {
 
     /// A type, such as `INT64`, `NUMERIC(10, 2)`, `ARRAY<STRING>` or `STRUCT<x INT64>`.
     pub(super) fn ty(&mut self) {
+        if !self.enter() {
+            return;
+        }
         self.record(Expected::Type);
         let marker = self.start();
         let kind = if self.nth(1) != DOT && self.eat_keyword("ARRAY") {
@@ -1428,11 +1428,7 @@ impl Parser<'_> {
             error.complete(self, ERROR);
             NAMED_TYPE
         } else {
-            self.name_ref(NameRole::Type);
-            while self.eat(DOT) {
-                self.name_ref(NameRole::Type);
-            }
-            if self.current() == L_PAREN {
+            if self.named_type_path() && self.current() == L_PAREN {
                 let params = self.start();
                 self.paren_list(Self::type_parameter, false);
                 params.complete(self, TYPE_PARAMS);
@@ -1440,6 +1436,62 @@ impl Parser<'_> {
             NAMED_TYPE
         };
         marker.complete(self, kind);
+        self.leave();
+    }
+
+    // Return whether a valid path can still take numeric parameters.
+    fn named_type_path(&mut self) -> bool {
+        if !self.name_ref(NameRole::Type) {
+            return false;
+        }
+        while self.eat(DOT) {
+            if !self.name_ref(NameRole::Type) {
+                return false;
+            }
+        }
+        if !self.at(LT) {
+            return true;
+        }
+        let list = self.start();
+        self.bump();
+        loop {
+            self.alias_argument("a type (omit angle brackets to use defaults)");
+            if !self.alias_boundary() {
+                self.error_expected("`,` or `>` after a type argument");
+                self.skip_until(|p| p.alias_boundary());
+            }
+            if !self.eat(COMMA) {
+                break;
+            }
+        }
+        self.expect(GT, "`>`");
+        list.complete(self, TYPE_ARGS);
+        false
+    }
+
+    fn alias_boundary(&self) -> bool {
+        matches!(
+            self.current(),
+            GT | COMMA
+                | SEMICOLON
+                | EOF
+                | L_BRACE
+                | R_BRACE
+                | L_PAREN
+                | R_PAREN
+                | BIT_OR
+                | PIPE
+                | R_BRACK
+        ) || self.keyword_at(0, "AS")
+    }
+
+    pub(super) fn alias_argument(&mut self, expected: &'static str) {
+        if self.alias_boundary() {
+            self.record(Expected::Type);
+            self.error_expected(expected);
+        } else {
+            self.ty();
+        }
     }
 
     /// A parameter of a type, such as `10` in `STRING(10)`: a literal or `MAX`.

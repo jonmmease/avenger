@@ -652,7 +652,9 @@ pub(crate) fn declares_selection(declare: &ast::DeclareStmt) -> bool {
         return false;
     };
     let name = (named.name_ref()).and_then(|name| name.text());
-    name.is_some_and(|name| name.eq_ignore_ascii_case("SELECTION")) && named.type_params().is_none()
+    name.is_some_and(|name| name.eq_ignore_ascii_case("SELECTION"))
+        && named.type_params().is_none()
+        && named.type_args().is_none()
 }
 
 /// The format that the option `format` of the list of options `list` names, and the range of its
