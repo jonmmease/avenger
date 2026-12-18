@@ -779,6 +779,37 @@ impl Project {
         // An error of a file that the rename edits matches by its message, since the edits
         // move the ranges, and an error of another file by its range too.
         for file in renamed.files() {
+            // A generic parameter can capture an imported type without introducing a diagnostic.
+            if let Some(changes) = edits.get(file) {
+                let aliases = |project: &Project, edits: &[TextEdit]| {
+                    project.files[file]
+                        .document
+                        .model()
+                        .names
+                        .iter()
+                        .filter_map(|usage| {
+                            let avenger_sql::analysis::Definition::TypeAlias {
+                                definition,
+                                ref item,
+                                ..
+                            } = usage.definition
+                            else {
+                                return None;
+                            };
+                            Some((
+                                crate::navigation::moved(edits, usage.range),
+                                definition.map(|r| crate::navigation::moved(edits, r)),
+                                item.as_ref().map(|item| item.module.clone()),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                if aliases(self, changes) != aliases(&renamed, &[]) {
+                    return Err(format!(
+                        "The rename to `{name}` changes which names refer to type aliases"
+                    ));
+                }
+            }
             let mut before = errors(self, file);
             let edited = edits.contains_key(file);
             for error in errors(&renamed, file) {

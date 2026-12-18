@@ -308,6 +308,28 @@ impl Document {
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
 
         let mut model = self.model();
+        if let Some(token) = before.as_ref() {
+            if matches!(token.kind(), SyntaxKind::L_BRACE | SyntaxKind::COMMA) {
+                if let Some(fields) = token.parent().and_then(ast::BracedFields::cast) {
+                    if let Some(shape) = constructor_shape(&fields, model) {
+                        let used: HashSet<_> = fields
+                            .braced_fields()
+                            .filter_map(|f| f.name())
+                            .filter(|key| !key.range().contains_inclusive(start))
+                            .filter_map(|key| key.text().map(|n| n.to_ascii_lowercase()))
+                            .collect();
+                        push_fields(
+                            shape
+                                .into_iter()
+                                .filter(|(name, _)| !used.contains(&name.to_ascii_lowercase()))
+                                .collect(),
+                            &mut items,
+                        );
+                        return finish(range, replace, items, quote);
+                    }
+                }
+            }
+        }
         let repaired;
         // A missing argument has no syntax node. Supply one only inside a table
         // call, so normal binding can find the relation even if it comes later.
@@ -356,6 +378,7 @@ impl Document {
                 match expected {
                     Expected::Expression => values = true,
                     Expected::Type => {
+                        self.aliases_at(start, AliasContext::at(Some(token)), &mut items);
                         if token
                             .parent_ancestors()
                             .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
@@ -603,6 +626,11 @@ impl Document {
                     }
                 }
                 Expected::Type => {
+                    let context = AliasContext::at(before.as_ref());
+                    self.aliases_at(start, context, &mut items);
+                    if context == AliasContext::Constructor {
+                        continue;
+                    }
                     for ty in TYPES {
                         items.simple(ty.to_string(), CompletionKind::Type, None, rank::KEYWORD);
                     }
@@ -1026,6 +1054,38 @@ impl Document {
         if insert_parens {
             for item in &mut items.entries[first..] {
                 item.insert.push_str("()");
+            }
+        }
+    }
+
+    fn aliases_at(&self, start: Offset, context: AliasContext, items: &mut Items) {
+        let defining = self
+            .root()
+            .token_at_offset(start)
+            .left_biased()
+            .and_then(|token| token.parent_ancestors().find_map(ast::CreateTypeStmt::cast))
+            .and_then(|decl| decl.path())
+            .map(|path| path.range());
+        for usage in &self.model().names {
+            if let Definition::TypeAlias {
+                name,
+                definition: Some(at),
+                ty,
+                ..
+            } = &usage.definition
+            {
+                if usage.range == *at
+                    && defining != Some(*at)
+                    && (self.role == Role::Module || at.end() < start)
+                    && context.accepts(ty.as_ref())
+                {
+                    items.simple(
+                        quote(name),
+                        CompletionKind::Type,
+                        ty.as_ref().map(googlesql_name),
+                        rank::KEYWORD,
+                    );
+                }
             }
         }
     }
@@ -2430,11 +2490,22 @@ fn column_item(column: &Column, rank: u8, expected: Option<&DataType>) -> Comple
 /// The fields of a struct type, with their types as GoogleSQL writes them.
 fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
     match ty {
-        DataType::Struct(fields) => Some(
-            (fields.iter())
-                .map(|field| (field.name().clone(), googlesql_name(field.data_type())))
-                .collect(),
-        ),
+        DataType::Struct(fields) => {
+            let mut seen = HashSet::new();
+            fields
+                .iter()
+                .map(|field| {
+                    let name = field.name();
+                    if name.is_empty()
+                        || name.starts_with("_field_")
+                        || !seen.insert(name.to_ascii_lowercase())
+                    {
+                        return None;
+                    }
+                    Some((name.clone(), googlesql_name(field.data_type())))
+                })
+                .collect()
+        }
         _ => None,
     }
 }
@@ -2801,5 +2872,137 @@ fn generic_items(token: &SyntaxToken, items: &mut Items) {
         if let Some(name) = param.name().and_then(|n| n.text()) {
             items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AliasContext {
+    Any,
+    Constructor,
+    GuardCast,
+}
+
+impl AliasContext {
+    pub(crate) fn at(token: Option<&SyntaxToken>) -> Self {
+        let Some(token) = token else { return Self::Any };
+        if token.kind() == SyntaxKind::NEW_KW
+            || token
+                .parent_ancestors()
+                .find_map(ast::NamedType::cast)
+                .and_then(|ty| ty.syntax().parent())
+                .is_some_and(|n| ast::BracedExpr::can_cast(n.kind()))
+        {
+            Self::Constructor
+        } else if static_guard(token)
+            && token
+                .parent_ancestors()
+                .any(|n| ast::CastExpr::can_cast(n.kind()))
+        {
+            Self::GuardCast
+        } else {
+            Self::Any
+        }
+    }
+
+    pub(crate) fn accepts(self, ty: Option<&DataType>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Constructor => constructible(ty),
+            Self::GuardCast => matches!(
+                ty,
+                Some(
+                    DataType::Boolean
+                        | DataType::Int64
+                        | DataType::Float64
+                        | DataType::Utf8
+                        | DataType::LargeUtf8
+                        | DataType::Utf8View
+                )
+            ),
+        }
+    }
+}
+
+fn constructible(ty: Option<&DataType>) -> bool {
+    let Some(DataType::Struct(fields)) = ty else {
+        return false;
+    };
+    let mut seen = HashSet::new();
+    !fields.is_empty()
+        && fields
+            .iter()
+            .all(|f| !f.name().is_empty() && seen.insert(f.name().to_ascii_lowercase()))
+}
+
+fn constructor_shape(
+    fields: &ast::BracedFields,
+    model: &avenger_sql::analysis::Model,
+) -> Option<Vec<(String, String)>> {
+    enum Shape {
+        Fields(Vec<ast::StructField>),
+        Data(DataType),
+    }
+    let from_type = |ty: ast::Type| match ty {
+        ast::Type::StructType(s) => Some(Shape::Fields(s.struct_fields().collect())),
+        ast::Type::NamedType(n) => {
+            let at = n.name_refs().last()?.range();
+            model.names.iter().find_map(|u| match &u.definition {
+                Definition::TypeAlias { ty, .. } if u.range == at => ty.clone().map(Shape::Data),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    let mut node = fields.syntax().parent()?;
+    let mut path = Vec::new();
+    let mut shape = loop {
+        if let Some(s) = ast::StructExpr::cast(node.clone()) {
+            s.lt()?;
+            break Shape::Fields(s.struct_fields().collect());
+        }
+        let b = ast::BracedExpr::cast(node.clone())?;
+        if let Some(named) = b.named_type() {
+            break from_type(ast::Type::NamedType(named))?;
+        }
+        let parent = node.parent()?;
+        if let Some(field) = ast::BracedField::cast(parent.clone()) {
+            path.push(field.name()?.text()?);
+            node = parent.parent()?.parent()?;
+        } else if matches!(
+            parent.kind(),
+            SyntaxKind::ARRAY_EXPR | SyntaxKind::CAST_EXPR
+        ) {
+            break from_type(parent.children().find_map(ast::Type::cast)?)?;
+        } else {
+            return None;
+        }
+    };
+    for name in path.into_iter().rev() {
+        shape = match shape {
+            Shape::Data(DataType::Struct(fs)) => Shape::Data(
+                fs.iter()
+                    .find(|f| f.name().eq_ignore_ascii_case(&name))?
+                    .data_type()
+                    .clone(),
+            ),
+            Shape::Fields(fs) => from_type(
+                fs.into_iter()
+                    .find(|f| {
+                        f.name()
+                            .and_then(|n| n.text())
+                            .is_some_and(|key| key.eq_ignore_ascii_case(&name))
+                    })?
+                    .ty()?,
+            )?,
+            _ => return None,
+        };
+    }
+    match shape {
+        Shape::Fields(fs) => Some(
+            fs.into_iter()
+                .filter_map(|f| Some((f.name()?.text()?, f.ty()?.syntax().to_string())))
+                .collect(),
+        ),
+        Shape::Data(ty) => struct_fields(&ty),
     }
 }
