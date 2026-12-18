@@ -95,7 +95,7 @@ fn hover_shows_functions_with_their_resolved_forms() {
     let several = common::document("FROM penguins |> AGGREGATE AVG(body_mass_g) AS m");
     let (_, markdown) = hover(&several, "AVG", 0).unwrap();
     assert!(
-        markdown.contains("```\n\nResolved as `AVG(INT64) -> FLOAT64`\n\nReturns the mean"),
+        markdown.contains("```\n\nResolved as `AVG(value: INT64) -> FLOAT64`\n\nReturns the mean"),
         "{markdown}"
     );
     // A mark's form, with its every channel, is longer than a hover writes.
@@ -105,10 +105,7 @@ fn hover_shows_functions_with_their_resolved_forms() {
         "{markdown}"
     );
     let (_, markdown) = hover(&document, "twice", 1).unwrap();
-    assert_eq!(
-        markdown,
-        "```googlesql\nCREATE FUNCTION twice(v INT64)\n```\n\nA temporary function."
-    );
+    assert_eq!(markdown, "```googlesql\ntwice(v: INT64) -> INT64\n```");
 }
 
 #[test]
@@ -150,10 +147,7 @@ FROM one_row |> SELECT falls",
     assert_eq!(markdown, "```googlesql\nDECLARE falls INT64\n```");
     let (range, markdown) = hover(&document, "slower", 1).unwrap();
     assert_eq!(range, "slower");
-    assert_eq!(
-        markdown,
-        "```googlesql\nCREATE FUNCTION slower(v INT64)\n```\n\nA temporary function."
-    );
+    assert_eq!(markdown, "```googlesql\nslower(v: INT64) -> INT64\n```");
 }
 
 #[test]
@@ -568,8 +562,7 @@ FROM penguins
     assert_eq!(range, "running");
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE FUNCTION running(v FLOAT64) OVER w\n```\n\nA temporary \
-         function. In a mark's channel, a call without `OVER` takes `OVER series`. In a mark's \
+        "```googlesql\nrunning(v: FLOAT64) -> FLOAT64 OVER (...)\n```\n\n In a mark's channel, a call without `OVER` takes `OVER series`. In a mark's \
          channel, its argument for `v` titles a call."
     );
 }
@@ -591,7 +584,7 @@ FROM penguins |> SELECT shift(1, 'up') AS y",
     let (_, markdown) = hover(&document, "shift", 1).unwrap();
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
+        "```googlesql\nshift(x: INT64[, step: STRING DEFAULT 'none']) -> INT64\n```\n\nMoves x\n\n+ `step`: How x moves\n\nValues: 'none', 'up'"
     );
 }
 
@@ -609,7 +602,7 @@ FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
     let (range, markdown) = hover(&document, "tally", 1).unwrap();
     assert_eq!(range, "tally");
     for part in [
-        "CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)",
+        "tally([&n: INT64], color: STRING NOT AGGREGATE) -> CHART",
         "Counts the clicks",
     ] {
         assert!(markdown.contains(part), "{part}: {markdown}");
@@ -629,9 +622,8 @@ FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm,
     let (range, markdown) = hover(&document, "crosshair", 1).unwrap();
     assert_eq!(range, "crosshair");
     for part in [
-        "CREATE TOOL crosshair(spot FLOAT64 NOT AGGREGATE)",
+        "crosshair(spot: FLOAT64 NOT AGGREGATE) -> CHART",
         "Draws a guide line",
-        "A tool of the script",
     ] {
         assert!(markdown.contains(part), "{part}: {markdown}");
     }
@@ -755,4 +747,19 @@ END;
 FROM penguins |> AGGREGATE tally(body_mass_g) AS chart",
     );
     assert!(hover(&doc, "mass", 1).unwrap().1.contains("mass: FLOAT64"));
+}
+
+#[test]
+fn generic_calls_show_a_stable_signature_and_resolved_types() {
+    let doc=document("CREATE FUNCTION half<T: FLOAT64 | NUMERIC | BIGNUMERIC>(x T OPTIONS(description='The number.')) RETURNS T OPTIONS(description='Returns half a number.') AS (x/2);
+    FROM one_row |> SELECT half(x => 4) AS h");
+    let (_, md) = hover(&doc, "half(", 0).unwrap();
+    assert!(
+        md.contains("half(x: T) -> T where T: FLOAT64 | NUMERIC | BIGNUMERIC"),
+        "{md}"
+    );
+    assert!(md.contains("half(x: FLOAT64) -> FLOAT64"), "{md}");
+    assert_eq!(md.matches("Returns half a number.").count(), 1);
+    let (_, arg) = hover(&doc, "x =>", 0).unwrap();
+    assert!(arg.contains("x: T") && arg.contains("The number."), "{arg}");
 }

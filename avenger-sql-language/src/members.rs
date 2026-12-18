@@ -349,7 +349,75 @@ impl Project {
         let start = path.syntax().text_range().start();
         let qualified = (self.qualified_names(document).into_iter())
             .find(|qualified| qualified.start() == start)?;
-        self.member_header(&qualified.reaches)
+        let mut header = self.member_header(&qualified.reaches)?;
+        let Some((_, module)) = self.module_file(&qualified.reaches.module) else {
+            return Some(header);
+        };
+        let mut visible = Vec::new();
+        if let Some((range, import)) = &qualified.qualifier {
+            let prefix = document.slice(*range);
+            for export in self
+                .exports(&import.path()?.names()?)
+                .into_iter()
+                .filter(|e| e.is_type)
+            {
+                visible.push((export.item, format!("{prefix}.{}", quote(&export.name))));
+            }
+        }
+        for import in imports(&document.root()) {
+            if import.range().start() >= start {
+                continue;
+            }
+            if let (Some(prefix), Some(names)) =
+                (qualifier(&import), import.path().and_then(|p| p.names()))
+            {
+                for export in self.exports(&names).into_iter().filter(|e| e.is_type) {
+                    visible.push((
+                        export.item,
+                        format!("{}.{}", quote(&prefix), quote(&export.name)),
+                    ));
+                }
+            }
+            for export in self
+                .import_exports(&import)
+                .into_iter()
+                .filter(|e| e.is_type)
+            {
+                let hidden = document.model().names.iter().any(|usage| {
+                    matches!(&usage.definition,
+                    Definition::TypeAlias{name, definition:Some(range),..}
+                    if range.end() < start && name.eq_ignore_ascii_case(&export.name))
+                });
+                if !hidden {
+                    visible.push((export.item, quote(&export.name)));
+                }
+            }
+        }
+        let declaration = header.path.as_ref()?.syntax().parent()?;
+        for named in declaration.descendants().filter_map(ast::NamedType::cast) {
+            let Some(last) = named.name_refs().last() else {
+                continue;
+            };
+            let Some(usage) = module.model().name_at(last.range().start()) else {
+                continue;
+            };
+            let Definition::TypeAlias { name, item, ty, .. } = &usage.definition else {
+                continue;
+            };
+            let target = item.clone().unwrap_or_else(|| ModuleItem {
+                module: qualified.reaches.module.clone(),
+                name: name.clone(),
+            });
+            let label = visible
+                .iter()
+                .find(|(id, _)| *id == target)
+                .map(|(_, name)| name.clone())
+                .or_else(|| ty.as_ref().map(crate::hover::alias_expansion));
+            if let Some(label) = label {
+                header.aliases.push((named.range(), label));
+            }
+        }
+        Some(header)
     }
 
     /// The names of `document` that reach members of modules, in the order of its text: a call
@@ -627,6 +695,23 @@ impl Project {
     /// what [`Document::hover`] gives.
     pub fn hover(&self, path: &str, offset: Offset) -> Option<Hover> {
         let document = self.document(path)?;
+        if let Some((list, call)) = call_at(&document.root(), offset) {
+            if let Some(range) = list
+                .arguments()
+                .filter_map(|a| a.label())
+                .map(|n| n.range())
+                .find(|r| r.contains_inclusive(offset))
+            {
+                if self.called_member(document, &call).is_some() {
+                    let info = self
+                        .signature_help(path, offset)?
+                        .signatures
+                        .into_iter()
+                        .next()?;
+                    return crate::hover::parameter_hover(info, range);
+                }
+            }
+        }
         let Some(found) = self.member_at(path, offset) else {
             return document.hover(offset);
         };
@@ -648,6 +733,49 @@ impl Project {
             });
         }
         let member = &found.member;
+        let header = match &member.statement {
+            Statement::Function(create) => Some(Header::from(create)),
+            Statement::Component(create) => Some(Header::from(create)),
+            _ => None,
+        };
+        if let Some(header) = header {
+            let name = TextRange::new(qualified.start(), qualified.member.end());
+            let root = document.root();
+            if let Some(call) = root
+                .token_at_offset(offset)
+                .flat_map(|t| t.parent_ancestors())
+                .find(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::CALL_EXPR | SyntaxKind::TVF_SOURCE | SyntaxKind::PIPE_CALL
+                    ) && node
+                        .children()
+                        .filter_map(ast::Path::cast)
+                        .any(|p| p.range().contains_range(name))
+                })
+            {
+                let header = self.called_member(document, &call).unwrap_or(header);
+                let mut markdown = header.hover(
+                    &crate::collapse(document.slice(name)),
+                    document.model().call_at(call.text_range()),
+                );
+                if let Some(comment) = header
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.syntax().parent())
+                    .as_ref()
+                    .and_then(leading_comment)
+                {
+                    if !markdown.contains(&comment) {
+                        markdown.push_str(&format!("\n\n{comment}"));
+                    }
+                }
+                return Some(Hover {
+                    range: qualified.member,
+                    markdown,
+                });
+            }
+        }
         let (header, node, options) = match &member.statement {
             Statement::Type(create) => {
                 let expansion = self
@@ -751,7 +879,13 @@ impl Project {
             let create = self.called_member(document, &call)?;
             let path = call.children().find_map(ast::Path::cast)?;
             let name = crate::collapse(&path.syntax().to_string());
-            Some(function_help(&create, &name, &list, offset))
+            Some(function_help(
+                &create,
+                &name,
+                &list,
+                offset,
+                document.model().call_at(call.text_range()),
+            ))
         });
         member.or_else(|| document.signature_help(offset))
     }
