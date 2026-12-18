@@ -233,6 +233,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
             },
             NAMED_QUERY => NameRole::Query,
             NAMED_WINDOW => NameRole::Window,
+            GENERIC_PARAM => NameRole::Type,
             LAMBDA_ARG | PARAMETER => NameRole::Parameter,
             DECLARE_STMT => NameRole::Variable,
             OPTION_ENTRY => NameRole::Option,

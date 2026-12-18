@@ -232,3 +232,30 @@ async fn language_reads_schemas_without_data() {
         .iter()
         .any(|d| d.message.contains("missing.csv")));
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn generic_project_specializes_the_daily_chart() {
+    const DAILY: &str = "charts/daily.av.sql";
+    let project = SqlProject::open(
+        "daily",
+        vec![
+            (
+                "avenger.toml".into(),
+                include_bytes!("../../examples/sql-generics/avenger.toml").to_vec(),
+            ),
+            (
+                "modules/activity.av.sql".into(),
+                include_bytes!("../../examples/sql-generics/modules/activity.av.sql").to_vec(),
+            ),
+            (
+                DAILY.into(),
+                include_bytes!("../../examples/sql-generics/charts/daily.av.sql").to_vec(),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(project.diagnostics(DAILY).is_empty());
+    assert_eq!(project.charts(DAILY).await.unwrap().len(), 1);
+}
