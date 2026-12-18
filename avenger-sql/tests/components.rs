@@ -3639,11 +3639,13 @@ fn hosted_items_reject_layout_only_options_at_the_argument() {
 #[tokio::test]
 async fn each_instance_binds_its_state_before_a_previous_read() {
     use datafusion::arrow::datatypes::DataType;
-    let sql = "CREATE COMPONENT picker<T>(initial T NOT AGGREGATE) BEGIN
+    let sql = "CREATE TYPE ValueOf<X> AS X;
+        CREATE TYPE RecentItems<X> AS ARRAY<X>;
+        CREATE COMPONENT picker<T>(initial T NOT AGGREGATE) BEGIN
         DECLARE selected T DEFAULT initial;
-        DECLARE recent ARRAY<T> DEFAULT ARRAY<T>[];
+        DECLARE recent RecentItems<T> DEFAULT ARRAY<T>[];
         CREATE TABLE snapshot (v T) AS (FROM avenger.previous.history |> SELECT v);
-        CREATE TABLE history (v T) OPTIONS (every = 'frame') AS (FROM one_row |> SELECT selected AS v);
+        CREATE TABLE history (v ValueOf<T>) OPTIONS (every = 'frame') AS (FROM one_row |> SELECT selected AS v);
         FROM snapshot |> AGGREGATE mark_text(text=>CAST(v AS STRING)) AS chart;
     END;
     FROM one_row |> SELECT hconcat(picker(7, id=>'num'),picker('hi', id=>'text')) AS chart";

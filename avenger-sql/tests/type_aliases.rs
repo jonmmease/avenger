@@ -461,7 +461,9 @@ async fn alias_signatures_supply_structural_evidence_and_body_uses_read_it() {
             NEW geo.Vec<T> {y:v.x, x:v.y});
         CREATE FUNCTION is_vec<T,U>(v T, n U) AS (T IS geo.Vec<U>);
         CREATE TABLE FUNCTION xs<T>(src ANY TABLE, p COLUMN<geo.Vec<T>> OF src)
-            RETURNS TABLE<val T> AS (FROM src |> SELECT COLUMN(p).x AS val);
+            RETURNS TABLE<val T> AS (FROM src
+            |> IF T IS INT64 THEN (|> SELECT COLUMN(p).x AS val)
+            ELSE (|> SELECT NEW geo.Vec<T,T>{x:NULL} AS val));
         FROM one_row |> SELECT flip(NEW geo.Vec<INT64>{x:2,y:4}) AS a,
           flip(STRUCT(1 AS x, 2.5 AS y)) AS b, NEW geo.Vec{x:1,y:2} AS c
         |> SELECT a, b, is_vec(a,1) AS yes, is_vec(c,1) AS nope";
