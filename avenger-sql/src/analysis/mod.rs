@@ -2335,7 +2335,7 @@ impl<'a> Round<'a> {
 pub(crate) struct Pass<'a> {
     aliases: std::rc::Rc<crate::aliases::Resolver<'a>>,
     table_columns: script::table::Columns,
-    type_args: generic::Types,
+    type_args: generic::TypeScope,
     static_args: Vec<(String, pipe_if::Origin)>,
     conditional_bodies: bool,
     /// Number of independent diagnostics before a formal postponed a schema.
@@ -2602,7 +2602,7 @@ impl<'a> Pass<'a> {
         let mut pass = Pass {
             aliases,
             table_columns: Default::default(),
-            type_args: generic::Types::new(),
+            type_args: generic::TypeScope::default(),
             static_args: Vec::new(),
             conditional_bodies: pipe_if::has_conditional_body(root),
             deferred: None,

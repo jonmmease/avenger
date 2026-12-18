@@ -3549,7 +3549,10 @@ impl Pass<'_> {
         records: Vec<(String, usize)>,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let old_types = std::mem::replace(&mut self.type_args, function.types.clone());
+        let old_types = std::mem::replace(
+            &mut self.type_args,
+            function.generics.scope(&function.types),
+        );
         let saved_columns = std::mem::take(&mut self.table_columns);
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -5450,9 +5453,11 @@ impl Pass<'_> {
         };
         let prefix = format!("In module {}: ", names.join("."));
         self.importing.push(names);
+        let types = std::mem::take(&mut self.type_args);
         let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });
+        self.type_args = types;
         self.importing.pop();
         Some((key, description))
     }

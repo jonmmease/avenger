@@ -341,6 +341,7 @@ impl Pass<'_> {
         let r = r.clone();
         self.relations[index].visiting = true;
         self.module_context.push(r.key.clone());
+        let types = std::mem::take(&mut self.type_args);
         let definition = self.in_module(|pass| {
             let mut data = DataScript::default();
             data.module = true;
@@ -350,6 +351,7 @@ impl Pass<'_> {
             }
             data.definitions.pop()
         });
+        self.type_args = types;
         self.module_context.pop();
         let module = self.module_of_key(Some(&r.key));
         let table = definition.as_ref().and_then(|d| {

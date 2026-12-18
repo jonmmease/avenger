@@ -4,6 +4,8 @@ use crate::library::{
     inference::{bounded, infer, Input as Observation},
     Ty,
 };
+use crate::{aliases::Resolver, types::TypeError};
+use avenger_sql_syntax::SyntaxNode;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     TextRange,
@@ -12,6 +14,107 @@ use datafusion::logical_expr::Expr;
 use std::collections::BTreeMap;
 
 pub(super) type Types = BTreeMap<String, Ty>;
+
+// A missing entry is an alias candidate. A declared but unavailable type
+// must shadow the alias even before a component has its rows.
+#[derive(Default, Clone)]
+pub(super) struct TypeScope(BTreeMap<String, Option<Ty>>);
+
+impl TypeScope {
+    pub(super) fn resolve(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+    ) -> Result<Ty, TypeError> {
+        self.resolve_in(aliases, syntax, &mut 65536, 0)
+    }
+
+    fn resolve_in(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+        left: &mut usize,
+        depth: usize,
+    ) -> Result<Ty, TypeError> {
+        let limit = || TypeError::new(syntax.range(), "Expanded type alias is too large");
+        if depth > 128 || *left == 0 {
+            return Err(limit());
+        }
+        if !self.0.is_empty() {
+            match syntax {
+                ast::Type::NamedType(n) if n.type_params().is_none() => {
+                    if let Some(name) = n.name_ref().and_then(|n| n.text()) {
+                        if let Some(bound) = self.0.get(&name.to_ascii_uppercase()) {
+                            let Some(ty) = bound else {
+                                return Err(TypeError::new(n.range(),format!("Type {name} is only known in the view. State requires an early argument")));
+                            };
+                            if !fits(ty, left, depth) {
+                                return Err(limit());
+                            }
+                            return Ok(ty.clone());
+                        }
+                    }
+                }
+                ast::Type::ArrayType(a) => {
+                    *left -= 1;
+                    let element = a.ty().ok_or_else(|| {
+                        TypeError::new(a.range(), "An array needs an element type")
+                    })?;
+                    let t = self.resolve_in(aliases, &element, left, depth + 1)?;
+                    if matches!(t, Ty::Array(_)) {
+                        return Err(TypeError::new(a.range(), "An array cannot hold arrays"));
+                    }
+                    return Ok(Ty::Array(Box::new(t)));
+                }
+                ast::Type::StructType(s) => {
+                    *left -= 1;
+                    let fields = s
+                        .struct_fields()
+                        .map(|f| {
+                            let ty = f.ty().ok_or_else(|| {
+                                TypeError::new(f.range(), "Expected a field type")
+                            })?;
+                            Ok((
+                                f.name().and_then(|n| n.text()).unwrap_or_default(),
+                                self.resolve_in(aliases, &ty, left, depth + 1)?,
+                            ))
+                        })
+                        .collect::<Result<_, TypeError>>()?;
+                    return Ok(Ty::Struct(fields));
+                }
+                _ => {}
+            }
+        }
+        let data = aliases.resolve(syntax)?;
+        let ty = Ty::of_arrow(&data)
+            .ok_or_else(|| TypeError::new(syntax.range(), "Unsupported SQL type"))?;
+        if !fits(&ty, left, depth) {
+            return Err(limit());
+        }
+        Ok(ty)
+    }
+}
+
+// Bound types and aliases can occur many times in a single destination.
+fn fits(ty: &Ty, left: &mut usize, depth: usize) -> bool {
+    if *left == 0 || depth > 128 {
+        return false;
+    }
+    *left -= 1;
+    match ty {
+        Ty::Array(t) => fits(t, left, depth + 1),
+        Ty::Struct(fields) => fields.iter().all(|(_, t)| fits(t, left, depth + 1)),
+        _ => true,
+    }
+}
+
+fn body(node: &SyntaxNode) -> bool {
+    ast::FunctionBody::can_cast(node.kind()) || ast::ComponentBody::can_cast(node.kind())
+}
+
+fn target(node: SyntaxNode) -> Option<ast::Type> {
+    ast::TypeTestExpr::cast(node)?.ty()
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Generics {
@@ -81,10 +184,7 @@ impl Generics {
                 continue;
             }
             self.test_parameter(pass, &test)?;
-            pass.aliases
-                .resolve(&test.ty()?)
-                .map_err(|e| pass.error(e.range, e.message))
-                .ok()?;
+            self.pattern(pass, &test.ty()?)?;
         }
         Some(())
     }
@@ -188,49 +288,30 @@ impl Generics {
         Some(())
     }
 
+    pub(super) fn scope(&self, types: &Types) -> TypeScope {
+        TypeScope(
+            self.names
+                .iter()
+                .map(|(name, _)| (name.clone(), types.get(name).cloned()))
+                .collect(),
+        )
+    }
+
+    pub(super) fn complete(&self, types: &Types) -> bool {
+        self.names.iter().all(|(n, _)| types.contains_key(n))
+    }
+
     pub(super) fn pattern(&self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
-        if !self.is_empty() {
-            match syntax {
-                ast::Type::NamedType(n) if n.type_params().is_none() => {
-                    if let Some(name) = n.name_ref().and_then(|n| n.text()) {
-                        if let Some((key, _)) = self
-                            .names
-                            .iter()
-                            .find(|(k, _)| k.eq_ignore_ascii_case(&name))
-                        {
-                            return Some(Ty::Var(key.clone()));
-                        }
-                    }
-                }
-                ast::Type::ArrayType(a) => {
-                    let t = self.pattern(pass, &a.ty()?)?;
-                    if matches!(t, Ty::Array(_)) {
-                        pass.error(a.range(), "An array cannot hold arrays");
-                        return None;
-                    }
-                    return Some(Ty::Array(Box::new(t)));
-                }
-                ast::Type::StructType(s) => {
-                    let fields = s
-                        .struct_fields()
-                        .map(|f| {
-                            Some((
-                                f.name().and_then(|n| n.text()).unwrap_or_default(),
-                                self.pattern(pass, &f.ty()?)?,
-                            ))
-                        })
-                        .collect::<Option<_>>()?;
-                    return Some(Ty::Struct(fields));
-                }
-                _ => {}
-            }
-        }
-        let data = pass
-            .aliases
-            .resolve(syntax)
+        let scope = TypeScope(
+            self.names
+                .iter()
+                .map(|(name, _)| (name.clone(), Some(Ty::Var(name.clone()))))
+                .collect(),
+        );
+        scope
+            .resolve(&pass.aliases, syntax)
             .map_err(|e| pass.error(e.range, e.message))
-            .ok()?;
-        Ty::of_arrow(&data)
+            .ok()
     }
 
     pub(super) fn resolve(
@@ -391,9 +472,19 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
                 }
             }
         }
-        for slot in owner.children().filter(|n| {
-            ast::ParamList::can_cast(n.kind()) || ast::ReturnsClause::can_cast(n.kind())
-        }) {
+        let targets = owner
+            .children()
+            .filter(body)
+            .flat_map(|b| b.descendants())
+            .filter_map(target)
+            .map(|ty| ty.syntax().clone());
+        for slot in owner
+            .children()
+            .filter(|n| {
+                ast::ParamList::can_cast(n.kind()) || ast::ReturnsClause::can_cast(n.kind())
+            })
+            .chain(targets)
+        {
             for t in slot.descendants().filter_map(ast::NamedType::cast) {
                 if t.type_params().is_some()
                     || t.syntax().ancestors().take_while(|n| n != &slot).any(|n| {
@@ -429,6 +520,37 @@ fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
 }
 
 impl Pass<'_> {
+    pub(super) fn body_type(&mut self, syntax: &ast::Type) -> Option<Ty> {
+        self.type_args
+            .resolve(&self.aliases, syntax)
+            .map_err(|e| self.error(e.range, e.message))
+            .ok()
+    }
+
+    pub(super) fn check_private_types(
+        &mut self,
+        stmt: &ast::Stmt,
+        generics: &Generics,
+    ) -> Option<()> {
+        for node in stmt.syntax().descendants() {
+            let Some(ty) = target(node.clone()) else {
+                continue;
+            };
+            if !self.selected(stmt.syntax(), &node) {
+                continue;
+            }
+            if let Some(test) = ast::TypeTestExpr::cast(node) {
+                let name = generics.test_parameter(self, &test)?;
+                if !matches!(self.type_args.0.get(&name), Some(Some(_))) {
+                    self.error(test.range(),format!("Type {name} is only known in the view. State requires an early argument"));
+                    return None;
+                }
+            }
+            self.body_type(&ty)?;
+        }
+        Some(())
+    }
+
     pub(super) fn type_test(&mut self, test: &ast::TypeTestExpr) -> Option<Expr> {
         let Some(name) = test_name(test) else {
             self.error(
@@ -437,7 +559,7 @@ impl Pass<'_> {
             );
             return None;
         };
-        let Some(actual) = self.type_args.get(&name.to_ascii_uppercase()) else {
+        let Some(Some(actual)) = self.type_args.0.get(&name.to_ascii_uppercase()) else {
             self.error(
                 test.range(),
                 format!("No type parameter {name} is bound here"),
@@ -445,12 +567,8 @@ impl Pass<'_> {
             return None;
         };
         let actual = actual.generalize();
-        let target = self
-            .aliases
-            .resolve(&test.ty()?)
-            .map_err(|e| self.error(e.range, e.message))
-            .ok()?;
-        let matched = same_type(&actual, &Ty::of_arrow(&target)?);
+        let target = self.body_type(&test.ty()?)?;
+        let matched = same_type(&actual, &target.generalize());
         Some(datafusion::logical_expr::lit(
             matched != test.not_kw().is_some(),
         ))

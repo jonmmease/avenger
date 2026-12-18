@@ -453,3 +453,90 @@ async fn import_generic_module_from_the_daily_chart() {
     let mismatch = control.replace("'red'", "42");
     assert!(pass::run_in(&ctx, &catalog, &mismatch).await.is_err());
 }
+
+#[tokio::test]
+async fn compare_each_calls_bound_types() {
+    let sql = "CREATE TYPE Vec AS STRUCT<x FLOAT64, y FLOAT64>;
+        CREATE FUNCTION same<T, U>(a T, b U) AS (T IS U);
+        CREATE FUNCTION shape<T, U>(a T, b U) AS (T IS STRUCT<x U, y U>);
+        CREATE FUNCTION differs<T, U>(a T, b U) AS (T IS NOT ARRAY<U>);
+        FROM one_row |> SELECT same(1, CAST(1 AS FLOAT64)) AS a,
+          same(CAST(1 AS DECIMAL), NUMERIC '2') AS b,
+          shape(NEW Vec{x:1, y:2}, CAST(0 AS FLOAT64)) AS c,
+          shape(STRUCT(1 AS y, 2 AS x), 1) AS d,
+          differs([1], 2) AS e";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows(
+            "FROM one_row |> SELECT FALSE AS a, TRUE AS b, TRUE AS c, FALSE AS d, FALSE AS e"
+        )
+        .await
+    );
+    let bad = sql.replace("differs([1], 2)", "differs([1], [2])");
+    let errors = pass::errors(&bad);
+    assert!(
+        errors.iter().any(|e| e.0.contains("cannot hold arrays")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_selector_can_be_compared_to_another_selector() {
+    let decl = "CREATE TABLE FUNCTION stack_measures<T: INT64 | NUMERIC, U: INT64 | NUMERIC>(
+       src ANY TABLE, a COLUMN<T> OF src, b COLUMN<U> OF src
+    ) AS (FROM src |> IF T IS U THEN (|> SELECT a AS observed, b AS expected)
+        ELSE (|> SELECT CAST(a AS NUMERIC) AS observed, CAST(b AS NUMERIC) AS expected)
+        |> UNPIVOT (value FOR series IN (observed, expected)));";
+    for second in ["2", "NUMERIC '2'"] {
+        let sql = format!(
+            "{decl} FROM one_row |> SELECT 1 AS x, {second} AS y |> CALL stack_measures(x, y)"
+        );
+        let rows = pass::run(&sql).await.unwrap();
+        assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+        let schema = rows[0].schema();
+        assert_eq!(
+            schema
+                .field_with_name("value")
+                .unwrap()
+                .data_type()
+                .is_decimal(),
+            second != "2"
+        );
+    }
+}
+
+#[test]
+fn a_child_can_use_a_type_bound_by_its_parents_view() {
+    let sql = "CREATE COMPONENT child(label STRING NOT AGGREGATE) BEGIN
+        FROM one_row |> AGGREGATE mark_text(text=>label) AS chart;
+    END;
+    CREATE COMPONENT parent<T,U>(v T, initial U NOT AGGREGATE) BEGIN
+        FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
+        |> SELECT child(IF(T IS U, 'same','different')) AS chart;
+    END;
+    FROM t |> AGGREGATE parent(x,1) AS chart";
+    for state in [
+        "",
+        "CREATE TABLE counts AS (FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n);",
+    ] {
+        let query = sql.replace(
+            "BEGIN\n        FROM GROUP",
+            &format!("BEGIN {state} FROM GROUP"),
+        );
+        assert!(
+            pass::errors(&query).is_empty(),
+            "{:?}",
+            pass::errors(&query)
+        );
+    }
+    let errors = pass::errors(&sql.replace(
+        "BEGIN\n        FROM GROUP",
+        "BEGIN DECLARE same BOOL DEFAULT U IS T; FROM GROUP",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("only known in the view")),
+        "{errors:?}"
+    );
+}

@@ -137,6 +137,10 @@ impl super::script::ScopeItem for Component {
 }
 
 impl Component {
+    pub(super) fn needs_row_types(&self) -> bool {
+        !self.generics.complete(&self.types)
+    }
+
     fn conditional_types(&self) -> bool {
         !self.generics.is_empty()
             && self
@@ -1244,20 +1248,6 @@ impl super::Pass<'_> {
             .and_then(|view| super::inputs::source(self, view.syntax()));
         let mut state_rows = None;
         for stmt in &statements {
-            for test in stmt
-                .syntax()
-                .descendants()
-                .filter_map(ast::TypeTestExpr::cast)
-            {
-                if !self.selected(stmt.syntax(), test.syntax()) {
-                    continue;
-                }
-                let name = component.generics.test_parameter(self, &test)?;
-                if !component.types.contains_key(&name) {
-                    self.error(test.range(), format!("Type {name} is only known in the view. State requires an early argument"));
-                    return None;
-                }
-            }
             let Some(source) = super::inputs::source(self, stmt.syntax()) else {
                 continue;
             };
@@ -1326,17 +1316,27 @@ impl super::Pass<'_> {
         complete: bool,
         at: TextRange,
     ) -> Option<()> {
-        if !component.conditional_types() {
+        if component.generics.is_empty() {
             return Some(());
         }
-        let saved = std::mem::replace(&mut self.type_args, component.types.clone());
+        let saved = std::mem::replace(
+            &mut self.type_args,
+            component.generics.scope(&component.types),
+        );
         if let Some(module) = &component.module {
             self.module_context.push(module.clone());
         }
         let params = std::mem::take(&mut self.params);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
-            pass.component_inputs(component, complete)
+            for stmt in split_view(&component.body).0 {
+                pass.check_private_types(&stmt, &component.generics)?;
+            }
+            if component.conditional_types() {
+                pass.component_inputs(component, complete)
+            } else {
+                Some(())
+            }
         });
         self.params = params;
         self.static_args = origins;
@@ -1360,7 +1360,7 @@ impl super::Pass<'_> {
         let types = self.instances[instance]
             .definition
             .as_ref()
-            .map(|d| d.types.clone())
+            .map(|d| d.generics.scope(&d.types))
             .unwrap_or_default();
         let saved = std::mem::replace(&mut self.type_args, types);
         let value = self.in_component_module(instance, plan);
@@ -3045,6 +3045,9 @@ impl super::Pass<'_> {
             )
             .help("Start the view with FROM GROUP ROWS to read each group separately");
             return None;
+        }
+        if !definition.state_rows {
+            self.resume_children(instance);
         }
         if definition.nested_rows || self.projects_input(instance) {
             self.project_input(instance, columns, &records, range)?;
