@@ -3402,9 +3402,14 @@ impl Pass<'_> {
         for (index, (value, name)) in values.into_iter().enumerate() {
             let mut value = value?;
             let mut name = name;
+            if name.is_empty() {
+                name = format!("_field_{}", index + 1);
+            }
             if let Some((declared_name, ty)) = declared.get_mut(index) {
-                if !declared_name.is_empty() {
-                    name = declared_name.clone();
+                if declared_name.is_empty() {
+                    declared_name.clone_from(&name);
+                } else {
+                    name.clone_from(declared_name);
                 }
                 let source = self.call_input(&value, None, scope)?.ty;
                 if !Self::compatible_chart_fields(&source, ty) {
@@ -3413,12 +3418,6 @@ impl Pass<'_> {
                 }
                 *ty = ty.join_intervals(&[&source]);
                 value = self.coerce_to(value, ty, scope)?;
-            }
-            if name.is_empty() {
-                name = format!("_field_{}", index + 1);
-            }
-            if let Some((field, _)) = declared.get_mut(index) {
-                field.clone_from(&name);
             }
             args.extend([self.string_literal(&name), value]);
         }

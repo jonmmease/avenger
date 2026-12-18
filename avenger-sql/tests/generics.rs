@@ -138,8 +138,8 @@ FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL keep(ch)";
     assert!(!pass::errors(&bad).is_empty());
 }
 
-#[test]
-fn typed_constructors_keep_chart_fields_distinct_from_binary_data() {
+#[tokio::test]
+async fn typed_constructors_keep_chart_fields_distinct_from_binary_data() {
     let sql = |body: &str| {
         format!(
             "CREATE TABLE FUNCTION wrap<T>(src ANY TABLE, c COLUMN<T> OF src)
@@ -147,10 +147,21 @@ fn typed_constructors_keep_chart_fields_distinct_from_binary_data() {
         )
     };
     for value in ["STRUCT<c T>(c)", "STRUCT<c T>{c: c}"] {
-        let errors = pass::errors(&sql(&format!(
+        let batches = pass::run(&sql(&format!(
             "RETURNS TABLE<s STRUCT<c T>> AS (FROM src |> SELECT {value} AS s)"
-        )));
-        assert!(errors.is_empty(), "{value}: {errors:?}");
+        )))
+        .await
+        .unwrap();
+        let schema = batches[0].schema();
+        let datafusion::arrow::datatypes::DataType::Struct(fields) = schema.field(0).data_type()
+        else {
+            panic!("{value}")
+        };
+        assert_eq!(
+            fields[0].metadata(),
+            avenger_chart::chart_field("c", true).metadata(),
+            "{value}"
+        );
     }
     for value in [
         "ARRAY<STRUCT<c T>>[STRUCT(b'bad' AS c)]",
