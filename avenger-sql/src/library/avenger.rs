@@ -86,7 +86,7 @@ const COORD_DOC: &str =
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
 const CONTROLS_DOC: &str =
-    "An array of widgets that draw as controls beside the plot, on the side of each control's \
+    "An array of widgets and components that draw as controls beside the plot, on the side of each control's \
      `orient`, as `controls => [slider(&v, col, orient => 'top')]`.";
 
 /// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so

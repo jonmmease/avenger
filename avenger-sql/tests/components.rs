@@ -2909,11 +2909,17 @@ async fn state_rows_in_nested_components_and_separate_panels() {
     FROM t |> EXTEND MOD(x,2) AS k
     |> AGGREGATE pair(x, id=>'parent') AS chart GROUP BY k
     |> AGGREGATE facet_wrap(chart,k) AS chart";
-    let values = tables(&chart(text).await).join(" ");
-    assert!(
-        values.contains("total 20") && values.contains("total 40"),
-        "{values}"
+    let hosted = text.replace(
+        "label_count(v*10, id=>'inner')",
+        "mark_symbol(x => v, controls => [label_count(v*10, id=>'inner')])",
     );
+    for query in [text, &hosted] {
+        let values = tables(&chart(query).await).join(" ");
+        assert!(
+            values.contains("total 20") && values.contains("total 40"),
+            "{values}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3325,6 +3331,25 @@ async fn a_hosted_layout_can_position_a_label_over_projected_input_rows() {
     assert!(pass::analysis(&duplicate).diagnostics.iter().any(|d| d
         .message
         .contains("instance ID `twice` is already declared")));
+}
+
+#[tokio::test]
+async fn empty_hosted_views_leave_no_slot_but_a_childless_box_does() {
+    for (query, slots) in [
+        ("FROM one_row |> SELECT layout(NULL) AS chart", 0),
+        (
+            "FROM one_row |> WHERE FALSE |> AGGREGATE layout_agg(text_box('a')) AS chart",
+            0,
+        ),
+        ("FROM one_row |> SELECT layout() AS chart", 1),
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT banner() BEGIN {query}; END;
+            FROM t |> AGGREGATE mark_symbol(x => x, controls => [banner(id => 'b')]) AS chart"
+        );
+        let chart = chart(&sql).await;
+        assert_eq!(chart.resolve().tree.plots[0].plot.guide_views.len(), slots);
+    }
 }
 
 #[tokio::test]

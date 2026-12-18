@@ -175,7 +175,7 @@ impl ScalarUDFImpl for Component {
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
-        use avenger_chart::proto::ScopeKind;
+        use avenger_chart::proto::{node::Node, ScopeKind};
         let kind = ScopeKind::from_str_name(literal_str(&args, 4, "scope kind")?)
             .ok_or_else(|| exec_datafusion_err!("invalid component scope"))?;
         let inherit = literal_str(&args, 5, "inherited channels")?
@@ -198,6 +198,11 @@ impl ScalarUDFImpl for Component {
             .into_iter()
             .map(|chart| {
                 chart
+                    // Like a NULL child of layer(), an empty control takes no slot.
+                    // A childless layout() is still a real box.
+                    .filter(|chart| {
+                        side.is_none() || !matches!(chart.root().node, Some(Node::Empty(_)))
+                    })
                     .map(|chart| {
                         let chart = chart.with_panel_scope(id, kind, &panels);
                         let chart = match (kind, side) {
