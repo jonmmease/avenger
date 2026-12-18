@@ -2597,22 +2597,12 @@ fn column_item(column: &Column, rank: u8, expected: Option<&DataType>) -> Comple
 /// The fields of a struct type, with their types as GoogleSQL writes them.
 fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
     match ty {
-        DataType::Struct(fields) => {
-            let mut seen = HashSet::new();
+        DataType::Struct(fields) => valid_fields(fields.iter().map(|f| f.name())).then(|| {
             fields
                 .iter()
-                .map(|field| {
-                    let name = field.name();
-                    if name.is_empty()
-                        || name.starts_with("_field_")
-                        || !seen.insert(name.to_ascii_lowercase())
-                    {
-                        return None;
-                    }
-                    Some((name.clone(), googlesql_name(field.data_type())))
-                })
+                .map(|f| (f.name().clone(), googlesql_name(f.data_type())))
                 .collect()
-        }
+        }),
         _ => None,
     }
 }
@@ -3219,11 +3209,7 @@ impl AliasContext {
             match (self, &t.body) {
                 (_, Ty::Var(_)) => return true,
                 (Self::Constructor, Ty::Struct(fields)) => {
-                    let mut seen = HashSet::new();
-                    return !fields.is_empty()
-                        && fields
-                            .iter()
-                            .all(|(k, _)| !k.is_empty() && seen.insert(k.to_ascii_lowercase()));
+                    return valid_fields(fields.iter().map(|(k, _)| k));
                 }
                 (Self::GuardCast, Ty::String | Ty::Int64 | Ty::Float64 | Ty::Bool) => return true,
                 _ => {}
@@ -3255,11 +3241,18 @@ fn constructible(ty: Option<&DataType>) -> bool {
     let Some(DataType::Struct(fields)) = ty else {
         return false;
     };
+    valid_fields(fields.iter().map(|f| f.name()))
+}
+
+fn valid_fields<'a>(names: impl Iterator<Item = &'a String>) -> bool {
     let mut seen = HashSet::new();
-    !fields.is_empty()
-        && fields
-            .iter()
-            .all(|f| !f.name().is_empty() && seen.insert(f.name().to_ascii_lowercase()))
+    for name in names {
+        if name.is_empty() || name.starts_with("_field_") || !seen.insert(name.to_ascii_lowercase())
+        {
+            return false;
+        }
+    }
+    !seen.is_empty()
 }
 
 fn constructor_shape(
@@ -3341,9 +3334,8 @@ fn constructor_shape(
                 .filter_map(|f| Some((f.name()?.text()?, f.ty()?.syntax().to_string())))
                 .collect(),
         ),
-        Shape::Pattern(Ty::Struct(fs)) => {
-            Some(fs.into_iter().map(|(k, t)| (k, t.to_string())).collect())
-        }
+        Shape::Pattern(Ty::Struct(fs)) => valid_fields(fs.iter().map(|(k, _)| k))
+            .then(|| fs.into_iter().map(|(k, t)| (k, t.to_string())).collect()),
         Shape::Pattern(_) => None,
         Shape::Data(ty) => struct_fields(&ty),
     }

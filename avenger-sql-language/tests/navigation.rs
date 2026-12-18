@@ -551,4 +551,6 @@ fn alias_parameters_have_lexical_references_and_rename_protection() {
     assert_eq!(doc.rename(at, "Element").unwrap().len(), 3);
     assert!(doc.rename(at, "DateKey").is_err());
     assert!(doc.rename(at, "Other").is_err());
+    let broken = document("CREATE TYPE Pair<Item> AS STRUCT<x Item, y Missing>;");
+    assert!(broken.rename(find(&broken, "Item", 0), "INT64").is_err());
 }

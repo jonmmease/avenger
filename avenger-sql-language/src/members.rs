@@ -1066,7 +1066,11 @@ impl Project {
     }
 
     fn accepts_alias(&self, context: AliasContext, export: &Export) -> bool {
-        let template = self.module_file(&export.item.module).and_then(|(_, doc)| {
+        context.alias(self.export_type(export), self.export_template(export))
+    }
+
+    fn export_template(&self, export: &Export) -> Option<&avenger_sql::analysis::AliasTemplate> {
+        self.module_file(&export.item.module).and_then(|(_, doc)| {
             doc.model().names.iter().find_map(|u| match &u.definition {
                 Definition::TypeAlias {
                     name,
@@ -1078,8 +1082,7 @@ impl Project {
                 }
                 _ => None,
             })
-        });
-        context.alias(self.export_type(export), template)
+        })
     }
 
     fn export_type(&self, export: &Export) -> Option<&datafusion::arrow::datatypes::DataType> {
@@ -1124,21 +1127,18 @@ impl Project {
         let (kind, detail, options) = match &member.statement {
             Statement::Type(create) => (
                 CompletionKind::Type,
-                format!(
-                    "TYPE {}{} AS {}",
-                    export.name,
-                    create
-                        .alias_param_list()
-                        .map(|l| l.syntax().to_string())
-                        .unwrap_or_default(),
-                    self.export_type(export)
-                        .filter(|_| create.alias_param_list().is_none())
+                if let Some(template) = self.export_template(export) {
+                    format!(
+                        "TYPE {}{} AS {}",
+                        export.name, template.parameters, template.body
+                    )
+                } else {
+                    let ty = self
+                        .export_type(export)
                         .map(crate::hover::alias_expansion)
-                        .unwrap_or_else(|| create
-                            .ty()
-                            .map(|t| t.syntax().to_string())
-                            .unwrap_or_default())
-                ),
+                        .unwrap_or_else(|| "?".into());
+                    format!("TYPE {} AS {ty}", export.name)
+                },
                 create.options(),
             ),
             Statement::Function(create) => {

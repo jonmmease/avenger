@@ -1743,4 +1743,10 @@ fn alias_arguments_and_braces_have_distinct_completions() {
         "{header} CREATE FUNCTION f<U>(v U) AS (NEW Boxed<Boxed<U>>{{value:{{$0}}}});"
     ));
     assert_eq!(labels(&items, CompletionKind::Field), ["value"]);
+    for fields in ["T, y T", "x T, X INT64"] {
+        let (items, _) = complete(&format!(
+            "CREATE TYPE Bad<T> AS STRUCT<{fields}>; FROM one_row |> SELECT NEW Bad<INT64> {{ $0"
+        ));
+        assert!(labels(&items, CompletionKind::Field).is_empty());
+    }
 }

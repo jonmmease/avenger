@@ -392,6 +392,11 @@ impl Resolver<'_> {
             .syntax()
             .ancestors()
             .find_map(|owner| {
+                if ast::AliasParam::can_cast(owner.kind())
+                    || ast::GenericParam::can_cast(owner.kind())
+                {
+                    return Some(Vec::new());
+                }
                 if let Some(list) = owner.children().find_map(ast::GenericList::cast) {
                     Some(
                         list.generic_params()
@@ -407,10 +412,7 @@ impl Resolver<'_> {
                     )
                 }
             })
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| s.to_ascii_uppercase())
-            .collect::<Vec<_>>();
+            .unwrap_or_default();
         let (ty, _) = self
             .pattern(
                 &ast::Type::NamedType(n.clone()),

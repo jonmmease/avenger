@@ -616,29 +616,53 @@ pub(super) use crate::library::form::same_type;
 /// directly from the signature, independently of which bodies the pass planned.
 pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_syntax::SyntaxNode) {
     use super::model::{Definition, NameUse};
-    for decl in root.children().filter_map(ast::CreateTypeStmt::cast) {
-        let Some(list) = decl.alias_param_list() else {
-            continue;
-        };
-        let mut parameters = BTreeMap::new();
-        for p in list.alias_params() {
-            let Some(name) = p.name() else { continue };
+    fn parameters(
+        model: &mut super::model::Model,
+        params: impl Iterator<Item = (Option<ast::Name>, String)>,
+    ) -> BTreeMap<String, Definition> {
+        let mut definitions = BTreeMap::new();
+        for (name, declaration) in params {
+            let Some(name) = name else { continue };
             let Some(key) = name.text() else { continue };
+            let key = key.to_ascii_uppercase();
+            if reserved(&key) || definitions.contains_key(&key) {
+                continue;
+            }
             let definition = Definition::TypeParameter {
-                declaration: p.syntax().to_string(),
+                declaration,
                 definition: name.range(),
             };
-            parameters.insert(key.to_ascii_uppercase(), definition.clone());
+            definitions.insert(key, definition.clone());
             model.names.push(NameUse {
                 range: name.range(),
                 definition,
             });
         }
-        let Some(body) = decl.ty() else { continue };
-        for n in body.syntax().descendants().filter_map(ast::NamedType::cast) {
-            let Some(name) = n.name_ref() else { continue };
+        definitions
+    }
+
+    fn references(
+        model: &mut super::model::Model,
+        definitions: &BTreeMap<String, Definition>,
+        slot: SyntaxNode,
+    ) {
+        if ast::RangeType::can_cast(slot.kind()) {
+            return;
+        }
+        for t in slot.descendants().filter_map(ast::NamedType::cast) {
+            if t.type_params().is_some()
+                || t.type_args().is_some()
+                || t.syntax().ancestors().take_while(|n| n != &slot).any(|n| {
+                    ast::Expr::can_cast(n.kind())
+                        || ast::Options::can_cast(n.kind())
+                        || ast::RangeType::can_cast(n.kind())
+                })
+            {
+                continue;
+            }
+            let Some(name) = t.name_ref() else { continue };
             let Some(key) = name.text() else { continue };
-            if let Some(definition) = parameters.get(&key.to_ascii_uppercase()) {
+            if let Some(definition) = definitions.get(&key.to_ascii_uppercase()) {
                 model.names.push(NameUse {
                     range: name.range(),
                     definition: definition.clone(),
@@ -646,29 +670,29 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
             }
         }
     }
+
+    for decl in root.children().filter_map(ast::CreateTypeStmt::cast) {
+        let Some(list) = decl.alias_param_list() else {
+            continue;
+        };
+        let definitions = parameters(
+            model,
+            list.alias_params()
+                .map(|p| (p.name(), p.syntax().to_string())),
+        );
+        if let Some(body) = decl.ty() {
+            references(model, &definitions, body.syntax().clone());
+        }
+    }
     for list in root.descendants().filter_map(ast::GenericList::cast) {
         let Some(owner) = list.syntax().parent() else {
             continue;
         };
-        let mut definitions = BTreeMap::new();
-        for p in list.generic_params() {
-            let Some(name) = p.name() else { continue };
-            let Some(key) = name.text() else { continue };
-            if reserved(&key.to_ascii_uppercase())
-                || definitions.contains_key(&key.to_ascii_uppercase())
-            {
-                continue;
-            }
-            let definition = Definition::TypeParameter {
-                declaration: p.syntax().to_string(),
-                definition: name.range(),
-            };
-            definitions.insert(key.to_ascii_uppercase(), definition.clone());
-            model.names.push(NameUse {
-                range: name.range(),
-                definition,
-            });
-        }
+        let definitions = parameters(
+            model,
+            list.generic_params()
+                .map(|p| (p.name(), p.syntax().to_string())),
+        );
         for test in owner.descendants().filter_map(ast::TypeTestExpr::cast) {
             if let Some(key) = test_name(&test) {
                 if let Some(definition) = definitions.get(&key.to_ascii_uppercase()) {
@@ -694,28 +718,7 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
             })
             .chain(targets)
         {
-            if ast::RangeType::can_cast(slot.kind()) {
-                continue;
-            }
-            for t in slot.descendants().filter_map(ast::NamedType::cast) {
-                if t.type_params().is_some()
-                    || t.syntax().ancestors().take_while(|n| n != &slot).any(|n| {
-                        ast::Expr::can_cast(n.kind())
-                            || ast::Options::can_cast(n.kind())
-                            || ast::RangeType::can_cast(n.kind())
-                    })
-                {
-                    continue;
-                }
-                let Some(name) = t.name_ref() else { continue };
-                let Some(key) = name.text() else { continue };
-                if let Some(definition) = definitions.get(&key.to_ascii_uppercase()) {
-                    model.names.push(NameUse {
-                        range: name.range(),
-                        definition: definition.clone(),
-                    });
-                }
-            }
+            references(model, &definitions, slot);
         }
     }
 }
