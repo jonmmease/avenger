@@ -288,6 +288,11 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "placement = 'plot'",
         ),
         (
+            "CREATE COMPONENT c() OPTIONS (orient = 'left', ORIENT = 'right') BEGIN FROM one_row |> SELECT text_box('test') AS chart; END".to_string(),
+            "The definition gives `orient` twice",
+            "ORIENT = 'right'",
+        ),
+        (
             "CREATE TOOL t() OPTIONS (orient = 'bogus') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a tool draws over the plot, so it takes no `orient`",
             "orient = 'bogus'",
@@ -3873,7 +3878,9 @@ async fn classes_belong_to_the_named_occurrence_even_on_a_direct_return() {
         FROM one_row |> SELECT layout(
           status(id => 'Build', classes => ['Primary', 'compact']),
           Badge('Waiting', id => 'deploy', classes => NULL),
-          Badge('Idle', classes => [])
+          Badge('Idle', classes => []),
+          Badge('Typed', classes => ARRAY<STRING>[]),
+          Badge('Null', classes => CAST(NULL AS ARRAY<STRING>))
         ) AS chart").await;
     let Some(Node::Layout(row)) = &result.root().node else {
         panic!()
@@ -3893,7 +3900,7 @@ async fn classes_belong_to_the_named_occurrence_even_on_a_direct_return() {
     assert_eq!(scopes(0)[1].classes, ["Inner"]);
     assert_eq!(scopes(0)[1].type_name, "badge");
     assert_eq!(scopes(0)[1].module, None);
-    for i in [1, 2] {
+    for i in 1..5 {
         assert!(scopes(i)[0].classes.is_empty());
     }
     let Some(Node::Text(label)) = &row.children[0].node else {
@@ -3921,6 +3928,7 @@ fn component_option_names_are_reserved_and_classes_are_tokens() {
         "[1]",
         "ARRAY<INT64>[]",
         "CAST(NULL AS STRING)",
+        "CAST(NULL AS ARRAY<INT64>)",
         "'only'",
     ] {
         let sql = format!("CREATE COMPONENT badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END; FROM one_row |> SELECT badge(classes => {value}) AS chart");

@@ -284,6 +284,18 @@ fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument()
 }
 
 #[test]
+fn tool_signatures_offer_classes_without_a_guide_side() {
+    let help = help(
+        "CREATE TOOL dot() BEGIN FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart; END;
+        FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [dot(classes => $0)]) AS chart",
+    )
+    .unwrap();
+    let signature = &help.signatures[help.active_signature];
+    assert_eq!(active(signature), Some("classes => ARRAY<STRING>"));
+    assert!(!signature.label.contains("orient"));
+}
+
+#[test]
 fn replace_fields_shows_the_target_syntax() {
     let help = help("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(1 AS x), $02 AS x)").unwrap();
     assert_eq!(active(&help.signatures[0]), Some("value AS field.path"));
