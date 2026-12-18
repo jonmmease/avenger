@@ -1188,13 +1188,17 @@ fn positioning_uses_the_nearest_nonstatic_layout_without_moving_flow_siblings() 
 }
 
 fn playfield() -> NodeBuilder {
+    field_plot().into()
+}
+
+fn field_plot() -> PlotBuilder {
     let dot = CanvasLayer::symbol(
         cars_dataset().slice(0, 1),
         SymbolMark::builder()
             .x(Encoding::direct_value(50.))
             .y(Encoding::direct_value(25.)),
     );
-    Plot::canvas(CanvasPlot::new([dot]).options(Canvas::builder().view_box([100., 50.]))).into()
+    Plot::canvas(CanvasPlot::new([dot]).options(Canvas::builder().view_box([100., 50.])))
 }
 
 #[test]
@@ -2011,5 +2015,187 @@ fn repeated_layouts_reflow_at_fractional_widths_without_moving_the_labels() {
         );
         let [_, y, _, h] = out.boxes[47].rect;
         assert!(y + h <= out.scene.height);
+    }
+}
+
+#[test]
+fn hosted_badges_use_the_outer_box_or_the_fitted_frame_without_a_slab() {
+    use avenger_chart::proto::{Layout, LayoutItem, Side};
+    let view = || {
+        Chart::builder(
+            Layout::builder()
+                .interactive(true)
+                .id("badge")
+                .position("relative")
+                .top("8px")
+                .right("35px"),
+        )
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap()
+    };
+    let chart = |view: Chart| {
+        Chart::builder(field_plot().overlay([view]))
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap()
+    };
+    let make = |area: &str, anchor: &str| {
+        let badge = view()
+            .with_control_item(LayoutItem {
+                position: "absolute".into(),
+                right: "0".into(),
+                width: Some(40.),
+                height: Some(20.),
+                position_area: area.into(),
+                position_anchor: anchor.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        ChartEvaluator::new(
+            chart(badge),
+            cascade_with("plot > plot-area {anchor-name:--field}"),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap()
+    };
+    let mut outer = make("none", "");
+    let mut fitted = make("center", "");
+    let mut named = make("none", "--field");
+    for ([w, h], x, y) in [
+        ([400., 100.], 100., 0.),
+        ([200., 200.], 0., 50.),
+        ([400., 100.], 100., 0.),
+    ] {
+        let out = outer.evaluate(&host([w, h])).unwrap();
+        assert_eq!(out.plots[0].rect, [0., 0., w, h]);
+        assert_eq!(out.boxes[0].rect, [w - 40., 8., 40., 20.]);
+        assert_eq!(out.boxes[0].clip, None);
+        for eval in [&mut fitted, &mut named] {
+            let out = eval.evaluate(&host([w, h])).unwrap();
+            assert_eq!(out.plots[0].rect, [0., 0., w, h]);
+            assert_eq!(
+                out.boxes[0].rect,
+                [w - x - 40., 8. + y, 40., 20.],
+                "{:?}",
+                out.warnings
+            );
+            let clip = out.boxes[0].clip.unwrap();
+            assert_eq!(
+                [clip.x, clip.y, clip.width, clip.height],
+                [x, y, w - x * 2., h - y * 2.]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_control_switches_between_flow_relative_and_absolute_without_rebinding() {
+    use avenger_chart::proto::{Layout, Side};
+    let view = Chart::builder(Layout::builder().interactive(true).id("badge"))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let chart = Chart::builder(field_plot().overlay([view]))
+        .build()
+        .unwrap();
+    let measure = |extra: &str| {
+        ChartEvaluator::new(
+            chart.clone(),
+            cascade_with(&format!(
+                "layout[guide] {{width:120px;height:40px;flex-grow:1;grid-row:2}} {extra}"
+            )),
+            engine(),
+            Registry::new(),
+        )
+        .unwrap()
+    };
+    let mut plain = measure("");
+    let mut moving = measure(
+        "layout[guide]{position:relative;left:8px;top:-4px}
+        @container (width > 500px){layout[guide]{position:absolute;left:auto;right:10%;top:4px}}",
+    );
+    for w in [600., 360., 600.] {
+        let out = moving.evaluate(&host([w, 300.])).unwrap();
+        let base = plain.evaluate(&host([w, 300.])).unwrap();
+        let [x, y, width, height] = base.boxes[0].rect;
+        assert_eq!([width, height], [120., 40.]);
+        if w < 500. {
+            assert_eq!(out.plots[0].rect, base.plots[0].rect);
+            assert_eq!(out.boxes[0].rect, [x + 8., y - 4., width, height]);
+        } else {
+            assert!(out.plots[0].rect[3] > base.plots[0].rect[3]);
+            assert_eq!(out.boxes[0].rect, [420., 4., width, height]);
+        }
+    }
+    let mut missing = measure("layout[guide]{position:absolute;position-anchor:--missing}");
+    let out = missing.evaluate(&host([400., 300.])).unwrap();
+    let base = plain.evaluate(&host([400., 300.])).unwrap();
+    assert_eq!(out.boxes[0].rect, base.boxes[0].rect);
+    assert!(out
+        .warnings
+        .iter()
+        .any(|w| matches!(w, avenger_chart_eval::EvalWarning::Anchor { .. })));
+}
+
+#[test]
+fn hosted_badges_follow_the_plot_inside_its_guides() {
+    use avenger_chart::proto::{Layout, LayoutItem, Side};
+    let badge = Chart::builder(Layout::builder().interactive(true).id("badge"))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap()
+        .with_control_item(LayoutItem {
+            position: "absolute".into(),
+            position_area: "center".into(),
+            top: "4px".into(),
+            right: "8px".into(),
+            width: Some(40.),
+            height: Some(20.),
+            ..Default::default()
+        })
+        .unwrap();
+    let plots = [
+        Plot::cartesian([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )]),
+        Plot::polar([PolarLayer::rect(
+            slices(),
+            PolarRectMark::builder()
+                .theta("start")
+                .theta2("end")
+                .color("category"),
+        )]),
+        #[cfg(feature = "geo")]
+        Plot::geo(GeoPlot::new(
+            Geo::new(Projection::builtin(ProjectionType::Mercator)),
+            [GeoLayer::symbol(
+                super::geo::cities(),
+                GeoSymbolMark::builder().longitude("lon").latitude("lat"),
+            )],
+        )),
+    ];
+    for plot in plots {
+        let chart = Chart::builder(plot.overlay([badge.clone()]))
+            .build()
+            .unwrap();
+        let mut eval = evaluator(&chart);
+        for size in [[400., 220.], [250., 360.]] {
+            let out = eval.evaluate(&host(size)).unwrap();
+            let [x, y, w, h] = out.plots[0].rect;
+            let clip = out.boxes[0].clip.unwrap();
+            assert_eq!([clip.x, clip.y, clip.width, clip.height], [x, y, w, h]);
+            let rect = out.boxes[0].rect;
+            assert!((rect[0] - (x + w - 48.)).abs() < 0.01);
+            assert!((rect[1] - (y + 4.)).abs() < 0.01);
+        }
     }
 }

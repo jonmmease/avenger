@@ -134,19 +134,7 @@ impl Lowering<'_> {
                 if let Some(&Some((target, frame))) = scope.anchors.get(name) {
                     overlay = overlay.anchor(target).frame(frame);
                     if let (Frame::Content, SlabId::Plot(i)) = (frame, target) {
-                        if let Some(proto::plot::Coord::Canvas(canvas)) =
-                            &self.resolved.tree.plots[i].plot.coord
-                        {
-                            let view = canvas.options.as_ref().and_then(|o| o.bounds());
-                            overlay = overlay.map_frame(move |r| {
-                                let ([dx, dy], [w, h]) = avenger_coords::CanvasProjection::new(
-                                    [r.width, r.height],
-                                    view,
-                                )
-                                .frame();
-                                Rect::new(r.x + dx, r.y + dy, w, h)
-                            });
-                        }
+                        overlay = map_plot(overlay, self.resolved, i);
                     }
                 } else {
                     ids.warnings.push(crate::EvalWarning::Anchor {
@@ -161,5 +149,126 @@ impl Lowering<'_> {
         }
         ids.layer = parent;
         host
+    }
+}
+
+// Resolve the viewport once from the host projection, before applying offsets.
+// The solver and the paint/input clip must use exactly the same fitted frame.
+fn drawing_frame(resolved: &Resolved, i: usize) -> impl Fn(Rect) -> Rect + use<> {
+    let canvas = match &resolved.tree.plots[i].plot.coord {
+        Some(proto::plot::Coord::Canvas(c)) => Some(c.options.as_ref().and_then(|o| o.bounds())),
+        _ => None,
+    };
+    move |r| {
+        let Some(view) = canvas else { return r };
+        let ([dx, dy], [w, h]) =
+            avenger_coords::CanvasProjection::new([r.width, r.height], view).frame();
+        Rect::new(r.x + dx, r.y + dy, w, h)
+    }
+}
+
+fn map_plot(overlay: Overlay<SlabId>, resolved: &Resolved, i: usize) -> Overlay<SlabId> {
+    overlay.map_frame(drawing_frame(resolved, i))
+}
+
+impl Lowered {
+    pub(crate) fn clip(&self, id: SlabId, resolved: &Resolved, solution: &Placed) -> Option<Rect> {
+        let &plot = self.clips.get(self.order.get(&id)?)?;
+        let rect = solution.region(&SlabId::Plot(plot))?.content;
+        Some(drawing_frame(resolved, plot)(rect))
+    }
+}
+
+impl Lowering<'_> {
+    // A normal host resolves names locally, including in a repeated facet.
+    // A merged widget can use a unique named frame among its declarations.
+    pub(super) fn control_anchor(
+        &self,
+        path: &str,
+        style: &ComputedStyle,
+        widget: Option<usize>,
+        ids: &mut Ids,
+    ) -> Option<(SlabId, Frame)> {
+        if !absolute(style) {
+            return None;
+        }
+        let host = ids.nodes[path];
+        let name = style.string(Property::PositionAnchor);
+        let outer = if path == "root.plot" {
+            Frame::Root
+        } else {
+            Frame::Outer
+        };
+        if let SlabId::Plot(index) = host {
+            if name.is_none() {
+                let area = style.keyword(Property::PositionArea) == Some("center");
+                return Some((
+                    SlabId::Plot(index),
+                    if area { Frame::Content } else { outer },
+                ));
+            }
+        }
+        let mut scope = Scope::default();
+        if let Some(name) = name {
+            scope.name(self.plot_style(path), host, outer);
+            if let SlabId::Plot(i) = host {
+                scope.name(self.plot_area_style(i), host, Frame::Content);
+            } else if let Some(widget) = widget {
+                for m in &self.resolved.widgets[widget].members {
+                    let avenger_chart::resolve::WidgetSite::Plot(i) = m.site else {
+                        continue;
+                    };
+                    let plot = &self.resolved.tree.plots[i];
+                    let style = self.plot_style(&plot.path);
+                    if style.is_hidden() || !ids.nodes.contains_key(&plot.path) || absolute(style) {
+                        continue;
+                    }
+                    scope.name(style, SlabId::Plot(i), Frame::Outer);
+                    scope.name(self.plot_area_style(i), SlabId::Plot(i), Frame::Content);
+                }
+            }
+            if let Some(&Some(found)) = scope.anchors.get(name) {
+                return Some(found);
+            }
+        }
+        ids.warnings.push(crate::EvalWarning::Anchor {
+            path: path.to_owned(),
+            reason: match name {
+                Some(name) => {
+                    format!("anchor {name} is missing or ambiguous, using the control's side")
+                }
+                None => {
+                    "a shared widget needs a unique named anchor, using the widget's side".into()
+                }
+            },
+        });
+        None
+    }
+
+    pub(super) fn float_control(
+        &self,
+        path: &str,
+        drawing: Layout<SlabId>,
+        style: &ComputedStyle,
+        (target, frame): (SlabId, Frame),
+        first: usize,
+        ids: &mut Ids,
+    ) {
+        let mut overlay = Overlay::new(drawing)
+            .position(axis(style, true), axis(style, false))
+            .frame(frame);
+        if target != ids.nodes[path] {
+            overlay = overlay.anchor(target);
+        }
+        if let (Frame::Content, SlabId::Plot(i)) = (frame, target) {
+            overlay = map_plot(overlay, self.resolved, i);
+            for layer in first..=ids.next_layer {
+                ids.clips.insert(layer, i);
+            }
+        }
+        ids.overlays
+            .entry(path.to_owned())
+            .or_default()
+            .push(overlay);
     }
 }

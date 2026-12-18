@@ -783,11 +783,14 @@ async fn a_row_holds_the_position_through_the_scales_of_a_mark_without_rows() {
 /// the position through the guide's scales, at the edge of the guide where the pointer leaves it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
-    drag_guide(false).await;
-    drag_guide(true).await;
+    for in_layout in [false, true] {
+        for floating in [false, true] {
+            drag_guide(in_layout, floating).await;
+        }
+    }
 }
 
-async fn drag_guide(in_layout: bool) {
+async fn drag_guide(in_layout: bool, floating: bool) {
     use avenger_chart::proto::{Layout, ScopeKind, TextBox};
     let knobs = RecordBatch::try_from_iter([
         (
@@ -821,7 +824,18 @@ async fn drag_guide(in_layout: bool) {
     } else {
         (Chart::builder(slider).build().unwrap(), "knob")
     };
-    let guide = guide.as_guide(avenger_chart::proto::Side::Bottom).unwrap();
+    let mut guide = guide.as_guide(avenger_chart::proto::Side::Bottom).unwrap();
+    if floating {
+        guide = guide
+            .with_control_item(avenger_chart::proto::LayoutItem {
+                position: "absolute".into(),
+                position_area: "center".into(),
+                width: Some(230.),
+                height: Some(50.),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(
             Plot::cartesian([points(cars())])
@@ -838,15 +852,19 @@ async fn drag_guide(in_layout: bool) {
     assert_eq!(plots.len(), 2);
     let [host_left, host_top, host_width, host_height] = plots[0].rect;
     let [left, top, width, height] = plots[1].rect;
-    // The guide stands under the plot, along its length.
-    assert!(
-        top >= host_top + host_height,
-        "{top} under {host_top} + {host_height}"
-    );
-    if in_layout {
-        assert!(left > host_left && left + width < host_left + host_width);
+    if floating {
+        assert!(top >= host_top && top + height <= host_top + host_height);
+        assert!(plots[1].clip.is_some());
     } else {
-        assert_eq!((left, width), (host_left, host_width));
+        assert!(
+            top >= host_top + host_height,
+            "{top} under {host_top} + {host_height}"
+        );
+        if in_layout {
+            assert!(left > host_left && left + width < host_left + host_width);
+        } else {
+            assert_eq!((left, width), (host_left, host_width));
+        }
     }
     let [x, y] = plots[1]
         .coords
@@ -1602,4 +1620,47 @@ async fn a_collapsed_inset_cancels_a_drag_until_the_next_press() {
     assert!(release.inverted_texts.is_empty());
     send(&mut app, [resize(100.), moved([55., 35.])]).await;
     assert!(!events(&mut app).last().unwrap().inverted_texts.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_button_clips_new_presses_without_changing_its_origin() {
+    use avenger_chart::proto::{Layout, LayoutItem, Side};
+    let badge = Chart::builder(Layout::builder().interactive(true).id("pinned"))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap()
+        .with_control_item(LayoutItem {
+            position: "absolute".into(),
+            position_area: "center".into(),
+            left: "-16px".into(),
+            top: "8px".into(),
+            width: Some(60.),
+            height: Some(32.),
+            ..Default::default()
+        })
+        .unwrap();
+    let chart = Chart::builder(Plot::cartesian([points(cars())]).overlay([badge]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let [x, y, _, _] = app.state().plots()[0].rect;
+    for (left, hit) in [(-5., false), (6., true), (50., false)] {
+        send(
+            &mut app,
+            [
+                moved([x + left, y + 20.]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        assert_eq!(
+            rows.iter()
+                .any(|r| r.ty == types::MOUSE_DOWN && r.mark_id.as_deref() == Some("pinned")),
+            hit,
+            "{left} {rows:?}"
+        );
+    }
 }

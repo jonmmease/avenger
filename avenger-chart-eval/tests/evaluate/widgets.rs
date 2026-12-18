@@ -1664,3 +1664,50 @@ fn an_inline_group_charges_one_offset_and_keeps_its_widget_in_the_slot() {
     }
     assert!(plain[1].1[2] > plain[0].1[2]);
 }
+
+#[test]
+fn a_floating_widget_uses_its_box_and_a_shared_widget_needs_a_unique_anchor() {
+    let plot = || cars_plot().widgets([weight_slider()]);
+    let evaluate = |root: NodeBuilder, css: &str| {
+        let chart = Chart::builder(root)
+            .number_format_syntax("d3")
+            .selections(filter())
+            .build()
+            .unwrap();
+        let mut eval =
+            ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+        eval.evaluate(&host([640., 320.])).unwrap()
+    };
+    let css = "widget {position:absolute;left:10px;right:10px;top:5px;height:36px}";
+    let out = evaluate(plot().into(), css);
+    assert_eq!(out.widgets[0].rect, [10., 5., 620., 36.]);
+    let pair = || {
+        Concat::new(Direction::Row)
+            .children([plot().classes(["first"]), plot()])
+            .into()
+    };
+    let fallback = evaluate(pair(), "widget {position:absolute;right:10px}");
+    let unwrapped = evaluate(pair(), "");
+    assert_eq!(fallback.widgets[0].rect, unwrapped.widgets[0].rect);
+    assert_eq!(fallback.plots[0].rect, unwrapped.plots[0].rect);
+    let shared = evaluate(pair(), css);
+    assert_eq!(shared.widgets.len(), 1);
+    assert!(shared
+        .warnings
+        .iter()
+        .any(|w| matches!(w, avenger_chart_eval::EvalWarning::Anchor { .. })));
+    assert_eq!(
+        shared.widgets[0].rect,
+        evaluate(pair(), "widget {height:36px}").widgets[0].rect
+    );
+    let named = evaluate(
+        pair(),
+        &format!(
+            "{css} .first > plot-area {{anchor-name:--first}} widget {{position-anchor:--first}}"
+        ),
+    );
+    assert_eq!(named.widgets.len(), 1);
+    let [x, y, w, _] = named.plots[0].rect;
+    assert_eq!(named.widgets[0].rect, [x + 10., y + 5., w - 20., 36.]);
+    assert!(named.widgets[0].clip.is_some());
+}

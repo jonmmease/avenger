@@ -1050,7 +1050,7 @@ impl ChartEvaluator {
                 path: plot_ref.path.clone(),
                 pass_through: order > 0 && !interactive_plot,
                 order,
-                clip: None,
+                clip: prepared.lowered.clip(id, &resolved, &solution),
                 name: plot_ref.name.clone(),
                 identity: plot_ref.identity.clone(),
                 kind: plot_ref.kind,
@@ -1099,10 +1099,12 @@ impl ChartEvaluator {
             let prepared_widget = &prepared.widgets[widget];
             let evaluated = &prepared_widget.evaluated;
             let value = self.widget_value(evaluated);
-            let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot)?;
-            let id = match prepared_widget.place {
-                crate::widgets::WidgetPlace::Leaf(_) => SlabId::Leaf(widget),
-                _ => SlabId::Widget(widget),
+            let in_box = prepared.lowered.order.contains_key(&SlabId::Leaf(widget));
+            let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot, in_box)?;
+            let id = if in_box {
+                SlabId::Leaf(widget)
+            } else {
+                SlabId::Widget(widget)
             };
             if self.draws_widgets {
                 parts.push((
@@ -1117,7 +1119,7 @@ impl ChartEvaluator {
             }
             widgets.push(EvaluatedWidget {
                 rect,
-                clip: None,
+                clip: prepared.lowered.clip(id, &resolved, &solution),
                 ..evaluated.clone()
             });
         }
@@ -1132,7 +1134,8 @@ impl ChartEvaluator {
                     SlabId::Widget(_) | SlabId::Leaf(_) => lowered.layers + 1,
                     _ => lowered.order.get(&id).copied().unwrap_or_default(),
                 };
-                marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, None));
+                let clip = lowered.clip(id, &resolved, &solution);
+                marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, clip));
             }
         }
         self.measured = Some(measured);

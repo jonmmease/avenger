@@ -194,31 +194,26 @@ impl Lowering<'_> {
             let host = &self.resolved.tree.plots[index];
             use avenger_chart::resolve::ControlRef;
             for item in &host.controls {
-                let (side, layout, offset_node, sizing) = match item {
+                let (side, node, offset_node, sizing) = match item {
                     ControlRef::Widget(widget) => {
                         if let Some(at) = held
                             .iter()
                             .position(|&i| self.widgets[i].evaluated.id == widget.id)
                         {
                             let i = held.remove(at);
-                            add(self.widgets[i].side, self.widget_item(i, ids));
+                            if let Some(entry) = self.hosted_widget(path, i, ids) {
+                                add(self.widgets[i].side, entry);
+                            }
                         }
                         continue;
                     }
                     ControlRef::Plot(index) => {
                         let index = *index;
-                        let guide_ref = &self.resolved.tree.plots[index];
-                        if self.plot_style(&guide_ref.path).is_hidden() {
-                            continue;
-                        }
-                        let guide = guide_ref.plot;
-                        let component = guide_ref
-                            .layers
-                            .clone()
-                            .find_map(|i| self.nodes.components[i]);
+                        let guide = &self.resolved.tree.plots[index];
+                        let component = guide.layers.clone().find_map(|i| self.nodes.components[i]);
                         (
-                            guide_side(guide.guide.as_ref().expect("guide placement")),
-                            self.plot(index, ids),
+                            guide_side(guide.plot.guide.as_ref().expect("guide placement")),
+                            self.nodes.nodes[&guide.path].plot,
                             component,
                             Sizing::Plot(index, self.plot_area_style(index)),
                         )
@@ -228,45 +223,49 @@ impl Lowering<'_> {
                         slot,
                         placement,
                     } => {
-                        let side = guide_side(placement);
-                        let path = node_path(view, slot);
-                        let nodes = &self.nodes.nodes[&path];
-                        let offset_node = nodes.component.unwrap_or(nodes.plot);
-                        if self.plot_style(&path).is_hidden() {
-                            continue;
-                        }
+                        let key = node_path(view, slot);
+                        let nodes = &self.nodes.nodes[&key];
                         let sizing = match view.node.as_ref() {
-                            Some(Node::Layout(p)) => Sizing::Layout(p, path),
+                            Some(Node::Layout(p)) => Sizing::Layout(p, key),
                             _ => Sizing::Intrinsic,
                         };
                         (
-                            side,
-                            self.node(view, slot, true, None, ids),
-                            Some(offset_node),
+                            guide_side(placement),
+                            nodes.plot,
+                            Some(nodes.component.unwrap_or(nodes.plot)),
                             sizing,
                         )
                     }
                 };
+                let style = &self.styles[node];
+                if style.is_hidden() {
+                    continue;
+                }
                 let offset = offset_node
                     .and_then(|node| self.styles[node].number(Property::Offset))
                     .unwrap_or_default()
                     .max(0.);
-                let control = Control {
-                    layout,
-                    side,
-                    offset,
-                };
-                match self.control_item(control, sizing, ids) {
-                    Ok(item) => add(side, item),
-                    Err(error) => {
-                        ids.error.get_or_insert(error);
-                    }
+                let anchor = self.control_anchor(path, style, None, ids);
+                let entry =
+                    self.hosted_item(path, style, side, offset, sizing, anchor, ids, |ids| {
+                        match item {
+                            ControlRef::Plot(i) => self.plot(*i, ids),
+                            ControlRef::View { node, slot, .. } => {
+                                self.node(node, slot, true, None, ids)
+                            }
+                            ControlRef::Widget(_) => unreachable!(),
+                        }
+                    });
+                if let Some(entry) = entry {
+                    add(side, entry);
                 }
             }
         }
-        // Shared widgets can belong to a common ancestor of their declarations.
+        // Shared widgets have one physical occurrence at their common ancestor.
         for i in held {
-            add(self.widgets[i].side, self.widget_item(i, ids));
+            if let Some(entry) = self.hosted_widget(path, i, ids) {
+                add(self.widgets[i].side, entry);
+            }
         }
         let mut slabs = Vec::new();
         for (side, items) in sides {
@@ -283,6 +282,85 @@ impl Lowering<'_> {
             flush(&mut slabs, side, &mut line);
         }
         slabs
+    }
+
+    // Split before measuring slabs. Absolute controls participate only in
+    // the host solve's placement pass. In-flow controls keep local measures.
+    #[allow(clippy::too_many_arguments)]
+    fn hosted_item(
+        &self,
+        path: &str,
+        style: &ComputedStyle,
+        side: GuideSide,
+        offset: f32,
+        sizing: Sizing,
+        anchor: Option<(SlabId, avenger_layout::Frame)>,
+        ids: &mut Ids,
+        build: impl FnOnce(&mut Ids) -> Layout<SlabId>,
+    ) -> Option<Item> {
+        let parent = ids.layer;
+        if anchor.is_some() || style.keyword(Property::Position) == Some("relative") {
+            ids.next_layer += 1;
+            ids.layer = ids.next_layer;
+        }
+        let first = ids.layer;
+        let layout = build(ids);
+        ids.layer = parent;
+        if let Some(anchor) = anchor {
+            self.float_control(path, layout, style, anchor, first, ids);
+            return None;
+        }
+        let layout = position::relative(sized(layout, style, None), style);
+        let control = Control {
+            layout,
+            side,
+            offset,
+        };
+        match self.control_item(control, sizing, style, ids) {
+            Ok(entry) => Some(entry),
+            Err(e) => {
+                ids.error.get_or_insert(e);
+                None
+            }
+        }
+    }
+
+    fn hosted_widget(&self, path: &str, index: usize, ids: &mut Ids) -> Option<Item> {
+        let widget = &self.widgets[index];
+        let style = &self.styles[self.nodes.widgets[widget.group].widget];
+        let anchor = self.control_anchor(path, style, Some(widget.group), ids);
+        // Keep the native guide slab on anchor failure too. Its own
+        // measurement handles width, including an explicit width.
+        if anchor.is_none()
+            && style.keyword(Property::Position) != Some("relative")
+            && [
+                Property::Height,
+                Property::MinWidth,
+                Property::MinHeight,
+                Property::MaxWidth,
+                Property::MaxHeight,
+            ]
+            .into_iter()
+            .all(|p| style.number(p).is_none())
+        {
+            return Some(self.widget_item(index, ids));
+        }
+        self.hosted_item(
+            path,
+            style,
+            widget.side,
+            widget.offset,
+            Sizing::Intrinsic,
+            anchor,
+            ids,
+            |ids| {
+                let id = ids.slab(SlabId::Leaf(index));
+                Leaf::new()
+                    .id(id)
+                    .content_key(self.widget_strip(index, id, ids))
+                    .into()
+            },
+        )
     }
 
     fn widget_item(&self, index: usize, ids: &mut Ids) -> Item {
@@ -416,6 +494,7 @@ impl Lowering<'_> {
         &self,
         control: Control,
         sizing: Sizing,
+        style: &ComputedStyle,
         ids: &mut Ids,
     ) -> Result<Item, LayoutError> {
         let side = control.side;
@@ -448,57 +527,71 @@ impl Lowering<'_> {
         let mut slab = Slab::new().id(id).max_content(preferred);
         let offset = control.offset;
         ids.controls.push(control);
-        let (fixed, full, grow, max) = match sizing {
-            Sizing::Intrinsic => (min == preferred, false, false, None),
-            Sizing::Layout(p, path) => {
-                let extra = self.growth_capacity(p, &path, vertical, natural.solution(), ids);
-                (
-                    min == preferred && extra == 0.,
-                    false,
-                    extra > 0.,
-                    extra.is_finite().then_some(preferred + extra),
-                )
-            }
-            Sizing::Plot(index, style) => {
-                let (length, minimum, cap, hint) = if vertical {
+        let (length, cap) = if vertical {
+            (Property::Height, Property::MaxHeight)
+        } else {
+            (Property::Width, Property::MaxWidth)
+        };
+        let (fixed, full, grow, max) = if style.number(length).is_some() {
+            (true, false, false, None)
+        } else {
+            match sizing {
+                Sizing::Intrinsic => (min == preferred, false, false, None),
+                Sizing::Layout(p, path) => {
+                    let extra = self.growth_capacity(p, &path, vertical, natural.solution(), ids);
                     (
-                        Property::Height,
-                        Property::MinHeight,
-                        Property::MaxHeight,
-                        Property::ContainIntrinsicHeight,
+                        min == preferred && extra == 0.,
+                        false,
+                        extra > 0.,
+                        extra.is_finite().then_some(preferred + extra),
                     )
-                } else {
-                    (
-                        Property::Width,
-                        Property::MinWidth,
-                        Property::MaxWidth,
-                        Property::ContainIntrinsicWidth,
-                    )
-                };
-                let fixed = style.number(length).is_some();
-                let full =
-                    !fixed && style.number(hint).is_none() && style.number(minimum).is_none();
-                // Plot limits apply to the drawing area. The track also
-                // holds the axes, legends and overhang of its labels.
-                let max = style.number(cap).map(|cap| {
-                    let region = natural
-                        .solution()
-                        .region(&SlabId::Plot(index))
-                        .expect("a measured control plot");
-                    let content = if vertical {
-                        region.content.height
-                    } else {
-                        region.content.width
-                    };
-                    preferred + (cap - content).max(0.)
-                });
-                if let Some(max) = max.filter(|_| full) {
-                    slab = slab
-                        .max_length(max)
-                        .place(Placement::stretch(plot_align(style)));
                 }
-                (fixed, full, true, max)
+                Sizing::Plot(index, style) => {
+                    let (length, minimum, cap, hint) = if vertical {
+                        (
+                            Property::Height,
+                            Property::MinHeight,
+                            Property::MaxHeight,
+                            Property::ContainIntrinsicHeight,
+                        )
+                    } else {
+                        (
+                            Property::Width,
+                            Property::MinWidth,
+                            Property::MaxWidth,
+                            Property::ContainIntrinsicWidth,
+                        )
+                    };
+                    let fixed = style.number(length).is_some();
+                    let full =
+                        !fixed && style.number(hint).is_none() && style.number(minimum).is_none();
+                    // Plot limits apply to the drawing area. The track also
+                    // holds the axes, legends and overhang of its labels.
+                    let max = style.number(cap).map(|cap| {
+                        let region = natural
+                            .solution()
+                            .region(&SlabId::Plot(index))
+                            .expect("a measured control plot");
+                        let content = if vertical {
+                            region.content.height
+                        } else {
+                            region.content.width
+                        };
+                        preferred + (cap - content).max(0.)
+                    });
+                    if let Some(max) = max.filter(|_| full) {
+                        slab = slab
+                            .max_length(max)
+                            .place(Placement::stretch(plot_align(style)));
+                    }
+                    (fixed, full, true, max)
+                }
             }
+        };
+        let max = match (max, style.number(cap)) {
+            (Some(a), Some(b)) => Some(a.min(b).max(min)),
+            (None, Some(b)) => Some(b.max(min)),
+            (a, None) => a,
         };
         let floor = if fixed { preferred } else { min };
         slab = if vertical {
