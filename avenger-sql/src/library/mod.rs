@@ -808,22 +808,7 @@ impl Function {
             let Some(input) = &input else {
                 return true;
             };
-            match target {
-                Ty::Var(name) => form
-                    .signature
-                    .vars
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .is_none_or(|(_, choices)| {
-                        choices.is_empty()
-                            || choices
-                                .iter()
-                                .any(|t| form::coercion(input, true, t).is_some())
-                    }),
-                Ty::Array(_) => matches!(input, Ty::Array(_) | Ty::Null),
-                Ty::Struct(_) => matches!(input, Ty::Struct(_) | Ty::Null),
-                _ => form::coercion(input, true, target).is_some(),
-            }
+            binding::accepts_receiver(input, target, &form.signature.vars)
         })
     }
 

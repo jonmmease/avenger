@@ -42,7 +42,13 @@ impl<'a> Slot<'a> {
         let positional_only = is_by(name)
             || matches!(
                 name,
-                "CORR"
+                "ARRAY_SORT"
+                    | "DATE_BUCKET"
+                    | "DATETIME_BUCKET"
+                    | "TIMESTAMP_BUCKET"
+                    | "GENERATE_DATE_ARRAY"
+                    | "GENERATE_TIMESTAMP_ARRAY"
+                    | "CORR"
                     | "COVAR_POP"
                     | "COVAR_SAMP"
                     | "NTH_VALUE"
@@ -185,6 +191,17 @@ impl Failure {
 }
 
 pub fn bind(slots: &[Slot], labels: &[Option<&str>], star: bool) -> Result<Binding, Failure> {
+    let result = prefix(slots, labels)?;
+    for (i, s) in slots.iter().enumerate() {
+        if s.required && result.arguments[i].is_empty() && !(star && i == 0 && !s.repeated) {
+            return Err(Failure::Missing(i));
+        }
+    }
+    Ok(result)
+}
+
+/// Bind known arguments without requiring the caller to have finished typing.
+pub fn prefix(slots: &[Slot], labels: &[Option<&str>]) -> Result<Binding, Failure> {
     let mut result = Binding {
         slots: Vec::with_capacity(labels.len()),
         arguments: vec![Vec::new(); slots.len()],
@@ -222,10 +239,36 @@ pub fn bind(slots: &[Slot], labels: &[Option<&str>], star: bool) -> Result<Bindi
         result.slots.push(index);
         result.arguments[index].push(i);
     }
-    for (i, s) in slots.iter().enumerate() {
-        if s.required && result.arguments[i].is_empty() && !(star && i == 0 && !s.repeated) {
-            return Err(Failure::Missing(i));
-        }
-    }
     Ok(result)
+}
+
+/// A receiver rules a form out only when its known type cannot match.
+/// Other arguments can still supply evidence to an unconstrained variable.
+pub fn accepts_receiver(
+    input: &super::Ty,
+    pattern: &super::Ty,
+    vars: &[(String, Vec<super::Ty>)],
+) -> bool {
+    use super::inference::{bounded, infer, Input};
+    let mut evidence = std::collections::BTreeMap::new();
+    let mut value = Input::new(input.clone(), None);
+    value.literal = !matches!(input, super::Ty::Array(_));
+    if !value.collect(pattern, &mut evidence) {
+        return false;
+    }
+    let mut inferred = std::collections::BTreeMap::new();
+    for (name, values) in evidence {
+        if values.iter().all(|v| v.ty == super::Ty::Null) {
+            continue;
+        }
+        let allowed = vars
+            .iter()
+            .find(|(v, _)| v.eq_ignore_ascii_case(&name))
+            .map_or(&[][..], |(_, types)| types.as_slice());
+        let Some(ty) = infer(&values).and_then(|t| bounded(&values, t, allowed)) else {
+            return false;
+        };
+        inferred.insert(name, ty);
+    }
+    value.cost(&pattern.substitute(&inferred)).is_some()
 }

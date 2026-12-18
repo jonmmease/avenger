@@ -1099,7 +1099,7 @@ impl Project {
             ),
             Statement::Function(create) => {
                 let role = FunctionRole::from(create.function_kind());
-                let header = create_header(create);
+                let header = Header::from(create).signature(&export.name, None).label;
                 (CompletionKind::Function(role), header, create.options())
             }
             Statement::Component(create) => (
