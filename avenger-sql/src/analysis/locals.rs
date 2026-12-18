@@ -709,7 +709,15 @@ impl Pass<'_> {
             match result_type {
                 LambdaResult::State { seeded } => {
                     let target = Ty::of_arrow(field.data_type())?;
-                    if !fits_state(&actual, Some(&body), &target) {
+                    // The accumulator has a fixed physical layout. A nested
+                    // empty array must already have that element type.
+                    let layout = Ty::of_arrow(out.data_type())?;
+                    let state = if matches!(actual, Ty::Struct(_)) {
+                        &layout
+                    } else {
+                        &actual
+                    };
+                    if !fits_state(state, Some(&body), &target) {
                         if let Some(reason) = super::script::interval_mismatch(&target, &actual, "")
                         {
                             self.error(at, format!("{reason} in ARRAY_REDUCE. For mixed units use an initial value with both families, such as INTERVAL 1 MONTH + INTERVAL 0 DAY"));

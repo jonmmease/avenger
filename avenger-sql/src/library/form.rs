@@ -509,7 +509,7 @@ pub struct Label {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Observed {
     /// A value of the type, which is a literal when `literal` holds.
-    Value { ty: Ty, literal: bool },
+    Value(super::inference::Input),
     /// A date part.
     Part(DatePart),
 }
@@ -596,7 +596,8 @@ pub fn supertype(observed: &[(Ty, bool)]) -> Option<Ty> {
 /// which each value argument coerces.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Resolution {
-    pub cost: u32,
+    // Count nonliteral conversions before comparing literal conversions.
+    pub cost: [u32; 4],
     pub vars: BTreeMap<String, Ty>,
 }
 
@@ -605,53 +606,43 @@ impl Signature {
     /// index, or `None` when they don't fit. A repeated argument binds every argument at and
     /// after its index.
     pub(crate) fn resolve(&self, args: &[(usize, Observed)]) -> Option<Resolution> {
-        // The observed types of each variable, from the arguments that take it.
-        let mut by_var: BTreeMap<String, Vec<(Ty, bool)>> = BTreeMap::new();
-        let mut cost = 0;
+        use super::inference::{bounded, infer};
+        let mut by_var = BTreeMap::new();
         for (index, observed) in args {
-            let arg = &self.args[*index];
-            match (&arg.accept, observed) {
-                (Accept::Lambda { .. }, _) => return None,
+            match (&self.args[*index].accept, observed) {
                 (Accept::Part(_), Observed::Part(_)) => {}
-                (Accept::Part(_), _) | (_, Observed::Part(_)) => return None,
-                (Accept::OneOf(_), Observed::Value { ty, .. }) => {
-                    cost += coercion(ty, true, &Ty::String)?;
+                (Accept::OneOf(_), Observed::Value(_)) => {}
+                (Accept::Value(want) | Accept::Const(want), Observed::Value(input)) => {
+                    input.collect(want, &mut by_var).then_some(())?;
                 }
-                (Accept::Value(want) | Accept::Const(want), Observed::Value { ty, literal }) => {
-                    collect(want, ty, *literal, &mut by_var, &mut cost)?;
+                _ => return None,
+            }
+        }
+        let mut resolution = Resolution {
+            cost: [0; 4],
+            vars: BTreeMap::new(),
+        };
+        for (name, allowed) in &self.vars {
+            let values = by_var.get(name)?;
+            let target = bounded(values, infer(values)?, allowed)?;
+            resolution.vars.insert(name.clone(), target);
+        }
+        for (slot, observed) in args {
+            if let Observed::Value(input) = observed {
+                let target = self.arg_type(*slot, &resolution)?;
+                let distance = input.cost(&target)?;
+                if distance > 0 {
+                    let offset = if input.literal || input.ty == Ty::Null {
+                        2
+                    } else {
+                        0
+                    };
+                    resolution.cost[offset] += 1;
+                    resolution.cost[offset + 1] += distance;
                 }
             }
         }
-        let mut vars = BTreeMap::new();
-        for (var, set) in &self.vars {
-            let observed = by_var.remove(var).unwrap_or_default();
-            // As in GoogleSQL, a variable takes the supertype of its arguments, when its set holds
-            // it, or the type of its set to which the supertype coerces at the least cost.
-            let ty = match (observed.is_empty(), set.first()) {
-                (true, Some(first)) => first.clone(),
-                (true, None) => Ty::Int64,
-                (false, _) => {
-                    let supertype = supertype(&observed)?;
-                    match set.is_empty()
-                        || set.contains(&supertype)
-                        || (supertype.is_interval() && set.contains(&Ty::Interval))
-                    {
-                        true => supertype,
-                        false => set
-                            .iter()
-                            .filter_map(|ty| Some((coercion(&supertype, false, ty)?, ty)))
-                            .min_by_key(|(cost, _)| *cost)?
-                            .1
-                            .clone(),
-                    }
-                }
-            };
-            cost += observed.iter().try_fold(0, |total, (observed, literal)| {
-                Some(total + coercion(observed, *literal, &ty)?)
-            })?;
-            vars.insert(var.clone(), ty);
-        }
-        Some(Resolution { cost, vars })
+        Some(resolution)
     }
 
     /// The type that the argument at `index` coerces to under `resolution`.
@@ -666,32 +657,6 @@ impl Signature {
     /// The type of the result under `resolution`.
     pub(crate) fn result_type(&self, resolution: &Resolution) -> Ty {
         self.result.substitute(&resolution.vars)
-    }
-}
-
-/// Adds the type `ty` of an argument that the form wants as `want` to the observations of its
-/// variables, or adds its cost of coercion for a type without variables.
-fn collect(
-    want: &Ty,
-    ty: &Ty,
-    literal: bool,
-    by_var: &mut BTreeMap<String, Vec<(Ty, bool)>>,
-    cost: &mut u32,
-) -> Option<()> {
-    match (want, ty) {
-        (Ty::Var(var), _) => {
-            by_var
-                .entry(var.clone())
-                .or_default()
-                .push((ty.clone(), literal));
-            Some(())
-        }
-        (Ty::Array(want), Ty::Array(element)) => collect(want, element, literal, by_var, cost),
-        (Ty::Array(_), Ty::Null) => Some(()),
-        _ => {
-            *cost += coercion(ty, literal, want)?;
-            Some(())
-        }
     }
 }
 

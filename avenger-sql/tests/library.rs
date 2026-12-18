@@ -176,10 +176,10 @@ fn calls_bind_their_arguments_as_googlesql_does() {
     // function's name, and its message.
     let cases = [
         ("SUBSTR('abc', 1, 2, 3)", "3", "takes 3 positional arguments"),
-        ("SUBSTR('abc')", "SUBSTR", "needs its argument `position`"),
+        ("SUBSTR('abc')", "SUBSTR", "the argument position is missing"),
         ("SUBSTR('abc', size => 1)", "size => 1", "has no parameter named `size`"),
-        ("SUBSTR(value => 'abc', 1)", "1", "comes before the named arguments"),
-        ("SUBSTR('abc', 1, position => 2)", "position => 2", "`position` has two arguments"),
+        ("SUBSTR(value => 'abc', 1)", "1", "cannot follow a named argument"),
+        ("SUBSTR('abc', 1, position => 2)", "position => 2", "Argument position of SUBSTR was supplied twice"),
         ("SAFE.SUM(x)", "SUM", "SAFE. doesn't apply to SUM"),
         ("SUM(*)", "SUM", "SUM takes no `*`"),
         ("REGEXP_EXTRACT('a', r'(a)(b)')", "r'(a)(b)'", "at most one capturing group"),

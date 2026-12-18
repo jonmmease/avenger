@@ -5126,8 +5126,40 @@ impl Pass<'_> {
                 }
             }
         }
+        let syntax = list
+            .iter()
+            .flat_map(|list| list.arguments())
+            .map(|arg| match arg {
+                ast::Argument::Arg(a) => a.expr(),
+                ast::Argument::NamedArg(a) => a.expr(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut inputs = Vec::with_capacity(args.len());
+        for (i, (_, arg)) in args.iter().enumerate() {
+            inputs.push(match arg {
+                Arg::Value(value) if !is_chart_expr(value, arg_scope.schema) => {
+                    self.call_input(value, syntax.get(i).and_then(Option::as_ref), arg_scope)
+                }
+                _ => None,
+            });
+        }
+        let selected = match function.select(&args, star, safe, schema, &inputs) {
+            Ok(s) => s,
+            Err(error) => {
+                self.error(error_range(&error, &ranges, name_range), error.message);
+                return None;
+            }
+        };
+        for (i, (_, arg)) in args.iter_mut().enumerate() {
+            if let (Arg::Value(value), Some(input), Some(Some(s)), Some(target)) =
+                (arg, &inputs[i], syntax.get(i), selected.target(function, i))
+            {
+                self.contextual_literal(s.clone(), &input.ty, &target, value, ranges[i])?;
+            }
+        }
         let (planned, resolved) =
-            match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
+            match function.finish(args, selected, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
                 Err(error) => {
                     self.error(error_range(&error, &ranges, name_range), error.message);
