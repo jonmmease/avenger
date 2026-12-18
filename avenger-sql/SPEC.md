@@ -438,9 +438,8 @@ A CSS `plot` selects a coordinate plot, including marks combined with `layer()`.
 | `hconcat()`, `hconcat_agg()` | `hconcat` |
 | `vconcat()`, `vconcat_agg()` | `vconcat` |
 | `facet_row()`, `facet_column()`, `facet_wrap()` | `facet-row`, `facet-column`, `facet-wrap` |
-| `overlay()` | `overlay` |
 
-A plain wrap from the chart API uses `wrap`. A layout's items are direct children. For example, `layout.toolbar > text-box` selects the immediate labels of a toolbar. Facets, concats, wraps and overlays keep a `chart` wrapper around each child chart. Use `facet-column > chart > layout` for a layout inside a panel and `facet-column > facet > label` for the column headers.
+A plain wrap from the chart API uses `wrap`. A layout's items are direct children. For example, `layout.toolbar > text-box` selects the immediate labels of a toolbar. Facets, concats and wraps keep a `chart` wrapper around each child chart. Use `facet-column > chart > layout` for a layout inside a panel and `facet-column > facet > label` for the column headers.
 
 ### Flex and Grid layout
 
@@ -898,6 +897,7 @@ FROM penguins
 
 - Each side keeps widgets and components in call order. In CSS, `[guide=bottom]` selects a view on the bottom side. Use `layout[guide=bottom]`, `text-box[guide=bottom]` or `plot[guide=bottom]` to target a particular kind of view. The other values are `top`, `left` and `right`. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
 - A layout occupies one slot. The host packs controls by minimum length, then shrinks them from their natural sizes or shares extra room among controls that can grow. Wrapping inside a slot uses the flex items' bases. Set `flex_wrap => 'wrap'` on the layout to enable it.
+- Inside a hosted layout, an `item` with `position => 'absolute'` takes no space along the guide or across it. The host still places the whole component on its `orient` side.
 - A standalone row fills the available width. A hosted row stays compact unless a child can grow. For example, with 400 pixels after gaps, a 120-pixel button group and a 160-pixel player with `item(rail, flex_grow => 1)` get 120 and 280 pixels. With no growth, the player keeps 160 pixels. A stretched child can request space across a row or column. Grid layouts can grow along fractional tracks or stretched auto tracks.
 - The stylesheet sets `offset` to 12 pixels for both components and widgets. Each control sits that far from the near edge of its line. The largest offset in the line sets the gap between controls. Use `component#mass { offset: 20; }` to change the offset of one instance.
 - Hosted views omit axes, grid lines, plot borders and legends by default. A local scale can request an axis or legend explicitly, for example `x(v, axis => title('Frame'))`. The view reserves space for it. Standalone views retain their usual guides.

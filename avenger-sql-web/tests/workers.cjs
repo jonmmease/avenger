@@ -81,8 +81,8 @@ async function check() {
         "modules/transport.av.sql": transport,
         [player]: source,
       });
-      const errors = await controls.language("diagnostics", player);
-      if (errors.length) throw Error(JSON.stringify(errors));
+      const playerErrors = await controls.language("diagnostics", player);
+      if (playerErrors.length) throw Error(JSON.stringify(playerErrors));
       const [before] = await controls.charts(player);
       await controls.setText(player, source.replace("DEFAULT 35", "DEFAULT 85"));
       const [after] = await controls.charts(player);

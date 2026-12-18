@@ -3298,9 +3298,39 @@ fn control_options_reject_invalid_channels_and_bare_layout_calls() {
 }
 
 #[tokio::test]
-async fn an_overlay_can_stand_alone_but_cannot_be_a_control() {
+async fn a_hosted_layout_can_position_a_label_over_projected_input_rows() {
+    let sql = "CREATE COMPONENT status(v INT64)
+        BEGIN
+          FROM GROUP ROWS |> AGGREGATE layout(
+            mark_rule(x => v),
+            item(text_box('badge'), position => 'absolute', right => 2, top => 2)
+          ) AS chart;
+        END;
+        FROM t |> EXTEND MOD(x, 2) AS k
+        |> AGGREGATE mark_symbol(x => x, controls => [
+            status(x*2, id => 'twice'), status(x*3, id => 'triple')
+        ]) AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart, k) AS chart";
+    let result = chart(sql).await;
+    let resolved = result.resolve();
+    assert_eq!(resolved.tree.plots.len(), 6);
+    for (i, panel) in resolved.tree.plots.chunks_exact(3).enumerate() {
+        assert_eq!(panel[0].plot.guide_views.len(), 2);
+        for guide in &panel[1..] {
+            assert_eq!(guide.host, Some(i * 3));
+            assert_eq!(guide.identity.panel_key(), panel[0].identity.panel_key());
+        }
+    }
+    let duplicate = sql.replace("'triple'", "'twice'");
+    assert!(pass::analysis(&duplicate).diagnostics.iter().any(|d| d
+        .message
+        .contains("instance ID `twice` is already declared")));
+}
+
+#[tokio::test]
+async fn a_concat_can_stand_alone_but_cannot_be_a_control() {
     let head = "CREATE COMPONENT status()
-        BEGIN FROM one_row |> SELECT overlay(text_box('a'), text_box('b')) AS chart; END;";
+        BEGIN FROM one_row |> SELECT hconcat(text_box('a'), text_box('b')) AS chart; END;";
     chart(&format!(
         "{head} FROM one_row |> SELECT status(id => 'badge') AS chart"
     ))
