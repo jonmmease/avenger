@@ -244,7 +244,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
     }
     let role = match parent.kind() {
         PATH => return path_role(name, &parent),
-        NAMED_TYPE => NameRole::Type,
+        NAMED_TYPE | GENERIC_PARAM => NameRole::Type,
         FIELD_EXPR => NameRole::Field,
         NAME_LIST => match parent.parent().map(|node| node.kind()) {
             Some(SET_STMT) => NameRole::Variable,

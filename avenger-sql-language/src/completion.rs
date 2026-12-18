@@ -589,6 +589,24 @@ impl Document {
                     for ty in TYPES {
                         items.simple(ty.to_string(), CompletionKind::Type, None, rank::KEYWORD);
                     }
+                    if let Some(token) = before.as_ref() {
+                        if token
+                            .parent_ancestors()
+                            .take_while(|n| {
+                                !ast::Expr::can_cast(n.kind())
+                                    && !ast::Options::can_cast(n.kind())
+                                    && !ast::RangeType::can_cast(n.kind())
+                            })
+                            .any(|n| {
+                                matches!(
+                                    n.kind(),
+                                    SyntaxKind::PARAM_LIST | SyntaxKind::RETURNS_CLAUSE
+                                )
+                            })
+                        {
+                            generic_items(token, &mut items);
+                        }
+                    }
                 }
                 Expected::Statement => {
                     // A `DECLARE` comes before the other statements of a script, or of its cell.
@@ -2143,7 +2161,11 @@ pub(crate) fn component_detail(name: &str, create: &ast::CreateComponentStmt) ->
             }
         })
         .collect();
-    format!("{name}({})", parameters.join(", "))
+    let generics = create
+        .generic_list()
+        .map(|g| crate::collapse(&g.syntax().to_string()))
+        .unwrap_or_default();
+    format!("{name}{generics}({})", parameters.join(", "))
 }
 
 impl Items {
@@ -2748,4 +2770,19 @@ pub(crate) fn static_guard(token: &SyntaxToken) -> bool {
         }
     }
     false
+}
+
+fn generic_items(token: &SyntaxToken, items: &mut Items) {
+    let generics = token
+        .parent_ancestors()
+        .find(|n| {
+            ast::CreateFunctionStmt::can_cast(n.kind())
+                || ast::CreateComponentStmt::can_cast(n.kind())
+        })
+        .and_then(|node| node.children().find_map(ast::GenericList::cast));
+    for param in generics.iter().flat_map(|g| g.generic_params()) {
+        if let Some(name) = param.name().and_then(|n| n.text()) {
+            items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
+        }
+    }
 }

@@ -731,7 +731,25 @@ fn param_type(ty: Option<ast::ParamType>) -> String {
 fn type_name(ty: &ast::Type) -> String {
     match arrow_type(ty) {
         Ok(data_type) => googlesql_name(&data_type),
-        Err(_) => collapse(&ty.syntax().text().to_string()),
+        Err(_) => match ty {
+            ast::Type::ArrayType(a) if a.ty().is_some() => {
+                format!("ARRAY<{}>", type_name(&a.ty().unwrap()))
+            }
+            ast::Type::StructType(s) => {
+                let fields = s
+                    .struct_fields()
+                    .filter_map(|f| {
+                        let ty = type_name(&f.ty()?);
+                        Some(match f.name() {
+                            Some(name) => format!("{} {ty}", name.syntax()),
+                            None => ty,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                format!("STRUCT<{}>", fields.join(", "))
+            }
+            _ => collapse(&ty.syntax().text().to_string()),
+        },
     }
 }
 
