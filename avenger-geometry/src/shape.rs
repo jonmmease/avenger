@@ -42,6 +42,37 @@ pub(crate) enum ClipArea {
     Nothing,
 }
 
+/// Intersect an existing path clip (for example a map outline) with a
+/// rectangular viewport, using the same contours as the hit index.
+pub(crate) fn clip_path_to_rect(path: &lyon_path::Path, [x, y, w, h]: [f32; 4]) -> lyon_path::Path {
+    use geo::BooleanOps;
+    use lyon_path::math::point;
+    let mut out = lyon_path::Path::builder();
+    if w <= 0. || h <= 0. {
+        return out.build();
+    }
+    let area = MultiPolygon::new(
+        filled_contours(path, CLIP_FLATTENING)
+            .iter()
+            .map(|s| polygon(s))
+            .collect(),
+    );
+    let bounds = Rect::new((x, y), (x + w, y + h)).to_polygon();
+    for part in area.intersection(&bounds) {
+        for ring in std::iter::once(part.exterior()).chain(part.interiors()) {
+            let mut points = ring.points().map(|p| point(p.x(), p.y()));
+            if let Some(start) = points.next() {
+                out.begin(start);
+                for p in points {
+                    out.line_to(p);
+                }
+                out.close();
+            }
+        }
+    }
+    out.build()
+}
+
 impl ClipArea {
     pub(crate) fn new(clip: &Clip) -> Self {
         match clip {

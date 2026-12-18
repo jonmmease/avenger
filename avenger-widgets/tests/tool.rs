@@ -33,6 +33,7 @@ struct State {
     controls: WidgetList<State>,
     /// Each probe's rectangle, by id. A probe without one is absent.
     rects: HashMap<String, Rect>,
+    clip: Option<Rect>,
     /// What each probe shows, by id. A negative value fails to draw.
     values: HashMap<String, i32>,
     disabled: HashSet<String>,
@@ -273,7 +274,8 @@ const C: [f32; 2] = [20.0, 80.0];
 const OUTSIDE: [f32; 2] = [150.0, 150.0];
 
 async fn fixture_with(state: State, unfocusable: &[&str]) -> Result<Fixture, AvengerAppError> {
-    let mut widgets = Widgets::new(CONTROLS, 10, |s: &State, id| s.rects.get(id).copied());
+    let mut widgets = Widgets::new(CONTROLS, 10, |s: &State, id| s.rects.get(id).copied())
+        .with_clip(|s, _| s.clip);
     let mut logs = HashMap::new();
     for id in ["a", "b", "c"] {
         let (mut probe, log) = Probe::new(id);
@@ -377,6 +379,22 @@ fn tap(pressed: Key) -> Vec<WindowEvent> {
 
 const TAB: Key = Key::Named(NamedKey::Tab);
 const SHIFT: Key = Key::Named(NamedKey::Shift);
+
+#[test]
+fn overlay_clip_limits_widget_hits_without_moving_the_control() {
+    pollster::block_on(async {
+        let mut state = placed();
+        state.clip = Some(Rect::new(30., 0., 50., 100.));
+        let mut f = fixture_with(state, &[]).await.unwrap();
+        f.send(press_at([15., 15.])).await;
+        f.send([release()]).await;
+        assert!(f.events("a").is_empty());
+        assert!(f.heard().contains(&"press".to_string()));
+        f.send(press_at([35., 15.])).await;
+        f.send([release()]).await;
+        assert!(f.events("a").contains(&"click".to_string()));
+    });
+}
 
 #[test]
 fn a_press_on_a_probe_reaches_only_the_probe() {

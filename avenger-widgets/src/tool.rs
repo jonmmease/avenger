@@ -54,6 +54,7 @@ struct Entry {
 /// A widget's cached marks and the inputs used to draw them.
 struct Drawn {
     rect: Rect,
+    clip: Option<Rect>,
     look: Look,
     view: Erased,
     marks: Vec<SceneMark>,
@@ -152,7 +153,9 @@ impl WidgetsState {
         }
         (self.entries.iter().enumerate().rev())
             .find(|(index, entry)| {
-                let holds = (entry.drawn.as_ref()).is_some_and(|drawn| drawn.rect.contains(point));
+                let holds = (entry.drawn.as_ref()).is_some_and(|drawn| {
+                    drawn.rect.contains(point) && drawn.clip.is_none_or(|r| r.contains(point))
+                });
                 holds && widgets.shown(*index, app)
             })
             .map(|(index, _)| index)
@@ -179,7 +182,11 @@ impl WidgetsState {
         rects: &[Option<Rect>],
     ) -> Option<usize> {
         let pointer = self.pointer?;
-        let holds = |index: usize| rects[index].is_some_and(|rect| rect.contains(pointer));
+        let holds = |index: usize| {
+            rects[index].is_some_and(|rect| rect.contains(pointer))
+                && (widgets.clip)(app, widgets.widget(app, index).id())
+                    .is_none_or(|r| r.contains(pointer))
+        };
         match self.pressed {
             Some(pressed) => holds(pressed).then_some(pressed),
             None if self.pressed_elsewhere => None,
@@ -654,7 +661,10 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                     }
                     CursorMoved(moved) => {
                         own.hovered = match own.pressed {
-                            Some(_) => placed.rect.contains(moved.position).then_some(widget),
+                            Some(_) => (placed.rect.contains(moved.position)
+                                && (self.widgets.clip)(app, self.widgets.widget(app, widget).id())
+                                    .is_none_or(|r| r.contains(moved.position)))
+                            .then_some(widget),
                             None => Some(widget),
                         };
                         if wanted {
@@ -748,8 +758,12 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             let look = own.look(index, widget.enabled(app), focus_of(self, app, own));
             let entry = &mut own.entries[index];
             let view = widget.view(app, &entry.own);
+            let clip = (self.clip)(app, widget.id());
             let same = (entry.drawn.as_ref()).is_some_and(|drawn| {
-                drawn.rect == rect && drawn.look == look && widget.same_view(&drawn.view, &view)
+                drawn.rect == rect
+                    && drawn.clip == clip
+                    && drawn.look == look
+                    && widget.same_view(&drawn.view, &view)
             });
             if same {
                 continue;
@@ -768,6 +782,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             };
             entry.drawn = Some(Drawn {
                 rect,
+                clip,
                 look,
                 view,
                 marks,
@@ -778,7 +793,11 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             let marks = (own.entries.iter().zip(&list.widgets))
                 .filter_map(|(entry, widget)| {
                     let drawn = entry.drawn.as_ref()?;
-                    Some(group(widget.id(), drawn).into())
+                    Some(avenger_geometry::place_mark(
+                        group(widget.id(), drawn).into(),
+                        0,
+                        drawn.clip,
+                    ))
                 })
                 .collect();
             let [width, height] = scenes.size();
