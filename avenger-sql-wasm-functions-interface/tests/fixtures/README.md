@@ -4,7 +4,7 @@ The Rust guest exports batch, partition and grouped functions. The C++ guest
 shares a type across two interfaces and catches a Wasm exception. Its
 internal WASI adapter supplies the runtime imports. The lists guest
 reverses a list of each element type that a host can pass as a typed
-list. No guest needs host services.
+list, and three lists at once in a record. No guest needs host services.
 
 Run these commands from this directory. The reference build used Rust
 1.96.0 with the wasm32-unknown-unknown target, WASI SDK 35, wit-bindgen

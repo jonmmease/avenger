@@ -69,6 +69,12 @@ impl Guest for Lists {
             .map(|(row, add)| Some(row.as_ref()?.len() as i64 + add?))
             .collect())
     }
+    fn spread(mut numbers: Vec<f64>, mut texts: Vec<Option<String>>, mut counts: Vec<u32>) -> Result<Three, String> {
+        numbers.reverse();
+        texts.reverse();
+        counts.reverse();
+        Ok(Three { numbers, texts, counts })
+    }
     fn fail(x: Vec<Option<f64>>) -> Result<Vec<Option<f64>>, String> {
         Err(format!("failed with {} rows", x.len()))
     }

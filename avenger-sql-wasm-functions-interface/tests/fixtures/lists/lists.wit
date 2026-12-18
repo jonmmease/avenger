@@ -2,6 +2,13 @@ package avenger:lists;
 
 /// Each `reverse-` function returns its list in the opposite order.
 world lists {
+    record three {
+        numbers: list<f64>,
+        texts: list<option<string>>,
+        counts: list<u32>,
+    }
+    /// Each of its three lists in the opposite order.
+    export spread: func(numbers: list<f64>, texts: list<option<string>>, counts: list<u32>) -> result<three, string>;
     export reverse-bools: func(x: list<bool>) -> result<list<bool>, string>;
     export reverse-maybe-bools: func(x: list<option<bool>>) -> result<list<option<bool>>, string>;
     export reverse-u8s: func(x: list<u8>) -> result<list<u8>, string>;
