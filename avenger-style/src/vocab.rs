@@ -37,6 +37,14 @@ elements! {
     Subtitle = "subtitle",
     Plot = "plot",
     PlotArea = "plot-area",
+    Layout = "layout",
+    TextBox = "text-box",
+    HConcat = "hconcat",
+    VConcat = "vconcat",
+    Wrap = "wrap",
+    FacetRow = "facet-row",
+    FacetColumn = "facet-column",
+    FacetWrap = "facet-wrap",
     Empty = "empty",
     Mark = "mark",
     Component = "component",
@@ -63,7 +71,29 @@ elements! {
     Null = "null",
 }
 
+// A view can be a coordinate plot, a composition, or a text box. They all
+// pass text styles to their descendants and can occupy a layout item.
+macro_rules! with_views {
+    ($($other:ident),* $(,)?) => {
+        &[Plot, Layout, TextBox, HConcat, VConcat, Wrap, FacetRow, FacetColumn,
+          FacetWrap, $($other,)*]
+    };
+}
+
+pub(crate) use with_views;
+
 impl Element {
+    /// Direct children of a layout that can take flex sizing or grid placement.
+    pub const LAYOUT_ITEMS: &'static [Element] = {
+        use Element::*;
+        with_views!(Widget, Empty)
+    };
+
+    pub(crate) fn is_view(self) -> bool {
+        use Element::*;
+        with_views!().contains(&self)
+    }
+
     /// Whether the element is a variant of its parent for a category that a chart styles apart
     /// from its scale: `other`, the Other group of a lump, or `null`, the NULL category. Every
     /// property applies to a variant, which keeps each value of its parent that no declaration
@@ -72,26 +102,21 @@ impl Element {
         matches!(self, Element::Other | Element::Null)
     }
 
-    /// The elements of the children that a node of the element can have, its parts. A chart is a
-    /// part of a plot, as the charts of a composition stand in its plot, a widget is a part of a
-    /// chart whose root is a widget, a component is the instance of a component whose view holds
-    /// the marks under it, and the variants are parts of the marks and the labels whose
-    /// categories they style.
+    /// A layout exposes children directly for item selectors. Other compositions
+    /// put each child chart in a chart wrapper. A facet is the header of a facet
+    /// composition, so it can be styled separately from the container.
     pub fn parts(self) -> &'static [Element] {
         use Element::*;
         match self {
-            Chart => &[Title, Plot, Widget],
+            Chart => with_views!(Title, Widget),
             Title => &[Subtitle],
             Plot => &[
-                Plot,
                 Title,
-                Empty,
                 Mark,
                 Component,
                 Tool,
                 Axis,
                 Legend,
-                Facet,
                 Scale,
                 Attribution,
                 Sphere,
@@ -100,6 +125,12 @@ impl Element {
                 Chart,
                 PlotArea,
             ],
+            Layout => with_views!(Widget, Empty, Component),
+            TextBox => &[Component],
+            HConcat | VConcat | Wrap => &[Title, Chart, Component, Widget, Axis, Legend, Scale],
+            FacetRow | FacetColumn | FacetWrap => {
+                &[Title, Chart, Component, Widget, Axis, Legend, Scale, Facet]
+            }
             Component | Tool => &[Component, Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
@@ -123,7 +154,14 @@ impl Element {
     /// The names of the attributes that nodes of the element have.
     pub fn attributes(self) -> &'static [&'static str] {
         match self {
-            Element::Plot => &["type", "projection", "discrete", "role"],
+            Element::Plot => &["type", "projection", "discrete", "role", "guide"],
+            Element::Layout | Element::TextBox => &["role", "guide"],
+            Element::HConcat
+            | Element::VConcat
+            | Element::Wrap
+            | Element::FacetRow
+            | Element::FacetColumn
+            | Element::FacetWrap => &["role"],
             Element::Mark => &["type", "store", "role", "roles"],
             Element::Axis => &["channel", "scale", "kind"],
             Element::Legend => &["type", "channel", "scale", "kind"],

@@ -54,7 +54,7 @@ pub struct BrushesState {
     press: Option<Press>,
     /// Whether the current press's click selected an instance, which keeps a box under it.
     click_hit: bool,
-    pointer: Option<[f32; 2]>,
+    hover: Option<Claim>,
 }
 
 struct Held {
@@ -129,9 +129,9 @@ impl<State: Send + Sync + 'static> Brushes<State> {
 
     /// The brush that a press at `at` goes to, and what the press does: the last brush that
     /// would edit a selection there, or else the first brush that would start one.
-    fn claim(&self, app: &State, at: [f32; 2]) -> Option<(usize, Claim)> {
+    fn claim(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<(usize, Claim)> {
         let claims: Vec<Option<Claim>> = (self.brushes.iter())
-            .map(|brush| brush.claim(app, at))
+            .map(|brush| brush.claim(app, at, trees))
             .collect();
         let edit = claims
             .iter()
@@ -172,10 +172,20 @@ impl<State: Send + Sync + 'static> Router<State> {
 
     /// Let every brush follow the pointer at `at`, and request the tool's scene if a drawing
     /// changed.
-    fn hover(&self, app: &State, own: &mut BrushesState, at: Option<[f32; 2]>) -> Rebuild {
+    fn hover(
+        &self,
+        app: &State,
+        own: &mut BrushesState,
+        at: Option<[f32; 2]>,
+        trees: &SceneTrees<'_>,
+    ) -> Rebuild {
+        // The host asks for the cursor without access to the scene trees.
+        own.hover = at
+            .and_then(|at| self.tool.claim(app, at, trees))
+            .map(|(_, claim)| claim);
         let mut changed = false;
         for (brush, state) in self.tool.brushes.iter().zip(&mut own.owns) {
-            changed |= brush.hover(app, state, at);
+            changed |= brush.hover(app, state, at, trees);
         }
         self.redraw(changed.then(Rebuild::none))
     }
@@ -218,14 +228,14 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
         event: &SceneGraphEvent,
         app: &State,
         own: &BrushesState,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Disposition {
         let live = own.held.as_ref().is_some_and(|held| !held.canceled);
         match event {
             SceneGraphEvent::MouseDown(press)
                 if own.held.is_none()
                     && claimable(press)
-                    && self.tool.claim(app, press.position).is_some() =>
+                    && self.tool.claim(app, press.position, trees).is_some() =>
             {
                 Disposition::Consume
             }
@@ -255,11 +265,11 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                 });
                 own.click_hit = false;
                 let claim = claimable(press)
-                    .then(|| self.tool.claim(app, press.position))
+                    .then(|| self.tool.claim(app, press.position, trees))
                     .flatten();
                 let Some((brush, claim)) = claim else {
                     own.pressed_elsewhere = true;
-                    return self.hover(app, own, None);
+                    return self.hover(app, own, None, trees);
                 };
                 let shift = press.modifiers.shift;
                 let state = &mut own.owns[brush];
@@ -271,7 +281,6 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                 self.redraw(Some(Rebuild::none()))
             }
             SceneGraphEvent::CursorMoved(moved) => {
-                own.pointer = Some(moved.position);
                 if let Some(press) = &mut own.press {
                     let [dx, dy] = [0, 1].map(|axis| moved.position[axis] - press.at[axis]);
                     press.click &= dx.hypot(dy) <= CLICK_DISTANCE;
@@ -286,7 +295,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                     }
                     Some(_) => Rebuild::none(),
                     None if own.pressed_elsewhere => Rebuild::none(),
-                    None => self.hover(app, own, Some(moved.position)),
+                    None => self.hover(app, own, Some(moved.position), trees),
                 }
             }
             SceneGraphEvent::Click(click) if click.button == MouseButton::Left => {
@@ -319,19 +328,18 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                     }
                     _ => Rebuild::none(),
                 };
-                rebuild.merge(self.hover(app, own, Some(release.position)));
+                rebuild.merge(self.hover(app, own, Some(release.position), trees));
                 rebuild
             }
             SceneGraphEvent::MouseCancel(_) => {
                 own.pressed_elsewhere = false;
                 own.press = None;
-                match own.held.take() {
-                    Some(held) if !held.canceled => {
-                        let brush = held.brush;
-                        self.redraw(brushes[brush].cancel(app, &mut own.owns[brush]))
-                    }
-                    _ => Rebuild::none(),
+                let mut rebuild = self.hover(app, own, None, trees);
+                if let Some(held) = own.held.take().filter(|held| !held.canceled) {
+                    let brush = held.brush;
+                    rebuild.merge(self.redraw(brushes[brush].cancel(app, &mut own.owns[brush])));
                 }
+                rebuild
             }
             SceneGraphEvent::KeyPress(_) => match &mut own.held {
                 Some(held) if !held.canceled => {
@@ -345,10 +353,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                 }
                 _ => Rebuild::none(),
             },
-            SceneGraphEvent::CursorLeft => {
-                own.pointer = None;
-                self.hover(app, own, None)
-            }
+            SceneGraphEvent::CursorLeft => self.hover(app, own, None, trees),
             _ => Rebuild::none(),
         }
     }
@@ -437,7 +442,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Brushes<State> {
 
     /// The gesture's cursor during a press that a brush holds, and otherwise the cursor of what
     /// a press under the pointer would do: move, resize, or a crosshair for a new selection.
-    fn cursor(&self, app: &State, own: &BrushesState) -> Option<CursorIcon> {
+    fn cursor(&self, _app: &State, own: &BrushesState) -> Option<CursorIcon> {
         if let Some(held) = &own.held {
             return (!held.canceled)
                 .then(|| self.brushes[held.brush].cursor(&own.owns[held.brush]))
@@ -446,7 +451,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Brushes<State> {
         if own.pressed_elsewhere {
             return None;
         }
-        match self.claim(app, own.pointer?)?.1 {
+        match own.hover? {
             Claim::Edit(cursor) => Some(cursor),
             Claim::New => Some(CursorIcon::Crosshair),
         }

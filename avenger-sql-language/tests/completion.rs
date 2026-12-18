@@ -1490,6 +1490,29 @@ fn byte_column_in_an_incomplete_aggregate() {
 }
 
 #[test]
+fn new_events_is_offered_only_to_statements_that_keep_a_cursor() {
+    for (statement, allowed) in [
+        ("FROM $0", false),
+        ("CREATE VIEW v AS (FROM $0)", false),
+        ("CREATE TABLE t AS (FROM $0)", false),
+        ("CREATE TABLE t (seq INT64) AS (FROM $0)", true),
+        ("DECLARE n INT64; SET n = (FROM $0", true),
+    ] {
+        let (items, _) = complete(&format!(
+            "CREATE EVENT STREAM taps AS (FROM avenger.events); {statement}"
+        ));
+        for label in ["NEW_EVENTS(avenger.events)", "NEW_EVENTS(taps)"] {
+            assert_eq!(
+                item(&items, label).is_some(),
+                allowed,
+                "{statement}: {label}"
+            );
+        }
+        assert!(item(&items, "avenger.events").is_none(), "{statement}");
+    }
+}
+
+#[test]
 fn event_streams_are_local_to_their_component() {
     let script = "CREATE COMPONENT tally() BEGIN
         CREATE EVENT STREAM private_hits AS (FROM avenger.events);

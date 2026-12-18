@@ -600,6 +600,36 @@ fn leaf_rect(evaluated: &EvaluatedChart, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn hiding_a_layout_hides_its_widget_and_positioned_label() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let base = NodeBuilder::from(WidgetNode::new(weight_slider()));
+    let badge =
+        NodeBuilder::from(TextBox::new("Badge")).item(LayoutItem::builder().position("absolute"));
+    let chart = Chart::builder(Layout::builder().children([base, badge]))
+        .number_format_syntax("d3")
+        .selections(filter())
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with("@container (width < 400px) { layout { display:none } }"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    for width in [520., 300., 520.] {
+        let result = eval.evaluate(&host([width, 200.])).unwrap();
+        assert_eq!(result.widgets.len(), usize::from(width > 400.));
+        assert_eq!(
+            scene_texts(&result.scene.marks)
+                .iter()
+                .any(|t| t == "Badge"),
+            width > 400.
+        );
+    }
+}
+
+#[test]
 fn a_leaf_alone_is_a_chart_of_the_size_of_its_widget() {
     let chart = (Chart::builder(WidgetNode::new(weight_slider())).number_format_syntax("d3"))
         .selections(filter())
@@ -918,7 +948,7 @@ fn the_style_tree_holds_a_widget_for_each_widget() {
             (
                 node.id.as_deref(),
                 node.attribute_str("type"),
-                parent.and_then(|parent| parent.attribute_str("type")),
+                parent.map(|parent| parent.element),
             )
         })
         .collect();
@@ -927,8 +957,8 @@ fn the_style_tree_holds_a_widget_for_each_widget() {
     assert_eq!(
         described,
         [
-            (Some("origin"), Some("checkboxes"), Some("hconcat")),
-            (Some("weight"), Some("slider"), Some("cartesian")),
+            (Some("origin"), Some("checkboxes"), Some(Element::HConcat)),
+            (Some("weight"), Some("slider"), Some(Element::Plot)),
         ]
     );
 
@@ -1312,14 +1342,15 @@ fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
     let row = Layout::builder().classes(["tools"]).children([
         Node::widget(WidgetNode::new(origin_boxes())),
         Node::plot(cars_plot().title("Efficiency")).item(LayoutItem::builder().min_width(300.)),
-        NodeBuilder::from(Empty::builder()).item(LayoutItem::builder().length(10.)),
+        NodeBuilder::from(Empty::builder())
+            .item(LayoutItem::builder().flex_basis(10.).flex_shrink(0.)),
         Node::layout(Layout::builder().padding(3.)),
     ]);
     let chart = Chart::builder(row).selections(filter()).build().unwrap();
     let sheet = cascade_with(
         ".tools > widget + plot { min-width:1px; background:red }
         .tools > :nth-child(2 of plot, widget, empty) > plot-area {min-width:240px !important}
-        .tools > empty + plot { flex-grow:2 }",
+        .tools > empty + layout { flex-grow:2 }",
     );
     let mut eval = ChartEvaluator::new(chart, sheet, engine(), Registry::new()).unwrap();
     let tree = eval.style_tree();
@@ -1333,7 +1364,7 @@ fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
             Element::Widget,
             Element::Plot,
             Element::Empty,
-            Element::Plot
+            Element::Layout
         ]
     );
     assert!(tree
@@ -1369,7 +1400,12 @@ fn layout_hidden_subtrees_drop_targets_and_reappear_on_resize() {
         .interactive(true)
         .children(children);
     let row = Layout::builder().id("tools").gap(8.).children([
-        Node::layout(hidden).item(LayoutItem::builder().reserve(true).length(400.)),
+        Node::layout(hidden).item(
+            LayoutItem::builder()
+                .reserve(true)
+                .flex_basis(400.)
+                .flex_shrink(0.),
+        ),
         Node::layout(Layout::builder().id("next").interactive(true).padding(8.)),
     ]);
     let chart = Chart::builder(row)
@@ -1505,5 +1541,74 @@ fn outer_widget_width_is_the_flex_basis_and_obeys_absolute_bounds() {
     for (w, size) in [(450., 180.), (380., 150.), (600., 590.)] {
         let out = eval.evaluate(&host([w, 200.])).unwrap();
         assert_eq!(out.widgets[0].rect[2], size);
+    }
+}
+
+#[test]
+fn a_component_and_checkbox_keep_their_order_on_each_side() {
+    use avenger_chart::proto::{Layout, ScopeKind, TextBox};
+    for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+        let vertical = matches!(side, Side::Left | Side::Right);
+        let item = |id: &str| {
+            Chart::builder(
+                Layout::builder()
+                    .flex_direction(if vertical {
+                        avenger_chart::proto::FlexDirection::Column
+                    } else {
+                        avenger_chart::proto::FlexDirection::Row
+                    })
+                    .padding(3.)
+                    .children([TextBox::new(id)]),
+            )
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(side)
+            .unwrap()
+        };
+        let check = Widget::checkbox(
+            CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64),
+        )
+        .id("eight")
+        .title("Eight")
+        .orient(side);
+        let base = Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )]);
+        let chart = Chart::builder(base.overlay([
+            NodeBuilder::from(item("start")),
+            WidgetNode::new(check).into(),
+            item("end").into(),
+        ]))
+        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .build()
+        .unwrap();
+        let mut eval = evaluator(&chart);
+        for len in [500., if vertical { 70. } else { 120. }, 500.] {
+            let size = if vertical { [410., len] } else { [len, 410.] };
+            let out = eval.evaluate(&host(size)).unwrap();
+            let [first, last] = out.boxes.as_slice() else {
+                panic!()
+            };
+            let rect = out.widgets[0].rect;
+            let axis = usize::from(vertical);
+            let cross = 1 - axis;
+            if len > 120. {
+                assert!(
+                    first.rect[axis] < rect[axis] && rect[axis] < last.rect[axis],
+                    "{side:?}: {:?} {rect:?} {:?}",
+                    first.rect,
+                    last.rect
+                );
+            } else {
+                assert_ne!(
+                    first.rect[cross], last.rect[cross],
+                    "{side:?}: {:?} {rect:?} {:?}",
+                    first.rect, last.rect
+                );
+            }
+        }
     }
 }

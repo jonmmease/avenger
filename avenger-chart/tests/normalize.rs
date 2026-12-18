@@ -94,6 +94,25 @@ fn partition_values_rise_to_the_highest_node_that_shares_them() {
 }
 
 #[test]
+fn guide_plots_share_inherited_partition_values_with_their_host() {
+    let make = |redundant| {
+        let mut host = plot_with("host", vec![value("species", 0)], vec![symbols(0)]);
+        let mut child = plot_with("guide", vec![], vec![symbols(0)]);
+        if redundant {
+            layer_mut(&mut child, 0).partition = vec![value("species", 0)];
+        }
+        let guide = plot_mut(&mut child);
+        guide.guide = Some(proto::Guide {
+            orient: proto::Side::Bottom as i32,
+            ..Default::default()
+        });
+        plot_mut(&mut host).guides.push(guide.clone());
+        parts(host, strings(&["Adelie"]))
+    };
+    same_chart(make(true), make(false));
+}
+
+#[test]
 fn selections_join_and_their_clauses_follow_their_owners() {
     let clause = |owner: &str, high: u32, partition: Vec<proto::PartitionValue>| proto::Clause {
         owner: owner.to_string(),

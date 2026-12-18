@@ -136,6 +136,17 @@ pub(crate) struct Ancestor<'a> {
     pub(crate) node: &'a Node,
 }
 
+/// One item in a host's declaration order. Compound views share one slot.
+pub enum ControlRef<'a> {
+    Widget(&'a proto::Widget),
+    Plot(usize),
+    View {
+        slot: String,
+        node: &'a proto::Node,
+        placement: &'a proto::Guide,
+    },
+}
+
 /// A plot of a chart, by its place in the tree.
 pub struct PlotRef<'a> {
     /// Its path, such as `root.concat.children[1].plot`.
@@ -157,6 +168,9 @@ pub struct PlotRef<'a> {
     /// For a guide, the position of its host in the plots of the tree, the plot whose guide area
     /// it draws in, as `Plot.guides` of the format describes.
     pub host: Option<usize>,
+    /// Placement of the outer component, shared by every plot in its view.
+    pub control: Option<&'a proto::Guide>,
+    pub controls: Vec<ControlRef<'a>>,
 }
 
 /// A facet around a plot: a concat or a wrap above the plot that has a facet and an `id`.
@@ -169,6 +183,19 @@ pub struct PlotFacet {
 }
 
 impl PlotRef<'_> {
+    /// A requested scale stays local when the host has no matching channel.
+    pub(crate) fn scale_host(&self, tree: &Tree<'_>, channel: Channel) -> Option<usize> {
+        let host = self.host?;
+        (self.control?.inherit_scales.contains(&(channel as i32))
+            && tree.plots[host].layers.clone().any(|i| {
+                tree.layers[i]
+                    .mark
+                    .encodings()
+                    .any(|(c, e)| c == channel && e.scale.is_some())
+            }))
+        .then_some(host)
+    }
+
     /// The margin reserved at each end of a Cartesian position scale.
     pub fn inset(&self, channel: Channel) -> f32 {
         match &self.plot.coord {
@@ -298,6 +325,7 @@ impl<'a> Tree<'a> {
             chart,
             ancestors: Vec::new(),
             target_keys: HashMap::new(),
+            control: None,
             tree: Tree {
                 boxes: Vec::new(),
                 plots: Vec::new(),
@@ -371,6 +399,7 @@ fn unique<'a>(identities: impl IntoIterator<Item = (&'a Identity, &'a str)>) -> 
 struct Walk<'a> {
     chart: &'a Chart,
     ancestors: Vec<Ancestor<'a>>,
+    control: Option<(usize, &'a proto::Guide)>,
     target_keys: HashMap<&'a str, Vec<(String, arrow::datatypes::DataType)>>,
     tree: Tree<'a>,
 }
@@ -486,17 +515,57 @@ impl<'a> Walk<'a> {
             partition: partition.clone(),
             layers: start..self.tree.layers.len(),
             ancestors: self.ancestors.clone(),
-            host,
+            host: host.or_else(|| self.control.map(|c| c.0)),
+            controls: Vec::new(),
+            control: self
+                .control
+                .map(|c| c.1)
+                .or_else(|| host.and(plot.guide.as_ref())),
         });
-        // A guide is a plot of its own in the guide area of its host.
-        for (position, guide) in plot.guides.iter().enumerate() {
-            self.plot(
-                guide,
-                format!("{path}.guides[{position}]"),
-                format!("{place}.guides[{position}]"),
-                &partition,
-                Some(index),
-            )?;
+        let mut widgets = plot.widgets.iter();
+        let mut plots = plot.guides.iter().enumerate();
+        let mut views = plot.guide_views.iter().enumerate();
+        for kind in plot.controls() {
+            let control = match kind {
+                proto::ControlKind::Widget => ControlRef::Widget(widgets.next().unwrap()),
+                proto::ControlKind::Plot => {
+                    let (position, guide) = plots.next().unwrap();
+                    let child = self.tree.plots.len();
+                    self.plot(
+                        guide,
+                        format!("{path}.guides[{position}]"),
+                        format!("{place}.guides[{position}]"),
+                        &partition,
+                        Some(index),
+                    )?;
+                    ControlRef::Plot(child)
+                }
+                proto::ControlKind::View => {
+                    let (position, node) = views.next().unwrap();
+                    let placement = node
+                        .node
+                        .as_ref()
+                        .and_then(Node::view)
+                        .and_then(|v| v.guide.as_ref())
+                        .expect("validated control");
+                    let slot = format!("{path}.guide_views[{position}]");
+                    self.control = Some((index, placement));
+                    self.node(
+                        node,
+                        slot.clone(),
+                        format!("{place}.guide_views[{position}]"),
+                        &partition,
+                    )?;
+                    self.control = None;
+                    ControlRef::View {
+                        slot,
+                        node,
+                        placement,
+                    }
+                }
+                _ => unreachable!("validated control order"),
+            };
+            self.tree.plots[index].controls.push(control);
         }
         Ok(leaves)
     }
@@ -730,6 +799,9 @@ pub fn scale_channel(channel: Channel) -> Channel {
 
 // A named family can join scales only inside the same direct child of a layout.
 fn family_scope<'a>(plot: &'a PlotRef) -> &'a str {
+    if plot.host.is_some() {
+        return &plot.path;
+    }
     let mut child = plot.path.as_str();
     for ancestor in plot.ancestors.iter().rev() {
         if matches!(ancestor.node, Node::Layout(_)) {
@@ -744,16 +816,12 @@ fn family_scope<'a>(plot: &'a PlotRef) -> &'a str {
 /// shares it among its layers, then its outermost ancestor up to which each ancestor shares it
 /// among its children. An inner independent rule therefore wins over an outer shared rule.
 fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
-    let mut plot = &tree.plots[layer.plot];
-    // A guide's positions are its own, and its other channels go through the scales of its host.
-    if let Some(host) = plot.host {
-        if is_position(channel) {
-            return &plot.path;
-        }
-        plot = &tree.plots[host];
-    }
+    let plot = &tree.plots[layer.plot];
     if rule(plot.plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared) != Sharing::Shared {
         return &layer.path;
+    }
+    if plot.host.is_some() {
+        return &plot.path;
     }
     let mut scope = plot.path.as_str();
     for ancestor in plot.ancestors.iter().rev() {
@@ -765,12 +833,9 @@ fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
     scope
 }
 
-/// Whether the values of `layer` in `channel` take part in the domain of its scale: not for a
-/// layer that fits no scale, and not for a channel of a guide that goes through the scale of its
-/// host, whose marks fit none of the host's scales.
-fn fits_scale(tree: &Tree, layer: &Layer, channel: Channel) -> bool {
-    let guide = tree.plots[layer.plot].host.is_some();
-    !layer.layer.fits_no_scale() && (!guide || is_position(channel))
+/// The non-positional channels for which a control can borrow a host scale.
+pub fn inheritable_channels() -> impl Iterator<Item = Channel> {
+    RESOLVE_CHANNELS.into_iter().filter(|&c| !is_position(c))
 }
 
 /// The innermost node that holds the nodes at `a` and `b`, by their paths.
@@ -942,10 +1007,18 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
         spec: &'a proto::Scale,
     }
     let mut entries: Vec<Entry> = Vec::new();
+    // Resolve hosts first. A consumer contributes no family, spec, domain
+    // summary or guide, even when its local declaration differs from the host.
+    let mut consumers = Vec::new();
     let mut keys: Vec<Vec<(Channel, &str, &str)>> = Vec::new();
     for (index, layer) in tree.layers.iter().enumerate() {
         for (channel, encoding) in layer.mark.encodings() {
             if let Some(spec) = &encoding.scale {
+                let plot = &tree.plots[layer.plot];
+                if let Some(host) = plot.scale_host(tree, channel) {
+                    consumers.push((host, index, channel));
+                    continue;
+                }
                 let mut entry_keys = vec![(channel, "", scope(tree, layer, channel))];
                 if !spec.family.is_empty() {
                     entry_keys.push((
@@ -1011,7 +1084,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             Some(scale::Domain::Summary(summary)) => Some(*summary),
             _ => None,
         };
-        let fits = fits_scale(tree, layer, entry.channel);
+        let fits = !layer.layer.fits_no_scale();
         let member = Member {
             layer: entry.layer,
             channel: entry.channel,
@@ -1037,13 +1110,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                 merged.legend = entry.encoding.legend.clone();
                 merged.owner = common_path(&merged.owner, &layer.path);
                 merged.members.push(member);
-                entries_of[group].retain(|&earlier| {
-                    fits_scale(
-                        tree,
-                        &tree.layers[entries[earlier].layer],
-                        entries[earlier].channel,
-                    )
-                });
+                entries_of[group].clear();
                 entries_of[group].push(index);
                 fitted[group] = true;
                 group
@@ -1107,6 +1174,32 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             }
         }
     }
+    for (host, layer, channel) in consumers {
+        let mut candidates = groups.iter_mut().filter(|g| {
+            g.channel == channel && g.members.iter().any(|m| tree.layers[m.layer].plot == host)
+        });
+        let group = candidates.next().expect("host encoding has a scale");
+        let reader = &tree.layers[layer];
+        let mut component = reader.layer.scope_path();
+        if component.is_empty() {
+            component.clone_from(&reader.path);
+        }
+        if candidates.next().is_some() {
+            return Err(ChartError::invalid(
+                tree.layers[layer].path.clone(),
+                format!(
+                    "component `{}` cannot inherit `{}` from a host with multiple independent scales. Share the host scale or remove the channel from `inherit_scales`",
+                    component,channel.field_name()
+                ),
+            ));
+        }
+        group.members.push(Member {
+            layer,
+            channel,
+            summary: None,
+            fits: false,
+        });
+    }
     Ok(groups)
 }
 
@@ -1140,6 +1233,9 @@ pub(crate) fn projections<'a>(tree: &Tree<'a>) -> Result<Vec<ProjectionGroup<'a>
     let keys: Vec<Vec<(&str, &str)>> = (geo_plots.iter())
         .map(|plot| {
             let plot = &tree.plots[*plot];
+            if plot.host.is_some() {
+                return vec![("", plot.path.as_str())];
+            }
             let mut scope = plot.path.as_str();
             for ancestor in plot.ancestors.iter().rev() {
                 if projection_sharing(ancestor.node) != Sharing::Shared {

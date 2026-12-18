@@ -23,8 +23,7 @@ use datafusion_expr::{
 };
 
 /// The named arguments after the chart, in the order of the struct fields.
-pub const ITEM_OPTIONS: [&str; 26] = [
-    "length",
+pub const ITEM_OPTIONS: [&str; 25] = [
     "flex_grow",
     "flex_shrink",
     "flex_basis",
@@ -114,26 +113,6 @@ impl ScalarUDFImpl for Item {
         if supplied("row") != supplied("column") {
             return plan_err!("item row and column must be supplied together");
         }
-        // A conflict between supplied options is independent of their values,
-        // even when the input relation is empty.
-        if types[1] != DataType::Null
-            && ITEM_OPTIONS.iter().zip(&types[1..]).any(|(name, t)| {
-                matches!(
-                    *name,
-                    "flex_grow"
-                        | "flex_shrink"
-                        | "flex_basis"
-                        | "width"
-                        | "height"
-                        | "min_width"
-                        | "max_width"
-                        | "min_height"
-                        | "max_height"
-                ) && *t != DataType::Null
-            })
-        {
-            return plan_err!("item length cannot be combined with flex sizing or bounds");
-        }
         let mut item = LayoutItem::default();
         for ((name, ty), value) in ITEM_OPTIONS
             .into_iter()
@@ -221,7 +200,6 @@ fn set(item: &mut LayoutItem, name: &str, v: &ScalarValue) -> Result<()> {
         "position_area" => item.position_area = super::placement_value(name, v)?,
         "width" => item.width = Some(number()?),
         "height" => item.height = Some(number()?),
-        "length" => item.length = Some(number()?),
         "flex_grow" => item.flex_grow = Some(number()?),
         "flex_shrink" => item.flex_shrink = Some(number()?),
         "flex_basis" => {

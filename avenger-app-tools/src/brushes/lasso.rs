@@ -209,6 +209,18 @@ where
         }
     }
 
+    /// Restrict new gestures to visible targets without changing a captured drag.
+    pub fn hit_test(mut self, hit: crate::AreaHit<State, A>) -> Self {
+        self.binding.hit = Some(hit);
+        self
+    }
+
+    /// Clip brush drawing in scene coordinates, independently of the projection origin.
+    pub fn with_clip(mut self, clip: fn(&State, &A) -> Option<Rect>) -> Self {
+        self.binding.clip = clip;
+        self
+    }
+
     /// Set the areas where the brush draws paths, each with its key and its rectangle in scene
     /// coordinates.
     pub fn areas(
@@ -299,8 +311,8 @@ where
     }
 
     /// The first area where a press at `at` would draw a path.
-    fn new_area(&self, app: &State, at: [f32; 2]) -> Option<(A, Rect)> {
-        (self.binding.pressable_areas(app).into_iter())
+    fn new_area(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<(A, Rect)> {
+        (self.binding.pressable_areas(app, at, trees).into_iter())
             .find(|(key, area)| area.contains(at) && self.area_coords(app, key, *area).is_some())
     }
 
@@ -348,7 +360,11 @@ where
         if marks.is_empty() {
             return marks;
         }
-        vec![clipped(&self.id, view.area, view.clip.clone(), marks)]
+        vec![avenger_geometry::place_mark(
+            clipped(&self.id, view.area, view.clip.clone(), marks),
+            0,
+            view.outer,
+        )]
     }
 }
 
@@ -485,6 +501,7 @@ impl<I: Clone + Eq + Hash> Targets<I> {
 struct View {
     area: Rect,
     clip: Clip,
+    outer: Option<Rect>,
     /// The region of the lasso's polygons, or `None` without a lasso.
     region: Option<MultiPolygon<f64>>,
     path: Vec<[f32; 2]>,
@@ -500,8 +517,8 @@ where
         Box::new(LassoState::<A, I>::default())
     }
 
-    fn claim(&self, app: &State, at: [f32; 2]) -> Option<Claim> {
-        self.new_area(app, at).map(|_| Claim::New)
+    fn claim(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<Claim> {
+        self.new_area(app, at, trees).map(|_| Claim::New)
     }
 
     /// Start a path at the press, with the centers of the target instances in the area.
@@ -514,7 +531,7 @@ where
         shift: bool,
         trees: &SceneTrees<'_>,
     ) {
-        let gesture = self.new_area(app, at).and_then(|(area, rect)| {
+        let gesture = self.new_area(app, at, trees).and_then(|(area, rect)| {
             let coords = self.area_coords(app, &area, rect)?;
             let centers = (self.instances)(app, &area)
                 .centers(trees.below(), rect)
@@ -601,9 +618,11 @@ where
                 .filter(|_| !polygons.is_empty())
                 .and_then(|coords| coords.region(polygons));
             let clip = coords.map_or_else(|| rect_clip(area), |coords| coords.clip(area));
+            let outer = (self.binding.clip)(app, &key);
             views.push((
                 key,
                 View {
+                    outer,
                     area,
                     clip,
                     region,

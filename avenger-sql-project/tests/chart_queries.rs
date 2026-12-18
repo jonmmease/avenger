@@ -1336,7 +1336,7 @@ async fn layout_keys_and_grouped_text_survive_baking() {
       layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
       item(text_box(label), flex_grow => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
     ) AS item GROUP BY id,label
-    |> AGGREGATE layout_agg(item, flex_wrap => 'wrap', wrap_mode => 'column', align_items => 'end' ORDER BY id DESC) AS chart";
+    |> AGGREGATE layout_agg(item, flex_wrap => 'wrap', align_items => 'end' ORDER BY id DESC) AS chart";
     let (_root, project) = one_partition().await;
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {
@@ -1351,7 +1351,7 @@ async fn layout_keys_and_grouped_text_survive_baking() {
         let Some(Node::Layout(flow)) = &c.root().node else {
             panic!("flow")
         };
-        assert_eq!(flow.wrap_mode(), avenger_chart::proto::WrapMode::Column);
+        assert_eq!(flow.flex_wrap(), avenger_chart::proto::FlexWrap::Wrap);
         assert_eq!(
             flow.align_items(),
             avenger_chart::proto::CrossAlignment::End
@@ -8519,5 +8519,134 @@ async fn a_constant_badge_moves_in_a_baked_layout() {
             offsets.push(root.children[0].item.as_ref().unwrap().left.clone());
         }
         assert_ne!(offsets[0], offsets[1]);
+    }
+}
+
+#[tokio::test]
+async fn player_stands_alone_or_in_a_guide_and_keeps_its_input_after_baking() {
+    use avenger_chart::{
+        events::{self, types, Event},
+        Chart,
+    };
+    for (hosted, text) in [
+        (false, include_str!("../../examples/canvas/player.av.sql")),
+        (
+            true,
+            include_str!("../../examples/canvas/hosted-player.av.sql"),
+        ),
+    ] {
+        let (root, mut project) = one_partition().await;
+        write(
+            root.path(),
+            "modules/transport.av.sql",
+            include_str!("../../examples/canvas/modules/transport.av.sql"),
+        );
+        project.reload_all().await.unwrap();
+        let query = project.run_chart(CHART, text).await.unwrap();
+        for graph in three_graphs(&[query]).await {
+            for (kind, pointed, value) in [
+                ("", 0, 35),
+                (types::MOUSE_DOWN, 23, 23),
+                (types::CURSOR_MOVED, 88, 88),
+                (types::MOUSE_UP, 88, 88),
+                (types::CURSOR_MOVED, 12, 88),
+                (types::MOUSE_DOWN, 34, 34),
+                (types::MOUSE_CANCEL, 34, 34),
+                (types::CURSOR_MOVED, 12, 34),
+                (types::KEY_PRESS, 0, 100),
+                (types::CLICK, 0, 0),
+            ] {
+                if !kind.is_empty() {
+                    graph
+                        .update(
+                            vec![events::frame(&[Event {
+                                ty: kind.to_string(),
+                                button: matches!(
+                                    kind,
+                                    types::MOUSE_DOWN | types::MOUSE_UP | types::CLICK
+                                )
+                                .then(|| "left".into()),
+                                mark_id: (kind == types::CLICK).then(|| "player.reset".into()),
+                                focused: Some("player".into()),
+                                key: (kind == types::KEY_PRESS).then(|| "End".into()),
+                                plot_marks: vec![Some("player.thumb".into())],
+                                inverted_texts: vec![Some(pointed.to_string()), None],
+                                ..Default::default()
+                            }])],
+                            None,
+                            false,
+                            &Default::default(),
+                            &Default::default(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
+                let resolved = chart.resolve();
+                let thumb = resolved
+                    .tree
+                    .layers
+                    .iter()
+                    .find(|l| l.identity.name() == "player.thumb")
+                    .unwrap();
+                assert_eq!(resolved.tree.plots[thumb.plot].host, hosted.then_some(0));
+                let frames = thumb.table.column_by_name("frame_number").unwrap();
+                assert!(!frames.is_null(0));
+                assert_eq!(
+                    frames
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .value(0),
+                    value,
+                    "{kind}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
+    use avenger_chart::{proto::Channel, resolve::ControlRef, Chart};
+    let (_root, project) = one_partition().await;
+    let text = "IMPORT MODULE avenger.controls.*;
+        DECLARE show BOOL DEFAULT TRUE;
+        DECLARE t FLOAT64 DEFAULT 0;
+        CREATE COMPONENT badge()
+        OPTIONS (inherit_scales = ['color','size'])
+        BEGIN
+          FROM UNNEST(['local']) AS k
+          |> AGGREGATE layout(text_box('Key'), mark_symbol(color => k, size => size(datum(50)))) AS chart;
+        END;
+        FROM UNNEST([STRUCT(0.0 AS year, 'a' AS name), STRUCT(5.0, 'b')])
+        |> AGGREGATE mark_symbol(x => year, color => name,
+            controls => [badge(id => 'badge'), checkbox(&show, orient => 'bottom'),
+                         playback(&t, year, id => 'play')]) AS chart";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let resolved = chart.resolve();
+        assert!(matches!(
+            resolved.tree.plots[0].controls.as_slice(),
+            [
+                ControlRef::View { .. },
+                ControlRef::Widget(_),
+                ControlRef::Plot(_)
+            ]
+        ));
+        let group = resolved
+            .scales
+            .iter()
+            .find(|g| g.channel == Channel::Color)
+            .unwrap();
+        assert_eq!(
+            group.members.iter().map(|m| m.fits).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(resolved
+            .scales
+            .iter()
+            .any(|g| g.channel == Channel::Size && g.members[0].fits));
     }
 }

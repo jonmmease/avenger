@@ -1,0 +1,539 @@
+//! A control takes one slot on the host. Measure its own layout at the slot
+//! length and reuse that solution to place every child, including local guides.
+use super::*;
+use avenger_layout::{LayoutError, Solution};
+
+pub(crate) struct Control {
+    layout: Layout<SlabId>,
+    side: GuideSide,
+    offset: f32,
+}
+
+impl Control {
+    fn solve(&self, length: f32, measurer: &mut Measurer) -> Result<Measured<SlabId>, LayoutError> {
+        let mut options = SolveOptions::default();
+        if self.side.is_vertical() {
+            options.height = Some(length);
+        } else {
+            options.width = Some(length);
+        }
+        self.layout.measure(&options, measurer)
+    }
+
+    fn thickness(&self, size: Size) -> f32 {
+        if self.side.is_vertical() {
+            size.width
+        } else {
+            size.height
+        }
+    }
+
+    pub(crate) fn place(
+        &self,
+        index: usize,
+        slot: Rect,
+        measurer: &mut Measurer,
+    ) -> Result<(Measured<SlabId>, Rect), LayoutError> {
+        let length = if self.side.is_vertical() {
+            slot.height
+        } else {
+            slot.width
+        };
+        let measured = match measurer.control_measurements.remove(&index) {
+            Some((at, measured)) if length == at => measured,
+            _ => self.solve(length, measurer)?,
+        };
+        let rect = nearest_edge(
+            slot,
+            self.side,
+            self.thickness(measured.solution().size()),
+            self.offset,
+        );
+        Ok((measured, rect))
+    }
+}
+
+impl Measurer<'_> {
+    // The layout callback can record an error but cannot return it.
+    pub(crate) fn check_controls(&mut self) -> Result<(), LayoutError> {
+        self.error.take().map_or(Ok(()), Err)
+    }
+
+    pub(super) fn control_measure(&mut self, index: usize, length: f32) -> Option<Measurement> {
+        let control = &self.controls[index];
+        match control.solve(length, self) {
+            Ok(measured) => {
+                let thickness = control.thickness(measured.solution().size()) + control.offset;
+                self.control_measurements.insert(index, (length, measured));
+                Some(thickness.into())
+            }
+            Err(error) => {
+                self.error.get_or_insert(error);
+                None
+            }
+        }
+    }
+}
+
+/// A control is measured in its own coordinate space. Keep its solution so
+/// local guides can still resolve their representatives, and translate the
+/// boxes once at lookup for drawing, focus and input.
+pub(crate) struct Placed<'a> {
+    host: &'a Solution<SlabId>,
+    controls: Vec<(Rect, Measured<SlabId>)>,
+    owners: HashMap<SlabId, usize>,
+}
+
+pub(crate) struct PlacedRegion<'a> {
+    pub id: Option<SlabId>,
+    pub path: (Option<usize>, &'a [avenger_layout::PathStep]),
+    pub content: Rect,
+    pub outer: Rect,
+}
+
+impl<'a> Placed<'a> {
+    pub fn new(
+        host: &'a Solution<SlabId>,
+        lowered: &Lowered,
+        measurer: &mut Measurer,
+    ) -> Result<Self, LayoutError> {
+        let mut placed = Self {
+            host,
+            controls: Vec::new(),
+            owners: HashMap::new(),
+        };
+        for (i, control) in lowered.controls.iter().enumerate() {
+            let Some(slot) = host.region(&SlabId::Control(i)) else {
+                continue;
+            };
+            let (measured, frame) = control.place(i, slot.content, measurer)?;
+            let owner = placed.controls.len();
+            placed.owners.extend(
+                measured
+                    .solution()
+                    .regions()
+                    .filter_map(|r| r.id.map(|id| (id, owner))),
+            );
+            placed.controls.push((frame, measured));
+        }
+        measurer.check_controls()?;
+        Ok(placed)
+    }
+
+    pub(super) fn controls(&self) -> impl Iterator<Item = &Measured<SlabId>> {
+        self.controls.iter().map(|(_, measured)| measured)
+    }
+
+    pub fn stopped_at_limit(&self) -> bool {
+        self.host.explanation().stopped_at_limit
+            || self
+                .controls()
+                .any(|m| m.solution().explanation().stopped_at_limit)
+    }
+
+    pub fn region(&self, id: &SlabId) -> Option<PlacedRegion<'_>> {
+        self.lookup(id, false)
+    }
+
+    pub fn representative(&self, id: &SlabId) -> Option<PlacedRegion<'_>> {
+        self.lookup(id, true)
+    }
+
+    fn lookup(&self, id: &SlabId, representative: bool) -> Option<PlacedRegion<'_>> {
+        let owner = self.owners.get(id).copied();
+        let (origin, solution) = match owner {
+            Some(i) => (self.controls[i].0, self.controls[i].1.solution()),
+            None => (Rect::default(), self.host),
+        };
+        let r = if representative {
+            solution.representative(id)
+        } else {
+            solution.region(id)
+        }?;
+        let translate = |r: Rect| Rect {
+            x: r.x + origin.x,
+            y: r.y + origin.y,
+            ..r
+        };
+        Some(PlacedRegion {
+            id: r.id,
+            path: (owner, &r.path),
+            content: translate(r.content),
+            outer: translate(r.outer),
+        })
+    }
+}
+
+enum Sizing<'a> {
+    Intrinsic,
+    Layout(&'a proto::Layout, String),
+    Plot(usize, &'a ComputedStyle),
+}
+
+struct Item {
+    slab: Slab<SlabId>,
+    track: Track,
+    offset: f32,
+    full: bool,
+}
+
+impl Lowering<'_> {
+    pub(super) fn control_slabs(&self, path: &str, ids: &mut Ids) -> Vec<(Side, Hosted)> {
+        let mut sides: Vec<(GuideSide, Vec<Item>)> = Vec::new();
+        let mut add = |side, item| {
+            if let Some((_, items)) = sides.iter_mut().find(|(s, _)| *s == side) {
+                items.push(item);
+            } else {
+                sides.push((side, vec![item]));
+            }
+        };
+        let mut held: Vec<_> = (0..self.widgets.len())
+            .filter(|&i| self.widget_owner(i) == Some(path))
+            .collect();
+        if let SlabId::Plot(index) = ids.nodes[path] {
+            let host = &self.resolved.tree.plots[index];
+            use avenger_chart::resolve::ControlRef;
+            for item in &host.controls {
+                let (side, layout, component, sizing) = match item {
+                    ControlRef::Widget(widget) => {
+                        if let Some(at) = held
+                            .iter()
+                            .position(|&i| self.widgets[i].evaluated.id == widget.id)
+                        {
+                            let i = held.remove(at);
+                            add(self.widgets[i].side, self.widget_item(i, ids));
+                        }
+                        continue;
+                    }
+                    ControlRef::Plot(index) => {
+                        let index = *index;
+                        let guide_ref = &self.resolved.tree.plots[index];
+                        if self.plot_style(&guide_ref.path).is_hidden() {
+                            continue;
+                        }
+                        let guide = guide_ref.plot;
+                        let component = guide_ref
+                            .layers
+                            .clone()
+                            .find_map(|i| self.nodes.components[i]);
+                        (
+                            guide_side(guide.guide.as_ref().expect("guide placement")),
+                            self.plot(index, ids),
+                            component,
+                            Sizing::Plot(index, self.plot_area_style(index)),
+                        )
+                    }
+                    ControlRef::View {
+                        node: view,
+                        slot,
+                        placement,
+                    } => {
+                        let side = guide_side(placement);
+                        let path = node_path(view, slot);
+                        let component = self.nodes.nodes[&path].component;
+                        if self.plot_style(&path).is_hidden() {
+                            continue;
+                        }
+                        let sizing = match view.node.as_ref() {
+                            Some(Node::Layout(p)) => Sizing::Layout(p, path),
+                            _ => Sizing::Intrinsic,
+                        };
+                        (
+                            side,
+                            self.node(view, slot, true, None, ids),
+                            component,
+                            sizing,
+                        )
+                    }
+                };
+                let offset = component
+                    .and_then(|node| self.styles[node].number(Property::Offset))
+                    .unwrap_or_default()
+                    .max(0.);
+                let control = Control {
+                    layout,
+                    side,
+                    offset,
+                };
+                match self.control_item(control, sizing, ids) {
+                    Ok(item) => add(side, item),
+                    Err(error) => {
+                        ids.error.get_or_insert(error);
+                    }
+                }
+            }
+        }
+        // Shared widgets can belong to a common ancestor of their declarations.
+        for i in held {
+            add(self.widgets[i].side, self.widget_item(i, ids));
+        }
+        let mut slabs = Vec::new();
+        for (side, items) in sides {
+            let side = layout_side(side);
+            let mut line = Vec::new();
+            for item in items {
+                if item.full {
+                    flush(&mut slabs, side, &mut line);
+                    slabs.push((side, Hosted::Slab(item.slab.space())));
+                } else {
+                    line.push(item);
+                }
+            }
+            flush(&mut slabs, side, &mut line);
+        }
+        slabs
+    }
+
+    fn widget_item(&self, index: usize, ids: &mut Ids) -> Item {
+        let id = ids.slab(SlabId::Widget(index));
+        let widget = &self.widgets[index];
+        Item {
+            slab: Slab::new()
+                .id(id)
+                .content_key(self.widget_strip(index, id, ids)),
+            track: Track::px(widget.extent()[0]),
+            offset: widget.offset,
+            full: false,
+        }
+    }
+
+    /// Extra length that a hosted layout can use along the guide. Measure
+    /// capacity from the natural slots so padding and gaps count only once.
+    fn growth_capacity(
+        &self,
+        layout: &proto::Layout,
+        path: &str,
+        vertical: bool,
+        solution: &Solution<SlabId>,
+        ids: &Ids,
+    ) -> f32 {
+        use avenger_layout::TrackSize;
+        let style = self.plot_style(path);
+        if let Some(plan) = self.grids.get(path) {
+            let tracks = if vertical { &plan.rows } else { &plan.columns };
+            let stretch = vertical
+                || matches!(
+                    style.keyword(Property::JustifyContent),
+                    None | Some("normal" | "stretch")
+                );
+            return if tracks.iter().any(|t| {
+                matches!(t.size, TrackSize::Fr { .. })
+                    || (stretch && matches!(t.size, TrackSize::Auto))
+            }) {
+                f32::INFINITY
+            } else {
+                0.
+            };
+        }
+        let main = vertical == (style.keyword(Property::FlexDirection) == Some("column"));
+        let (length, cap) = if vertical {
+            (Property::Height, Property::MaxHeight)
+        } else {
+            (Property::Width, Property::MaxWidth)
+        };
+        let mut spare = 0f32;
+        for (i, child) in layout.children.iter().enumerate() {
+            let slot = format!("{path}.children[{i}]");
+            let key = node_path(child, &slot);
+            let id = self.nodes.items[&key];
+            let item = &self.styles[id];
+            if position::absolute(item)
+                || (item.is_hidden() && !child.item.as_ref().is_some_and(|item| item.reserve))
+            {
+                continue;
+            }
+            let node = ids.nodes.get(&key);
+            let region = node.and_then(|id| solution.region(id));
+            let size = |r: Rect| if vertical { r.height } else { r.width };
+            // Plot limits apply inside the guides. Flex limits cap the whole slot.
+            let plot_spare = match (node, region) {
+                (Some(SlabId::Plot(index)), Some(r)) => {
+                    let area = self.plot_area_style(*index);
+                    if area.number(length).is_some() {
+                        Some(0.)
+                    } else {
+                        Some(
+                            area.number(cap)
+                                .map_or(f32::INFINITY, |max| (max - size(r.content)).max(0.)),
+                        )
+                    }
+                }
+                _ => None,
+            };
+            if main {
+                if style_number(item, Property::FlexGrow) <= 0. {
+                    continue;
+                }
+                let used = region.map_or_else(
+                    || {
+                        // A hidden reserved item keeps its basis but has no painted region.
+                        let min = if vertical {
+                            Property::MinHeight
+                        } else {
+                            Property::MinWidth
+                        };
+                        flex_basis(item, length)
+                            .unwrap_or_default()
+                            .max(style_number(item, min))
+                    },
+                    |r| size(r.slot),
+                );
+                let available = item
+                    .number(cap)
+                    .map_or(f32::INFINITY, |max| (max - used).max(0.));
+                spare += available.min(plot_spare.unwrap_or(f32::INFINITY));
+            } else {
+                let align = item
+                    .keyword(Property::AlignSelf)
+                    .filter(|a| *a != "auto")
+                    .or_else(|| style.keyword(Property::AlignItems));
+                if align != Some("stretch") || item.number(length).is_some() {
+                    continue;
+                }
+                let Some(region) = region else { continue };
+                // A stretched label or empty cell can fill the slot, but has no
+                // content that can use more length. Look through nested layouts.
+                let available = match &child.node {
+                    Some(Node::Layout(nested)) => {
+                        self.growth_capacity(nested, &key, vertical, solution, ids)
+                    }
+                    _ => plot_spare.unwrap_or(0.),
+                };
+                let remaining = item
+                    .number(cap)
+                    .map_or(f32::INFINITY, |max| (max - size(region.slot)).max(0.));
+                spare = spare.max(available.min(remaining));
+            }
+            if spare.is_infinite() {
+                break;
+            }
+        }
+        spare
+    }
+
+    fn control_item(
+        &self,
+        control: Control,
+        sizing: Sizing,
+        ids: &mut Ids,
+    ) -> Result<Item, LayoutError> {
+        let side = control.side;
+        let vertical = side.is_vertical();
+        let along = if vertical {
+            Direction::Vertical
+        } else {
+            Direction::Horizontal
+        };
+        let mut measurer = Measurer {
+            controls: &[],
+            control_measurements: Default::default(),
+            error: None,
+            guides: self.guides,
+            geo_plots: self.geo_plots,
+            widgets: self.widgets,
+            engine: self.engine,
+            floors: &held_strips(&ids.slabs, &ids.strips, &ids.contents, self.floors),
+            raised: false,
+        };
+        let natural = control
+            .layout
+            .measure(&SolveOptions::default(), &mut measurer)?;
+        if let Some(error) = measurer.error {
+            return Err(error);
+        }
+        let preferred = natural.solution().size().along(along);
+        let min = natural.min_size()?.along(along).min(preferred);
+        let id = ids.slab(SlabId::Control(ids.controls.len()));
+        let mut slab = Slab::new().id(id).max_content(preferred);
+        let offset = control.offset;
+        ids.controls.push(control);
+        let (fixed, full, grow, max) = match sizing {
+            Sizing::Intrinsic => (min == preferred, false, false, None),
+            Sizing::Layout(p, path) => {
+                let extra = self.growth_capacity(p, &path, vertical, natural.solution(), ids);
+                (
+                    min == preferred && extra == 0.,
+                    false,
+                    extra > 0.,
+                    extra.is_finite().then_some(preferred + extra),
+                )
+            }
+            Sizing::Plot(index, style) => {
+                let (length, minimum, cap, hint) = if vertical {
+                    (
+                        Property::Height,
+                        Property::MinHeight,
+                        Property::MaxHeight,
+                        Property::ContainIntrinsicHeight,
+                    )
+                } else {
+                    (
+                        Property::Width,
+                        Property::MinWidth,
+                        Property::MaxWidth,
+                        Property::ContainIntrinsicWidth,
+                    )
+                };
+                let fixed = style.number(length).is_some();
+                let full =
+                    !fixed && style.number(hint).is_none() && style.number(minimum).is_none();
+                // Plot limits apply to the drawing area. The track also
+                // holds the axes, legends and overhang of its labels.
+                let max = style.number(cap).map(|cap| {
+                    let region = natural
+                        .solution()
+                        .region(&SlabId::Plot(index))
+                        .expect("a measured control plot");
+                    let content = if vertical {
+                        region.content.height
+                    } else {
+                        region.content.width
+                    };
+                    preferred + (cap - content).max(0.)
+                });
+                if let Some(max) = max.filter(|_| full) {
+                    slab = slab
+                        .max_length(max)
+                        .place(Placement::stretch(plot_align(style)));
+                }
+                (fixed, full, true, max)
+            }
+        };
+        let floor = if fixed { preferred } else { min };
+        slab = if vertical {
+            slab.min_height(floor)
+        } else {
+            slab.min_width(floor)
+        };
+        let track = if fixed {
+            slab = slab.max_length(preferred);
+            Track::px(preferred)
+        } else if grow {
+            max.map_or_else(|| Track::fr(1.), |limit| Track::fr_max(1., limit))
+        } else {
+            Track::auto()
+        };
+        Ok(Item {
+            slab,
+            track,
+            offset,
+            full,
+        })
+    }
+}
+
+fn flush(slabs: &mut Vec<(Side, Hosted)>, side: Side, line: &mut Vec<Item>) {
+    if line.is_empty() {
+        return;
+    }
+    let gap = line.iter().map(|i| i.offset).fold(0f32, f32::max);
+    let tracks: Vec<_> = line.iter().map(|item| item.track.clone()).collect();
+    let mut stack = SlabStack::new(line.drain(..).map(|i| i.slab).collect::<Vec<_>>())
+        .flex()
+        .gap(Gap::new(gap))
+        .wrap(Gap::new(0.));
+    for (i, track) in tracks.into_iter().enumerate() {
+        stack = stack.track(i, track);
+    }
+    slabs.push((side, Hosted::Stack(stack)));
+}

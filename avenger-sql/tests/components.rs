@@ -2909,11 +2909,17 @@ async fn state_rows_in_nested_components_and_separate_panels() {
     FROM t |> EXTEND MOD(x,2) AS k
     |> AGGREGATE pair(x, id=>'parent') AS chart GROUP BY k
     |> AGGREGATE facet_wrap(chart,k) AS chart";
-    let values = tables(&chart(text).await).join(" ");
-    assert!(
-        values.contains("total 20") && values.contains("total 40"),
-        "{values}"
+    let hosted = text.replace(
+        "label_count(v*10, id=>'inner')",
+        "mark_symbol(x => v, controls => [label_count(v*10, id=>'inner')])",
     );
+    for query in [text, &hosted] {
+        let values = tables(&chart(query).await).join(" ");
+        assert!(
+            values.contains("total 20") && values.contains("total 40"),
+            "{values}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3195,4 +3201,172 @@ fn state_rows_ignore_reads_in_inactive_pipe_branches() {
     END;
     FROM one_row |> SELECT label() AS chart";
     assert_eq!(pass::errors(text), []);
+}
+
+#[tokio::test]
+async fn only_requested_host_scales_are_read_without_fitting_or_merging() {
+    use avenger_chart::proto::Channel;
+    let head = "CREATE COMPONENT sample()
+        OPTIONS (inherit_scales = ['color', 'size'])
+        BEGIN
+          FROM UNNEST(['local']) AS k
+          |> AGGREGATE layout(
+              mark_symbol(color => color(k, scale => scale(range => ['red']), legend => title('Local')), size => size(datum(80)), id => 'dot'),
+              mark_symbol(color => value('green'), id => 'direct')
+          ) AS chart;
+        END;";
+    let call = "sample(id => 'sample')";
+    let standalone = chart(&format!(
+        "{head} FROM one_row |> SELECT {call} AS c |> SELECT layout(c, flex_direction => 'column') AS chart"
+    ))
+    .await;
+    assert!(standalone
+        .resolve()
+        .tree
+        .plots
+        .iter()
+        .all(|p| p.host.is_none()));
+    for channel in ["color", "fill"] {
+        let text = format!("{head} FROM UNNEST(['host']) AS k |> AGGREGATE layer(
+            mark_symbol({channel} => {channel}(k, scale => scale(range => ['blue']), legend => title('Host'))),
+            mark_symbol({channel} => k),
+            controls => [{call}]) AS chart");
+        let built = chart(&text).await;
+        let resolved = built.resolve();
+        let color = resolved
+            .scales
+            .iter()
+            .find(|g| g.channel == Channel::Color)
+            .unwrap();
+        let size = resolved
+            .scales
+            .iter()
+            .find(|g| g.channel == Channel::Size)
+            .unwrap();
+        assert!(size.members[0].fits);
+        assert_eq!(color.members.len(), if channel == "color" { 3 } else { 1 });
+        assert_eq!(color.members.last().unwrap().fits, channel == "fill");
+        assert_eq!(
+            color.legend.as_ref().unwrap().title.as_ref().unwrap().text,
+            if channel == "fill" { "Local" } else { "Host" }
+        );
+    }
+    let mismatch = format!(
+        "{head} FROM penguins
+        |> AGGREGATE mark_symbol(color => body_mass_g, controls => [{call}]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&mismatch).await.unwrap_err());
+    assert!(
+        msg.contains("cannot inherit `color`") && msg.contains("sample"),
+        "{msg}"
+    );
+    let text = format!(
+        "{head} FROM UNNEST(['host']) AS k
+        |> AGGREGATE layer(
+            mark_symbol(color => k), mark_symbol(color => k),
+            resolve => resolve(color => 'independent'),
+            controls => [{call}]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&text).await.unwrap_err());
+    assert!(
+        msg.contains("multiple independent scales") && msg.contains("sample"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn control_options_reject_invalid_channels_and_bare_layout_calls() {
+    for option in [
+        "['x']",
+        "['text']",
+        "['color','color']",
+        "['unknown']",
+        "['color'], inherit_scales = ['size']",
+        "'fill'",
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT tags() OPTIONS(inherit_scales = {option})
+            BEGIN FROM one_row |> SELECT text_box('here') AS chart; END;"
+        );
+        assert!(
+            pass::analysis(&sql)
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("inherit_scales")),
+            "{option}"
+        );
+    }
+    let bad = "FROM one_row |> AGGREGATE mark_symbol(x => 1,controls => [layout(text_box('A'))]) AS chart";
+    assert!(pass::analysis(bad)
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("controls")));
+}
+
+#[tokio::test]
+async fn a_hosted_layout_can_position_a_label_over_projected_input_rows() {
+    let sql = "CREATE COMPONENT status(v INT64)
+        BEGIN
+          FROM GROUP ROWS |> AGGREGATE layout(
+            mark_rule(x => v),
+            item(text_box('badge'), position => 'absolute', right => 2, top => 2)
+          ) AS chart;
+        END;
+        FROM t |> EXTEND MOD(x, 2) AS k
+        |> AGGREGATE mark_symbol(x => x, controls => [
+            status(x*2, id => 'twice'), status(x*3, id => 'triple')
+        ]) AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart, k) AS chart";
+    let result = chart(sql).await;
+    let resolved = result.resolve();
+    assert_eq!(resolved.tree.plots.len(), 6);
+    for (i, panel) in resolved.tree.plots.chunks_exact(3).enumerate() {
+        assert_eq!(panel[0].plot.guide_views.len(), 2);
+        for guide in &panel[1..] {
+            assert_eq!(guide.host, Some(i * 3));
+            assert_eq!(guide.identity.panel_key(), panel[0].identity.panel_key());
+        }
+    }
+    let duplicate = sql.replace("'triple'", "'twice'");
+    assert!(pass::analysis(&duplicate).diagnostics.iter().any(|d| d
+        .message
+        .contains("instance ID `twice` is already declared")));
+}
+
+#[tokio::test]
+async fn empty_hosted_views_leave_no_slot_but_a_childless_box_does() {
+    for (query, slots) in [
+        ("FROM one_row |> SELECT layout(NULL) AS chart", 0),
+        (
+            "FROM one_row |> WHERE FALSE |> AGGREGATE layout_agg(text_box('a')) AS chart",
+            0,
+        ),
+        ("FROM one_row |> SELECT layout() AS chart", 1),
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT banner() BEGIN {query}; END;
+            FROM t |> AGGREGATE mark_symbol(x => x, controls => [banner(id => 'b')]) AS chart"
+        );
+        let chart = chart(&sql).await;
+        assert_eq!(chart.resolve().tree.plots[0].plot.guide_views.len(), slots);
+    }
+}
+
+#[tokio::test]
+async fn a_concat_can_stand_alone_but_cannot_be_a_control() {
+    let head = "CREATE COMPONENT status()
+        BEGIN FROM one_row |> SELECT hconcat(text_box('a'), text_box('b')) AS chart; END;";
+    chart(&format!(
+        "{head} FROM one_row |> SELECT status(id => 'badge') AS chart"
+    ))
+    .await;
+    let sql = format!(
+        "{head} FROM one_row
+        |> AGGREGATE mark_symbol(x => 1, controls => [status(id => 'badge')]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&sql).await.unwrap_err());
+    assert!(
+        msg.contains("badge") && msg.contains("must return a plot"),
+        "{msg}"
+    );
 }

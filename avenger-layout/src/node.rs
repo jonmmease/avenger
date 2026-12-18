@@ -688,6 +688,7 @@ pub(crate) enum SideEntry<Id> {
 pub struct SlabStack<Id = usize> {
     pub(crate) id: Option<Id>,
     pub(crate) slabs: Vec<Slab<Id>>,
+    pub(crate) flex: bool,
     pub(crate) tracks: Vec<(usize, Track)>,
     pub(crate) all: Option<Track>,
     pub(crate) gap: Option<Gap>,
@@ -705,6 +706,7 @@ impl<Id> SlabStack<Id> {
         Self {
             id: None,
             slabs: slabs.into_iter().collect(),
+            flex: false,
             tracks: Vec::new(),
             all: None,
             gap: None,
@@ -719,6 +721,14 @@ impl<Id> SlabStack<Id> {
     /// Names the stack's region. The solver measures the members, never the stack.
     pub fn id(mut self, id: Id) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// Pack lines at minimum lengths and flex from each member's natural
+    /// length. Fractional weights divide spare space up to each track's cap.
+    /// Fixed tracks keep their length. Other members shrink but do not grow.
+    pub fn flex(mut self) -> Self {
+        self.flex = true;
         self
     }
 
@@ -746,7 +756,8 @@ impl<Id> SlabStack<Id> {
     /// In member order, a line breaks before a member that would take the line past the stack's
     /// length, and the first member of a line stays on it even when it is longer. The length of a
     /// member is the size that its track grows toward: its max-content length for an `auto` or
-    /// fit-content track, the length of a `px` track, and the base of an `fr` track. Each line
+    /// fit-content track, the length of a `px` track, and the base of an `fr` track. With [`flex`](Self::flex),
+    /// all tracks break at their minimum length instead. Each line
     /// divides the stack's length among its members by their tracks and the stack's
     /// distribution, and is a band as thick as its thickest member. The first line is nearest
     /// the host. The stack's minimum length is its longest member's minimum.

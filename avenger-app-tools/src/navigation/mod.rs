@@ -126,6 +126,11 @@ pub trait ViewModel<State>: Send + Sync + 'static {
     /// The areas of the scene where the tool's gestures apply, each with its key.
     fn areas(&self, app: &State) -> Vec<(Self::Key, Rect)>;
 
+    /// Filter a gesture's start without changing its coordinate origin or capture.
+    fn hit_test(&self) -> Option<crate::AreaHit<State, Self::Key>> {
+        None
+    }
+
     /// Return the current view of `key`, or `None` if unavailable.
     fn view(&self, app: &mut State, key: &Self::Key) -> Option<Self::View>;
 
@@ -161,11 +166,6 @@ pub trait ViewModel<State>: Send + Sync + 'static {
     fn settled(&self, _app: &mut State, _key: &Self::Key) -> Rebuild {
         Rebuild::none()
     }
-}
-
-/// The first area that contains `position`.
-fn area_at<K>(areas: Vec<(K, Rect)>, position: [f32; 2]) -> Option<(K, Rect)> {
-    areas.into_iter().find(|(_, area)| area.contains(position))
 }
 
 /// The area of `key`.
@@ -381,11 +381,20 @@ where
         event: &SceneGraphEvent,
         app: &mut State,
         own: &mut NavigationState<N::Key, N::View>,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Rebuild {
+        let area_at = |at| {
+            self.view.areas(app).into_iter().find(|(key, area)| {
+                area.contains(at)
+                    && self
+                        .view
+                        .hit_test()
+                        .is_none_or(|hit| hit(app, key, at, trees))
+            })
+        };
         match (self.gesture, event) {
             (Gesture::Hover, SceneGraphEvent::CursorMoved(moved)) => {
-                own.over = area_at(self.view.areas(app), moved.position).is_some();
+                own.over = area_at(moved.position).is_some();
                 Rebuild::none()
             }
             (Gesture::Hover, _) => {
@@ -396,7 +405,7 @@ where
                 if press.button != MouseButton::Left {
                     return Rebuild::none();
                 }
-                let Some((key, _)) = area_at(self.view.areas(app), press.position) else {
+                let Some((key, _)) = area_at(press.position) else {
                     return Rebuild::none();
                 };
                 own.drag = self.view.view(app, &key).map(|start| Drag {
@@ -436,7 +445,7 @@ where
             }
             (Gesture::Wheel, SceneGraphEvent::MouseWheel(wheel)) => {
                 let notches = notches(wheel.delta);
-                let Some((key, area)) = area_at(self.view.areas(app), wheel.position) else {
+                let Some((key, area)) = area_at(wheel.position) else {
                     return Rebuild::none();
                 };
                 if notches == 0.0 {
@@ -472,7 +481,7 @@ where
                 self.rest(app, zoomed)
             }
             (Gesture::Home, SceneGraphEvent::DoubleClick(click)) => {
-                let Some((key, _)) = area_at(self.view.areas(app), click.position) else {
+                let Some((key, _)) = area_at(click.position) else {
                     return Rebuild::none();
                 };
                 if !self.view.home(app, &key, own.first(&key)) {

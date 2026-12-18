@@ -51,49 +51,7 @@ pub(crate) fn infer_scales(
 
 fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
     match node.node.as_mut() {
-        Some(Node::Plot(plot)) => match plot.coord.as_mut() {
-            Some(Coord::Cartesian(cartesian)) => {
-                for layer in &mut cartesian.layers {
-                    let table = layer
-                        .table
-                        .and_then(|table| tables.get(table.index as usize));
-                    if let Some(mark) = layer.mark.as_mut() {
-                        self::mark(mark, table, values);
-                    }
-                }
-            }
-            Some(Coord::Canvas(canvas)) => {
-                for layer in &mut canvas.layers {
-                    let table = layer
-                        .table
-                        .and_then(|table| tables.get(table.index as usize));
-                    if let Some(mark) = layer.mark.as_mut() {
-                        self::mark(mark, table, values);
-                    }
-                }
-            }
-            Some(Coord::Polar(polar)) => {
-                for layer in &mut polar.layers {
-                    let table = layer
-                        .table
-                        .and_then(|table| tables.get(table.index as usize));
-                    if let Some(mark) = layer.mark.as_mut() {
-                        self::mark(mark, table, values);
-                    }
-                }
-            }
-            Some(Coord::Geo(geo)) => {
-                for layer in &mut geo.layers {
-                    let table = layer
-                        .table
-                        .and_then(|table| tables.get(table.index as usize));
-                    if let Some(mark) = layer.mark.as_mut() {
-                        self::mark(mark, table, values);
-                    }
-                }
-            }
-            None => {}
-        },
+        Some(Node::Plot(plot)) => infer_plot(plot, tables, values),
         Some(Node::Concat(proto::Concat { children, .. }))
         | Some(Node::Wrap(proto::Wrap { children, .. }))
         | Some(Node::Layout(proto::Layout { children, .. })) => {
@@ -238,4 +196,56 @@ fn scale_type(data_type: &DataType, channel: Channel, mark_type: MarkType) -> Op
         Values::Categories if spread => Type::Point(proto::PointScale::default()),
         Values::Categories => Type::Ordinal(proto::OrdinalScale::default()),
     })
+}
+
+fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef]) {
+    for guide in &mut plot.guides {
+        infer_plot(guide, tables, values);
+    }
+    for view in &mut plot.guide_views {
+        node(view, tables, values);
+    }
+    match plot.coord.as_mut() {
+        Some(Coord::Cartesian(cartesian)) => {
+            for layer in &mut cartesian.layers {
+                let table = layer
+                    .table
+                    .and_then(|table| tables.get(table.index as usize));
+                if let Some(mark) = layer.mark.as_mut() {
+                    self::mark(mark, table, values);
+                }
+            }
+        }
+        Some(Coord::Canvas(canvas)) => {
+            for layer in &mut canvas.layers {
+                let table = layer
+                    .table
+                    .and_then(|table| tables.get(table.index as usize));
+                if let Some(mark) = layer.mark.as_mut() {
+                    self::mark(mark, table, values);
+                }
+            }
+        }
+        Some(Coord::Polar(polar)) => {
+            for layer in &mut polar.layers {
+                let table = layer
+                    .table
+                    .and_then(|table| tables.get(table.index as usize));
+                if let Some(mark) = layer.mark.as_mut() {
+                    self::mark(mark, table, values);
+                }
+            }
+        }
+        Some(Coord::Geo(geo)) => {
+            for layer in &mut geo.layers {
+                let table = layer
+                    .table
+                    .and_then(|table| tables.get(table.index as usize));
+                if let Some(mark) = layer.mark.as_mut() {
+                    self::mark(mark, table, values);
+                }
+            }
+        }
+        None => {}
+    }
 }

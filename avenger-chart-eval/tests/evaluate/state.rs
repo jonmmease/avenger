@@ -402,6 +402,41 @@ fn an_update_holds_or_refits_the_layout() {
 }
 
 #[test]
+fn a_control_reserves_the_held_width_of_its_axis_before_placing_its_neighbor() {
+    use avenger_chart::proto::{Axis, Side};
+    let make = |table| {
+        let guide = |data, id: &str| {
+            let plot = Plot::cartesian([CartesianLayer::symbol(
+                data,
+                SymbolMark::builder().y(Encoding::scaled_field("mpg").axis(Axis::builder())),
+            )])
+            .id(id)
+            .width(42.)
+            .height(70.);
+            Chart::builder(plot)
+                .build()
+                .unwrap()
+                .as_guide(Side::Bottom)
+                .unwrap()
+        };
+        let host = Plot::cartesian([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight"),
+        )]);
+        Chart::builder(host.overlay([guide(table, "a"), guide(cars(), "b")]))
+            .build()
+            .unwrap()
+    };
+    let old = make(large_mpg(&cars()));
+    let new = make(cars());
+    let before = rects(&evaluate(&old, [320., 240.]));
+    let (_, held) = updated(&old, &new, &UpdateOptions::new());
+    let (_, refit) = updated(&old, &new, &UpdateOptions::new().layout(Layout::Refit));
+    assert!(before[2][0] > rects(&refit)[2][0] + 10.);
+    assert_eq!(rects(&held)[2][0], before[2][0]);
+}
+
+#[test]
 fn an_update_holds_the_layout_of_the_facets_that_stay() {
     // A panel for each origin, each with its own `y`. The panel of the USA has the wide labels.
     let facets = |table: &RecordBatch| {

@@ -1,20 +1,20 @@
-.dashboard {
+layout.dashboard {
   display: grid;
   grid-template-columns: 240px 1fr;
   gap: 16px;
   padding: 8px;
 }
 
-.dashboard > widget {
+layout.dashboard > widget {
   align-self: start;
 }
 
-.dashboard > plot {
+layout.dashboard > plot {
   flex-grow: 1;
 }
 
 @container (width < 600px) {
-  .dashboard {
+  layout.dashboard {
     display: flex;
     flex-direction: column;
   }

@@ -6,6 +6,7 @@ syntax = "proto3";
 package avenger.chart.v1;
 
 import "avenger/chart/v1/annotation.proto";
+import "avenger/chart/v1/channel.proto";
 import "avenger/chart/v1/attribution.proto";
 import "avenger/chart/v1/element.proto";
 import "avenger/chart/v1/facet.proto";
@@ -342,17 +343,27 @@ message Plot {
   // area, as `guides` describes, and its layers do not join that plot's layers. Where no plot
   // overlays it, the field does nothing, and the plot draws as any plot does.
   Guide guide = 16;
-  // The guides of the plot: plots, each with its `guide` set, that draw in the plot's guide area,
-  // in their order, on the sides of their `guide`. A guide spans the plot's length along its side,
-  // and its `height`, on the top or the bottom, or its `width`, on the left or the right, gives
-  // its thickness. A guide draws as a control: its scales of its positions are its own, fitted to
-  // its own marks, and it draws no axes, no grid lines, and no border. Its other channels share
-  // the plot's scales, and its marks fit none of them. A guide has no guides of its own.
+  // Single plots and compound views draw in the guide area, each on one side.
+  // They fit local scales unless they explicitly consume a host scale.
   repeated Plot guides = 17;
+  repeated Node guide_views = 25;
+  // Each entry consumes the next item of that kind. Without an explicit order
+  // the plot places widgets first, then plots, then compound views.
+  repeated ControlKind control_order = 26;
 }
 
-// The placement of a plot that is a guide, as `Plot.guide` describes.
+enum ControlKind {
+  CONTROL_KIND_UNSPECIFIED = 0;
+  CONTROL_KIND_WIDGET = 1;
+  CONTROL_KIND_PLOT = 2;
+  CONTROL_KIND_VIEW = 3;
+}
+
+// The placement of one component view in a host plot.
 message Guide {
+  // Read a matching host scale without extending its domain or changing its
+  // legend. If the host lacks the channel, fit the view's local scale.
+  repeated Channel inherit_scales = 2;
   // The side of the host plot that the guide stands on. When unset, the guide stands at the
   // bottom.
   Side orient = 1;
@@ -524,6 +535,7 @@ enum Distribute {
 
 // A component owns the outer box even if its view has no plot.
 message ViewScope {
+  Guide guide = 4;
   repeated Scope scopes = 1;
   bool focusable = 2;
   bool own_focus_ring = 3;
@@ -553,11 +565,6 @@ enum FlexWrap {
   FLEX_WRAP_UNSPECIFIED = 0;
   FLEX_WRAP_NOWRAP = 1;
   FLEX_WRAP_WRAP = 2;
-}
-enum WrapMode {
-  WRAP_MODE_UNSPECIFIED = 0;
-  WRAP_MODE_GREEDY = 1;
-  WRAP_MODE_COLUMN = 2;
 }
 enum LayoutDisplay {
   LAYOUT_DISPLAY_UNSPECIFIED = 0;
@@ -611,8 +618,6 @@ message Layout {
   CrossAlignment align_items = 13;
   // Distribute spare space along the flex main axis or across grid columns.
   JustifyContent justify_content = 14;
-  // Wrap greedily or switch to a single column if the row cannot fit.
-  WrapMode wrap_mode = 15;
   // The name of the container.
   string id = 16;
   // The role for styling and events.
@@ -626,8 +631,6 @@ message Layout {
   repeated PartitionValue key_values = 21;
   repeated PartitionValue partition = 22;
   ViewScope view_scope = 23;
-  // Number of automatic columns. Choose this or grid_template_columns. Requires display grid to take effect.
-  optional uint32 columns = 24;
   // Grid columns, e.g. [track(240), track(fr => 1)]. Set display to grid in SQL or CSS to use them.
   GridTemplate grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
   // Grid rows. Omit to grow automatic rows as needed. Requires display grid to take effect.
@@ -650,10 +653,17 @@ message Layout {
   string position_anchor = 34;
   // Use center to center unpinned axes or none for normal alignment.
   string position_area = 35;
+  // CSS background color of the box.
+  string background = 36;
+  // CSS border color. Setting a color also sets the border style to solid.
+  string border_color = 37;
+  // Border width in CSS pixels. Zero hides the border.
+  optional float border_width = 38;
+  // Corner radius in CSS pixels. Zero gives square corners.
+  optional float border_radius = 39;
 }
 
 message LayoutItem {
-  optional float length = 1;
   optional float flex_grow = 2;
   optional float flex_shrink = 3;
   oneof basis {
@@ -720,4 +730,12 @@ message TextBox {
   repeated string classes = 13;
   repeated PartitionValue partition = 14;
   ViewScope view_scope = 15;
+  // CSS background color of the box.
+  string background = 16;
+  // CSS border color. Setting a color also sets the border style to solid.
+  string border_color = 17;
+  // Border width in CSS pixels. Zero hides the border.
+  optional float border_width = 18;
+  // Corner radius in CSS pixels. Zero gives square corners.
+  optional float border_radius = 19;
 }

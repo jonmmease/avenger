@@ -138,6 +138,7 @@ type AreaToggles<State, A> = Box<dyn Fn(&State, &A) -> bool + Send + Sync>;
 /// so a click away from every instance clears the selections of those areas alone.
 pub struct KeyedPointBrush<State, A, I> {
     areas: AreasOf<State, A>,
+    hit: Option<crate::AreaHit<State, A>>,
     instances: AreaInstancesOf<State, A, I>,
     value: AreaValueOf<State, A, I>,
     on_change: AreaReport<State, A, I>,
@@ -156,12 +157,19 @@ where
     pub fn new() -> Self {
         Self {
             areas: Box::new(|_| Vec::new()),
+            hit: None,
             instances: Box::new(|_, _| Instances::marks(Vec::<String>::new())),
             value: Box::new(|_, _| Vec::new()),
             on_change: Box::new(|_, _, _| Rebuild::none()),
             active: Box::new(|_| true),
             toggles: Box::new(|_, _| true),
         }
+    }
+
+    /// Restrict new gestures to visible targets without changing a captured drag.
+    pub fn hit_test(mut self, hit: crate::AreaHit<State, A>) -> Self {
+        self.hit = Some(hit);
+        self
     }
 
     /// Set the areas where the brush acts on clicks, each with its key and its rectangle in
@@ -248,7 +256,9 @@ where
             return None;
         }
         let areas: Vec<A> = ((self.areas)(app).into_iter())
-            .filter(|(_, rect)| rect.contains(at))
+            .filter(|(key, rect)| {
+                rect.contains(at) && self.hit.is_none_or(|hit| hit(app, key, at, trees))
+            })
             .map(|(area, _)| area)
             .collect();
         let mut clicked: Option<Clicked> = None;

@@ -11,7 +11,6 @@ use avenger_chart::{
     resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
     Chart, FitKind,
 };
-use avenger_guides::GuideSide;
 use avenger_style::{Element, NodeId, StyleTree};
 
 use crate::{
@@ -37,8 +36,7 @@ pub(crate) enum GuideNodes {
     Colorbar(ColorbarNodes),
 }
 
-/// The nodes that a plot, a concat, or a wrap has: the `plot` inside its `chart`, and its title and
-/// the subtitle below the title.
+/// The style element of a plot or composition, its title and its supporting nodes.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
     pub(crate) component: Option<NodeId>,
@@ -56,7 +54,7 @@ pub(crate) struct NodeNodes {
 /// The nodes of the style tree that stand for the parts of a chart.
 #[derive(Clone, Debug)]
 pub(crate) struct StyleNodes {
-    /// The direct child of each independent layout, keyed by its full path.
+    /// Direct layout items and standalone boxes that can paint a background, by path.
     pub(crate) items: HashMap<String, NodeId>,
     /// The root `chart`.
     pub(crate) chart: NodeId,
@@ -86,9 +84,7 @@ pub(crate) struct StyleNodes {
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
     /// The nodes of each widget, in the order of `Resolved::widgets`: its `widget` and the parts
-    /// that its kind draws. The `widget` of plots is under the `plot` of the node that holds the
-    /// plots, and the `widget` of a leaf is under the `plot` of the concat or the wrap that holds
-    /// the leaf, or under the root `chart` for a chart whose root is the leaf.
+    /// that its kind draws. A widget belongs to its plot, its composition or the root chart.
     pub(crate) widgets: Vec<WidgetNodes>,
 }
 
@@ -163,10 +159,7 @@ pub(crate) fn build(
         let mut instance = None;
         let mut parent = plot_node;
         for scope in layer.layer.scopes() {
-            let element = match proto::ScopeKind::try_from(scope.kind) {
-                Ok(proto::ScopeKind::Tool) => Element::Tool,
-                _ => Element::Component,
-            };
+            let element = scope_element(scope);
             parent =
                 *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
                     let node = tree.add(parent, element);
@@ -255,9 +248,7 @@ pub(crate) fn build(
         store_marks(&mut tree, plot_node, resolved, plot_ref);
     }
 
-    // The `widget` of each widget, with its id and its parts: under the `plot` of the node that
-    // holds its plots, or for a leaf, under the `plot` of the concat or the wrap that holds the
-    // leaf.
+    // Add each widget and its parts under the element that owns the control.
     let mut widgets = Vec::with_capacity(resolved.widgets.len());
     for group in &resolved.widgets {
         let parent = match group.members[0].site {
@@ -325,13 +316,11 @@ fn guide_plot_nodes(
     nodes: &mut HashMap<String, NodeNodes>,
 ) {
     let plot_node = tree.add(chart_node, Element::Plot);
-    let side = match crate::layout::guide_side(guide) {
-        GuideSide::Top => "top",
-        GuideSide::Left => "left",
-        GuideSide::Right => "right",
-        GuideSide::Bottom => "bottom",
-    };
-    tree.set_attribute(plot_node, "guide", side);
+    guide_attribute(
+        tree,
+        plot_node,
+        guide.guide.as_ref().expect("guide placement"),
+    );
     plot_attributes(tree, plot_node, guide, path, resolved, kinds);
     nodes.insert(
         path.to_string(),
@@ -377,8 +366,25 @@ fn plot_attributes(
     }
 }
 
-/// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a
-/// `plot` with the node's type, its title, and the `chart` of each child under the `plot`.
+fn scope_element(scope: &proto::Scope) -> Element {
+    match proto::ScopeKind::try_from(scope.kind) {
+        Ok(proto::ScopeKind::Tool) => Element::Tool,
+        _ => Element::Component,
+    }
+}
+
+fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
+    let side = match guide.orient() {
+        proto::Side::Top => "top",
+        proto::Side::Left => "left",
+        proto::Side::Right => "right",
+        _ => "bottom",
+    };
+    tree.set_attribute(plot_node, "guide", side);
+}
+
+/// Add the element for this node and recurse into its children. Only layout
+/// items skip the intermediate chart wrapper.
 #[allow(clippy::too_many_arguments)]
 fn composition(
     tree: &mut Styled,
@@ -392,28 +398,58 @@ fn composition(
     items: &mut HashMap<String, NodeId>,
 ) {
     let kind = node.node.as_ref().expect("a valid node has a kind");
-    let (path, title, children, facet) = match kind {
-        Node::Plot(plot) => (format!("{path}.plot"), plot.title.as_ref(), &[][..], None),
+    let (path, element, title, children, facet) = match kind {
+        Node::Plot(plot) => (
+            format!("{path}.plot"),
+            Element::Plot,
+            plot.title.as_ref(),
+            &[][..],
+            None,
+        ),
         Node::Concat(concat) => (
             format!("{path}.concat"),
+            match (concat.direction(), concat.facet.is_some()) {
+                (proto::Direction::Row, false) => Element::HConcat,
+                (proto::Direction::Column, false) => Element::VConcat,
+                (proto::Direction::Row, true) => Element::FacetColumn,
+                (proto::Direction::Column, true) => Element::FacetRow,
+                (proto::Direction::Unspecified, _) => unreachable!("validated concat direction"),
+            },
             concat.title.as_ref(),
             &concat.children[..],
             concat.facet.as_ref(),
         ),
         Node::Wrap(wrap) => (
             format!("{path}.wrap"),
+            if wrap.facet.is_some() {
+                Element::FacetWrap
+            } else {
+                Element::Wrap
+            },
             wrap.title.as_ref(),
             &wrap.children[..],
             wrap.facet.as_ref(),
         ),
-        Node::Layout(p) => (format!("{path}.layout"), None, &p.children[..], None),
-        Node::Text(_) => (format!("{path}.text"), None, &[][..], None),
+        Node::Layout(p) => (
+            format!("{path}.layout"),
+            Element::Layout,
+            None,
+            &p.children[..],
+            None,
+        ),
+        Node::Text(_) => (
+            format!("{path}.text"),
+            Element::TextBox,
+            None,
+            &[][..],
+            None,
+        ),
         // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
         Node::Empty(_) | Node::Widget(_) => return,
     };
     // A direct item owns its title. Elsewhere the chart owns both title and plot.
-    let direct = (tree.node(chart_node).attribute_str("type") == Some("layout"))
-        .then(|| tree.add(chart_node, Element::Plot));
+    let direct =
+        (tree.node(chart_node).element == Element::Layout).then(|| tree.add(chart_node, element));
     let (title_node, subtitle_node) = match title {
         Some(title) => {
             let title_node = tree.add(direct.unwrap_or(chart_node), Element::Title);
@@ -425,7 +461,13 @@ fn composition(
         }
         None => (None, None),
     };
-    let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, Element::Plot));
+    let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, element));
+    if matches!(kind, Node::Layout(_) | Node::Text(_)) {
+        items.insert(path.clone(), plot_node);
+    }
+    if let Some(guide) = kind.view().and_then(|view| view.guide.as_ref()) {
+        guide_attribute(tree, plot_node, guide);
+    }
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
@@ -435,39 +477,21 @@ fn composition(
             }
         }
         Node::Concat(concat) => {
-            let row = !matches!(
-                proto::Direction::try_from(concat.direction),
-                Ok(proto::Direction::Column)
-            );
-            let name = match (row, concat.facet.is_some()) {
-                (true, false) => "hconcat",
-                (false, false) => "vconcat",
-                (true, true) => "facet_column",
-                (false, true) => "facet_row",
-            };
-            tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &concat.id, &concat.classes);
             role(tree, plot_node, &concat.role);
             inline::concat(tree, plot_node, concat);
         }
         Node::Wrap(wrap) => {
-            let name = match wrap.facet.is_some() {
-                true => "facet_wrap",
-                false => "wrap",
-            };
-            tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &wrap.id, &wrap.classes);
             role(tree, plot_node, &wrap.role);
             inline::wrap(tree, plot_node, wrap);
         }
         Node::Layout(p) => {
-            tree.set_attribute(plot_node, "type", "layout");
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
             inline::layout(tree, plot_node, p);
         }
         Node::Text(p) => {
-            tree.set_attribute(plot_node, "type", "text_box");
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
             inline::text_box(tree, plot_node, p);
@@ -478,17 +502,11 @@ fn composition(
     }
     if let Some(facet) = facet.filter(|facet| facet.display != Some(false)) {
         let facet_node = tree.add(plot_node, Element::Facet);
-        let facet_type = match kind {
-            Node::Wrap(_) => "wrap",
-            Node::Concat(concat)
-                if matches!(
-                    proto::Direction::try_from(concat.direction),
-                    Ok(proto::Direction::Column)
-                ) =>
-            {
-                "row"
-            }
-            _ => "column",
+        let facet_type = match element {
+            Element::FacetWrap => "wrap",
+            Element::FacetRow => "row",
+            Element::FacetColumn => "column",
+            _ => unreachable!("only facet compositions have a header"),
         };
         tree.set_attribute(facet_node, "type", facet_type);
         identify(tree, facet_node, &facet.id, &facet.classes);
@@ -502,12 +520,17 @@ fn composition(
         inline::facet(tree, &facet_nodes, facet);
         facets.insert(path.clone(), facet_nodes);
     }
-    let scope = kind.view().and_then(|v| v.scopes.first());
-    let component = scope.map(|scope| {
-        let node = tree.add(plot_node, Element::Component);
-        identify(tree, node, &scope.id, &[]);
-        node
-    });
+    // The outer instance owns placement and focus. Preserve the private
+    // parts beneath it for selectors, as for scopes on a plot layer.
+    let mut component = None;
+    if let Some(view) = kind.view() {
+        let mut parent = plot_node;
+        for scope in &view.scopes {
+            parent = tree.add(parent, scope_element(scope));
+            identify(tree, parent, &scope.id, &[]);
+            component.get_or_insert(parent);
+        }
+    }
     nodes.insert(
         path.clone(),
         NodeNodes {
@@ -519,8 +542,22 @@ fn composition(
             graticule,
         },
     );
-    // Each guide of a plot has a `plot` of its own, in a `chart` under the `plot` of its host.
+    // Each guide view has a chart under its host plot.
     if let Node::Plot(plot) = kind {
+        for (index, view) in plot.guide_views.iter().enumerate() {
+            let guide_chart = tree.add(plot_node, Element::Chart);
+            composition(
+                tree,
+                guide_chart,
+                view,
+                &format!("{path}.guide_views[{index}]"),
+                resolved,
+                kinds,
+                nodes,
+                facets,
+                items,
+            );
+        }
         for (index, guide) in plot.guides.iter().enumerate() {
             let guide_chart = tree.add(plot_node, Element::Chart);
             guide_plot_nodes(
@@ -647,6 +684,10 @@ fn guide_nodes(
     kind: FitKind,
     null: bool,
 ) -> Option<GuideNodes> {
+    let plot = &resolved.tree.plots[resolved.tree.layers[group.lead().layer].plot];
+    if plot.host.is_some() && group.axis.is_none() && group.legend.is_none() {
+        return None;
+    }
     let attributes = |tree: &mut StyleTree, node: NodeId| {
         tree.set_attribute(node, "channel", group.channel.field_name());
         tree.set_attribute(node, "scale", scale_type(&group.spec));
@@ -852,20 +893,24 @@ pub(crate) fn values_type(
 /// Whether a member of `group` reads a NULL category: a NULL value of a column that is not a
 /// struct, or the NULL category of a column of lumps.
 fn holds_null(resolved: &Resolved, group: &ScaleGroup) -> bool {
-    (group.members.iter()).any(|member| {
-        let layer = &resolved.tree.layers[member.layer];
-        let Some(encoding::Kind::ScaledField(name)) = layer
-            .mark
-            .encoding(member.channel)
-            .and_then(|e| e.kind.as_ref())
-        else {
-            return false;
-        };
-        (layer.table.column_by_name(name)).is_some_and(|column| {
-            let keys = avenger_chart::lump::keys(column).unwrap_or_else(|| column.clone());
-            Variant::Null.holds(&keys)
+    group
+        .members
+        .iter()
+        .filter(|member| member.fits)
+        .any(|member| {
+            let layer = &resolved.tree.layers[member.layer];
+            let Some(encoding::Kind::ScaledField(name)) = layer
+                .mark
+                .encoding(member.channel)
+                .and_then(|e| e.kind.as_ref())
+            else {
+                return false;
+            };
+            (layer.table.column_by_name(name)).is_some_and(|column| {
+                let keys = avenger_chart::lump::keys(column).unwrap_or_else(|| column.clone());
+                Variant::Null.holds(&keys)
+            })
         })
-    })
 }
 
 /// The `kind` of a scale: `sequential` for a continuous scale, and for a discrete scale, its own

@@ -546,6 +546,33 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn clicking_below_the_plot_focuses_the_whole_mixed_component() {
+    use avenger_chart::proto::{ScopeKind, TextBox};
+    let chart = column([
+        instance(cars(), "plot", false),
+        Chart::builder(TextBox::new("Frame")).build().unwrap(),
+    ])
+    .with_scope("player", ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(chart).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    send(
+        &mut app,
+        [
+            moved([x + w / 2., y + h + 4.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(app
+        .state_mut()
+        .take_events()
+        .iter()
+        .any(|e| e.ty == types::FOCUS && e.mark_id.as_deref() == Some("player")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots_of_its_parts() {
     let cars = cars();
     let parts = column([
@@ -709,7 +736,7 @@ async fn layout_tab_order_includes_a_plotless_concat_after_a_plot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn layout_reserved_blanks_are_not_tab_stops() {
-    use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox};
+    use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox, Track};
     let button = |id: &str| {
         Chart::builder(Layout::builder().padding(4.).children([TextBox::new(id)]))
             .build()
@@ -721,11 +748,15 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
         Layout::builder()
             .gap(8.)
             .classes(["buttons"])
-            .columns(3)
+            .grid_template_columns(vec![Track::builder(); 3])
             .children([
                 NodeBuilder::from(button("back")).item(LayoutItem::builder().row(1).column(3)),
-                NodeBuilder::from(Empty::builder())
-                    .item(LayoutItem::builder().length(64.).reserve(true)),
+                NodeBuilder::from(Empty::builder()).item(
+                    LayoutItem::builder()
+                        .flex_basis(64.)
+                        .flex_shrink(0.)
+                        .reserve(true),
+                ),
                 NodeBuilder::from(button("next")),
             ]),
     )
@@ -820,6 +851,81 @@ async fn a_component_receives_focus_through_its_foreground_mark() {
     assert!(
         rows.iter()
             .any(|r| r.ty == types::CLICK && r.mark_id.as_deref() == Some("player.front")),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
+    use avenger_chart::proto::{Layout, ScopeKind, Side, TextBox};
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight"),
+    )]);
+    let own = |view: Chart, id: &str| {
+        view.with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let label = own(
+        Chart::builder(Layout::builder().children([TextBox::new("check")]))
+            .build()
+            .unwrap(),
+        "check",
+    );
+    let slider = own(
+        Chart::builder(
+            Layout::builder().children([
+                NodeBuilder::from(TextBox::new("Frame")),
+                Plot::cartesian([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight"),
+                )])
+                .width(120.)
+                .height(24.)
+                .into(),
+            ]),
+        )
+        .build()
+        .unwrap(),
+        "slider",
+    );
+    let chart = Chart::builder(host.overlay([label, slider]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart.clone()).await;
+    let mut label_center = None;
+    for id in ["check", "slider"] {
+        let rows = moves(&mut app, [tab(), press(Key::Named(NamedKey::End))]).await;
+        assert!(
+            rows.contains(&row(types::FOCUS, Some(id), Some(id))),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(ty, _, focus)| ty == types::KEY_PRESS && focus.as_deref() == Some(id)),
+            "{rows:?}"
+        );
+        assert_eq!(rings(&app).len(), 1);
+        if id == "check" {
+            let [x, y, w, h, _] = rings(&app)[0];
+            label_center = Some([x + w / 2., y + h / 2.]);
+        }
+    }
+    // When the host itself is a component, its private label belongs to it.
+    let mut app = capturing(chart.with_scope("player", ScopeKind::Component).focusable()).await;
+    let rows = moves(
+        &mut app,
+        [
+            moved(label_center.unwrap()),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(
+        rows.contains(&row(types::FOCUS, Some("player"), Some("player"))),
         "{rows:?}"
     );
 }

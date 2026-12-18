@@ -86,7 +86,7 @@ const COORD_DOC: &str =
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
 const CONTROLS_DOC: &str =
-    "An array of widgets that draw as controls beside the plot, on the side of each control's \
+    "An array of widgets and components that draw as controls beside the plot, on the side of each control's \
      `orient`, as `controls => [slider(&v, col, orient => 'top')]`.";
 
 /// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so
@@ -1167,7 +1167,6 @@ fn item() -> Function {
     );
     let mut args = vec![any("child", true)];
     for (name, doc) in ITEM_OPTIONS.into_iter().zip([
-        "Fixed main-axis slot in CSS pixels. Use without flex sizing or bounds.",
         "Relative weight for distributing spare space. Defaults to zero.",
         "Relative shrink factor. Defaults to one.",
         "Initial main-axis size in pixels or 'auto' for the measured size.",
@@ -1349,11 +1348,12 @@ fn scalar_composition(spec: &'static Composition) -> Function {
              aggregate of the same name with `_agg` composes the charts of a group.",
         )
         .family(Family::Composition);
-    function = child_param(
-        function,
-        spec,
-        "The charts to compose, in their order. A `NULL` chart is no child.",
-    );
+    let doc = if spec.kind.is_layout() {
+        "Omit the charts to make a styleable box, as in `layout()` or `layout(classes => ['swatch'])`. If all supplied charts are NULL, the result is empty unless an item reserves a slot."
+    } else {
+        "The charts to compose, in their order. A `NULL` chart is no child."
+    };
+    function = child_param(function, spec, doc);
     let mut args = vec![FormArg {
         arity: Arity::Repeated,
         ..any("chart", true)

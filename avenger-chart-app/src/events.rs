@@ -24,43 +24,6 @@ use crate::{
     CHART_SCENE,
 };
 
-/// Only the winning plot can start a brush or navigation gesture.
-/// Subsequent movement and release go to the tool that holds the press.
-#[derive(Default)]
-pub(crate) enum ToolTarget {
-    #[default]
-    All,
-    Plot(usize),
-    Blocked,
-}
-
-impl ToolTarget {
-    pub(crate) fn accepts(&self, index: usize) -> bool {
-        match self {
-            Self::All => true,
-            Self::Plot(i) => *i == index,
-            Self::Blocked => false,
-        }
-    }
-
-    pub(crate) fn at(state: &ChartAppState, tree: &SceneGraphRTree, at: [f32; 2]) -> Self {
-        use avenger_geometry::query::{Query, QueryShape, Relation};
-        if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
-            return Self::All;
-        }
-        let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
-        let hit = tree.query(&query);
-        match targets(
-            state,
-            at,
-            hit.first().map(|m| m.mark_instance.name.as_str()),
-        ) {
-            (Some(i), None) => Self::Plot(i),
-            _ => Self::Blocked,
-        }
-    }
-}
-
 enum Press {
     Plot(Identity),
     Layout(Identity),
@@ -490,7 +453,7 @@ fn targets<'a>(
         _ => drawn.or(under),
     };
     // A decorative child belongs to its layout, even when an earlier
-    // overlay has advanced the paint order between parent and child.
+    // positioned item has advanced the paint order between parent and child.
     let button = layout_at(state, at).filter(|b| {
         plot.is_none_or(|i| {
             let p = &state.plots[i];
@@ -498,6 +461,37 @@ fn targets<'a>(
         })
     });
     (plot, button)
+}
+
+/// A tool uses the full plot as the projection origin. Only the visible part
+/// can start a gesture. Captured drags keep their original owner when they
+/// cross a positioned control.
+pub(crate) fn tool_hit(
+    state: &ChartAppState,
+    owner: &Identity,
+    at: [f32; 2],
+    trees: &avenger_eventstream::manager::SceneTrees<'_>,
+) -> bool {
+    use avenger_geometry::query::{Query, QueryShape, Relation};
+    let Some((index, plot)) = state.tool_plot(owner) else {
+        return false;
+    };
+    if !plot
+        .input_bounds()
+        .is_some_and(|[lo, hi]| (0..2).all(|i| (lo[i]..=hi[i]).contains(&(at[i] - plot.rect[i]))))
+    {
+        return false;
+    }
+    // A mark in an adjacent guide can extend into the host even when
+    // neither plot has positioned children.
+    if state.boxes.is_empty() && state.plots.len() == 1 {
+        return true;
+    }
+    let tree = trees.below().first().unwrap_or(trees);
+    let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
+    let hits = tree.query(&query);
+    let name = hits.first().map(|h| h.mark_instance.name.as_str());
+    matches!(targets(state, at, name), (Some(i), None) if i == index)
 }
 
 fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {

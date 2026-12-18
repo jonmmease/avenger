@@ -68,6 +68,10 @@ try {
   }
   if (!process.env.PROBE_ONLY) {
     for (const name of ["interactive", "widgets", "frames", "crossfilter"]) await report(name);
+    if (mode === "packaged") {
+      await report("signal");
+      await report("layout");
+    }
     if (process.env.STRESS) {
       await report("flights");
       await report("heavy");
@@ -139,7 +143,10 @@ async function probe({ config, gzip }) {
 }
 
 async function report(name) {
-  const page = await browser.newPage({ viewport: { width: 1100, height: 1200 } });
+  const page = await browser.newPage({
+    viewport: { width: 1100, height: 1200 },
+    deviceScaleFactor: name === "signal" ? 1.25 : 1,
+  });
   const requests = [];
   page.on("request", req => requests.push(new URL(req.url())));
   page.on("pageerror", console.error);
@@ -181,7 +188,8 @@ async function report(name) {
     const charts = [...document.querySelectorAll("avenger-chart")];
     for (const el of charts) {
       const set = el.view.setChart.bind(el.view);
-      el.view.setChart = (...args) => { draws++; return set(...args); };
+      el.updates = 0;
+      el.view.setChart = (...args) => { draws++; el.updates++; return set(...args); };
     }
     return { ms: Math.round(performance.now()) };
   });
@@ -195,6 +203,57 @@ async function report(name) {
     assert.ok(assets.every(u => !u.search));
   }
   assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
+  if (name === "layout") {
+    // Choose Europe in Grid, then keep it selected through a column and back.
+    const chart = page.locator("avenger-chart").first();
+    const selection = () => chart.evaluate(el => Array.from(el.state({
+      selections: true, variables: false, views: false, modes: false,
+    })));
+    const initial = await selection();
+    await chart.locator("canvas").click({ position: { x: 42, y: 37 } });
+    await page.waitForFunction(() => changes && draws);
+    const selected = await selection();
+    assert.notDeepEqual(selected, initial);
+    const before = await page.evaluate(() => posts);
+    for (const width of [480, 1100]) {
+      await page.setViewportSize({ width, height: 1200 });
+      await page.waitForFunction(narrow =>
+        (document.querySelector("avenger-chart canvas").width < 600) === narrow, width < 600);
+      assert.deepEqual(await selection(), selected);
+      assert.equal(await page.evaluate(() => posts), before);
+    }
+  }
+  if (name === "signal") {
+    const charts = page.locator("avenger-chart canvas");
+    const before = await page.evaluate(() => ({ posts, width: document.querySelector("avenger-chart canvas").width }));
+    await page.setViewportSize({ width: 480, height: 1200 });
+    await page.waitForFunction(width => document.querySelector("avenger-chart canvas").width < width, before.width);
+    const size = await charts.first().evaluate(c => [c.width, c.clientWidth * devicePixelRatio]);
+    assert.ok(Math.abs(size[0] - size[1]) <= 1, `unexpected drawing buffer width: ${size}`);
+    // Reflow uses the labels in the chart itself, without another worker request.
+    assert.equal(await page.evaluate(() => posts), before.posts);
+    const hosted = charts.first();
+    await hosted.scrollIntoViewIfNeeded();
+    const plot = await hosted.boundingBox();
+    // Toggle Cursor, then drag each player. Both must update the shared playfield.
+    await page.mouse.click(plot.x + 53, plot.y + 205);
+    await page.waitForFunction(() => document.querySelector("avenger-chart").updates > 0);
+    for (const [i, rail] of [hosted, charts.nth(1)].entries()) {
+      await rail.scrollIntoViewIfNeeded();
+      const { x, y, width, height } = await rail.boundingBox();
+      const previous = await page.evaluate(() => [...document.querySelectorAll("avenger-chart")].map(el => el.updates));
+      // At this width the hosted rail shares a row with the first checkbox.
+      const line = y + (i === 0 ? 210 : height / 2);
+      await page.mouse.move(x + width * 0.68, line);
+      await page.mouse.down();
+      await page.mouse.move(x + width * 0.8, line, { steps: 4 });
+      await page.mouse.up();
+      await page.waitForFunction(({ previous, i }) => {
+        const charts = document.querySelectorAll("avenger-chart");
+        return charts[i].updates > previous[i] && charts[2].updates > previous[2];
+      }, { previous, i });
+    }
+  }
   if (name === "frames") await page.waitForFunction(() => draws >= 10);
   const slider = name === "widgets" || name === "heavy";
   if (name === "crossfilter" || name === "flights" || slider) {

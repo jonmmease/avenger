@@ -20,6 +20,7 @@ impl Checker<'_> {
         self.joined_selections()?;
         self.joined_modes()?;
         let resolved = resolve::resolve_tree(self.chart, tree)?;
+        self.inherited_scales(&resolved)?;
         self.variable_ids(&resolved.tree)?;
         self.clauses(&resolved.tree, &resolved.widgets)?;
         Ok(())

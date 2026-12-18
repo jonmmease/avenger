@@ -2102,7 +2102,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
 
     /// The line of each member of a stack that wraps in `range` along its side: a line breaks
     /// before a member that would take it past the range, each member at the size its track
-    /// grows toward, or an `fr` track at its base.
+    /// grows toward, or a flexible track at its base.
     fn break_stack(&self, band: usize, direction: Direction, range: (f64, f64)) -> Vec<usize> {
         let stack = self.tree.stack(band).expect("a stack band");
         let (base, limits) = self.member_sizes(band, direction);
@@ -2111,6 +2111,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .iter()
             .enumerate()
             .map(|(index, track)| match track {
+                _ if stack.flex => base[index],
                 TrackSize::Fr { .. } => base[index],
                 _ => limits[index],
             })
@@ -2145,14 +2146,42 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             limits: line.iter().map(|&member| limits[member]).collect(),
             provenance: None,
         };
-        let mut allocation = tracks::allocate(
-            &tracks,
-            &sizes,
-            &gaps,
-            range.1 - range.0,
-            stack.distribute,
-            f64::INFINITY,
-        );
+        let length = range.1 - range.0;
+        let mut allocation = if stack.flex {
+            let mut items: Vec<_> = tracks
+                .iter()
+                .enumerate()
+                .map(|(i, &track)| {
+                    let mut sizing = crate::node::FlexSizing::default();
+                    match track {
+                        TrackSize::Px(fixed) => sizing.length = Some(fixed),
+                        TrackSize::Fr { weight, max, .. } => {
+                            sizing.grow = Some(weight);
+                            sizing.max = max;
+                        }
+                        _ => {}
+                    }
+                    let min = sizes.base[i];
+                    crate::flex::Item::new(sizing, min, min, sizes.limits[i], 0.)
+                })
+                .collect();
+            let spare = crate::flex::resolve(&mut items, length - gaps.iter().sum::<f64>());
+            tracks::place(
+                items.iter().map(|item| item.size).collect(),
+                &gaps,
+                stack.distribute,
+                spare,
+            )
+        } else {
+            tracks::allocate(
+                &tracks,
+                &sizes,
+                &gaps,
+                length,
+                stack.distribute,
+                f64::INFINITY,
+            )
+        };
         if let Some(snap) = self.snap {
             snap.tracks(&mut allocation, &sizes.base, &gaps);
         }

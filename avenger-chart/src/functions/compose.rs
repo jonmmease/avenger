@@ -110,6 +110,7 @@ impl Composition {
     }
 
     /// Compose one row. The layout key values precede the children in the bound call.
+    /// A scalar layout with no child arguments creates a styleable box.
     pub fn compose_row(
         &self,
         children: Vec<Child>,
@@ -161,6 +162,9 @@ impl Composition {
             })?;
             return self.facet(column, children, order, &options, syntaxes);
         }
+        // Only compose_row supplies keys (possibly an empty list). Distinguish
+        // layout() from layout(NULL) and from an aggregate with no rows.
+        let empty_box = kind.is_layout() && keys.is_some() && children.is_empty();
         let mut items = Vec::new();
         let mut charts = Vec::new();
         for child in children {
@@ -174,7 +178,7 @@ impl Composition {
             }
             charts.push(chart);
         }
-        if charts.is_empty() {
+        if charts.is_empty() && !empty_box {
             return empty(syntaxes);
         }
         // An instance of a component has one state, which its chart shows in one place.
@@ -198,6 +202,8 @@ impl Composition {
                 let mut plots = 0;
                 for (index, chart) in charts.iter().enumerate() {
                     match root(chart) {
+                        Some(node) if node.view().is_some_and(|v| v.guide.is_some()) => continue,
+                        Some(Node::Plot(plot)) if plot.guide.is_some() => continue,
                         Some(Node::Plot(plot)) => {
                             plots += 1;
                             widgets.extend(&plot.widgets);
@@ -213,6 +219,12 @@ impl Composition {
                     }
                 }
                 if plots == 0 {
+                    if charts.len() != widgets.len() {
+                        return Err(ArgError::composition(
+                            "layer() needs a plot to host its controls. Add a mark to the layer"
+                                .to_string(),
+                        ));
+                    }
                     return Err(ArgError::composition(
                         "layer() moves widgets into the plot that it overlays, and its charts \
                          are only widgets, so no plot holds them: add a mark, or place the \

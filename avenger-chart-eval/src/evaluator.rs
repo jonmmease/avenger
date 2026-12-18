@@ -586,8 +586,10 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                floors: &self.state.floors,
                 grids: &prepared.grids,
                 labels: &prepared.labels,
+                engine: &self.engine,
                 chart,
                 resolved: &resolved,
                 guides: &prepared.guides,
@@ -607,6 +609,9 @@ impl ChartEvaluator {
         // The floors hold during the solve, and grow to its answers after it.
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
+            controls: &prepared.lowered.controls,
+            control_measurements: Default::default(),
+            error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
@@ -634,19 +639,35 @@ impl ChartEvaluator {
             (Some(previous), _) => layout.measure_reusing(&previous, &options, &mut measurer)?,
             (None, _) => layout.measure(&options, &mut measurer)?,
         };
+        measurer.check_controls()?;
         // An answer that the layout kept from before a floor grew can stand below the floor.
         if reused && layout::below_floors(&floors, &measured) {
             measurer.raised = false;
             measured = layout.measure(&options, &mut measurer)?;
+            measurer.check_controls()?;
             reused = false;
         }
+        // The host may pass this natural size straight back as a fixed viewport.
+        // At a fixed width the axes can reserve more space, wrapping a control
+        // onto another row. Include that row in the height we give the host.
+        if size == [None, None] && !prepared.lowered.controls.is_empty() {
+            let width = measured.solution().size().width;
+            let at_width = layout::solve_options([Some(width), None], &styles[self.nodes.chart]);
+            measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
+            measurer.check_controls()?;
+        }
         let canvas = measured.solution().size();
-        let solution = measured.solution().clone();
+        let solution = layout::Placed::new(measured.solution(), &prepared.lowered, &mut measurer)?;
+        // The host caches only the thickness of each control. Its local
+        // strips are invisible to below_floors on the next resize.
+        self.asks_again |= layout::grow_floors(
+            &mut self.state.floors,
+            &prepared.lowered,
+            &measured,
+            &solution,
+        );
         self.raised = (reused && self.raised) || measurer.raised;
-        layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
-
-        let stopped = solution.explanation().stopped_at_limit;
-        self.measured = Some(measured);
+        let stopped = solution.stopped_at_limit();
 
         let mut warnings = self.warnings.clone();
         warnings.extend(styles.warnings().iter().cloned().map(EvalWarning::Style));
@@ -660,21 +681,12 @@ impl ChartEvaluator {
             });
         }
 
-        // A guide plot in a stack of widgets keeps its own thickness at the edge of its line
-        // nearest its host, past its offset.
-        let rects: Vec<avenger_layout::Rect> = (0..resolved.tree.plots.len())
+        let rects: Vec<_> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                let Some(region) = solution.region(&SlabId::Plot(plot)) else {
-                    return avenger_layout::Rect::default();
-                };
-                let rect = region.content;
-                match prepared.lowered.stacked.get(&plot) {
-                    Some(&(thickness, offset)) => {
-                        let side = layout::guide_side(resolved.tree.plots[plot].plot);
-                        layout::nearest_edge(rect, side, thickness, offset)
-                    }
-                    None => rect,
-                }
+                solution
+                    .region(&SlabId::Plot(plot))
+                    .map(|region| region.content)
+                    .unwrap_or_default()
             })
             .collect();
 
@@ -1123,6 +1135,7 @@ impl ChartEvaluator {
                 marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, None));
             }
         }
+        self.measured = Some(measured);
         self.rects = rects;
         Ok(EvaluatedChart {
             scene: SceneGraph {
@@ -1365,6 +1378,9 @@ impl ChartEvaluator {
         let options = layout::solve_options([width, None], &styles[self.nodes.chart]);
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
+            controls: &prepared.lowered.controls,
+            control_measurements: Default::default(),
+            error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
@@ -1373,6 +1389,7 @@ impl ChartEvaluator {
             raised: false,
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
+        measurer.check_controls()?;
         let size = measured.solution().size();
         Ok(Some([size.width, size.height]))
     }
@@ -2384,8 +2401,10 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     );
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        floors: &state.floors,
         grids: &grids,
         labels: &labels,
+        engine,
         chart,
         resolved,
         guides: &guides,

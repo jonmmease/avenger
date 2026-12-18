@@ -2145,3 +2145,68 @@ async fn a_pan_tracks_the_full_drag_past_an_inset_margin() {
         "{low}..{high}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsetting_an_absolute_plot_preserves_the_projection_origin_of_its_brush() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let mut expected = None;
+    for dx in [0., -20.] {
+        let plot = || {
+            Plot::cartesian(
+                CartesianPlot::new([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight").y("mpg"),
+                )])
+                .no_guides(),
+            )
+            .width(180.)
+            .height(120.)
+        };
+        let front = plot()
+            .id("front")
+            .tools([Select::interval("brush", IntervalSelect::builder())]);
+        let chart = Chart::builder(
+            Layout::builder().children([
+                NodeBuilder::from(plot()),
+                NodeBuilder::from(front).item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .top("0")
+                        .left(format!("{dx}px")),
+                ),
+            ]),
+        )
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+        let (mut app, _, _) = app(chart).await;
+        // Drag from the same visible symbol before and after the offset.
+        let front = &app.state().plots()[1];
+        let [x, y, _, _] = front.rect;
+        let table = cars().slice(1, 1);
+        let [px, py] = front
+            .coords
+            .pixels([table.column(0), table.column(1)])
+            .unwrap();
+        let start = [x + px.value(0), y + py.value(0)];
+        send(&mut app, [moved(start)]).await;
+        assert_eq!(app.cursor(), avenger_common::cursor::CursorIcon::Crosshair);
+        send(&mut app, drag(start, [x + 150., y + 95.])).await;
+        let clauses = brush(&app);
+        assert_eq!(clauses.len(), 1);
+        let ends: Vec<_> = clauses[0]
+            .conditions
+            .iter()
+            .map(|c| {
+                let avenger_selection::Condition::Range { ends, .. } = c else {
+                    panic!("expected a range")
+                };
+                ends.to_data()
+            })
+            .collect();
+        if let Some(first) = expected {
+            assert_eq!(ends, first);
+        }
+        expected = Some(ends);
+    }
+}

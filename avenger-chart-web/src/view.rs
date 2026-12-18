@@ -428,8 +428,12 @@ impl Observed {
     /// then stretches each frame by that pixel, another way at each width.
     fn buffer(&self) -> [f32; 2] {
         match self.pixels {
-            Some(pixels) => pixels.map(|length| length / self.scale),
-            None => self.size,
+            // Under display emulation Chromium can report the content box
+            // in CSS pixels. Only use device pixels to correct rounding.
+            Some(pixels) if (0..2).all(|i| (pixels[i] - self.size[i] * self.scale).abs() <= 1.) => {
+                pixels.map(|length| length / self.scale)
+            }
+            _ => self.size,
         }
     }
 }

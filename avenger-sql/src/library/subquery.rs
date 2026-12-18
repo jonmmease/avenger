@@ -60,16 +60,14 @@ pub(crate) fn chart(value: Expr) -> Expr {
     avenger_chart_datafusion::functions::CHART.call(vec![value])
 }
 
-/// `value`, the chart of the view of the instance of a component whose id is `id`, with `id` as
-/// the component of each of its layers, so the marks of the instance have identities qualified by
-/// it. With `guide`, the side of a guide component, the view is a guide, which draws in the guide
-/// area of the plot that its call overlays, and without one, the view draws over the plot of its
-/// host, and its layers fit no scale. `focus` says whether the instance takes the keyboard focus,
-/// and whether its view draws its own focus ring.
+/// Qualify the view's event scope independently of its placement. Only a
+/// component call inside `controls` supplies a guide side.
 pub(crate) fn component(
     value: Expr,
     id: &str,
+    kind: avenger_chart::proto::ScopeKind,
     guide: Option<&str>,
+    inherit: &[avenger_chart::proto::Channel],
     focus: Focus,
     panels: &[String],
 ) -> Expr {
@@ -79,6 +77,12 @@ pub(crate) fn component(
         lit(id),
         lit(guide.unwrap_or("")),
         lit(focus.as_str()),
+        lit(kind.as_str_name()),
+        lit(inherit
+            .iter()
+            .map(|c| c.field_name())
+            .collect::<Vec<_>>()
+            .join(",")),
     ];
     args.extend(panels.iter().cloned().map(lit));
     COMPONENT.call(args)
@@ -171,7 +175,18 @@ impl ScalarUDFImpl for Component {
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
-        let panels = (4..args.args.len())
+        use avenger_chart::proto::{node::Node, ScopeKind};
+        let kind = ScopeKind::from_str_name(literal_str(&args, 4, "scope kind")?)
+            .ok_or_else(|| exec_datafusion_err!("invalid component scope"))?;
+        let inherit = literal_str(&args, 5, "inherited channels")?
+            .split_terminator(',')
+            .map(|name| {
+                avenger_chart::resolve::inheritable_channels()
+                    .find(|c| c.field_name() == name)
+                    .ok_or_else(|| exec_datafusion_err!("invalid inherited channel {name}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let panels = (6..args.args.len())
             .map(|i| literal_str(&args, i, "panel column").map(str::to_owned))
             .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
@@ -179,29 +194,33 @@ impl ScalarUDFImpl for Component {
         let array = args.args[0].to_array(args.number_rows)?;
         let charts =
             avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
-        let charts: Vec<Option<avenger_chart::Chart>> = (charts.into_iter())
+        let charts = charts
+            .into_iter()
             .map(|chart| {
-                chart.map(|chart| {
-                    let chart = match side {
-                        None => chart
-                            .with_panel_scope(id, avenger_chart::proto::ScopeKind::Tool, &panels)
-                            .fitting_no_scale(),
-                        Some(side) => chart
-                            .with_panel_scope(
-                                id,
-                                avenger_chart::proto::ScopeKind::Component,
-                                &panels,
-                            )
-                            .as_guide(side),
-                    };
-                    match focus {
-                        Focus::None => chart,
-                        Focus::Ring => chart.focusable(),
-                        Focus::OwnRing => chart.focusable().own_focus_ring(),
-                    }
-                })
+                chart
+                    // Like a NULL child of layer(), an empty control takes no slot.
+                    // A childless layout() is still a real box.
+                    .filter(|chart| {
+                        side.is_none() || !matches!(chart.root().node, Some(Node::Empty(_)))
+                    })
+                    .map(|chart| {
+                        let chart = chart.with_panel_scope(id, kind, &panels);
+                        let chart = match (kind, side) {
+                            (ScopeKind::Tool, _) => chart.fitting_no_scale(),
+                            (_, Some(side)) => chart
+                                .as_control(side, &inherit)
+                                .map_err(|e| exec_datafusion_err!("component `{id}`: {e}"))?,
+                            _ => chart,
+                        };
+                        Ok(match focus {
+                            Focus::None => chart,
+                            Focus::Ring => chart.focusable(),
+                            Focus::OwnRing => chart.focusable().own_focus_ring(),
+                        })
+                    })
+                    .transpose()
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let array =
             avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;
         Ok(ColumnarValue::Array(Arc::new(array)))

@@ -589,10 +589,6 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
     let mut axes: Vec<AxisGuide> = Vec::new();
     let mut plots: Vec<Vec<usize>> = vec![Vec::new(); inputs.resolved.tree.plots.len()];
     for (plot_index, plot_axes) in plots.iter_mut().enumerate() {
-        // A guide draws as a control, without axes or grid lines.
-        if inputs.resolved.tree.plots[plot_index].host.is_some() {
-            continue;
-        }
         // The axes of the plot so far, by channel and side.
         let mut seen: Vec<(Channel, GuideSide)> = Vec::new();
         for (index, group) in inputs.resolved.scales.iter().enumerate() {
@@ -1848,12 +1844,14 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
         })
         .collect();
     // A legend shows in each plot of its scales, and its owner's rules decide how many draw.
-    // A guide plot has no guide area of its own, so a legend for its scales shows on its host.
+    // A control that reads a host scale never duplicates its legend.
     for (index, legend) in legends.iter().enumerate() {
         let mut shown: Vec<usize> = Vec::new();
         for member in &inputs.resolved.scales[legend.group].members {
-            let layer_plot = tree.layers[member.layer].plot;
-            let plot = tree.plots[layer_plot].host.unwrap_or(layer_plot);
+            let plot = tree.layers[member.layer].plot;
+            if !member.fits && tree.plots[plot].host.is_some() {
+                continue;
+            }
             if !shown.contains(&plot) {
                 shown.push(plot);
             }

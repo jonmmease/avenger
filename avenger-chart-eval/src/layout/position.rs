@@ -126,7 +126,7 @@ impl Lowering<'_> {
             let style = &self.styles[node];
             ids.next_layer += 1;
             ids.layer = ids.next_layer;
-            let drawing = self.node(child, &slot, true, ids);
+            let drawing = self.node(child, &slot, true, Some(style), ids);
             let mut overlay = Overlay::new(drawing)
                 .position(axis(style, true), axis(style, false))
                 .frame(Frame::Padding);

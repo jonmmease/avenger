@@ -35,22 +35,27 @@ pub(crate) fn stops(
     boxes: &[avenger_chart_eval::EvaluatedBox],
 ) -> Vec<Instance> {
     let mut stops = Vec::new();
+    let mut add = |target| {
+        if !stops.contains(&target) {
+            stops.push(target);
+        }
+    };
     let mut views = boxes.iter().peekable();
     for (index, plot) in plots.iter().enumerate() {
         while let Some(view) = views.next_if(|b| b.plots_before <= index) {
-            stops.extend(component(view));
+            if let Some(target) = component(view) {
+                add(target);
+            }
         }
         for layer in plot.layers.iter().filter(|layer| layer.focusable) {
             let target = Instance {
                 id: layer.component.clone(),
                 panel: layer.repeated.then(|| plot.identity.panel_key()),
             };
-            if !stops.contains(&target) {
-                stops.push(target);
-            }
+            add(target);
         }
     }
-    stops.extend(views.filter_map(component));
+    views.filter_map(component).for_each(add);
     stops
 }
 

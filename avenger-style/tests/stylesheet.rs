@@ -73,10 +73,10 @@ fn unknown_elements_and_attributes_are_errors() {
 }
 
 #[test]
-fn marks_have_roles_and_plots_have_a_role() {
+fn marks_have_roles_and_plots_and_compositions_have_a_role() {
     let (_, diagnostics) = parse(
         "mark[role=outliers] { opacity: 1; } mark[roles~=boxplot] { opacity: 1; } \
-         plot[role=panels] { padding: 4px; }",
+         hconcat[role=panels] { padding: 4px; }",
     );
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     error(
@@ -213,7 +213,7 @@ fn invalid_values_are_errors_and_unknown_properties_are_warnings() {
         "`left` is not a valid value of `text-align`; use start, center, end, or auto",
     );
     error(
-        "plot[type=facet_grid] { gap: 10 20 30; }",
+        "facet-row { gap: 10 20 30; }",
         "`10 20 30` is not a valid value of `gap`; use one length or two",
     );
     error(
@@ -462,7 +462,7 @@ fn shorthands_set_their_longhands() {
         ":root { padding: 5 10; }
          scale { padding: 0.5; }
          plot-area { border: 1 solid #ddd; }
-         plot { gap: 4px 16px; }",
+         layout { gap: 4px 16px; }",
     );
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     let properties = |rule: usize| -> Vec<Property> {

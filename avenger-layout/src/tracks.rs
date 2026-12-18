@@ -605,6 +605,15 @@ pub(crate) fn allocate(
             leftover = 0.0;
         }
     }
+    place(sizes, gaps, distribute, leftover)
+}
+
+pub(crate) fn place(
+    sizes: Vec<f64>,
+    gaps: &[f64],
+    distribute: Distribute,
+    leftover: f64,
+) -> Allocation {
     let (offset, extra) = if leftover > 0.0 {
         distribution(distribute, leftover, sizes.len())
     } else {

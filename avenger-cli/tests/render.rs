@@ -55,6 +55,90 @@ fn svg_size(svg: &str) -> [f32; 2] {
 }
 
 #[test]
+fn inline_layout_and_text_decoration_follow_the_cascade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    std::fs::write(
+        root.join("boxes.av.sql"),
+        "FROM UNNEST([1]) AS n |> SELECT layout(
+        text_box('OK', classes=>['label'], background=>'#cedafa', border_color=>'#27396c'),
+        classes=>['panel'], padding=>16, background=>'#eafffa',
+        border_color=>'#307568', border_width=>3, border_radius=>12) AS chart;",
+    )
+    .unwrap();
+    let render = || {
+        let (code, _, error) = avenger(root, &["render", "boxes.av.sql", "-o", "boxes.svg"]);
+        assert_eq!(code, 0, "{error}");
+        std::fs::read_to_string(root.join("boxes.svg")).unwrap()
+    };
+    let plain = render();
+    for color in ["#cedafa", "#27396c", "#eafffa", "#307568"] {
+        assert!(plain.contains(color), "{color}");
+    }
+    assert!(plain.contains(r#"stroke-width="3""#));
+    std::fs::create_dir(root.join("styles")).unwrap();
+    std::fs::write(
+        root.join("styles/main.css"),
+        ".label { background: #efb277 !important; border-width: 4px }
+         .panel { background: #994411; border-width: 0 !important }",
+    )
+    .unwrap();
+    let styled = render();
+    assert!(styled.contains("#efb277") && !styled.contains("#cedafa"));
+    assert!(styled.contains("#eafffa") && !styled.contains("#994411"));
+    assert!(!styled.contains("#307568") && styled.contains("#27396c"));
+    assert!(styled.contains(r#"stroke-width="4""#));
+}
+
+#[test]
+fn a_childless_layout_paints_a_swatch_in_flex_and_grid() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    std::fs::create_dir(root.join("styles")).unwrap();
+    std::fs::write(
+        root.join("styles/main.css"),
+        ".swatch { padding:8px; background:#196a68; border:1px solid #e69131 }",
+    )
+    .unwrap();
+    for mode in ["flex", "grid"] {
+        let sql = format!(
+            "FROM UNNEST([1]) AS n |> SELECT layout(
+            item(layout(classes => ['swatch']), flex_basis => 40, flex_shrink => 0),
+            layout(), display => '{mode}', grid_template_columns => [track(40), track()]
+        ) AS chart;"
+        );
+        std::fs::write(root.join("swatch.av.sql"), sql).unwrap();
+        let (code, _, error) = avenger(root, &["render", "swatch.av.sql", "-o", "swatch.svg"]);
+        assert_eq!(code, 0, "{mode}: {error}");
+        let svg = std::fs::read_to_string(root.join("swatch.svg")).unwrap();
+        assert!(svg.contains("#196a68") && svg.contains("#e69131"), "{mode}");
+        assert!(svg_size(&svg)[1] >= 16.);
+    }
+}
+
+#[test]
+fn natural_height_includes_controls_that_wrap_at_the_final_width() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let report = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/canvas/reports/signal.av.qmd#1"
+    );
+    let render = |extra: &[&str]| {
+        let mut args = vec!["render", report, "-o", "signal.svg"];
+        args.extend_from_slice(extra);
+        let (code, _, error) = avenger(root, &args);
+        assert_eq!(code, 0, "{error}");
+        svg_size(&std::fs::read_to_string(root.join("signal.svg")).unwrap())
+    };
+    // The axis takes enough space to wrap the last checkbox above the player.
+    let [width, height] = render(&[]);
+    assert_eq!(height, render(&["--size", &format!("{width}x")])[1]);
+}
+
+#[test]
 fn a_chart_renders_to_svg_and_pdf_at_its_size() {
     let (_directory, root) = project();
     let (status, stdout, stderr) = avenger(

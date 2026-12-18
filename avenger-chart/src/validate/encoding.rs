@@ -307,8 +307,23 @@ impl Checker<'_> {
         })
     }
 
-    /// The type of the values of the first `scaled_` conditional value of `encoding`, which has
-    /// one.
+    fn scaled_arm_type(
+        &self,
+        value: &conditional_value::Kind,
+        table: &RecordBatch,
+        path: &str,
+    ) -> Result<Option<DataType>> {
+        Ok(match value {
+            conditional_value::Kind::ScaledField(name) => {
+                Some(column(table, name, path)?.data_type().clone())
+            }
+            conditional_value::Kind::ScaledValue(value) => {
+                Some(self.values.scalar(value, path)?.data_type().clone())
+            }
+            _ => None,
+        })
+    }
+
     fn scaled_conditional_type(
         &self,
         encoding: &proto::Encoding,
@@ -317,17 +332,59 @@ impl Checker<'_> {
     ) -> Result<DataType> {
         for (index, conditional) in encoding.conditional.iter().enumerate() {
             let path = format!("{path}.conditional[{index}]");
-            match &conditional.kind {
-                Some(conditional_value::Kind::ScaledField(name)) => {
-                    return Ok(column(table, name, &path)?.data_type().clone())
-                }
-                Some(conditional_value::Kind::ScaledValue(value)) => {
-                    return Ok(self.values.scalar(value, &path)?.data_type().clone())
-                }
-                _ => {}
+            if let Some(ty) =
+                self.scaled_arm_type(conditional.kind.as_ref().expect(REQUIRED), table, &path)?
+            {
+                return Ok(ty);
             }
         }
         unreachable!("an encoding with a scale has a scaled value")
+    }
+
+    /// A reader keeps its own scale declaration for standalone calls. Check
+    /// its input values against the scale it actually reads when hosted.
+    pub(super) fn inherited_scales(&self, resolved: &crate::resolve::Resolved) -> Result<()> {
+        for group in &resolved.scales {
+            for member in group.members.iter().filter(|m| !m.fits) {
+                let layer = &resolved.tree.layers[member.layer];
+                // A local tool layer can also have fits == false.
+                if resolved.tree.plots[layer.plot]
+                    .scale_host(&resolved.tree, member.channel)
+                    .is_none()
+                {
+                    continue;
+                }
+                let encoding = layer.mark.encoding(member.channel).expect(REQUIRED);
+                let scale = group.spec.r#type.as_ref().expect(REQUIRED);
+                let check = |ty: DataType, path: &str| {
+                    if takes_values(domain_values(scale), &ty) {
+                        Ok(())
+                    } else {
+                        Err(fail(path, format!(
+                            "`{}` cannot inherit `{}`: values of type {ty} are invalid on the host's {} scale",
+                            layer.identity.name(), member.channel.field_name(), type_name(scale)
+                        )))
+                    }
+                };
+                if encoding.kind.as_ref().is_some_and(is_scaled) {
+                    check(
+                        self.value_type(encoding, layer.table, &layer.path)?,
+                        &layer.path,
+                    )?;
+                }
+                for (i, arm) in encoding.conditional.iter().enumerate() {
+                    let path = format!("{}.conditional[{i}]", layer.path);
+                    if let Some(ty) = self.scaled_arm_type(
+                        arm.kind.as_ref().expect(REQUIRED),
+                        layer.table,
+                        &path,
+                    )? {
+                        check(ty, &path)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn encoding(

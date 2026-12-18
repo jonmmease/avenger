@@ -13,14 +13,14 @@ use crate::EvalWarning;
 
 /// The style fields that this module maps, by message, with the elements of the nodes that the
 /// message styles: every field of the format that is neither content nor deferred to a later
-/// evaluator, which `tests/style_fields.rs` checks. A message that holds a chart's title and its
-/// plot stands for the `chart` and its `plot`. A coordinate plot also has a `plot-area`.
+/// evaluator, which `tests/style_fields.rs` checks. A composition maps to its own
+/// element, and a coordinate plot also has a `plot-area`.
 /// `tests/naming.rs` checks the field names against the parts of these elements.
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     (
         "Layout",
-        &[Element::Plot],
+        &[Element::Layout],
         &[
             "padding",
             "padding_top",
@@ -35,8 +35,6 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "flex_direction",
             "flex_wrap",
             "display",
-            "wrap_mode",
-            "columns",
             "grid_template_columns",
             "grid_template_rows",
             "position",
@@ -48,13 +46,16 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "position_anchor",
             "position_area",
             "justify_items",
+            "background",
+            "border_color",
+            "border_width",
+            "border_radius",
         ],
     ),
     (
         "LayoutItem",
-        &[Element::Plot, Element::Widget, Element::Empty],
+        Element::LAYOUT_ITEMS,
         &[
-            "length",
             "flex_basis",
             "auto_basis",
             "flex_grow",
@@ -83,8 +84,12 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
     (
         "TextBox",
-        &[Element::Plot],
+        &[Element::TextBox],
         &[
+            "background",
+            "border_color",
+            "border_width",
+            "border_radius",
             "text_align",
             "font_family",
             "font_size",
@@ -116,10 +121,19 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "preferred_height",
         ],
     ),
-    ("Concat", &[Element::Chart, Element::Plot], &["gap"]),
+    (
+        "Concat",
+        &[
+            Element::HConcat,
+            Element::VConcat,
+            Element::FacetRow,
+            Element::FacetColumn,
+        ],
+        &["gap"],
+    ),
     (
         "Wrap",
-        &[Element::Chart, Element::Plot],
+        &[Element::Wrap, Element::FacetWrap],
         &["min_column_width", "max_columns", "gap"],
     ),
     (
@@ -567,22 +581,23 @@ fn guide_labels(tree: &mut Styled, node: NodeId, labels: Option<&proto::Labels>)
     px(tree, node, Property::Margin, labels.margin);
 }
 
-/// The box behind a legend or an attribution, as `background`, `border-color` with a solid
-/// `border-style`, `border-radius`, and `padding` of its node.
+/// Inline decoration shared by layouts, text boxes, legends and attributions.
 fn boxed(
     tree: &mut Styled,
     node: NodeId,
     background: &str,
     border_color: &str,
+    border_width: Option<f32>,
     border_radius: Option<f32>,
     padding: Option<f32>,
 ) {
     color(tree, node, Property::Background, background);
-    // A border color draws a solid border, whose width the styles give.
+    // A color supplies a solid border. Its width can still come from CSS.
     if !border_color.is_empty() {
         color(tree, node, Property::BorderColor, border_color);
         set(tree, node, Property::BorderStyle, "solid");
     }
+    px(tree, node, Property::BorderWidth, border_width);
     px(tree, node, Property::BorderRadius, border_radius);
     for property in [
         Property::PaddingTop,
@@ -1167,6 +1182,7 @@ fn legend_box(tree: &mut Styled, node: NodeId, legend: &proto::Legend) {
         node,
         &legend.background,
         &legend.border_color,
+        None,
         legend.border_radius,
         legend.padding,
     );
@@ -1257,6 +1273,7 @@ pub(crate) fn attribution(tree: &mut Styled, node: NodeId, attribution: &proto::
         node,
         &attribution.background,
         &attribution.border_color,
+        None,
         attribution.border_radius,
         attribution.padding,
     );
@@ -1327,13 +1344,15 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
         Value,
     };
     use proto::track::Size;
-    if let Some(n) = p.columns {
-        tree.set_inline(
-            node,
-            Property::GridTemplateColumns,
-            Value::Sequence(vec![Value::Keyword("auto"); n as usize]),
-        );
-    }
+    boxed(
+        tree,
+        node,
+        &p.background,
+        &p.border_color,
+        p.border_width,
+        p.border_radius,
+        None,
+    );
     for (prop, template) in [
         (Property::GridTemplateColumns, &p.grid_template_columns),
         (Property::GridTemplateRows, &p.grid_template_rows),
@@ -1413,16 +1432,6 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
             _ => None,
         },
     );
-    keyword(
-        tree,
-        node,
-        Property::WrapMode,
-        match p.wrap_mode() {
-            proto::WrapMode::Column => Some("column"),
-            proto::WrapMode::Greedy => Some("greedy"),
-            _ => None,
-        },
-    );
     for (property, alignment) in [
         (Property::AlignItems, p.align_items()),
         (Property::JustifyItems, p.justify_items()),
@@ -1492,7 +1501,6 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
     px(tree, node, Property::MaxWidth, p.max_width);
     px(tree, node, Property::MinHeight, p.min_height);
     px(tree, node, Property::MaxHeight, p.max_height);
-    px(tree, node, Property::FlexLength, p.length);
     for (prop, value) in [
         (Property::FlexGrow, p.flex_grow),
         (Property::FlexShrink, p.flex_shrink),
@@ -1528,6 +1536,15 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
 }
 
 pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
+    boxed(
+        tree,
+        node,
+        &p.background,
+        &p.border_color,
+        p.border_width,
+        p.border_radius,
+        None,
+    );
     font(
         tree,
         node,

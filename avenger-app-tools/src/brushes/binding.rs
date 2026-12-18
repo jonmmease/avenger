@@ -13,6 +13,8 @@ pub(crate) type Active<State> = Box<dyn Fn(&State) -> bool + Send + Sync>;
 /// when it claims presses.
 pub(crate) struct Binding<State, A, V> {
     pub(crate) areas: Areas<State, A>,
+    pub(crate) hit: Option<crate::AreaHit<State, A>>,
+    pub(crate) clip: fn(&State, &A) -> Option<Rect>,
     pub(crate) value: ValueOf<State, A, V>,
     pub(crate) on_change: Report<State, A, V>,
     pub(crate) on_settle: Report<State, A, V>,
@@ -28,6 +30,8 @@ where
     fn default() -> Self {
         Self {
             areas: Box::new(|_| Vec::new()),
+            hit: None,
+            clip: |_, _| None,
             value: Box::new(|_, _| V::default()),
             on_change: Box::new(|_, _, _| Rebuild::none()),
             on_settle: Box::new(|_, _, _| Rebuild::none()),
@@ -49,9 +53,18 @@ where
     }
 
     /// The areas where a press can start a gesture: none while the brush is inactive.
-    pub(crate) fn pressable_areas(&self, app: &State) -> Vec<(A, Rect)> {
+    pub(crate) fn pressable_areas(
+        &self,
+        app: &State,
+        at: [f32; 2],
+        trees: &avenger_eventstream::manager::SceneTrees<'_>,
+    ) -> Vec<(A, Rect)> {
         if (self.active)(app) {
-            self.usable_areas(app)
+            let mut areas = self.usable_areas(app);
+            if let Some(hit) = self.hit {
+                areas.retain(|(key, _)| hit(app, key, at, trees));
+            }
+            areas
         } else {
             Vec::new()
         }

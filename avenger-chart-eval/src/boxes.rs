@@ -15,7 +15,7 @@ use avenger_chart::{
     Chart,
 };
 use avenger_common::types::{TextAlign, TextBaseline};
-use avenger_layout::{Size, Solution};
+use avenger_layout::Size;
 use avenger_scenegraph::marks::{mark::SceneMark, rect::SceneRectMark, text::SceneTextMark};
 use avenger_style::{ComputedStyles, Property};
 use avenger_typst_label::LabelEngine;
@@ -121,7 +121,7 @@ pub(crate) fn draw(
     resolved: &Resolved,
     labels: &Labels,
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
+    solution: &crate::layout::Placed<'_>,
     nodes: &StyleNodes,
     styles: &ComputedStyles,
     marks: &mut Vec<(SlabId, SceneMark)>,

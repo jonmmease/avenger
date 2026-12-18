@@ -209,7 +209,24 @@ impl Chart {
         if let Some(view) = self.root_view() {
             view.focusable = true;
         } else {
-            self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+            self.each_plot(&mut |plot| {
+                each_layer!(plot, |layer| layer.focusable = true);
+                // A private guide can receive a press outside the plot. Route
+                // it to the outer scope, whose plots already draw the ring.
+                for guide in &mut plot.guide_views {
+                    if let Some(view) = guide
+                        .node
+                        .as_mut()
+                        .and_then(proto::node::Node::view_mut)
+                        .and_then(Option::as_mut)
+                    {
+                        if view.scopes.len() > 1 {
+                            view.focusable = true;
+                            view.own_focus_ring = true;
+                        }
+                    }
+                }
+            });
         }
         self
     }
@@ -236,21 +253,45 @@ impl Chart {
             .as_mut()
     }
 
-    /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
-    /// view of a component that draws in the guide area of the plot that its call overlays. A
-    /// chart whose root is not a plot stays as it is.
-    pub fn as_guide(mut self, orient: proto::Side) -> Self {
-        if let Some(proto::node::Node::Plot(plot)) = self
+    /// Place a plot or scoped component view beside its host plot.
+    pub fn as_guide(self, orient: proto::Side) -> Result<Self, ChartError> {
+        self.as_control(orient, &[])
+    }
+
+    /// Place the entire view on one side, borrowing only the requested scales.
+    /// Apply `with_scope` before placing a layout or text box.
+    pub fn as_control(
+        mut self,
+        orient: proto::Side,
+        inherit_scales: &[proto::Channel],
+    ) -> Result<Self, ChartError> {
+        use proto::node::Node;
+        let placement = proto::Guide {
+            orient: orient as i32,
+            inherit_scales: inherit_scales.iter().map(|&c| c as i32).collect(),
+        };
+        crate::validate::check_guide(&placement, "root")?;
+        match self
             .message
             .root
             .as_mut()
             .and_then(|root| root.node.as_mut())
         {
-            plot.guide = Some(proto::Guide {
-                orient: orient as i32,
-            });
+            Some(Node::Plot(plot)) => plot.guide = Some(placement),
+            Some(node @ (Node::Layout(_) | Node::Text(_))) => {
+                let view = node.view_mut().and_then(Option::as_mut).ok_or_else(|| {
+                    ChartError::invalid("root", "a compound control needs a component scope")
+                })?;
+                view.guide = Some(placement);
+            }
+            _ => {
+                return Err(ChartError::invalid(
+                    "root",
+                    "a hosted component must return a plot, layout or text box",
+                ))
+            }
         }
-        self
+        Ok(self)
     }
 
     /// The chart with `id` of kind `kind` as the outermost scope of each of its layers, before
@@ -282,6 +323,16 @@ impl Chart {
             id: id.to_string(),
             kind: kind as i32,
         };
+        // Plot-only concats and wraps keep their per-plot focus rings. A mixed
+        // view needs one box so its labels and padding also belong to the stop.
+        fn contains_box(node: &proto::Node) -> bool {
+            match &node.node {
+                Some(Node::Layout(_) | Node::Text(_)) => true,
+                Some(Node::Concat(p)) => p.children.iter().any(contains_box),
+                Some(Node::Wrap(p)) => p.children.iter().any(contains_box),
+                _ => false,
+            }
+        }
         let mut has_plot = false;
         self.each_plot(&mut |plot| {
             has_plot = true;
@@ -298,10 +349,9 @@ impl Chart {
         });
         let mut root = true;
         self.each_node(&mut |node| {
-            // Existing plot-based concats and wraps keep their per-plot rings.
-            let owns_box = !has_plot || matches!(node.node, Some(Node::Layout(_) | Node::Text(_)));
+            let owns_box = root && (!has_plot || contains_box(node));
             if let Some(view) = node.node.as_mut().and_then(Node::view_mut) {
-                if root && owns_box {
+                if owns_box {
                     view.get_or_insert_with(Default::default);
                 }
                 if let Some(view) = view {
@@ -377,6 +427,9 @@ impl Chart {
             }
             (each.widgets.iter()).for_each(|w| widget(w, found));
             (each.guides.iter()).for_each(|guide| plot(guide, found, key));
+            each.guide_views
+                .iter()
+                .for_each(|view| node(view, found, key));
         }
         fn node(each: &proto::Node, found: &mut BTreeSet<String>, key: Option<&str>) {
             use proto::node::Node;
@@ -429,6 +482,10 @@ impl Chart {
             use proto::node::Node;
             visit(node);
             match &mut node.node {
+                Some(Node::Plot(p)) => p
+                    .guide_views
+                    .iter_mut()
+                    .for_each(|child| walk(child, visit)),
                 Some(Node::Layout(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
                 Some(Node::Concat(concat)) => {
                     (concat.children.iter_mut()).for_each(|child| walk(child, visit))
@@ -480,6 +537,7 @@ fn plot_is_interactive(plot: &proto::Plot) -> bool {
     !plot.tools.is_empty()
         || !plot.widgets.is_empty()
         || plot.guides.iter().any(plot_is_interactive)
+        || plot.guide_views.iter().any(node_is_interactive)
         || match &plot.coord {
             Some(Coord::Cartesian(cartesian)) => {
                 (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())

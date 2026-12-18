@@ -21,11 +21,6 @@ const FILLED: &str = "a setting of the mark that chooses between filling and out
 
 /// The style fields that are not a leaf of their node by name, with the reason.
 const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "Layout",
-        "wrap_mode",
-        "The CSS extension uses the -avenger- prefix.",
-    ),
     ("LayoutItem", "row", "The start line is grid-row-start."),
     (
         "LayoutItem",
@@ -40,11 +35,6 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "LayoutItem",
-        "length",
-        "The CSS extension is -avenger-flex-length.",
-    ),
-    (
-        "LayoutItem",
         "auto_basis",
         "The auto keyword of flex-basis shares the basis oneof.",
     ),
@@ -54,11 +44,16 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[
 ];
 
 /// The messages outside the style tree whose fields start with the name of an element, with the
-/// element that they stand for and the reason.
-const OUTSIDE: &[(&str, Element, &str)] = &[(
+/// elements that they stand for and the reason.
+const OUTSIDE: &[(&str, &[Element], &str)] = &[(
     "PartRules",
-    Element::Plot,
-    "the rules of the layout name the parts of a plot, as `axis_labels`",
+    &[
+        Element::Plot,
+        Element::FacetRow,
+        Element::FacetColumn,
+        Element::FacetWrap,
+    ],
+    "part rules name guides of plots and facet headers of compositions",
 )];
 
 /// The fields of each message of the format, with its oneofs, by message name.
@@ -136,7 +131,7 @@ fn holders(message: &str) -> Option<Vec<Element>> {
     let outside = (OUTSIDE.iter()).find(|(name, _, _)| *name == message);
     match (styled, outside) {
         (Some((_, elements, _)), _) => Some(elements.to_vec()),
-        (None, Some((_, element, _))) => Some(vec![*element]),
+        (None, Some((_, elements, _))) => Some(elements.to_vec()),
         (None, None) => None,
     }
 }
@@ -245,6 +240,16 @@ fn a_word_that_names_an_element_starts_only_the_settings_of_that_part() {
     for (message, names) in fields() {
         let parts = holders(&message).map(|holders| parts(&holders));
         for field in &names {
+            // Layer metadata records roles from merged layers. It does not
+            // configure a child of the anchored overlay composition.
+            if field == "overlay_roles"
+                && matches!(
+                    message.as_str(),
+                    "CanvasLayer" | "CartesianLayer" | "GeoLayer" | "PolarLayer"
+                )
+            {
+                continue;
+            }
             if message == "Layout"
                 && matches!(
                     field.as_str(),

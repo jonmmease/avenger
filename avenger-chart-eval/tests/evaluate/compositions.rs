@@ -575,58 +575,41 @@ fn titles_of_compositions_run_along_their_side() {
 
 #[test]
 fn layout_reflows_at_the_padded_breakpoint() {
-    use avenger_chart::proto::{FlexWrap, Layout, TextBox, WrapMode};
-    for wrap in [WrapMode::Greedy, WrapMode::Column] {
-        let items = ["a", "b", "c"].map(|name| {
-            Layout::builder()
-                .gap(6.)
-                .id(name)
-                .interactive(true)
-                .children([TextBox::new(name).min_width(60.)])
-        });
-        let chart = Chart::builder(
-            Layout::builder()
-                .flex_wrap(FlexWrap::Wrap)
-                .gap(6.)
-                .children(items)
-                .wrap_mode(wrap)
-                .padding(4.),
-        )
-        .padding_left(0.)
-        .padding_right(0.)
-        .padding_top(0.)
-        .padding_bottom(0.)
-        .build()
-        .unwrap();
-        let mut eval = evaluator(&chart);
-        for width in [200., 199., 200.] {
-            let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
-            let boxes = evaluated.boxes;
-            assert_eq!(boxes.len(), 3);
-            let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
-            let [x, y, w, h] = rects[0];
-            assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
-            assert_eq!(
-                rects[1][0],
-                if width == 200. || wrap == WrapMode::Greedy {
-                    70.
-                } else {
-                    4.
-                },
-                "{rects:?}"
-            );
-            assert_eq!(
-                rects[2][1],
-                if width == 200. {
-                    4.
-                } else if wrap == WrapMode::Greedy {
-                    4. + h + 6.
-                } else {
-                    4. + 2. * (h + 6.)
-                },
-                "{rects:?}"
-            );
-        }
+    use avenger_chart::proto::{FlexWrap, Layout, TextBox};
+    let items = ["a", "b", "c"].map(|name| {
+        Layout::builder()
+            .gap(6.)
+            .id(name)
+            .interactive(true)
+            .children([TextBox::new(name).min_width(60.)])
+    });
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .gap(6.)
+            .children(items)
+            .padding(4.),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    for width in [200., 199., 200.] {
+        let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
+        let boxes = evaluated.boxes;
+        assert_eq!(boxes.len(), 3);
+        let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+        let [x, y, w, h] = rects[0];
+        assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
+        assert_eq!(rects[1][0], 70., "{rects:?}");
+        assert_eq!(
+            rects[2][1],
+            if width == 200. { 4. } else { 4. + h + 6. },
+            "{rects:?}"
+        );
     }
 }
 
@@ -807,7 +790,7 @@ fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
     let run = |justify: Option<JustifyContent>, css: &str| {
         let children = ["a", "b"].map(|id| {
             Node::layout(Layout::builder().id(id).interactive(true).padding(12.))
-                .item(LayoutItem::builder().length(60.))
+                .item(LayoutItem::builder().flex_basis(60.).flex_shrink(0.))
         });
         let mut row = Layout::builder()
             .classes(["tools"])
@@ -834,6 +817,9 @@ fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
         first,
         [[0., 0., 400., 24.], [0., 0., 60., 24.], [60., 0., 60., 24.]]
     );
+    // A zero shrink factor still respects the minimum on the outer box.
+    let bounded = run(None, ".tools > layout { min-width: 80px }");
+    assert_eq!(bounded[1][2], 80.);
     let between = run(Some(JustifyContent::SpaceBetween), "");
     assert_eq!(between[2][0], 340.);
     assert_eq!(between, run(None, ".tools {justify-content:space-between}"));
@@ -880,8 +866,8 @@ fn layout_wraps_then_grows_each_line_with_its_own_weights() {
             .unwrap();
         let css=match source {
             0=>"",
-            1=>".tools { flex-wrap:wrap; gap:10px } .tools > plot { flex:1 1 100px } #b {flex-grow:2}",
-            _=>".tools {flex-wrap:wrap;gap:10px} .tools > plot {flex-basis:100px}",
+            1=>".tools { flex-wrap:wrap; gap:10px } .tools > layout { flex:1 1 100px } #b {flex-grow:2}",
+            _=>".tools {flex-wrap:wrap;gap:10px} .tools > layout {flex-basis:100px}",
         };
         let mut eval =
             ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
@@ -1020,7 +1006,7 @@ fn grid_templates_from_sql_and_css_give_the_same_slots() {
     let out = natural.evaluate(&HostInputs::default()).unwrap();
     assert_eq!(out.boxes[1].rect, [110., 0., 8., 8.]);
     let mut dormant = grid_eval(
-        row().columns(3),
+        row().grid_template_columns(vec![Track::builder(); 3]),
         "@container (width >= 600px) { .dashboard {display:grid} }",
     );
     assert_eq!(rects(&mut dormant, 599.)[1][0], 8.);
@@ -1508,5 +1494,522 @@ fn positioned_rail_uses_its_own_scale_insets_in_flex_and_grid() {
                 .unwrap(),
             (7., 73.)
         );
+    }
+}
+
+#[test]
+fn an_absolute_child_inside_a_hosted_layout_takes_no_guide_space() {
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side};
+    let chart = |badge| {
+        let plot = || {
+            Plot::cartesian(
+                CartesianPlot::new([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight"),
+                )])
+                .no_guides(),
+            )
+        };
+        let mut children = vec![NodeBuilder::from(plot().width(100.).height(20.))];
+        if badge {
+            children.push(
+                NodeBuilder::from(Layout::builder().interactive(true).id("badge")).item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .right("2px")
+                        .top("3px")
+                        .width(14.)
+                        .height(30.)
+                        .flex_grow(1.),
+                ),
+            );
+        }
+        let view = Chart::builder(Layout::builder().children(children))
+            .build()
+            .unwrap()
+            .with_scope("player", ScopeKind::Component)
+            .as_guide(Side::Bottom)
+            .unwrap();
+        Chart::builder(plot().overlay([view])).build().unwrap()
+    };
+    let mut plain = evaluator(&chart(false));
+    let mut decorated = evaluator(&chart(true));
+    for width in [360., 180., 360.] {
+        let size = host([width, 200.]);
+        let expected = plain.evaluate(&size).unwrap();
+        let out = decorated.evaluate(&size).unwrap();
+        assert_eq!(out.plots[0].rect, expected.plots[0].rect);
+        assert_eq!(out.plots[1].rect, expected.plots[1].rect);
+        let [x, y, w, _] = out.plots[1].rect;
+        let badge = out
+            .boxes
+            .iter()
+            .find(|b| b.target.as_ref().and_then(|t| t.given_id()) == Some("player.badge"))
+            .unwrap();
+        assert_eq!(badge.rect, [x + w - 16., y + 3., 14., 30.]);
+    }
+}
+
+#[test]
+fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side};
+    let base = Plot::cartesian(
+        CartesianPlot::new([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight"),
+        )])
+        .no_guides(),
+    );
+    let item = |id: &str, min: f32, preferred: f32| {
+        let plot = Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+        .min_width(min)
+        .preferred_width(preferred)
+        .height(20.);
+        let mut child = NodeBuilder::from(plot);
+        if id == "rail" {
+            child = child.item(LayoutItem::builder().flex_grow(1.).max_width(260.));
+        }
+        Chart::builder(Layout::builder().children([child]))
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let chart = Chart::builder(base.overlay([
+        item("left", 30., 30.),
+        item("rail", 80., 200.),
+        item("end", 100., 100.),
+    ]))
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    for (width, rail, wrap) in [
+        (304., 150., false),
+        (234., 80., false),
+        (233., 191., true),
+        (400., 246., false),
+        (520., 260., false),
+    ] {
+        let result = eval.evaluate(&host([width, 220.])).unwrap();
+        let areas: Vec<_> = result.plots.iter().map(|p| p.rect).collect();
+        assert_eq!(areas.len(), 4);
+        assert_eq!(areas[1][2], 30., "{width}: {areas:?}");
+        assert_eq!(areas[2][2], rail, "{width}: {areas:?}");
+        assert_eq!(areas[3][1] > areas[1][1], wrap, "{width}: {areas:?}");
+    }
+}
+
+#[test]
+fn controls_share_only_the_length_their_active_layout_can_use() {
+    use avenger_chart::proto::{Layout, ScopeKind, Side};
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    for side in [Side::Bottom, Side::Right] {
+        let vertical = side == Side::Right;
+        let along = if vertical { 3 } else { 2 };
+        let build = |id: &str, size: f32| {
+            let rail = if vertical {
+                plot().width(20.).min_height(40.).preferred_height(size)
+            } else {
+                plot().height(20.).min_width(40.).preferred_width(size)
+            };
+            Chart::builder(Layout::builder().classes([id]).children([rail]))
+                .build()
+                .unwrap()
+                .with_scope(id, ScopeKind::Component)
+                .focusable()
+                .as_guide(side)
+                .unwrap()
+        };
+        let chart = Chart::builder(plot().overlay([build("buttons", 120.), build("player", 160.)]))
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+        let column = if vertical {
+            ".buttons, .player {flex-direction: column}"
+        } else {
+            ""
+        };
+        let cap = if vertical { "max-height" } else { "max-width" };
+        let length = if vertical { "height" } else { "width" };
+        let track = if vertical { "rows" } else { "columns" };
+        let growth = "layout.player[guide] > plot {flex-grow:1}";
+        let cross = if vertical { "row" } else { "column" };
+        let stretch = format!(".buttons {{flex-direction:{cross};align-items:stretch}}");
+        let grid = format!(".player {{ display:grid;grid-template-{track}:1fr }}");
+        let fixed = format!(".player {{ display:grid;grid-template-{track}:160px }}");
+        let capped = format!(".buttons > plot {{ flex-grow: 1; {cap}:150px }}");
+        let area_cap =
+            format!(".buttons > plot {{flex-grow:1}} .buttons > plot > plot-area {{{cap}:150px}}");
+        for (rules, want) in [
+            (String::new(), [120., 160.]),
+            (growth.to_string(), [120., 280.]),
+            (format!("{growth} {capped}"), [150., 250.]),
+            (format!("{growth} {area_cap}"), [150., 250.]),
+            (grid, [120., 280.]),
+            (fixed, [120., 160.]),
+            (
+                format!("{growth} {stretch} .buttons > plot {{align-self:start}}"),
+                [120., 280.],
+            ),
+            (format!("{growth} {stretch}"), [180., 220.]),
+            (
+                format!("{growth} {stretch} .buttons > plot {{{cap}:150px}}"),
+                [150., 250.],
+            ),
+            (
+                format!("{growth} {stretch} .buttons > plot {{{length}:120px}}"),
+                [120., 280.],
+            ),
+        ] {
+            let css = format!("{column} {rules}");
+            let mut eval =
+                ChartEvaluator::new(chart.clone(), cascade_with(&css), engine(), Registry::new())
+                    .unwrap();
+            for length in [412., 180., 412.] {
+                let size = if vertical {
+                    [240., length]
+                } else {
+                    [length, 240.]
+                };
+                let result = eval.evaluate(&host(size)).unwrap();
+                if length == 412. {
+                    assert_eq!(result.boxes.len(), 2);
+                    for (i, length) in want.into_iter().enumerate() {
+                        assert_eq!(result.boxes[i].rect[along], length, "{side:?} {css}");
+                        assert_eq!(result.plots[i + 1].rect[along], length, "{side:?} {css}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hosted_labels_stay_compact_and_a_nested_plot_keeps_its_natural_size() {
+    use avenger_chart::proto::{FlexDirection, Layout, LayoutItem, ScopeKind, Side, TextBox};
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let labels = Layout::builder()
+        .flex_direction(FlexDirection::Column)
+        .children([Layout::builder().children([TextBox::new("A").min_width(60.)])]);
+    let guide = |id: &str, view| {
+        Chart::builder(view)
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let player = Layout::builder()
+        .children([NodeBuilder::from(plot()).item(LayoutItem::builder().flex_grow(1.))]);
+    let chart = Chart::builder(plot().overlay([guide("labels", labels), guide("rail", player)]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let result = evaluate(&chart, [412., 460.]);
+    let rail = result.plots[1].rect;
+    assert_eq!(&rail[2..], &[340., 200.]);
+    assert!(result
+        .boxes
+        .iter()
+        .any(|b| b.ring.is_some() && b.rect[2] == 60.));
+}
+
+#[test]
+fn a_hosted_wrap_remeasures_its_height_and_keeps_one_outer_box() {
+    for gap in [0., 6.] {
+        check_hosted_wrap(gap);
+    }
+}
+
+fn check_hosted_wrap(gap: f32) {
+    use avenger_chart::proto::{FlexWrap, Layout, ScopeKind, Side, TextBox};
+    let children = ["A", "B", "C"].map(|id| {
+        Layout::builder()
+            .id(id)
+            .interactive(true)
+            .children([TextBox::new(id).min_width(60.)])
+    });
+    let flow = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .gap(gap)
+            .children(children)
+            .padding(4.),
+    )
+    .build()
+    .unwrap()
+    .with_scope("tags", ScopeKind::Component)
+    .focusable()
+    .as_guide(Side::Bottom)
+    .unwrap();
+    let base = Plot::cartesian(
+        CartesianPlot::new([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight"),
+        )])
+        .no_guides(),
+    );
+    let chart = Chart::builder(base.overlay([flow]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = evaluator(&chart);
+    let natural = 188. + gap * 2.;
+    for width in [natural, natural - 1., 500.] {
+        let result = eval.evaluate(&host([width, 220.])).unwrap();
+        assert_eq!(result.boxes.len(), 4);
+        let outer = result.boxes.iter().find(|b| b.ring.is_some()).unwrap();
+        let items = result
+            .boxes
+            .iter()
+            .filter(|b| b.target.is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(outer.rect[2], width.min(natural));
+        assert_eq!(items[0].rect[0], outer.rect[0] + 4.);
+        assert_eq!(items[0].rect[1], outer.rect[1] + 4.);
+        assert_eq!(
+            items[0].rect[1] < items[2].rect[1],
+            width < natural,
+            "{:?}",
+            result.boxes
+        );
+        assert!(outer.rect[1] + outer.rect[3] >= items[2].rect[1] + items[2].rect[3] + 3.99);
+        assert_eq!(count(&chart, [width, 220.], "C"), 1);
+    }
+}
+
+#[test]
+fn a_hosted_plot_reserves_space_only_for_requested_guides() {
+    use avenger_chart::proto::{Layout, ScopeKind, Side};
+    for explicit in [false, true] {
+        let mut x = Encoding::scaled_field("weight");
+        let mut color = Encoding::scaled_field("origin");
+        if explicit {
+            x = x.axis(Axis::builder().title("Frame"));
+            color = color.legend(Legend::builder().title("Source"));
+        }
+        let slider = Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x(x).color(color),
+        )])
+        .width(170.)
+        .height(28.);
+        let view = Chart::builder(Layout::builder().children([slider]))
+            .build()
+            .unwrap()
+            .with_scope("slider", ScopeKind::Component)
+            .as_guide(Side::Bottom)
+            .unwrap();
+        let host = Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("mpg"),
+        )]);
+        let chart = Chart::builder(host.overlay([view])).build().unwrap();
+        let size = [620., 410.];
+        for title in ["Frame", "Source"] {
+            assert_eq!(count(&chart, size, title), usize::from(explicit), "{title}");
+        }
+        for title in ["weight", "origin"] {
+            assert_eq!(count(&chart, size, title), 0, "{title}");
+        }
+        assert_eq!(count(&chart, size, "mpg"), 1);
+    }
+}
+
+#[test]
+fn a_guide_uses_the_plot_areas_computed_preferred_length_and_thickness() {
+    use avenger_chart::proto::Side;
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let guide = Chart::builder(plot().classes(["rail"]))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let chart = Chart::builder(plot().overlay([guide.clone(), guide]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let css =
+        ".rail[guide=bottom] > plot-area { contain-intrinsic-width: 120px; contain-intrinsic-height: 26px; }";
+    let mut eval =
+        ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+    let result = eval.evaluate(&host([412., 220.])).unwrap();
+    let first = result.plots[1].rect;
+    let second = result.plots[2].rect;
+    assert_eq!(&first[2..], &[206., 26.]);
+    assert_eq!(first[1], second[1]);
+    assert_eq!(second[0] - first[0], 206.);
+}
+
+#[test]
+fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
+    use avenger_chart::proto::Side;
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let make = |p| {
+        Chart::builder(p)
+            .build()
+            .unwrap()
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let rail = || plot().min_width(80.).preferred_width(160.).height(20.);
+    let chart = Chart::builder(plot().overlay([make(rail().max_width(240.)), make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 220.]);
+    let first = out.plots[1].rect;
+    let second = out.plots[2].rect;
+    assert_eq!(first[2], 240.);
+    assert_eq!(second[0], first[0] + first[2]);
+    assert_eq!(second[2], 360.);
+
+    // The cap is on the drawing area. The local legend takes a separate share.
+    let with_legend = Plot::cartesian([CartesianLayer::symbol(
+        cars_dataset(),
+        SymbolMark::builder()
+            .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
+    )])
+    .preferred_width(160.)
+    .max_width(160.)
+    .height(90.);
+    let chart = Chart::builder(plot().overlay([make(with_legend), make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 300.]);
+    assert_eq!(out.plots[1].rect[2], 160.);
+    assert!(out.plots[2].rect[0] > 160.);
+    assert_eq!(count(&chart, [600., 300.], "Source"), 1);
+}
+
+#[test]
+fn reading_a_host_color_scale_adds_no_categories_or_legends() {
+    use arrow::array::StringArray;
+    use avenger_chart::proto::{Channel, ScopeKind, Side};
+    let plot = |values: Vec<Option<&str>>| {
+        let table =
+            RecordBatch::try_from_iter([("kind", Arc::new(StringArray::from(values)) as ArrayRef)])
+                .unwrap();
+        Plot::cartesian([CartesianLayer::symbol(
+            table,
+            SymbolMark::builder().color("kind"),
+        )])
+    };
+    let view = Chart::builder(plot(vec![Some("alpha"), Some("other"), None]))
+        .build()
+        .unwrap()
+        .with_scope("reader", ScopeKind::Component)
+        .as_control(Side::Bottom, &[Channel::Color])
+        .unwrap();
+    let chart = Chart::builder(plot(vec![Some("alpha"), Some("beta")]).overlay([view]))
+        .build()
+        .unwrap();
+    let size = [420., 280.];
+    for word in ["alpha", "beta", "kind"] {
+        assert_eq!(count(&chart, size, word), 1, "{word}");
+    }
+    assert_eq!(count(&chart, size, "other"), 0);
+}
+
+#[test]
+fn repeated_layouts_reflow_at_fractional_widths_without_moving_the_labels() {
+    use avenger_chart::proto::{FlexWrap, Layout, TextBox};
+    let items = (0..48).map(|i| {
+        Layout::builder()
+            .id(format!("item{i}"))
+            .interactive(true)
+            .padding(4.)
+            .children([TextBox::new("A").min_width(52.5)])
+    });
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .children(items)
+            .gap(6.),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    // Three items at 60.5 px each and two gaps at 6 px each.
+    for (width, columns) in [(193.5, 3), (193.25, 2), (525.5, 7), (193.5, 3)] {
+        let out = eval
+            .evaluate(&HostInputs {
+                width: Some(width),
+                ..Default::default()
+            })
+            .unwrap();
+        let first = &out.boxes[0];
+        assert_eq!(out.boxes.len(), 48);
+        assert_eq!(first.rect[2], 60.5);
+        assert_eq!(
+            out.boxes
+                .iter()
+                .take_while(|item| item.rect[1] == first.rect[1])
+                .count(),
+            columns
+        );
+        assert_eq!(out.boxes[1].rect[0] - first.rect[0], 66.5);
+        assert_eq!(
+            scene_texts(&out.scene.marks)
+                .iter()
+                .filter(|s| *s == "A")
+                .count(),
+            48
+        );
+        let [_, y, _, h] = out.boxes[47].rect;
+        assert!(y + h <= out.scene.height);
     }
 }

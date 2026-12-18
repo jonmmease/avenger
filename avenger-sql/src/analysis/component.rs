@@ -18,18 +18,6 @@ const SIDES: [&str; 4] = ["bottom", "top", "left", "right"];
 /// The error of an `orient` that names no side.
 const ORIENT_SIDES: &str = "the `orient` of a component is 'bottom', 'top', 'left', or 'right'";
 
-/// The position channels of a view, where a component in `controls => [...]` takes no `axis`.
-const POSITIONS: [&str; 8] = [
-    "x",
-    "y",
-    "x2",
-    "y2",
-    "theta",
-    "radius",
-    "longitude",
-    "latitude",
-];
-
 /// How a component's parameter passes its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -88,6 +76,7 @@ pub(crate) struct Component {
     /// The side of the plot where a call of a component in `controls => [...]` draws, without an
     /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
     pub orient: String,
+    pub inherit_scales: Vec<avenger_chart::proto::Channel>,
     /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
     /// so its body reads the rows of the keys while it has the focus.
     pub focusable: bool,
@@ -381,37 +370,6 @@ fn in_layer_positional(call: &ast::CallExpr) -> bool {
         .and_then(|list| list.parent())
         .and_then(ast::CallExpr::cast);
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
-}
-
-/// The channel and the range of the first `axis` option of a call of a position channel in
-/// `view` that enables or configures an axis (anything other than literal `FALSE` or `NULL`).
-fn guide_axis(view: &ast::Query) -> Option<(String, TextRange)> {
-    let positions = POSITIONS.map(String::from);
-    (view.syntax().descendants())
-        .filter_map(ast::CallExpr::cast)
-        .find_map(|call| {
-            let channel = called(&call, &positions)?;
-            let list = call.arg_list()?;
-            list.arguments().find_map(|argument| match argument {
-                ast::Argument::NamedArg(arg)
-                    if (arg.name_ref().and_then(|name| name.text()))
-                        .is_some_and(|name| name.eq_ignore_ascii_case("axis")) =>
-                {
-                    let disabled = arg.expr().is_some_and(|expr| {
-                        matches!(
-                            expr,
-                            ast::Expr::Literal(lit)
-                                if matches!(
-                                    lit.kind(),
-                                    Some(ast::LiteralKind::False | ast::LiteralKind::Null)
-                                )
-                        )
-                    });
-                    (!disabled).then(|| (channel.clone(), arg.syntax().text_range()))
-                }
-                _ => None,
-            })
-        })
 }
 
 /// The `GROUP BY` of a pipe `AGGREGATE` that holds `call` in its items, or in a subquery of
@@ -806,6 +764,8 @@ impl super::Pass<'_> {
             );
         }
         let mut orient: Option<(String, TextRange)> = None;
+        let mut inherit_scales = Vec::new();
+        let mut seen_inherit = false;
         let mut focusable = false;
         let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
@@ -850,6 +810,43 @@ impl super::Pass<'_> {
                     match option.eq_ignore_ascii_case("focusable") {
                         true => focusable = value,
                         false => focus_ring = Some((value, entry.syntax().text_range())),
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("inherit_scales") {
+                    let range = entry.syntax().text_range();
+                    if seen_inherit {
+                        self.error(range, "duplicate option `inherit_scales`");
+                        continue;
+                    }
+                    seen_inherit = true;
+                    if is_tool {
+                        self.error(range, "only a component can request `inherit_scales`");
+                        continue;
+                    }
+                    let Some(ast::Expr::ArrayExpr(array)) = entry.expr() else {
+                        self.error(
+                            range,
+                            "`inherit_scales` takes an array of channel names such as ['color']",
+                        );
+                        continue;
+                    };
+                    for expr in array.exprs() {
+                        let name = super::expr::literal_string(&expr);
+                        let Some(channel) = avenger_chart::resolve::inheritable_channels()
+                            .find(|c| Some(c.field_name()) == name.as_deref())
+                        else {
+                            self.error(expr.syntax().text_range(),"`inherit_scales` needs a non-position channel with its own scale, such as 'color' or 'size'");
+                            continue;
+                        };
+                        if inherit_scales.contains(&channel) {
+                            self.error(
+                                expr.syntax().text_range(),
+                                "duplicate channel in `inherit_scales`",
+                            );
+                            continue;
+                        }
+                        inherit_scales.push(channel);
                     }
                     continue;
                 }
@@ -1185,6 +1182,7 @@ impl super::Pass<'_> {
             name,
             is_tool,
             orient,
+            inherit_scales,
             focusable,
             focus_ring,
             params,
@@ -2330,7 +2328,7 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        let view = definition.view()?;
+        definition.view()?;
         let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library);
         let in_controls = in_host_array(call, crate::library::avenger::CONTROLS, self.library);
         if definition.is_tool && !in_tools {
@@ -2394,33 +2392,12 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        if guide {
-            if let Some((channel, option)) = guide_axis(&view) {
-                self.report(
-                    option,
-                    format!(
-                        "In {}: a control in `controls => [...]` draws in the guide area of its \
-                         plot without axes, so the position `{channel}` of its view takes no `axis`",
-                        definition.name
-                    ),
-                )
-                .help(format!(
-                    "remove the `axis`, or call {} outside `controls => [...]`, where its view \
-                     draws in a cell of its own with its axes",
-                    definition.name
-                ));
-                return None;
-            }
-        }
-        let placement = match definition.is_tool {
-            true => None,
-            // The side of a control, which draws in the guide area of the plot of its host.
-            false => Some(
-                (super::selection::named(call.arg_list().as_ref(), "orient").as_ref())
-                    .and_then(super::expr::literal_string)
-                    .unwrap_or_else(|| definition.orient.clone()),
-            ),
-        };
+        let placement = guide.then(|| {
+            super::selection::named(call.arg_list().as_ref(), "orient")
+                .as_ref()
+                .and_then(super::expr::literal_string)
+                .unwrap_or_else(|| definition.orient.clone())
+        });
         self.instances[instance].statement = Some(self.statement);
         let args = self.component_args(&definition, call)?;
         if !panel_columns.is_empty() {
@@ -2449,7 +2426,8 @@ impl super::Pass<'_> {
             Owner::Component
         };
         self.owner_id(call.arg_list().as_ref(), Some(&local), owner, range);
-        let saved_guide = std::mem::replace(&mut self.in_guide, guide);
+        let saved_guide = self.in_guide;
+        self.in_guide |= guide;
         let value = if definition.params.iter().any(|param| param.row) {
             self.row_view(&definition, &args, instance, bound, scope, range)
         } else {
@@ -2459,7 +2437,13 @@ impl super::Pass<'_> {
         Some(crate::library::subquery::component(
             value?,
             &local,
+            if definition.is_tool {
+                avenger_chart::proto::ScopeKind::Tool
+            } else {
+                avenger_chart::proto::ScopeKind::Component
+            },
             placement.as_deref(),
+            &definition.inherit_scales,
             focus(&definition),
             &panel_columns,
         ))
