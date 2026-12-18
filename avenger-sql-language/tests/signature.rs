@@ -495,3 +495,11 @@ fn a_pipe_supplies_the_relation_before_the_selector() {
     let s = help("CREATE TABLE FUNCTION f(src ANY TABLE, measure COLUMN OF src) AS (FROM src); FROM penguins |> CALL f($0body_mass_g)").unwrap();
     assert_eq!(s.signatures[0].active_parameter, Some(1));
 }
+
+#[test]
+fn generic_prefix_preserves_the_active_parameter() {
+    let help=help("CREATE FUNCTION choose<T>(x T, y T) RETURNS T AS (x); FROM penguins |> SELECT choose(species, $0island)").unwrap();
+    let sig = &help.signatures[0];
+    assert!(sig.label.starts_with("choose<T>("), "{}", sig.label);
+    assert_eq!(active(sig), Some("y T"));
+}

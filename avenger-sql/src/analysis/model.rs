@@ -247,6 +247,12 @@ pub struct NameUse {
 /// What a name refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Definition {
+    /// A type parameter in a SQL declaration. Its spelling includes any bound.
+    TypeParameter {
+        declaration: String,
+        definition: TextRange,
+    },
+
     Column(Column),
     RangeVariable {
         name: String,
@@ -347,6 +353,7 @@ impl Definition {
     /// selection, a temporary function, or a component or tool of the script.
     pub fn range(&self) -> Option<TextRange> {
         match self {
+            Definition::TypeParameter { definition, .. } => Some(*definition),
             Definition::RangeVariable { definition, .. }
             | Definition::Query { definition, .. }
             | Definition::Variable { definition, .. }

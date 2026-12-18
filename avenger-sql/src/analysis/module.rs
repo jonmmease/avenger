@@ -139,6 +139,8 @@ fn analyze(
             ty: None,
         });
     let members = functions.chain(components).chain(constants).collect();
+    super::generic::record_names(&mut pass.model, root);
+
     ModuleAnalysis {
         relations: pass
             .relations

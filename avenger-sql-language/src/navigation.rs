@@ -40,6 +40,7 @@ enum Key {
         name: String,
     },
     RangeVariable(TextRange),
+    TypeParameter(TextRange),
     Query(TextRange),
     Variable(TextRange),
     Function(TextRange),
@@ -53,6 +54,7 @@ impl Key {
                 range: column.definition?,
                 name: column.name.to_ascii_lowercase(),
             },
+            Definition::TypeParameter { definition, .. } => Key::TypeParameter(*definition),
             Definition::RangeVariable { definition, .. } => Key::RangeVariable((*definition)?),
             Definition::Query { definition, .. } => Key::Query((*definition)?),
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
@@ -71,6 +73,7 @@ impl Key {
     fn range(&self) -> TextRange {
         match self {
             Key::Column { range, .. }
+            | Key::TypeParameter(range)
             | Key::RangeVariable(range)
             | Key::Query(range)
             | Key::Variable(range)
@@ -85,6 +88,7 @@ impl Key {
                 range,
                 name: name.to_ascii_lowercase(),
             },
+            Key::TypeParameter(_) => Key::TypeParameter(range),
             Key::RangeVariable(_) => Key::RangeVariable(range),
             Key::Query(_) => Key::Query(range),
             Key::Variable(_) => Key::Variable(range),
@@ -205,6 +209,28 @@ impl Document {
         }
         let moved = |range: TextRange| moved(&edits, range);
         let renamed = key.renamed(moved(key.range()), name);
+        if matches!(renamed, Key::TypeParameter(_)) {
+            let tree = renamed_document.root();
+            let list = tree
+                .descendants()
+                .filter_map(ast::GenericList::cast)
+                .find(|g| g.range().contains_range(renamed.range()));
+            if let Some(list) = list {
+                let count = list
+                    .generic_params()
+                    .filter_map(|p| p.name()?.text())
+                    .filter(|n| n.eq_ignore_ascii_case(name))
+                    .count();
+                if count != 1
+                    || !renamed_document.model().names.iter().any(|n| {
+                        n.range == renamed.range()
+                            && Key::of(&n.definition).as_ref() == Some(&renamed)
+                    })
+                {
+                    return Err(format!("Invalid or duplicate type parameter `{name}`"));
+                }
+            }
+        }
         let uses: Vec<TextRange> = (references.iter())
             .filter(|reference| !reference.definition)
             .map(|reference| moved(reference.range))

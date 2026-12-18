@@ -99,6 +99,9 @@ impl Document {
                     typed(name, ty.as_ref().map(googlesql_name))
                 )
             }
+            Definition::TypeParameter { declaration, .. } => format!(
+                "```googlesql\n{declaration}\n```\n\nA type parameter inferred at each call."
+            ),
             Definition::Table { names } => self.table_read_hover(names, offset)?,
             Definition::Query { name, definition } => {
                 let columns = (definition.and_then(|range| self.query_columns(&root, range)))

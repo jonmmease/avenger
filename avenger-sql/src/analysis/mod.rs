@@ -2164,6 +2164,7 @@ pub fn analyze(
     pass.expose_input_names();
     let widget_variables = pass.check_variables(&mut statements);
     let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
+    generic::record_names(&mut pass.model, root);
     let event_variables = pass.row_variables();
     Analysis {
         input_statements,

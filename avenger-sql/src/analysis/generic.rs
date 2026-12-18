@@ -39,6 +39,34 @@ fn contains(ty: &Ty, name: &str) -> bool {
     }
 }
 
+fn reserved(name: &str) -> bool {
+    matches!(
+        name,
+        "BOOL"
+            | "BYTES"
+            | "STRING"
+            | "INT64"
+            | "FLOAT64"
+            | "NUMERIC"
+            | "BIGNUMERIC"
+            | "DECIMAL"
+            | "BIGDECIMAL"
+            | "DATE"
+            | "TIME"
+            | "TIMESTAMP"
+            | "DATETIME"
+            | "INTERVAL"
+            | "JSON"
+            | "ARRAY"
+            | "STRUCT"
+            | "RANGE"
+            | "SELECTION"
+            | "ANY"
+            | "TABLE"
+            | "CHART"
+    )
+}
+
 impl Generics {
     pub(super) fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -48,31 +76,7 @@ impl Generics {
         let mut result = Self::default();
         for param in list.iter().flat_map(|l| l.generic_params()) {
             let name = param.name()?.text()?.to_ascii_uppercase();
-            if matches!(
-                name.as_str(),
-                "BOOL"
-                    | "BYTES"
-                    | "STRING"
-                    | "INT64"
-                    | "FLOAT64"
-                    | "NUMERIC"
-                    | "BIGNUMERIC"
-                    | "DECIMAL"
-                    | "BIGDECIMAL"
-                    | "DATE"
-                    | "TIME"
-                    | "TIMESTAMP"
-                    | "DATETIME"
-                    | "INTERVAL"
-                    | "JSON"
-                    | "ARRAY"
-                    | "STRUCT"
-                    | "RANGE"
-                    | "SELECTION"
-                    | "ANY"
-                    | "TABLE"
-                    | "CHART"
-            ) {
+            if reserved(&name) {
                 pass.error(param.range(), format!("{name} is reserved as a type name"));
                 return None;
             }
@@ -281,5 +285,58 @@ pub(super) fn same_type(a: &Ty, b: &Ty) -> bool {
                     .all(|((an, at), (bn, bt))| an.eq_ignore_ascii_case(bn) && same_type(at, bt))
         }
         _ => a == b,
+    }
+}
+
+/// A declaration can have no calls, or calls with different types. Link its type names
+/// directly from the signature, independently of which bodies the pass planned.
+pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_syntax::SyntaxNode) {
+    use super::model::{Definition, NameUse};
+    for list in root.descendants().filter_map(ast::GenericList::cast) {
+        let Some(owner) = list.syntax().parent() else {
+            continue;
+        };
+        let mut definitions = BTreeMap::new();
+        for p in list.generic_params() {
+            let Some(name) = p.name() else { continue };
+            let Some(key) = name.text() else { continue };
+            if reserved(&key.to_ascii_uppercase())
+                || definitions.contains_key(&key.to_ascii_uppercase())
+            {
+                continue;
+            }
+            let definition = Definition::TypeParameter {
+                declaration: p.syntax().to_string(),
+                definition: name.range(),
+            };
+            definitions.insert(key.to_ascii_uppercase(), definition.clone());
+            model.names.push(NameUse {
+                range: name.range(),
+                definition,
+            });
+        }
+        for slot in owner.children().filter(|n| {
+            ast::ParamList::can_cast(n.kind()) || ast::ReturnsClause::can_cast(n.kind())
+        }) {
+            for t in slot.descendants().filter_map(ast::NamedType::cast) {
+                if t.type_params().is_some()
+                    || t.syntax().ancestors().take_while(|n| n != &slot).any(|n| {
+                        ast::Expr::can_cast(n.kind())
+                            || ast::Options::can_cast(n.kind())
+                            || ast::RangeType::can_cast(n.kind())
+                    })
+                {
+                    continue;
+                }
+                let Some(name) = t.name_ref() else { continue };
+                let Some(key) = name.text() else { continue };
+                if let Some(definition) = definitions.get(&key.to_ascii_uppercase()) {
+                    model.names.push(NameUse {
+                        range: name.range(),
+                        definition: definition.clone(),
+                    });
+                }
+            }
+        }
     }
 }

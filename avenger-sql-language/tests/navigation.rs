@@ -530,3 +530,15 @@ FROM penguins |> AGGREGATE tally(body_mass_g) AS chart",
         Some(("mass", usize::from(find(&doc, "mass", 0))))
     );
 }
+
+#[test]
+fn type_parameters_have_a_local_namespace() {
+    let doc=document("CREATE FUNCTION echo<Item>(x Item) RETURNS Item AS (x); FROM penguins |> SELECT echo(species)");
+    let at = find(&doc, "Item", 1);
+    assert_eq!(
+        target(&doc, "Item", 1),
+        Some(("Item", usize::from(find(&doc, "Item", 0))))
+    );
+    assert_eq!(doc.rename(at, "ValueType").unwrap().len(), 3);
+    assert!(doc.rename(at, "INT64").is_err());
+}
