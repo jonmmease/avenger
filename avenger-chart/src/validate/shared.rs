@@ -175,10 +175,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks that a plot or a layer declares at most one `Select` of each selection, and that each
-    /// initial clause names its owner: by its id and its partition, a plot or a layer that declares
-    /// a `Select` of its selection, or by its id, a widget of its selection, with one clause for
-    /// each owner.
+    /// Each initial clause belongs to a declared tool or an external owner.
     fn clauses(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
         // The selections that each plot and each layer write, with their identities.
         let mut writers: Vec<(&Identity, Vec<&str>, &str)> = Vec::new();
@@ -249,32 +246,24 @@ impl Checker<'_> {
                     })
                     .collect();
                 let owner = Identity::given(clause.owner.clone(), partition);
-                // The id of a widget is the id of no plot and of no layer, so the owner names one
-                // of them.
-                let widget = widgets.iter().find(|group| group.id == clause.owner);
                 let writer = writers.iter().find(|(identity, _, _)| **identity == owner);
-                match (widget, writer) {
-                    (Some(widget), _) => self.widget_clause(clause, widget, selection, &path)?,
-                    (None, Some((_, selections, _)))
-                        if selections.contains(&selection.name.as_str()) => {}
-                    (None, Some((_, _, path_of))) => {
+                match writer {
+                    Some((_, selections, _)) if selections.contains(&selection.name.as_str()) => {}
+                    Some((_, _, path_of)) => {
                         return Err(fail(
                             &path,
                             format!("`{path_of}` declares no `Select` of the selection `{}`, so it writes none of its clauses", selection.name),
                         ));
                     }
-                    (None, None)
-                        if external[selection.name.as_str()].contains(clause.owner.as_str()) =>
-                    {
+                    None if external[selection.name.as_str()].contains(clause.owner.as_str()) => {
                         // The writer can live in another chart. Its panel need not
                         // be a panel of the chart that reads it.
                     }
-                    (None, None) => {
+                    None => {
                         return Err(fail(
                             &path,
                             format!(
-                                "the chart has no plot or layer with the identity `{}`, and no \
-                                 widget of that id",
+                                "the chart has no plot or layer with the identity `{}` or external owner of that name",
                                 owner.name()
                             ),
                         ));
@@ -296,42 +285,6 @@ impl Checker<'_> {
             }
         }
         Ok(())
-    }
-
-    /// Checks the initial clause of the widget `group`, which its `owner` names by its id: the id
-    /// alone identifies the widget, so the clause has no `partition`, and the widget writes the
-    /// selection of the clause.
-    fn widget_clause(
-        &self,
-        clause: &proto::Clause,
-        group: &resolve::WidgetGroup,
-        selection: &proto::Selection,
-        path: &str,
-    ) -> Result<()> {
-        let id = &group.id;
-        if !clause.partition.is_empty() {
-            return Err(fail(
-                path,
-                format!(
-                    "the id of the widget `{id}` owns its clause, so the clause has no \
-                     `partition`"
-                ),
-            ));
-        }
-        let reason = match (group.widget.selection(), group.widget.variable()) {
-            (Some(writes), _) if writes == selection.name => return Ok(()),
-            (Some(writes), _) => format!(
-                "the widget `{id}` writes the selection `{writes}`, not `{}`",
-                selection.name
-            ),
-            (None, Some(variable)) => {
-                format!("the widget `{id}` sets the variable `{variable}` and writes no clause")
-            }
-            (None, None) => {
-                format!("the widget `{id}` sets the chart's modes and writes no clause")
-            }
-        };
-        Err(fail(path, reason))
     }
 
     /// Whether two clauses of one owner hold equal conditions.

@@ -1,5 +1,5 @@
 //! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`, aggregates that
-//! build the chart of a widget that writes a selection or sets a variable.
+//! build the chart of a widget that edits a variable.
 
 use pass::common::mounted;
 mod pass;
@@ -129,176 +129,10 @@ fn explicit_values(chart: &Chart, widget: &proto::Widget) -> Vec<String> {
     }
 }
 
-/// The selection and the column of the target of `widget`.
-fn target(widget: &proto::Widget) -> (&str, &str) {
-    let target = widget.selection_target().expect("a selection target");
-    (&target.selection, &target.column)
-}
-
-#[tokio::test]
-async fn a_slider_writes_its_selection_over_its_column() {
-    let chart = chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE slider(&f, body_mass_g, comparison => 'at_least', id => 'mass') AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "mass");
-    assert_eq!(target(widget), ("f", "body_mass_g"));
-    let Some(widget::Kind::Slider(slider)) = &widget.kind else {
-        panic!("a slider")
-    };
-    assert_eq!(slider.comparison, proto::SliderComparison::AtLeast as i32);
-    assert!(slider.step.is_none() && slider.readout.is_none());
-    // The domain fits the least and the greatest body mass, without the rows that have none.
-    assert_eq!(summary_values(&chart, widget), ["2700.0", "6300.0"]);
-    let fit = summary(widget);
-    assert!(fit.zero.is_none() && fit.nice.is_none() && fit.pin.is_none());
-    // The chart declares the script's selections, and holds no table.
-    let selections: Vec<&str> = (chart.selections().iter())
-        .map(|selection| selection.name.as_str())
-        .collect();
-    assert_eq!(selections, ["f"]);
-    assert_eq!(
-        chart.selections()[0].resolution,
-        proto::SelectionResolution::Intersect as i32
-    );
-    assert!(chart.tables().is_empty());
-
-    // An equal slider, the default, selects the bin of its step.
-    let chart = self::chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE slider(
-    &f,
-    body_mass_g,
-    step => 100,
-    readout => readout(format => '%.0f g', font_size => 11),
-    title => 'Body mass',
-    width => 240,
-    orient => 'bottom',
-    classes => ['filter', 'mass'],
-   ) AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    let Some(widget::Kind::Slider(slider)) = &widget.kind else {
-        panic!("a slider")
-    };
-    assert_eq!(slider.comparison, 0);
-    assert_eq!(texts(chart.value(slider.step.as_ref().unwrap())), ["100"]);
-    let readout = slider.readout.as_ref().unwrap();
-    assert_eq!(readout.format, "%.0f g");
-    assert_eq!(widget.title.as_ref().unwrap().text, "Body mass");
-    assert_eq!(widget.width, Some(240.0));
-    assert_eq!(widget.orient, proto::Side::Bottom as i32);
-    assert_eq!(widget.classes, ["filter", "mass"]);
-}
-
-#[tokio::test]
-async fn an_equal_slider_without_a_step_steps_by_the_values_of_its_column() {
-    // The rows of the examples: a year of integers, an origin of strings, and a day of dates.
-    const ROWS: &str = "FROM penguins
-|> SELECT CAST(body_mass_g AS INT64) AS year, island AS origin, DATE '2020-03-01' AS day";
-    let slider_of = |chart: &Chart| {
-        let Some(widget::Kind::Slider(slider)) = &leaf(chart).kind else {
-            panic!("a slider")
-        };
-        slider.clone()
-    };
-    // Over integers, the step is 1, so the slider selects the rows of one value.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, year) AS chart"
-    ))
-    .await;
-    let slider = slider_of(&chart);
-    assert_eq!(slider.comparison, 0);
-    assert_eq!(texts(chart.value(slider.step.as_ref().unwrap())), ["1"]);
-    assert_eq!(target(leaf(&chart)), ("f", "year"));
-    assert_eq!(summary_values(&chart, leaf(&chart)), ["2700", "6300"]);
-
-    // The fit options of a scale stand beside the step.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, year, nice => TRUE, zero => FALSE) \
-         AS chart"
-    ))
-    .await;
-    let fit = summary(leaf(&chart));
-    assert_eq!(fit.zero, Some(false));
-    assert_eq!(fit.nice, Some(widget_summary_domain::Nice::Enabled(true)));
-    assert_eq!(
-        texts(chart.value(slider_of(&chart).step.as_ref().unwrap())),
-        ["1"]
-    );
-
-    // An explicit domain keeps the column, which the clause tests.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, year, domain => [1970, 1982]) AS \
-         chart"
-    ))
-    .await;
-    assert_eq!(target(leaf(&chart)), ("f", "year"));
-    assert_eq!(explicit_values(&chart, leaf(&chart)), ["1970", "1982"]);
-    assert_eq!(
-        texts(chart.value(slider_of(&chart).step.as_ref().unwrap())),
-        ["1"]
-    );
-
-    // The items of a check box list are the distinct values of its column.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE checkboxes(&f, origin) AS chart"
-    ))
-    .await;
-    assert_eq!(target(leaf(&chart)), ("f", "origin"));
-    assert_eq!(
-        summary_values(&chart, leaf(&chart)),
-        ["Biscoe", "Dream", "Torgersen"]
-    );
-
-    // Over dates, the step is a day.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, day) AS chart"
-    ))
-    .await;
-    let step = chart
-        .value(slider_of(&chart).step.as_ref().unwrap())
-        .clone();
-    assert_eq!(
-        step.data_type(),
-        &arrow::datatypes::DataType::Duration(arrow::datatypes::TimeUnit::Millisecond)
-    );
-    assert_eq!(
-        step.as_any()
-            .downcast_ref::<arrow::array::DurationMillisecondArray>()
-            .unwrap()
-            .value(0),
-        86_400_000
-    );
-
-    let supplied = self::chart(&format!("DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, day, step => INTERVAL 48 HOUR) AS chart")).await;
-    let step = supplied.value(slider_of(&supplied).step.as_ref().unwrap());
-    assert_eq!(
-        step.as_any()
-            .downcast_ref::<arrow::array::DurationMillisecondArray>()
-            .unwrap()
-            .value(0),
-        172_800_000
-    );
-
-    // A given step and another comparison stay as the call gives them.
-    let chart = self::chart(&format!(
-        "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, year, comparison => 'at_most') AS \
-         chart"
-    ))
-    .await;
-    assert!(slider_of(&chart).step.is_none());
-}
-
 #[tokio::test]
 async fn the_fit_options_of_a_slider_are_those_of_a_scale() {
     let chart = chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE range_slider(
     &f,
@@ -332,7 +166,7 @@ FROM penguins
     // `nice => TRUE` means what it means on a scale, and so does its constructor.
     for nice in ["TRUE", "nice(enabled => TRUE)"] {
         let chart = self::chart(&format!(
-            "DECLARE f SELECTION;
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, nice => {nice}) AS chart"
         ))
         .await;
@@ -347,9 +181,9 @@ FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, nice => {nice}) AS char
 #[tokio::test]
 async fn an_explicit_domain_holds_constants() {
     let chart = chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
-|> AGGREGATE range_slider(&f, body_mass_g, domain => [2000, 7000]) AS chart",
+|> AGGREGATE range_slider(&f, domain => [2000, 7000]) AS chart",
     )
     .await;
     // The integers of the list are numbers of the column's type.
@@ -357,11 +191,11 @@ FROM penguins
 
     // A summary of constants fits as the summary of the column does.
     let chart = self::chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE range_slider(
     &f,
-    body_mass_g,
+
     domain => domain(summary => [2500, 4000, 6500]),
     nice => TRUE,
    ) AS chart",
@@ -379,9 +213,9 @@ FROM penguins
 
     // The items of an explicit domain keep their order.
     let chart = self::chart(
-        "DECLARE f SELECTION;
+        "DECLARE f ARRAY<STRING>;
 FROM penguins
-|> AGGREGATE checkboxes(&f, species, domain => ['Gentoo', 'Adelie']) AS chart",
+|> AGGREGATE checkboxes(&f, domain => ['Gentoo', 'Adelie']) AS chart",
     )
     .await;
     assert_eq!(explicit_values(&chart, leaf(&chart)), ["Gentoo", "Adelie"]);
@@ -390,7 +224,7 @@ FROM penguins
 #[tokio::test]
 async fn the_items_of_a_widget_are_the_distinct_values_of_its_column() {
     let chart = chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRING;
 FROM penguins
 |> AGGREGATE radio(
     &f,
@@ -403,7 +237,7 @@ FROM penguins
     .await;
     let widget = leaf(&chart);
     assert_eq!(widget.id, "radio_1");
-    assert_eq!(target(widget), ("f", "species"));
+    assert_eq!(widget.variable(), Some("f"));
     let Some(widget::Kind::Radio(radio)) = &widget.kind else {
         panic!("a radio group")
     };
@@ -423,7 +257,7 @@ FROM penguins
     // A list of the items that come first is the preferred order, and the rows without a value
     // give no item.
     let chart = self::chart(
-        "DECLARE f SELECTION;
+        "DECLARE f ARRAY<STRING>;
 FROM penguins
 |> AGGREGATE checkboxes(&f, sex, sort => ['MALE'], id => 'sexes') AS chart",
     )
@@ -439,51 +273,9 @@ FROM penguins
 }
 
 #[tokio::test]
-async fn a_check_box_selects_its_value() {
-    let chart = chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE checkbox(&f, island, value => 'Dream', title => 'Dream only') AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "checkbox_1");
-    assert_eq!(target(widget), ("f", "island"));
-    assert_eq!(widget.title.as_ref().unwrap().text, "Dream only");
-    let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
-        panic!("a check box")
-    };
-    assert_eq!(
-        texts(chart.value(checkbox.value.as_ref().unwrap())),
-        ["Dream"]
-    );
-}
-
-#[tokio::test]
-async fn a_widget_of_an_expression_names_its_selection_field() {
-    let chart = chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE range_slider(&f, body_mass_g / 1000, selection_field => 'kg') AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(target(widget), ("f", "kg"));
-    assert_eq!(summary_values(&chart, widget), ["2.7", "6.3"]);
-    // A selection field renames a column too.
-    let chart = self::chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE checkboxes(&f, species, selection_field => 'kind') AS chart",
-    )
-    .await;
-    assert_eq!(target(leaf(&chart)), ("f", "kind"));
-}
-
-#[tokio::test]
 async fn a_widget_of_each_group_fits_the_rows_of_its_group() {
     let charts = pass::charts(&with_imports(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE range_slider(&f, body_mass_g, id => 'mass') AS chart GROUP BY species
 |> ORDER BY species",
@@ -502,7 +294,7 @@ FROM penguins
     );
     // A widget over no rows has an empty summary.
     let chart = chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> WHERE body_mass_g < 0
 |> AGGREGATE range_slider(&f, body_mass_g) AS chart",
@@ -515,22 +307,22 @@ FROM penguins
 async fn generated_ids_count_the_marks_and_the_widgets_of_the_script() {
     // A mark with a select tool, a widget, a widget with an id, which takes no number, and a
     // widget.
-    let text = "DECLARE f SELECTION;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>; DECLARE brush SELECTION; DECLARE place STRING;
 CREATE TABLE a AS (
   FROM penguins
   |> AGGREGATE mark_symbol(
       x => bill_length_mm,
       y => bill_depth_mm,
-      tools => [select(&f)],
+      tools => [select(&brush)],
      ) AS chart
 );
 CREATE TABLE b AS (
   FROM penguins |> AGGREGATE range_slider(&f, body_mass_g) AS chart
 );
 CREATE TABLE c AS (
-  FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart
+  FROM penguins |> AGGREGATE checkboxes(&items, species, id => 'kinds') AS chart
 );
-FROM penguins |> AGGREGATE radio(&f, island) AS chart";
+FROM penguins |> AGGREGATE radio(&place, island) AS chart";
     let radio = chart(text).await;
     assert_eq!(leaf(&radio).id, "radio_3");
     let slider = chart(&format!("{text};\nFROM b")).await;
@@ -543,44 +335,35 @@ FROM penguins |> AGGREGATE radio(&f, island) AS chart";
         panic!("a cartesian plot")
     };
     assert_eq!(cartesian.layers[0].id, "mark_symbol_1");
-    // The generated id of a widget is an id that `exclude` names.
-    let analysis = pass::analysis(&with_imports(&format!(
-        "{text};\nFROM penguins |> WHERE selected(f, exclude => ['radio_3', 'kinds'])"
-    )));
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
 }
 
 /// A mark whose channels aggregate, with two widgets attached as controls.
-const LIFTED: &str = "DECLARE f SELECTION;
+const LIFTED: &str = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
     controls => [
         range_slider(&f, body_mass_g),
-        checkboxes(&f, island),
+        checkboxes(&items, island),
     ],
    ) AS chart";
 
 #[tokio::test]
 async fn layer_moves_a_widget_into_its_plot() {
     let mark = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
-    let slider = "range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')";
+    let slider = "range_slider(&f, domain => [2000, 7000], id => 'mass')";
     for query in [
         format!(
-            "DECLARE f SELECTION;
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
-|> WHERE f
+|> WHERE f IS NULL OR body_mass_g BETWEEN f.low AND f.high
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, controls => [{slider}]) AS chart"
         ),
         format!(
-            "DECLARE f SELECTION;
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
-|> WHERE f
+|> WHERE f IS NULL OR body_mass_g BETWEEN f.low AND f.high
 |> AGGREGATE layer({mark}, controls => [{slider}]) AS chart"
         ),
     ] {
@@ -588,9 +371,9 @@ FROM penguins
         let widgets = plot_widgets(&chart);
         assert_eq!(widgets.len(), 1);
         assert_eq!(widgets[0].id, "mass");
-        assert_eq!(target(&widgets[0]), ("f", "body_mass_g"));
+        assert_eq!(widgets[0].variable(), Some("f"));
         assert_eq!(explicit_values(&chart, &widgets[0]), ["2000.0", "7000.0"]);
-        assert_eq!(chart.selections().len(), 1);
+        assert_eq!(chart.variables().len(), 1);
     }
     // A mark whose channels aggregate plans as a branch, beside the widgets of its controls, which
     // summarize the rows of the operator's input.
@@ -604,7 +387,8 @@ FROM penguins
         ["Biscoe", "Dream", "Torgersen"]
     );
     // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
-    let lifted_on_mark_sql = "DECLARE f SELECTION;
+    let lifted_on_mark_sql =
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_bar(
@@ -612,7 +396,7 @@ FROM penguins
     y => COUNT(*),
     controls => [
         range_slider(&f, body_mass_g),
-        checkboxes(&f, island),
+        checkboxes(&items, island),
     ],
    ) AS chart";
     let lifted_on_mark = self::chart(lifted_on_mark_sql).await;
@@ -627,7 +411,7 @@ FROM penguins
     let lifted = mounted::lift(&pass::session(), LIFTED).await.unwrap();
     assert!(
         lifted.text.contains(
-            "|> AGGREGATE range_slider(&f, body_mass_g) AS __item_0_0, checkboxes(&f, island) AS \
+            "|> AGGREGATE range_slider(&f, body_mass_g) AS __item_0_0, checkboxes(&items, island) AS \
              __item_0_1"
         ),
         "{}",
@@ -637,7 +421,7 @@ FROM penguins
     assert_eq!(plot_widgets(&staged), widgets);
     // The aggregate of the layers of a group moves the widgets too.
     let chart = self::chart(&format!(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE {mark} AS marks, {slider} AS mass
 |> UNPIVOT (chart FOR part IN (marks, mass))
@@ -650,7 +434,7 @@ FROM penguins
 #[tokio::test]
 async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE f SELECTION;
+        DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
         FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*),
           controls => [layout(range_slider(&f, body_mass_g), text_box(COUNT(*)),
                               mark_symbol(x => bill_length_mm))] ORDER BY species) AS chart";
@@ -662,10 +446,10 @@ async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
 
 #[tokio::test]
 async fn a_layer_of_widgets_alone_has_no_plot() {
-    let text = "DECLARE f SELECTION;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
-|> AGGREGATE layer(range_slider(&f, body_mass_g), checkboxes(&f, species)) AS chart";
+|> AGGREGATE layer(range_slider(&f, body_mass_g), checkboxes(&items, species)) AS chart";
     let errors = pass::errors(text);
     assert_eq!(
         errors,
@@ -676,30 +460,30 @@ FROM penguins
             ),
             (
                 "`checkboxes(...)` is a control, not a layer of a plot, so it does not go as a positional argument of `layer`".to_string(),
-                "checkboxes(&f, species)".to_string(),
+                "checkboxes(&items, species)".to_string(),
             ),
         ]
     );
-    let text = "DECLARE f SELECTION;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
-|> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)]) AS chart";
+|> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), checkboxes(&items, species)]) AS chart";
     let errors = pass::errors(text);
     assert!(
         errors.iter().any(|(message, at)| message
             .contains("a `layer` with only `tools` or `controls` has no plot that holds them")
-            && at == "layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)])"),
+            && at == "layer(controls => [range_slider(&f, body_mass_g), checkboxes(&items, species)])"),
         "{errors:?}"
     );
     // Duplicate `controls => [...]` is rejected.
-    let dup = "DECLARE f SELECTION;
+    let dup = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
     y => bill_depth_mm,
     controls => [range_slider(&f, body_mass_g, id => 'a')],
-    controls => [checkboxes(&f, species, id => 'b')],
+    controls => [checkboxes(&items, species, id => 'b')],
    ) AS chart";
     let errors = pass::errors(dup);
     assert!(
@@ -710,7 +494,7 @@ FROM penguins
     );
     // The aggregate of charts that are only widgets fails where it composes them.
     let error = run_error(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE range_slider(&f, body_mass_g) AS chart GROUP BY species
 |> AGGREGATE layer_agg(chart) AS chart",
@@ -722,7 +506,7 @@ FROM penguins
     );
     // A widget does not join a concat through a layer.
     let error = run_error(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE layer(
     hconcat(mark_symbol(x => bill_length_mm, y => bill_depth_mm)),
@@ -736,11 +520,11 @@ FROM penguins
 #[tokio::test]
 async fn a_concat_places_each_widget_in_a_cell() {
     let chart = chart(
-        "DECLARE f SELECTION;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
 FROM penguins
 |> AGGREGATE vconcat(
     range_slider(&f, body_mass_g, id => 'mass'),
-    checkboxes(&f, species, id => 'kinds'),
+    checkboxes(&items, species, id => 'kinds'),
    ) AS chart",
     )
     .await;
@@ -759,7 +543,7 @@ FROM penguins
 
     // A widget stands beside a plot.
     let chart = self::chart(
-        "DECLARE f SELECTION;
+        "DECLARE f ARRAY<STRING>;
 FROM penguins
 |> AGGREGATE hconcat(
     checkboxes(&f, species),
@@ -779,7 +563,7 @@ async fn a_widget_draws_in_one_place_of_its_chart() {
     let twice = "a widget draws in one place of its chart";
     // The charts of the groups each hold the widget in a cell.
     let error = run_error(
-        "DECLARE f SELECTION;
+        "DECLARE f ARRAY<STRING>;
 FROM penguins
 |> AGGREGATE checkboxes(&f, island, id => 'islands') AS chart GROUP BY species
 |> AGGREGATE vconcat_agg(chart ORDER BY species) AS chart",
@@ -794,18 +578,18 @@ FROM penguins
     // Even identical declarations inside separate plots conflict.
     let pair = |second: &str| {
         format!(
-            "DECLARE f SELECTION;
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE hconcat(
     mark_symbol(
         x => bill_length_mm,
         y => bill_depth_mm,
-        controls => [range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')],
+        controls => [range_slider(&f, domain => [2000, 7000], id => 'mass')],
     ),
     mark_symbol(
         x => bill_length_mm,
         y => flipper_length_mm,
-        controls => [range_slider(&f, body_mass_g, domain => {second}, id => 'mass')],
+        controls => [range_slider(&f, domain => {second}, id => 'mass')],
     ),
    ) AS chart"
         )
@@ -824,7 +608,7 @@ FROM penguins
 #[tokio::test]
 async fn a_facet_of_widgets_is_an_error() {
     let error = run_error(
-        "DECLARE f SELECTION;
+        "DECLARE f ARRAY<STRING>;
 FROM penguins
 |> AGGREGATE checkboxes(&f, island) AS chart GROUP BY species
 |> AGGREGATE facet_column(chart, species) AS chart",
@@ -838,139 +622,41 @@ FROM penguins
 }
 
 #[test]
-fn the_errors_of_a_widget_call_are_at_their_arguments() {
-    let cases = [
-        // The target is a selection or a variable that the script declares.
-        (
-            "FROM penguins |> AGGREGATE checkboxes(&species, island) AS chart",
-            "a widget takes a selection or a variable as its target, by the name of its \
-             declaration, as `checkboxes(&f, ...)` after `DECLARE f SELECTION`, or \
-             `checkboxes(&v, ...)` after `DECLARE v INT64 DEFAULT 0`",
-            "species",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkboxes(&f = TRUE, island) AS chart",
-            "a widget takes a selection or a variable as its target",
-            "f = TRUE",
-        ),
-        // The column.
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkboxes(&f) AS chart",
-            "checkboxes takes the column that its clause tests after its selection",
-            "checkboxes",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g / 1000) AS chart",
-            "name the column that the rows of the selection's reads hold with `selection_field`",
-            "body_mass_g / 1000",
-        ),
-        // The domain of a slider.
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, species) AS chart",
-            "range_slider runs over numbers, dates, or timestamps, and its column is a STRING",
-            "species",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, domain => ['a', 'b']) AS chart",
-            "the domain of range_slider holds its two ends, which are numbers, dates, or \
-             timestamps, not STRING values",
-            "domain => ['a', 'b']",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, domain => [0, 9], nice => TRUE) AS chart",
-            "`nice` fits a domain to values, and `domain` gives range_slider an explicit domain",
-            "nice => TRUE",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE slider(&f, body_mass_g) AS chart",
-            "slider over a column that holds neither integers nor dates takes a `step`, as \
-             `step => 0.5`, or another `comparison`",
-            "body_mass_g",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins
-|> EXTEND DATE '2020-03-01' AS day
-|> AGGREGATE range_slider(&f, day, nice => TRUE) AS chart",
-            "`nice` fits a domain of numbers, and the column of range_slider is a DATE",
-            "nice => TRUE",
-        ),
-        // An option of another kind.
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, comparison => 'at_least') AS chart",
-            "range_slider has no parameter named `comparison`, which is an option of `slider`",
-            "comparison => 'at_least'",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE radio(&f, species, value => 'Adelie') AS chart",
-            "radio has no parameter named `value`, which is an option of `checkbox`",
-            "value => 'Adelie'",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, sort => 'ascending') AS chart",
-            "range_slider has no parameter named `sort`, which is an option of `radio` and \
-             `checkboxes`",
-            "sort => 'ascending'",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkbox(&f, island, domain => ['Dream']) AS chart",
-            "checkbox has no parameter named `domain`",
-            "domain => ['Dream']",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkbox(&f, island) AS chart",
-            "checkbox takes `value`",
-            "checkbox",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkboxes(&f, island, throttle => 20) AS chart",
-            "checkboxes has no parameter named `throttle`",
-            "throttle => 20",
-        ),
-        // The pattern of a readout formats the values of the column.
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, readout => '%Y-%m') AS chart",
-            "`%Y` is not a conversion of a number",
-            "'%Y-%m'",
-        ),
-        // An option is a constant.
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkboxes(&f, island, domain => [species]) AS chart",
-            "`domain` of checkboxes takes a constant, and its value reads the rows",
-            "domain => [species]",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE checkboxes(&f, island, title => species) AS chart",
-            "`title` of checkboxes takes a constant, and its value reads the rows",
-            "title => species",
-        ),
-        (
-            "DECLARE f SELECTION;
-FROM penguins |> AGGREGATE slider(&f, body_mass_g, comparison => 'near') AS chart",
-            "`comparison` takes one of 'equal', 'at_least', 'at_most'",
-            "comparison => 'near'",
-        ),
-    ];
-    for (text, message, at) in cases {
-        let errors = pass::errors(&with_imports(text));
+fn widgets_accept_only_variables_and_reject_obsolete_options() {
+    for name in ["slider", "range_slider", "radio", "checkboxes", "checkbox"] {
+        let text = with_imports(&format!(
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE {name}(&f) AS chart"
+        ));
+        let errors = pass::errors(&text);
         assert!(
-            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("variable")),
+            "{text}: {errors:?}"
+        );
+    }
+    let invalid =
+        with_imports("DECLARE v BOOL; FROM penguins |> AGGREGATE checkbox(&v, sex) AS chart");
+    assert!(!pass::errors(&invalid).is_empty());
+    for (name, option) in [
+        ("slider", "comparison => 'at_least'"),
+        ("radio", "selection_field => 'year'"),
+        ("checkbox", "value => TRUE"),
+    ] {
+        let (ty, domain) = if name == "checkbox" {
+            ("BOOL", "")
+        } else {
+            ("INT64", "domain => [0,9],")
+        };
+        let text = with_imports(&format!(
+            "DECLARE v {ty}; FROM penguins |> AGGREGATE {name}(&v,{domain}{option}) AS chart"
+        ));
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("no parameter")
+                    && message.contains(option.split_once(' ').unwrap().0)),
             "{text}: {errors:?}"
         );
     }
@@ -980,17 +666,17 @@ FROM penguins |> AGGREGATE slider(&f, body_mass_g, comparison => 'near') AS char
 async fn the_errors_of_folded_options_are_planning_errors() {
     let cases = [
         (
-            "range_slider(&f, body_mass_g, domain => [7000, 2000])",
+            "range_slider(&f, domain => [7000, 2000])",
             "range_slider(): `domain`: a slider's explicit ends are in ascending order",
         ),
         (
-            "range_slider(&f, body_mass_g, domain => \
+            "range_slider(&f, domain => \
              domain(selection => selection(selection => 'f', channel => 'x')))",
             "range_slider(): `domain` takes a list of values or `domain(summary => ...)` in \
              range_slider(), not the values of a selection",
         ),
         (
-            "range_slider(&f, body_mass_g, domain => domain([0, 9]), zero => TRUE)",
+            "range_slider(&f, domain => domain([0, 9]), zero => TRUE)",
             "range_slider(): `zero` fits a domain to values, and `domain` gives range_slider() an \
              explicit domain",
         ),
@@ -998,18 +684,10 @@ async fn the_errors_of_folded_options_are_planning_errors() {
             "range_slider(&f, body_mass_g, step => INTERVAL 1 MONTH)",
             "range_slider(): `step` takes an interval of days and smaller units",
         ),
-        (
-            "checkboxes(&f, species, domain => [1, 2])",
-            "checkboxes(): `domain` holds values of type Int64, and the widget's column holds",
-        ),
-        (
-            "checkbox(&f, body_mass_g, value => 'heavy')",
-            "checkbox(): `value` holds values of type",
-        ),
     ];
     for (call, message) in cases {
         let error = planning_error(&format!(
-            "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE {call} AS chart"
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;\nFROM penguins |> AGGREGATE {call} AS chart"
         ))
         .await;
         assert!(error.contains(message), "{call}: {error}");
@@ -1075,12 +753,12 @@ async fn a_slider_sets_its_variable_over_an_explicit_domain() {
     let widget = leaf(&chart);
     assert_eq!(widget.id, "slider_1");
     assert_eq!(widget.variable(), Some("bins"));
-    assert!(widget.selection_target().is_none());
+
     assert_eq!(explicit_values(&chart, widget), ["5", "50"]);
     let Some(widget::Kind::Slider(slider)) = &widget.kind else {
         panic!("a slider")
     };
-    assert_eq!(slider.comparison, 0);
+
     assert_eq!(texts(chart.value(slider.step.as_ref().unwrap())), ["5"]);
     // The chart declares the variable with the value that the run binds, and no title, so the
     // widget takes the name of the variable.
@@ -1125,7 +803,7 @@ async fn a_check_box_of_a_variable_takes_its_target_alone() {
     let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
         panic!("a check box")
     };
-    assert!(checkbox.value.is_none());
+    assert_eq!(checkbox.variable, "show_trend");
     assert_eq!(
         variables(&chart),
         [("show_trend".to_string(), "true".to_string())]
@@ -1270,7 +948,7 @@ SET twice = bins * 2;
 }
 
 #[tokio::test]
-async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
+async fn a_variable_widget_composes_with_a_plot() {
     // A concat holds the widget in a cell, beside a plot, and its chart declares the variable.
     let chart = self::chart(&format!(
         "DECLARE bins INT64 DEFAULT 20;
@@ -1306,28 +984,6 @@ async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
 #[test]
 fn the_errors_of_a_widget_of_a_variable_are_at_their_arguments() {
     let cases = [
-        // The options of a clause.
-        (
-            "DECLARE v INT64 DEFAULT 0;
-FROM penguins |> AGGREGATE slider(&v, domain => [0, 9], comparison => 'at_least') AS chart",
-            "`comparison` compares the rows of a clause with the thumb's value, and slider sets \
-             the variable `v` and writes no clause: leave out `comparison`",
-            "comparison => 'at_least'",
-        ),
-        (
-            "DECLARE v INT64 DEFAULT 0;
-FROM penguins |> AGGREGATE slider(&v, domain => [0, 9], selection_field => 'year') AS chart",
-            "`selection_field` names the column that a clause tests, and slider sets the \
-             variable `v` and writes no clause: leave out `selection_field`",
-            "selection_field => 'year'",
-        ),
-        (
-            "DECLARE v BOOL DEFAULT FALSE;
-FROM penguins |> AGGREGATE checkbox(&v, value => TRUE) AS chart",
-            "`value` is the value of a column that a checked box selects, and checkbox sets \
-             the variable `v` and writes no clause: leave out `value`",
-            "value => TRUE",
-        ),
         // A column or a domain, and not both.
         (
             "DECLARE v FLOAT64 DEFAULT 0;
@@ -1349,13 +1005,6 @@ FROM penguins |> AGGREGATE radio(&v) AS chart",
             "radio of the variable `v` takes a column, to whose values it fits its domain, as \
              `radio(&v, year)`, or a `domain`, as `radio(&v, domain => ['a', 'b'])`",
             "radio",
-        ),
-        (
-            "DECLARE v BOOL DEFAULT FALSE;
-FROM penguins |> AGGREGATE checkbox(&v, sex) AS chart",
-            "checkbox sets the variable `v` to whether its box is checked, so it takes its \
-             target alone, as `checkbox(&v)`: leave out the column",
-            "sex",
         ),
         // The type of the variable is the type of the value of the kind.
         (
@@ -1428,7 +1077,7 @@ FROM penguins
              leave out `nice`",
             "nice => TRUE",
         ),
-        // An explicit domain takes no fit option, as for a selection.
+        // An explicit domain takes no fit option.
         (
             "DECLARE v INT64 DEFAULT 0;
 FROM penguins |> AGGREGATE slider(&v, domain => [0, 9], zero => TRUE) AS chart",
@@ -1676,16 +1325,14 @@ fn drawn(chart: &Chart) -> Vec<avenger_chart_eval::EvaluatedWidget> {
     evaluator.evaluate(&host).unwrap().widgets.clone()
 }
 
-/// A facet of `layer(mark, widget)` holds the widget of one key in each of its plots, and draws
-/// one widget for the facet, whose clause has one owner: the plots of a facet are the cells of
-/// one chart, and all draw from a single call. The widget fits its domain to
-/// the rows of every cell. A widget of a variable composes so too.
+/// A single widget declaration in a faceted plot draws once and fits
+/// its domain to the rows of every cell.
 #[tokio::test]
 async fn a_facet_of_a_layered_widget_draws_one_widget() {
     let mark = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
     let cases = [
         (
-            "DECLARE f SELECTION;",
+            "DECLARE f STRUCT<low FLOAT64, high FLOAT64>;",
             "range_slider(&f, body_mass_g)",
             "range_slider_1",
         ),
@@ -1724,8 +1371,8 @@ FROM penguins
 #[tokio::test]
 async fn the_widgets_of_two_ids_in_two_plots_are_two_widgets() {
     let chart = chart(
-        "DECLARE fa SELECTION;
-DECLARE fb SELECTION;
+        "DECLARE fa STRUCT<low FLOAT64, high FLOAT64>;
+DECLARE fb STRUCT<low FLOAT64, high FLOAT64>;
 FROM penguins
 |> AGGREGATE hconcat(
     mark_symbol(x => bill_length_mm, y => bill_depth_mm,
@@ -1757,14 +1404,14 @@ fn an_id_names_one_part() {
     let mark = |id: &str| {
         format!(
             "FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, \
-             tools => [select(&f)], id => {id}) AS chart"
+             tools => [select(&brush)], id => {id}) AS chart"
         )
     };
     let boxes = "FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart";
     let cases = [
         // A mark, then a widget of its id in another statement.
         (
-            format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'kinds'")),
+            format!("DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{};\n{boxes}", mark("'kinds'")),
             "the id `kinds` names a mark and this widget, and an id names one part of the \
              charts of a script: give this widget another `id`",
             "'kinds'",
@@ -1772,7 +1419,7 @@ fn an_id_names_one_part() {
         ),
         // A widget, then a mark of its id.
         (
-            format!("DECLARE f SELECTION;\n{boxes};\n{}", mark("'kinds'")),
+            format!("DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{boxes};\n{}", mark("'kinds'")),
             "the id `kinds` names a widget and this mark, and an id names one part",
             "'kinds'",
             1,
@@ -1780,7 +1427,7 @@ fn an_id_names_one_part() {
         // A mark that selects nothing has its id too.
         (
             format!(
-                "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => \
+                "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => \
                  COUNT(*), id => 'kinds') AS chart;\n{boxes}"
             ),
             "the id `kinds` names a mark and this widget",
@@ -1789,7 +1436,7 @@ fn an_id_names_one_part() {
         ),
         // The plot of a layer has the id of the layer, whose call starts before its widget's.
         (
-            "DECLARE f SELECTION;
+            "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
@@ -1803,7 +1450,7 @@ FROM penguins
         ),
         // A concat has an id too, and its call starts before the call of its widget.
         (
-            "DECLARE f SELECTION;
+            "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE hconcat(
     checkboxes(&f, island, id => 'kinds'),
@@ -1818,7 +1465,7 @@ FROM penguins
         // An id that a call writes can be the id that the pass generates for another call.
         (
             format!(
-                "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE radio(&f, island) AS \
+                "DECLARE f STRING; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE radio(&f, island) AS \
                  chart;\n{}",
                 mark("'radio_1'")
             ),
@@ -1846,7 +1493,7 @@ FROM penguins
     }
     // A mark and a widget of two ids.
     let text = format!(
-        "DECLARE f SELECTION;\n{IMPORTS}{};\n{boxes}",
+        "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{IMPORTS}{};\n{boxes}",
         mark("'points'")
     );
     assert_eq!(pass::errors(&text), [], "{text}");
@@ -2087,8 +1734,8 @@ async fn text_input_rejects_a_null_seed_after_binding() {
 
 #[tokio::test]
 async fn interval_widget_domains_and_steps_must_be_exact() {
-    for widget in ["radio", "checkboxes"] {
-        let query=with_imports(&format!("DECLARE f SELECTION; FROM UNNEST([INTERVAL 1 MONTH,INTERVAL 1 DAY]) AS d |> AGGREGATE {widget}(&f,d) AS chart"));
+    for (widget, ty) in [("radio", "INTERVAL"), ("checkboxes", "ARRAY<INTERVAL>")] {
+        let query=with_imports(&format!("DECLARE f {ty}; FROM UNNEST([INTERVAL 1 MONTH,INTERVAL 1 DAY]) AS d |> AGGREGATE {widget}(&f,d) AS chart"));
         let errors = pass::analysis(&query).diagnostics;
         assert!(
             errors.iter().any(|d| d.message.contains("INTERVAL family")),
@@ -2097,7 +1744,7 @@ async fn interval_widget_domains_and_steps_must_be_exact() {
     }
     for us in [500, 1500] {
         let error = planning_error(&format!(
-            "DECLARE f SELECTION; FROM UNNEST([DATE '2025-01-01', DATE '2025-01-02']) AS day |> AGGREGATE slider(&f,day,step => INTERVAL {us} MICROSECOND) AS chart"
+            "DECLARE f DATE; FROM UNNEST([DATE '2025-01-01', DATE '2025-01-02']) AS day |> AGGREGATE slider(&f,day,step => INTERVAL {us} MICROSECOND) AS chart"
         )).await;
         assert!(error.contains("whole number of milliseconds"), "{error}");
     }

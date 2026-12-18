@@ -1268,26 +1268,26 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
         WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
     };
     let slider = Widget::slider(
-        SliderWidget::new(SelectionTarget::new("filter", "mass"), fit("mass"))
-            .step(50.0)
-            .readout(
-                Labels::builder()
-                    .format(",.0f")
-                    .font_size(15.0)
-                    .color("red"),
-            ),
+        SliderWidget::new("mass", fit("mass")).step(50.0).readout(
+            Labels::builder()
+                .format(",.0f")
+                .font_size(15.0)
+                .color("red"),
+        ),
     )
     .id("mass")
     .title(Title::builder().text("Mass").font_weight(700.0));
     let radio = Widget::radio(
-        RadioWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
-            .labels(Labels::builder().font_size(14.0)),
+        RadioWidget::new("species", fit("species")).labels(Labels::builder().font_size(14.0)),
     )
     .id("species");
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([slider, radio]))
         .number_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .variables([
+            Variable::new("mass", 3000.0),
+            Variable::new("species", "Adelie"),
+        ])
         .build()
         .unwrap();
     {
@@ -1370,19 +1370,16 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
     };
     let widgets = [
         Widget::range_slider(
-            RangeSliderWidget::new(SelectionTarget::new("filter", "mass"), fit("mass"))
+            RangeSliderWidget::new("mass", fit("mass"))
                 .readout(Labels::builder().format(",.0f").font_size(15.0)),
         )
         .id("mass"),
         Widget::checkboxes(
-            CheckboxesWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
+            CheckboxesWidget::new("species", fit("species"))
                 .labels(Labels::builder().font_size(14.0)),
         )
         .id("species"),
-        Widget::checkbox(
-            CheckboxWidget::new(SelectionTarget::new("filter", "species")).value("Adelie"),
-        )
-        .id("adelie"),
+        Widget::checkbox(CheckboxWidget::new("adelie")).id("adelie"),
         Widget::mode(ModeWidget::group("drag")).id("drag"),
         Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
     ];
@@ -1398,6 +1395,33 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
     let chart = Chart::builder(plot.widgets(widgets))
         .number_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .variables([
+            Variable::new("adelie", false),
+            Variable::new(
+                "species",
+                Value::list(std::sync::Arc::new(arrow::array::StringArray::from(vec![
+                    "Adelie",
+                ]))),
+            ),
+            Variable::new(
+                "mass",
+                Value::scalar(arrow::array::new_null_array(
+                    &arrow::datatypes::DataType::Struct(
+                        ["low", "high"]
+                            .map(|name| {
+                                arrow::datatypes::Field::new(
+                                    name,
+                                    arrow::datatypes::DataType::Float64,
+                                    true,
+                                )
+                            })
+                            .into_iter()
+                            .collect(),
+                    ),
+                    1,
+                )),
+            ),
+        ])
         .modes([
             Mode::new("pan").label("Pan").group("drag"),
             Mode::new("box").label("Box").group("drag"),

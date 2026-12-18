@@ -1,39 +1,26 @@
-//! Movies filtered by widgets, built with the builders of avenger-chart and shown by a chart app.
-//!
-//! The example reads the movies of `movie-search` in six genres and draws each movie's IMDB
-//! rating against its Rotten Tomatoes rating, colored by its genre. Three widgets write the
-//! selection `filter`. The plot of the movies declares a range slider of the years and a slider
-//! of the least IMDB rating, which stand above the plot in its guide area, share a row while the
-//! window is wide enough, and wrap into two rows when it is not. Their domains fit a summary of
-//! the movies' values. A
-//! check box list of the genres is a widget leaf: it stands in a cell of its own beside the plot,
-//! at the width that it sets, where its items run in a column, and it lists the genres that it
-//! names, since a leaf reads no table. The selection's resolution is intersect, so a movie
-//! matches it when it is inside every widget's clause, and the plot fades the movies outside it.
-//!
-//! A widget at its clear state, a range over every year, a rating at its least, or every genre
-//! checked, writes no clause. A tooltip names the movie under the pointer.
-//!
-//! The app reports the selection when each gesture settles, at the end of a slider's drag and at
-//! each click of a check box, and the example prints the clause of each widget. `--svg <PATH>`
-//! writes the chart at 960 by 640 pixels as SVG, with the widgets at their clear states, instead
-//! of opening a window.
+//! Movies filtered by three independent variables. The host translates each edit
+//! into the active clauses of an intersecting selection. Each enable checkbox
+//! suspends its filter without losing edits. Run with `--svg PATH` for a still.
 
-use std::{io::Cursor, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::Cursor,
+    sync::{Arc, Mutex},
+};
 
 use arrow::{
-    array::{Array, AsArray, RecordBatch},
+    array::{Array, ArrayRef, AsArray, Float64Array, RecordBatch},
     compute::{cast, concat_batches, filter_record_batch},
     csv::ReaderBuilder,
     datatypes::{DataType, Field, Schema},
     util::display::array_value_to_string,
 };
 use avenger_chart::prelude::*;
-use avenger_chart_app::{ChartApp, ChartChange, Reports};
+use avenger_chart_app::{ChartApp, ChartUpdates, Reports};
 use avenger_chart_eval::{ChartEvaluator, Registry};
 use avenger_format_datetime_d3::D3DateTimeFormatProvider;
 use avenger_format_number_d3::D3NumberFormatProvider;
-use avenger_selection::Condition;
+use avenger_selection::{Clause as FilterClause, Condition};
 use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
 use avenger_svg::SvgRenderer;
 use avenger_typst_label::LabelEngine;
@@ -108,15 +95,14 @@ const GENRES_WIDTH: f64 = 150.0;
 /// rating.
 fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
     let years = Widget::range_slider(
-        RangeSliderWidget::new(SelectionTarget::new(FILTER, YEAR), fitted(movies, YEAR))
+        RangeSliderWidget::new("years", fitted(movies, YEAR))
             .step(1.0)
             .readout(Labels::builder().format("d")),
     )
     .id("years")
     .title("Years");
     let rating = Widget::slider(
-        SliderWidget::new(SelectionTarget::new(FILTER, IMDB), fitted(movies, IMDB))
-            .comparison(SliderComparison::AtLeast)
+        SliderWidget::new("rating", fitted(movies, IMDB))
             .step(0.1)
             .readout(Labels::builder().format(".1f")),
     )
@@ -128,7 +114,7 @@ fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
 /// The check box list of the genres, the widget of a leaf, which lists the genres by name.
 fn genres() -> WidgetBuilder {
     Widget::checkboxes(CheckboxesWidget::new(
-        SelectionTarget::new(FILTER, GENRE),
+        "genres",
         WidgetDomain::explicit(GENRES.to_vec()),
     ))
     .id("genres")
@@ -182,12 +168,52 @@ fn chart(movies: &RecordBatch) -> Chart {
         .id("movies")
         .tools([ToolBuilder::from(tooltip())])
         .widgets(sliders(movies));
-    let row = Concat::new(Direction::Row)
-        .children([NodeBuilder::from(plot), WidgetNode::new(genres()).into()]);
+    let enable = |name: &str, title: &str| {
+        WidgetNode::new(Widget::checkbox(CheckboxWidget::new(name)).title(title))
+    };
+    let panel = Concat::new(Direction::Column).children([
+        enable("use_years", "Filter years"),
+        enable("use_rating", "Filter rating"),
+        enable("use_genres", "Filter genres"),
+        WidgetNode::new(genres()),
+    ]);
+    let row = Concat::new(Direction::Row).children([NodeBuilder::from(plot), panel.into()]);
+    let years = DataType::Struct(
+        ["low", "high"]
+            .map(|field| Field::new(field, DataType::Float64, true))
+            .into_iter()
+            .collect(),
+    );
     Chart::builder(row)
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
-        .selections([Selection::new(FILTER, SelectionResolution::Intersect)])
+        .variables([
+            Variable::new(
+                "years",
+                Value::scalar(arrow::array::new_null_array(&years, 1)),
+            ),
+            Variable::new(
+                "rating",
+                Value::scalar(arrow::array::new_null_array(&DataType::Float64, 1)),
+            ),
+            Variable::new(
+                "genres",
+                Value::scalar(arrow::array::new_null_array(
+                    &DataType::new_list(DataType::Utf8, true),
+                    1,
+                )),
+            ),
+            Variable::new("use_years", true),
+            Variable::new("use_rating", true),
+            Variable::new("use_genres", true),
+        ])
+        .selections([
+            Selection::new(FILTER, SelectionResolution::Intersect).external_owners([
+                "year_filter",
+                "rating_filter",
+                "genre_filter",
+            ]),
+        ])
         .build()
         .unwrap()
 }
@@ -249,25 +275,90 @@ fn describe(condition: &Condition) -> String {
     }
 }
 
-/// The clause of each widget of the settled selection, as text, by the widget's id, the owner of
-/// its clause.
-fn clauses(change: &ChartChange) -> Vec<String> {
-    (change.selections.iter())
-        .flat_map(|(_, clauses)| clauses.iter())
-        .map(|clause| {
-            let conditions = clause.conditions.iter().map(describe).collect::<Vec<_>>();
-            format!("{}: {}", clause.owner, conditions.join(" and "))
-        })
-        .collect()
+/// Every report contains only the variables that changed. Recompute the whole
+/// selection from our snapshot so disabling one filter leaves the others alone.
+fn filters(values: &BTreeMap<String, ArrayRef>) -> Vec<FilterClause> {
+    let active = |key: &str| {
+        values
+            .get(key)
+            .filter(|v| !v.is_null(0) && values[&format!("use_{key}")].as_boolean().value(0))
+    };
+    let range = |column: &str, low: f64, high: Option<f64>| Condition::Range {
+        column: column.into(),
+        channel: None,
+        ends: Arc::new(Float64Array::from(vec![Some(low), high])),
+        exclude_start: false,
+        exclude_end: false,
+        cells: None,
+    };
+    let mut clauses = Vec::new();
+    if let Some(span) = active("years") {
+        let year = |name: &str| {
+            span.as_struct()
+                .column_by_name(name)
+                .unwrap()
+                .as_primitive::<arrow::datatypes::Float64Type>()
+                .value(0)
+        };
+        clauses.push(FilterClause::new("year_filter").condition(range(
+            YEAR,
+            year("low"),
+            Some(year("high")),
+        )));
+    }
+    if let Some(rating) = active("rating") {
+        let minimum = rating
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0);
+        clauses.push(FilterClause::new("rating_filter").condition(range(IMDB, minimum, None)));
+    }
+    if let Some(genres) = active("genres") {
+        clauses.push(
+            FilterClause::new("genre_filter").condition(Condition::values(
+                GENRE,
+                None,
+                genres.as_list::<i32>().value(0),
+            )),
+        );
+    }
+    clauses
 }
 
-/// Prints the clause of each widget of the settled selection.
-fn report(change: &ChartChange) {
-    let clauses = clauses(change);
-    match clauses.is_empty() {
-        true => println!("{FILTER}: every movie"),
-        false => println!("{FILTER}: {}", clauses.join("; ")),
-    }
+fn movie_app(size: [f32; 2], settled: impl Fn(Vec<String>) + Send + Sync + 'static) -> ChartApp {
+    let chart = chart(&movies());
+    let values = Mutex::new(
+        chart
+            .variables()
+            .iter()
+            .map(|v| {
+                (
+                    v.name.clone(),
+                    chart.value(v.initial.as_ref().unwrap()).clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let updates = ChartUpdates::new();
+    ChartApp::new(chart, cascade(), engine())
+        .size(size)
+        .updates(&updates)
+        .reports(Reports::Every)
+        .on_change(move |change| {
+            let clauses = {
+                let mut values = values.lock().unwrap();
+                values.extend(change.variables.iter().cloned());
+                filters(&values)
+            };
+            if change.settled {
+                settled(
+                    clauses
+                        .iter()
+                        .map(|clause| describe(&clause.conditions[0]))
+                        .collect(),
+                );
+            }
+            updates.set_clauses(FILTER, clauses);
+        })
 }
 
 /// Writes the chart at `SIZE` as SVG to `path`.
@@ -295,10 +386,13 @@ fn main() {
             return;
         }
     }
-    let app = ChartApp::new(chart(&movies()), cascade(), engine())
-        .size(SIZE)
-        .reports(Reports::Settled)
-        .on_change(report);
+    let app = movie_app(SIZE, |clauses| {
+        if clauses.is_empty() {
+            println!("All movies");
+        } else {
+            println!("{}", clauses.join(" and "));
+        }
+    });
     let avenger_app = pollster::block_on(app.build()).expect("Failed to create AvengerApp");
     let tokio_runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let avenger_app =

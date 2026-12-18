@@ -1289,7 +1289,7 @@ mod panels {
 
     /// A check box of the variable `name`, in a leaf.
     fn leaf(name: &str) -> NodeBuilder {
-        let widget = Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(name)));
+        let widget = Widget::checkbox(CheckboxWidget::new(name));
         NodeBuilder::from(WidgetNode::new(widget))
     }
 

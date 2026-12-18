@@ -138,9 +138,9 @@ fn avengers_functions_and_their_enum_values() {
 
 #[test]
 fn a_widget_and_its_target() {
-    let text = "DECLARE picks SELECTION;\n\
+    let text = "DECLARE picks FLOAT64;\n\
                 IMPORT MODULE avenger.controls.*;\n\
-                FROM penguins |> AGGREGATE slider(&picks, body_mass_g, comparison => 'at_least', \
+                FROM penguins |> AGGREGATE slider(&picks, body_mass_g, \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
     assert!(
@@ -150,9 +150,7 @@ fn a_widget_and_its_target() {
     );
     let ranges = refined(text, &analysis);
     assert_eq!(class(&ranges, "slider", 0), function(FunctionRole::Widget));
-    // The target is the selection, and the comparison a string of a set.
     assert_eq!(class(&ranges, "picks", 1), name(NameRole::Variable));
-    assert_eq!(class(&ranges, "'at_least'", 0), Highlight::EnumValue);
     assert_eq!(class(&ranges, "'Mass'", 0), Highlight::String);
 }
 

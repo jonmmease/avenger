@@ -152,7 +152,7 @@ A `format` pattern in a chart of avenger-sql, on labels, a text mark, or a toolt
 | `bind` with `input: 'range'` | `SliderWidget` | Format only | |
 | `bind` with `input: 'radio'` or `'select'` | `RadioWidget` | Format only | |
 | `bind` with `input: 'checkbox'` | `CheckboxWidget` | Format only | |
-| A variable parameter bound to an input | `Chart.variables` and a widget whose `WidgetTarget` is the variable | Format only | The host reads the variable. Nothing in the chart reads it |
+| A variable parameter bound to an input | `Chart.variables` and a widget that sets the variable | Format only | The host reads the variable. Nothing in the chart reads it |
 
 ## Coordinates and geo
 

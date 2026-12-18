@@ -22,7 +22,7 @@ import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
 import "avenger/chart/v1/widget.proto";
 
-// A chart: a tree of nodes over data tables, the selections that its plots and its widgets write
+// A chart: a tree of nodes over data tables, the selections that its tools and external owners write
 // and its plots read, and the variables that its widgets set.
 //
 // A serialized chart is one `Chart` message. In an Arrow table, a chart is a `Binary`,

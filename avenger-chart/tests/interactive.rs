@@ -51,26 +51,21 @@ fn a_chart_with_a_tool_anywhere_in_its_tree_is_interactive() {
 
 #[test]
 fn a_chart_with_a_widget_of_a_plot_or_a_widget_leaf_is_interactive() {
-    let origins = || {
-        Widget::checkboxes(CheckboxesWidget::new(
-            SelectionTarget::new("filter", "origin"),
-            WidgetDomain::explicit(vec!["Europe", "USA"]),
-        ))
-    };
-    let filter = || [Selection::new("filter", SelectionResolution::Intersect)];
+    let origins = || Widget::checkbox(CheckboxWidget::new("filter"));
+    let filter = || [Variable::new("filter", true)];
     let plot = Chart::builder(bars().widgets([origins()]))
-        .selections(filter())
+        .variables(filter())
         .build()
         .unwrap();
     assert!(plot.is_interactive());
     let leaf = Chart::builder(WidgetNode::new(origins()))
-        .selections(filter())
+        .variables(filter())
         .build()
         .unwrap();
     assert!(leaf.is_interactive());
     // A leaf beside a plot without tools.
     let row = Concat::new(Direction::Row)
         .children([NodeBuilder::from(bars()), WidgetNode::new(origins()).into()]);
-    let row = Chart::builder(row).selections(filter()).build().unwrap();
+    let row = Chart::builder(row).variables(filter()).build().unwrap();
     assert!(row.is_interactive());
 }

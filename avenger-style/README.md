@@ -45,7 +45,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `level` | A level of the axis of a nested band scale. The `label` of a level shows or hides the level's labels, which draw in the font and the text box of the axis's `label`. | |
 | `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule, and the labels of the items of a widget | |
 | `swatch`, `ramp` | The symbols of a legend and the color ramp of a colorbar | |
-| `widget` | A widget that writes a selection, sets a variable, or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type` |
+| `widget` | A widget that sets a variable or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type` |
 | `rail`, `thumb`, `readout` | The parts of a slider or a range slider: the line that its thumbs run along, its thumbs, and the readout of its value | |
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |

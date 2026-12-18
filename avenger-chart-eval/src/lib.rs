@@ -32,7 +32,6 @@ mod widgets;
 pub use error::{EvalError, EvalWarning};
 pub use evaluator::{
     ChartEvaluator, EvaluatedChart, EvaluatedLayer, EvaluatedPlot, EvaluatedScale, PreparedChart,
-    Written,
 };
 pub use geo::{ProjectionNavigation, ProjectionView};
 pub use lumps::lump_label_values;
@@ -42,8 +41,8 @@ pub use state::{
     Views,
 };
 pub use widgets::{
-    Control, ControlState, ControlView, EvaluatedWidget, FocusRing, SliderComparison, WidgetSpec,
-    WidgetTarget, WidgetValue,
+    Control, ControlState, ControlView, EvaluatedWidget, FocusRing, WidgetSpec, WidgetTarget,
+    WidgetValue,
 };
 
 /// Compiles the README's examples.

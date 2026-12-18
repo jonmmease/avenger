@@ -393,7 +393,11 @@ pub fn surface() -> String {
         function(composition.name, leading, composition.params);
     }
     for widget in widgets() {
-        function(widget.name, &["target", "column"], widget.params);
+        let leading = std::iter::once("target")
+            .chain(widget.outputs().iter().map(|output| output.name))
+            .chain(widget.has_column().then_some("column"))
+            .collect::<Vec<_>>();
+        function(widget.name, &leading, widget.params);
     }
     writeln!(text, "lifts").unwrap();
     for lift in lifts() {

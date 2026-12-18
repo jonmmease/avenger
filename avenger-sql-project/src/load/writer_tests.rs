@@ -1501,3 +1501,148 @@ async fn input_state_survives_a_rejected_writer_candidate() {
         assert_eq!(graph.scheduled_values()["runs"], ScalarValue::from(2_i64));
     }
 }
+
+#[tokio::test]
+async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
+    use datafusion::arrow::{
+        array::{ArrayRef, Float64Array, StringViewArray, StructArray},
+        datatypes::{DataType, Field},
+    };
+    let (_root, p) = project().await;
+    let example = include_str!("../../../examples/selection-set/reports/filters.av.qmd");
+    let cells = example
+        .split("```{avenger-sql}")
+        .skip(1)
+        .map(|s| s.split("```").next().unwrap())
+        .collect::<Vec<_>>();
+    let text = format!(
+        "{}; {} ; FROM cars |> WHERE filters |> SELECT CAST(price AS INT64) AS id |> ORDER BY id",
+        cells[0].trim().trim_end_matches(';'),
+        cells[1]
+    );
+    let range = |low: f64| {
+        ScalarValue::Struct(Arc::new(StructArray::from(
+            ["low", "high"]
+                .into_iter()
+                .zip([low, 100.0])
+                .map(|(name, n)| {
+                    (
+                        Arc::new(Field::new(name, DataType::Float64, true)),
+                        Arc::new(Float64Array::from(vec![n])) as ArrayRef,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )))
+    };
+    let list = |names: Vec<&str>| {
+        ScalarValue::try_from_array(
+            &avenger_chart::list_value(Arc::new(StringViewArray::from(names))),
+            0,
+        )
+        .unwrap()
+    };
+    for (index, graph) in graphs(&p, &text).await.into_iter().enumerate() {
+        let mut vars = Map::new();
+        for (edits, expected, owners) in [
+            (
+                vec![("use_price", true.into()), ("use_origin", true.into())],
+                vec![10, 40, 100],
+                vec![],
+            ),
+            (
+                vec![
+                    ("prices", range(20.)),
+                    ("use_origin", false.into()),
+                    ("origins", list(vec!["USA"])),
+                ],
+                vec![40, 100],
+                vec!["price_filter"],
+            ),
+            (
+                vec![
+                    ("use_origin", true.into()),
+                    ("origins", list(vec!["Japan"])),
+                ],
+                vec![40],
+                vec!["price_filter", "origin_filter"],
+            ),
+            (
+                vec![("use_price", false.into()), ("origins", list(vec![]))],
+                vec![],
+                vec!["origin_filter"],
+            ),
+            (
+                vec![("use_origin", false.into()), ("prices", range(50.))],
+                vec![10, 40, 100],
+                vec![],
+            ),
+            (
+                vec![("use_price", true.into())],
+                vec![100],
+                vec!["price_filter"],
+            ),
+            (
+                vec![("prices", range(10.))],
+                vec![10, 40, 100],
+                vec!["price_filter"],
+            ),
+        ] {
+            vars.extend(
+                edits
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), value)),
+            );
+            let run = graph.run_candidate(&Map::new(), &vars, None).await.unwrap();
+            assert_eq!(
+                result_ids(&run.batches[2]),
+                expected,
+                "graph {index} with {vars:?} and {:?}",
+                run.selections()
+            );
+            let mut actual = run
+                .selections()
+                .get("filters")
+                .into_iter()
+                .flatten()
+                .map(|c| c.owner.as_str())
+                .collect::<Vec<_>>();
+            actual.sort();
+            let mut owners = owners;
+            owners.sort();
+            assert_eq!(actual, owners);
+            assert!(graph.accept(&run));
+        }
+    }
+}
+
+#[tokio::test]
+async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
+    let (_root, p) = project().await;
+    let text="IMPORT MODULE avenger.controls.*;
+    DECLARE minimum INT64 DEFAULT 500;
+    DECLARE enabled BOOL DEFAULT TRUE;
+    DECLARE unrelated INT64 DEFAULT 1;
+    DECLARE picked SELECTION OPTIONS (resolution = 'global');
+    SET picked = IF(enabled, x >= minimum, NULL) OPTIONS (id = 'cutoff');
+    FROM one_row |> AGGREGATE layout(slider(&minimum,domain => [0,700]),checkbox(&enabled),slider(&unrelated,domain => [0,10])) AS controls;
+    FROM UNNEST([400,500,600]) AS x |> WHERE picked |> SELECT x,unrelated |> ORDER BY x";
+    for graph in graphs(&p, text).await {
+        let native = Map::from([("picked".to_string(), vec![brush("native", "x", 400)])]);
+        for (input, minimum, other, winner, expected) in [
+            (&Map::new(), 500, 1, "cutoff", vec![500, 600]),
+            (&native, 500, 1, "native", vec![400]),
+            (&native, 500, 2, "native", vec![400]),
+            (&native, 600, 2, "cutoff", vec![600]),
+        ] {
+            let vars = Map::from([
+                ("minimum".into(), ScalarValue::Int64(Some(minimum))),
+                ("enabled".into(), true.into()),
+                ("unrelated".into(), ScalarValue::Int64(Some(other))),
+            ]);
+            let run = graph.run_candidate(input, &vars, None).await.unwrap();
+            assert_eq!(result_ids(&run.batches[1]), expected);
+            assert_eq!(run.selections()["picked"][0].owner, winner);
+            assert!(graph.accept(&run));
+        }
+    }
+}

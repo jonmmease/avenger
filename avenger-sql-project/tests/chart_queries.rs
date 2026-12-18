@@ -819,54 +819,13 @@ const SURVEY: &[(&str, &str)] = &[
     ),
 ];
 
-/// The cases of the survey whose charts are widgets, by the widget's name: a widget that writes
-/// `brush` over rows that the other clauses of the brush filter, with `exclude` of the widget
-/// itself, so the widget's query runs again as the brush moves, the attached form, a widget in
-/// the plot of the rows that the brush filters, and the widgets that set variables, over the
-/// rows that the brush filters. Each case says whether its chart follows the brush, as a widget
-/// that fits its domain to its rows does.
+/// A fitted widget follows changes in its input rows. A fixed domain does not.
 const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
-        "range_slider",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => 'values') \
-         |> AGGREGATE range_slider(&brush, v, nice => TRUE, id => 'values') AS chart",
-        true,
-    ),
-    (
-        "slider",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => 'value') \
-         |> AGGREGATE slider(&brush, v, step => 1, readout => '%d', id => 'value') AS chart",
-        true,
-    ),
-    (
-        "checkboxes",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => 'kinds') \
-         |> AGGREGATE checkboxes(&brush, k, sort => 'descending', id => 'kinds') AS chart",
-        true,
-    ),
-    (
-        "radio",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => 'kind') \
-         |> AGGREGATE radio(&brush, k, clear_label => 'All', id => 'kind') AS chart",
-        true,
-    ),
-    (
-        "checkbox",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => 'a') \
-         |> AGGREGATE checkbox(&brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
-        false,
-    ),
-    (
-        "a widget of a layer",
-        "IMPORT MODULE observed.*; FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
-         controls => [range_slider(&brush, v, domain => [0, 10], id => 'values')]) AS chart",
-        false,
-    ),
-    (
         "a panel of widgets",
-        "IMPORT MODULE observed.*; FROM events |> WHERE selected(brush, exclude => ['values', 'kinds']) \
-         |> AGGREGATE vconcat(range_slider(&brush, v, id => 'values'), \
-         checkboxes(&brush, k, id => 'kinds')) AS chart",
+        "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64>; DECLARE kinds ARRAY<STRING>;\n\
+         FROM events |> WHERE brush |> AGGREGATE vconcat(range_slider(&span, v, id => 'values'), \
+         checkboxes(&kinds, k, id => 'items')) AS chart",
         true,
     ),
     // The widgets of variables, whose calls travel as their declarations, since a run binds
@@ -913,53 +872,51 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     ),
 ];
 
-/// A document whose only writer of a selection is a widget: the graph's tables hold the widget's
-/// column, so the charts that read the selection follow the widget from the graph's file, and the
-/// widget's own query, which excludes the widget, skips its clause, so its chart stays as it is.
+/// The threshold widget is excluded from its own input by the SQL writer ID.
 #[tokio::test]
 async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
-    use avenger_query_graph::chart_graph::ChartGraph;
-    use avenger_selection::{Clause, Condition};
     let (_root, project) = one_partition().await;
-    let widget = "IMPORT MODULE observed.*; DECLARE brush SELECTION;\n\
-                  IMPORT MODULE avenger.controls.*;\n\
-                  FROM events |> WHERE selected(brush, exclude => 'values') \
-                  |> AGGREGATE range_slider(&brush, v, id => 'values') AS chart";
-    let bars = "IMPORT MODULE observed.*; DECLARE brush SELECTION;\n\
-                FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
-    let widget = project.run_chart(CHART, widget).await.unwrap();
-    let bars = project.run_chart(CHART, bars).await.unwrap();
-    let encoded = encode(&[widget.clone(), bars.clone()]).await;
-    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
-    let session = avenger_sql::bake::baked_session().unwrap();
-    let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    // The clause that the widget writes, whose owner is its key.
-    let own = vec![Clause::new("values").condition(Condition::Range {
-        column: "v".into(),
-        channel: None,
-        ends: Arc::new(Int64Array::from(vec![2, 3])),
-        exclude_start: false,
-        exclude_end: false,
-        cells: None,
-    })];
-    let mut charts = Vec::new();
-    for clauses in [Vec::new(), own] {
-        let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
-        let ran = graph
-            .run(&selections, &Default::default(), None)
-            .await
-            .unwrap();
-        for (index, query) in [&widget, &bars].into_iter().enumerate() {
-            let native = (query.clone().with_clauses(&selections).await.unwrap())
-                .collect()
-                .await
-                .unwrap();
-            assert_eq!(chart_bytes(&ran[index]), chart_bytes(&native));
+    let text = "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.*;
+    DECLARE threshold INT64;
+    DECLARE brush SELECTION;
+    SET brush = IF(threshold IS NOT NULL, v >= threshold, NULL) OPTIONS (id = 'cutoff');
+    FROM events |> WHERE selected(brush, exclude => 'cutoff')
+    |> AGGREGATE slider(&threshold,v,id => 'minimum') AS controls;
+    FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k,y => SUM(v)) AS chart";
+    let parts = [
+        part(text, "FROM events |> WHERE selected"),
+        part(text, "FROM events |> WHERE brush"),
+    ];
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
+    let mut reference = None;
+    for graph in three_graphs(&queries).await {
+        let mut snapshots = Vec::new();
+        for threshold in [None, Some(4), None] {
+            let vars = std::collections::BTreeMap::from([(
+                "threshold".into(),
+                datafusion::common::ScalarValue::Int64(threshold),
+            )]);
+            let ran = graph.run(&Default::default(), &vars, None).await.unwrap();
+            let panel = avenger_chart::Chart::from_bytes(chart_bytes(&ran[0])).unwrap();
+            let group = &panel.resolve().widgets[0];
+            let summary = group.members[0].summary.as_ref().unwrap();
+            snapshots.push((panel.list_elements(summary).clone(), chart_bytes(&ran[1])));
         }
-        charts.push([chart_bytes(&ran[0]), chart_bytes(&ran[1])]);
+        assert_eq!(
+            snapshots[0].0.as_ref(),
+            snapshots[1].0.as_ref(),
+            "the widget keeps its domain"
+        );
+        assert_ne!(snapshots[0].1, snapshots[1].1, "the bars follow the widget");
+        assert_eq!(snapshots[0], snapshots[2]);
+        assert_eq!(
+            &snapshots,
+            reference.get_or_insert_with(|| snapshots.clone())
+        );
     }
-    assert_eq!(charts[0][0], charts[1][0], "the widget keeps its domain");
-    assert_ne!(charts[0][1], charts[1][1], "the bars follow the widget");
 }
 
 /// Each case of the survey builds, from the file of a baked graph, the charts of the project's runs
@@ -2411,10 +2368,10 @@ async fn widget_id(query: &ChartQuery) -> String {
 #[tokio::test]
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE observed.*; DECLARE f SELECTION;\n\
+    let text = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
                 IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
-                FROM events |> AGGREGATE range_slider(&f, v) AS second";
+                FROM events |> AGGREGATE range_slider(&g, v) AS second";
     let first = run_part(
         &project,
         text,
@@ -2425,10 +2382,10 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     assert_eq!(widget_id(&second).await, "range_slider_2");
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
-    let cut = "IMPORT MODULE observed.*; DECLARE f SELECTION;\n\
+    let cut = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
                IMPORT MODULE avenger.controls.*;\n\
                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
-               CREATE TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
+               CREATE TABLE second AS (FROM events |> AGGREGATE range_slider(&g, v) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "range_slider_2");

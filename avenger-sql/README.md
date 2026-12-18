@@ -189,30 +189,36 @@ See [selection writers](SPEC.md#selection-writers) for predicates, resolution, N
 
 ## Widgets
 
-The widget functions of avenger-chart's `functions` feature are aggregates in `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `text_input` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool (`avenger.tools.select`) of a mark does, and a widget of a variable sets the variable.
+Built-in controls edit variables. A widget call is an aggregate that returns a `CHART`. Import the controls and pass each widget a declared variable with `&`. To filter rows, assign a predicate to a selection with `SET`. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
+DECLARE enabled BOOL DEFAULT TRUE;
+DECLARE mass STRUCT<low FLOAT64, high FLOAT64>;
+DECLARE picked SELECTION;
+
+SET picked = IF(enabled AND mass IS NOT NULL,
+                body_mass_g BETWEEN mass.low AND mass.high, NULL)
+  OPTIONS (id = 'mass_filter');
 
 FROM penguins
-|> AGGREGATE vconcat(
-    range_slider(&f, body_mass_g, id => 'mass'),
-    checkboxes(&f, species, id => 'kinds'),
+|> AGGREGATE layout(
+     checkbox(&enabled, title => 'Filter by mass'),
+     range_slider(&mass, body_mass_g, title => 'Body mass (g)'),
+     flex_direction => 'column'
    ) AS controls;
 
-FROM penguins
-|> WHERE f
-|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+FROM penguins |> WHERE picked |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS chart
 ```
 
-- The first argument is the widget's target, a selection or a variable of the script by the name of its `DECLARE`, and the second its column, an expression of the rows. The other arguments are named constants.
+The range initially spans the fitted domain, but `mass` stays `NULL` until an edit. Disabling the filter removes this writer's clause and preserves the range. Dragging back to the full domain writes both endpoints. That predicate still excludes missing and out-of-range values.
+
+[Two independent filters in a Quarto report](../examples/selection-set/reports/filters.av.qmd) shows how to combine a range with a category list.
+
 - Without `domain`, a widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a radio group or a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
-- The widget's clause tests the name of its column, or its `selection_field`, which a column that is another expression needs. The analysis records the widget as a writer of its selection, so the checks of selections cover it: the fields of the selection, the ids of `exclude`, and the warning of a widget that fits its domain to rows that its own selection filters.
-- A widget's `id` is its id in its chart, and a call without one takes a generated id, as a mark with a select tool does. The id owns the clause of the widget, as the id of a mark or of a layer owns the clauses of its select tools, and a stylesheet selects each part by its id. So the analysis reports, over the whole script, a widget whose id a mark, a `layer`, or another composition has, at the later call. A widget draws in one place of its chart, which the chart's validation checks when a composition builds it. A chart update keeps the clause of a widget whose id the new chart still holds, so a widget keeps its value when its own query runs again.
-- A widget of a variable takes a column, to whose values it fits its domain, or a `domain`, while `checkbox` and `text_input` take no column or domain, as in `slider(&min_hp, horsepower)`, `slider(&bins, domain => [5, 50], step => 5)`, and `checkbox(&show_trend)`. The type of the variable is the type of the value of the kind: the type of the domain for a `slider` and a `radio`, `STRUCT<low T, high T>` for a `range_slider`, `ARRAY<T>` for `checkboxes`, and `BOOL` for a `checkbox`. The analysis passes the variable to the function with its placeholder, so the chart of each run declares the variable in `Chart.variables` with the value that the run binds. The aggregate summarizes the column in the Arrow type of the variable's values.
-- The variable of a widget starts from its `DEFAULT`. The analysis reports, over the whole script, a `SET` of the variable, a second widget of another id on it, and a missing `DEFAULT` for a widget other than a `radio`, so a widget in one statement or one Quarto cell checks every other. `Analysis::widget_variables` names the variables that the widgets of a script set, with their types.
+- Each variable has a single writer. A typed variable used by a slider, range slider, radio group, checkbox list or checkbox can start at `NULL`. A widget displays its initial state without assigning a value. For checkbox lists `NULL` and the empty list look alike, but a filter using `IN UNNEST` can distinguish them.
+- [Widget options and types](SPEC.md#widgets) covers domains, clearing filters and combining selection writers.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.
 - A host follows a widget of a variable by a run of the graph of its charts with the widget's value, as avenger-sql-project's `ChartQuery::chart_graph_of` builds the graph: a window keeps the live graph, and a page runs the baked one. The value takes the place of the variable's `DEFAULT`, so each later `SET` and `DEFAULT` that reads the variable is computed from it. A graph takes no value of a variable that no widget of the script sets, and no value of another type than its variable, which no run casts: `analysis::variable_value` is that rule, and `analysis::widget_value` reads the value of a widget from a chart's change. `PlannedQuery::variable_reads` names the variables that the rows of a query depend on, directly or through a `SET` or a `DEFAULT`, where the target of a widget is no read, so a host runs a query again only when a widget sets one of them. The overrides of `Analysis::planned_query` give a variable a value as a debugger does, in place of its `DECLARE` and of each of its `SET`s.
 - The chart of a widget has a widget leaf at its root. `hconcat` and `vconcat` place it in a cell, and `layer` moves it into the guide area of the plot of its marks.

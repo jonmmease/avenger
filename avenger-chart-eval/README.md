@@ -113,17 +113,13 @@ numbers, and the `data_type` of its `WidgetSpec` is the type. Its step is a dura
 as the nearest whole count of the units of the type, and one unit at the least. Its readout shows
 the dates or the timestamps as the label engine formats them, through the pattern of the `readout`
 or, without one, in the engine's default format of dates and datetimes, as an axis of a time scale
-labels its ticks. A slider over numbers shows a readout only with a pattern. A slider of a
-selection over dates or timestamps writes the ends of its range in the type of its domain, and a
-slider over numbers writes numbers of 64 bits.
+labels its ticks. A slider over numbers shows a readout only with a pattern. Sliders write values in the declared variable type.
 
 A mode widget of a group lists the group's modes with their labels, and a mode widget of a
 toggle is a check box. The `widget` node gives the
 font, the color of the text, and with `accent-color`, the color of the checked and filled parts.
 
-A widget's value is the clause of its id in the state of its selection, and its clear state
-writes no clause. A mode widget's value is the mode that is on in its group, or whether its toggle
-is on. A widget of a variable shows the value of its variable and has no clear state: a slider sets
+A mode widget reflects its group or toggle. A value widget displays its variable. A slider sets
 the value at its thumb in the type of the variable, a range slider a struct of `low` and `high`, a
 radio group its chosen item, or a null for the item that clears, a check box list a list of its
 checked items in the order of its domain, and a check box a Boolean. A null draws no value: a
@@ -133,9 +129,7 @@ radio group draws no chosen item for a value that is no item, and a check box li
 items of its domain that the list holds. `EvaluatedChart::widgets` holds each
 widget that draws, with its id, its target, its spec, its style, and the rectangle of its
 drawing.
-`ChartEvaluator::widget_value` reads a widget's value, and `ChartEvaluator::write_widget` writes the
-clause of a value to its selection, sets its variable, or turns the chart's modes on and off, and
-returns the selection or the variable that it wrote. A `Control` is the avenger-widgets
+`ChartEvaluator::widget_value` reads the displayed value. `ChartEvaluator::write_widget` sets variables or changes modes and returns the names of the variables written. A `Control` is the avenger-widgets
 control of a widget's spec over any state, which the evaluator draws over the value alone, and an
 app over its own state. `ChartEvaluator::set_draws_widgets(false)` leaves the drawings out of the
 scene for an app that draws its own at the widgets' rectangles.

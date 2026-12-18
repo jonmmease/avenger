@@ -12,7 +12,7 @@ use super::{
     classes, dictionary_values, fail, keyed, label_settings, positive, shown_labels, title,
     value_key, Checker, Result, REQUIRED,
 };
-use crate::proto::{self, widget, widget_domain, widget_target, SliderComparison};
+use crate::proto::{self, widget, widget_domain};
 
 /// Whether a widget's domain is an interval, for a slider, or items, for a radio group and a check
 /// box list.
@@ -20,13 +20,6 @@ use crate::proto::{self, widget, widget_domain, widget_target, SliderComparison}
 enum Family {
     Interval,
     Items,
-}
-
-/// What a widget writes: a clause of a selection, or the variable that it sets, with its initial
-/// value.
-enum Target<'a> {
-    Selection,
-    Variable(&'a str, &'a ArrayRef),
 }
 
 impl Checker<'_> {
@@ -95,8 +88,8 @@ impl Checker<'_> {
         if let widget::Kind::Mode(mode) = kind {
             return self.mode_widget(mode, &kind_path);
         }
-        let target = declared.target().expect(REQUIRED);
-        let target = self.target(target, &format!("{kind_path}.target"))?;
+        let name = declared.variable().expect(REQUIRED);
+        let initial = self.variable_initial(name, &format!("{kind_path}.variable"))?;
         let value_type = match kind {
             widget::Kind::Slider(slider) => {
                 let path = &kind_path;
@@ -105,27 +98,6 @@ impl Checker<'_> {
                     Family::Interval,
                     &format!("{path}.domain"),
                 )?;
-                match target {
-                    Target::Variable(..) if slider.comparison != 0 => {
-                        return Err(fail(
-                            format!("{path}.comparison"),
-                            "a slider of a variable writes no clause, so it has no comparison",
-                        ));
-                    }
-                    Target::Variable(..) => {}
-                    _ => {
-                        let equal = matches!(
-                            SliderComparison::try_from(slider.comparison),
-                            Ok(SliderComparison::Unspecified | SliderComparison::Equal)
-                        );
-                        if equal && slider.step.is_none() {
-                            return Err(fail(
-                                format!("{path}.step"),
-                                "an equal slider has a step, because it writes the step's bin",
-                            ));
-                        }
-                    }
-                }
                 self.step(
                     slider.step.as_ref(),
                     domain_type.as_ref(),
@@ -192,9 +164,6 @@ impl Checker<'_> {
                 })
             }
             widget::Kind::TextInput(input) => {
-                let Target::Variable(name, initial) = &target else {
-                    return Err(fail(&kind_path, "text_input requires a STRING variable"));
-                };
                 if initial.is_null(0)
                     || !super::is_string(initial.data_type())
                     || arrow::util::display::array_value_to_string(initial.as_ref(), 0)
@@ -233,11 +202,8 @@ impl Checker<'_> {
                 }
                 if let Some(count) = &input.submissions {
                     let path = format!("{kind_path}.submissions");
-                    let count_target = widget_target::Target::Variable(count.clone());
-                    let Target::Variable(_, value) = self.target(&count_target, &path)? else {
-                        unreachable!()
-                    };
-                    if count == *name
+                    let value = self.variable_initial(count, &path)?;
+                    if count == name
                         || value.is_null(0)
                         || value
                             .as_any()
@@ -252,34 +218,13 @@ impl Checker<'_> {
                 }
                 None
             }
-            widget::Kind::Checkbox(checkbox) => {
-                let path = format!("{kind_path}.value");
-                match (&target, checkbox.value.as_ref()) {
-                    (Target::Variable(..), Some(_)) => {
-                        return Err(fail(
-                            path,
-                            "a check box of a variable sets a Boolean, so it has no value",
-                        ));
-                    }
-                    (Target::Variable(..), None) => {}
-                    (_, None) => {
-                        return Err(fail(
-                            path,
-                            "a check box of a selection has the value that a checked box selects",
-                        ));
-                    }
-                    (_, Some(value)) => {
-                        self.values.scalar(value, &path)?;
-                    }
-                }
-                Some(DataType::Boolean)
-            }
+            widget::Kind::Checkbox(_) => Some(DataType::Boolean),
             widget::Kind::Mode(_) => unreachable!("a mode widget returned before its target"),
         };
-        if let (Target::Variable(name, initial), Some(value_type)) = (&target, value_type) {
+        if let Some(value_type) = value_type {
             if !same_value_type(initial.data_type(), &value_type) {
                 return Err(fail(
-                    format!("{kind_path}.target.variable"),
+                    format!("{kind_path}.variable"),
                     format!(
                         "the widget sets {}, and the initial value of the variable `{name}` is {}",
                         described(&value_type),
@@ -315,28 +260,15 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks the target of a widget at `path`: its selection or its variable is one of the
-    /// chart's. The column of a selection target is a name alone, which no table checks.
-    fn target(&self, target: &widget_target::Target, path: &str) -> Result<Target<'_>> {
-        match target {
-            widget_target::Target::Selection(target) => {
-                let path = format!("{path}.selection");
-                self.selection(&target.selection, &format!("{path}.selection"))?;
-                Ok(Target::Selection)
-            }
-            widget_target::Target::Variable(name) => {
-                let variables = &self.chart.message.variables;
-                let Some(variable) = variables.iter().find(|variable| &variable.name == name)
-                else {
-                    return Err(fail(
-                        format!("{path}.variable"),
-                        format!("the chart has no variable `{name}`"),
-                    ));
-                };
-                let initial = self.values.scalar(variable.initial.as_ref(), path)?;
-                Ok(Target::Variable(&variable.name, initial))
-            }
-        }
+    fn variable_initial(&self, name: &str, path: &str) -> Result<&ArrayRef> {
+        let variable = self
+            .chart
+            .message
+            .variables
+            .iter()
+            .find(|v| v.name == name)
+            .ok_or_else(|| fail(path, format!("the chart has no variable `{name}`")))?;
+        self.values.scalar(variable.initial.as_ref(), path)
     }
 
     /// Checks a widget's domain of `family`, and returns the type of its values.

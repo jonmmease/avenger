@@ -265,8 +265,6 @@ pub struct LeafRef<'a> {
     pub leaf: &'a proto::WidgetNode,
     /// Its partition: the values that its ancestors declare.
     pub partition: BTreeMap<String, ArrayRef>,
-    /// The count of the plots before the leaf in tree order.
-    pub plots_before: usize,
 }
 
 /// Where a chart declares a widget.
@@ -606,7 +604,6 @@ impl<'a> Walk<'a> {
                     path,
                     leaf,
                     partition: partition.clone(),
-                    plots_before: self.tree.plots.len(),
                 });
                 Ok(vec![partition])
             }
@@ -1492,7 +1489,7 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
 /// One widget: the declarations of one id, as `Widget` describes, and the declaration that
 /// merges theirs.
 pub struct WidgetGroup {
-    /// The id of the widget, which owns its clause.
+    /// The id of the widget.
     pub id: String,
     /// The declaration that merges the copies'. Its column is the first copy's, and its domain is
     /// the first copy's, which for a summary holds the merged fit, and each member holds its own
@@ -1515,9 +1512,7 @@ pub struct WidgetMember {
     pub summary: Option<proto::ValueRef>,
 }
 
-/// The type of the values of `widget`, without a dictionary: the type of the values of its
-/// domain, of the value of a check box of a selection, or a Boolean for a check box of a
-/// variable. `None` for a mode widget.
+/// The domain type or the scalar type for widgets without a domain. Modes have no variable.
 fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::datatypes::DataType> {
     use arrow::datatypes::DataType;
     use proto::{widget::Kind, widget_domain::Domain};
@@ -1527,10 +1522,7 @@ fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::dat
             let variable = chart.variables().iter().find(|v| v.name == name)?;
             chart.value(variable.initial.as_ref()?).data_type().clone()
         }
-        Kind::Checkbox(checkbox) => match &checkbox.value {
-            Some(value) => chart.value(value).data_type().clone(),
-            None => DataType::Boolean,
-        },
+        Kind::Checkbox(_) => DataType::Boolean,
         _ => {
             let values = match widget.domain()? {
                 Domain::Explicit(values) => values,
@@ -1570,20 +1562,15 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                 let merged = &mut groups[group];
                 let first = &merged.members[0];
                 let first_path = tree.widget_path(first.site, first.index);
-                // The plots of a widget hold it together, and a leaf holds it alone. Two widgets
-                // of one selection can take keys of their own.
+                // The plots of a widget hold it together, and a leaf holds it alone.
                 if matches!(first.site, WidgetSite::Leaf(_)) || matches!(site, WidgetSite::Leaf(_))
                 {
-                    let hint = match declared.selection() {
-                        Some(_) => declared.default_id_hint(),
-                        None => String::new(),
-                    };
                     return Err(ChartError::invalid(
                         declaration.path.clone(),
                         format!(
                             "the widget `{}` at `{first_path}` and here would draw twice, and a \
                              widget draws in one place of its chart: declare it on the plots \
-                             that hold it together, or in one widget leaf{hint}",
+                             that hold it together, or in one widget leaf",
                             declared.id
                         ),
                     ));
@@ -1642,34 +1629,18 @@ fn member_widget<'a>(tree: &Tree<'a>, member: &WidgetMember) -> &'a proto::Widge
 }
 
 impl proto::Widget {
-    /// What the widget's kind writes, or `None` for a mode widget, which sets the chart's modes.
-    pub fn target(&self) -> Option<&proto::widget_target::Target> {
+    /// The variable set by the widget, or None for mode controls.
+    pub fn variable(&self) -> Option<&str> {
         use proto::widget::Kind;
-        let target = match self.kind.as_ref()? {
-            Kind::Slider(slider) => slider.target.as_ref(),
-            Kind::RangeSlider(slider) => slider.target.as_ref(),
-            Kind::Radio(radio) => radio.target.as_ref(),
-            Kind::Checkboxes(checkboxes) => checkboxes.target.as_ref(),
-            Kind::TextInput(input) => input.target.as_ref(),
-            Kind::Checkbox(checkbox) => checkbox.target.as_ref(),
-            Kind::Mode(_) => None,
-        };
-        target?.target.as_ref()
-    }
-
-    /// The selection and the column that the widget's kind writes, or `None` for a widget of a
-    /// variable and for a mode widget.
-    pub fn selection_target(&self) -> Option<&proto::SelectionTarget> {
-        match self.target()? {
-            proto::widget_target::Target::Selection(target) => Some(target),
-            proto::widget_target::Target::Variable(_) => None,
-        }
-    }
-
-    /// The name of the selection that the widget writes, or `None` for a widget of a variable and
-    /// for a mode widget.
-    pub fn selection(&self) -> Option<&str> {
-        (self.selection_target()).map(|target| target.selection.as_str())
+        Some(match self.kind.as_ref()? {
+            Kind::Slider(w) => &w.variable,
+            Kind::RangeSlider(w) => &w.variable,
+            Kind::Radio(w) => &w.variable,
+            Kind::Checkboxes(w) => &w.variable,
+            Kind::Checkbox(w) => &w.variable,
+            Kind::TextInput(w) => &w.variable,
+            Kind::Mode(_) => return None,
+        })
     }
 
     /// Variables written by this widget, primary first.
@@ -1681,18 +1652,7 @@ impl proto::Widget {
         self.variable().into_iter().chain(output)
     }
 
-    /// The name of the variable that the widget sets, or `None` for a widget of a selection and
-    /// for a mode widget.
-    pub fn variable(&self) -> Option<&str> {
-        match self.target()? {
-            proto::widget_target::Target::Variable(name) => Some(name),
-            proto::widget_target::Target::Selection(_) => None,
-        }
-    }
-
-    /// The id that a widget without an `id` takes: the name of its selection or of its variable,
-    /// or for a mode widget, the name of its group or its toggle. Empty for a widget without a
-    /// kind.
+    /// The id defaults to the variable, mode group or toggle name.
     pub fn default_id(&self) -> &str {
         use proto::{mode_widget::Modes, widget::Kind};
         match self.kind.as_ref() {
@@ -1700,7 +1660,7 @@ impl proto::Widget {
                 Some(Modes::Group(name) | Modes::Toggle(name)) => name,
                 None => "",
             },
-            _ => (self.selection().or(self.variable())).unwrap_or(""),
+            _ => self.variable().unwrap_or(""),
         }
     }
 
@@ -1718,10 +1678,7 @@ impl proto::Widget {
                 Some(Modes::Toggle(toggle)) => format!("a mode widget of the toggle `{toggle}`"),
                 None => return String::new(),
             },
-            _ => match self.variable() {
-                Some(variable) => format!("a widget of the variable `{variable}`"),
-                None => format!("a widget of the selection `{}`", self.default_id()),
-            },
+            _ => format!("a widget of the variable `{}`", self.default_id()),
         };
         format!(
             ", and `{}` is the default id of {of}, so give each widget an explicit `id`",
@@ -1741,30 +1698,5 @@ impl proto::Widget {
             Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_) => None,
         };
         domain?.domain.as_ref()
-    }
-
-    /// The column of the widget's selection target, or an empty name for a widget of a variable
-    /// and for a mode widget.
-    pub fn column(&self) -> &str {
-        (self.selection_target()).map_or("", |target| target.column.as_str())
-    }
-
-    /// The column of the widget's selection target, to change, or `None` for a widget of a
-    /// variable and for a mode widget.
-    pub(crate) fn column_mut(&mut self) -> Option<&mut String> {
-        use proto::widget::Kind;
-        let target = match self.kind.as_mut()? {
-            Kind::Slider(slider) => slider.target.as_mut(),
-            Kind::RangeSlider(slider) => slider.target.as_mut(),
-            Kind::Radio(radio) => radio.target.as_mut(),
-            Kind::Checkboxes(checkboxes) => checkboxes.target.as_mut(),
-            Kind::TextInput(input) => input.target.as_mut(),
-            Kind::Checkbox(checkbox) => checkbox.target.as_mut(),
-            Kind::Mode(_) => None,
-        };
-        match target?.target.as_mut()? {
-            proto::widget_target::Target::Selection(target) => Some(&mut target.column),
-            proto::widget_target::Target::Variable(_) => None,
-        }
     }
 }

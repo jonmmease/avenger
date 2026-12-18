@@ -137,7 +137,7 @@ async fn the_plan_of_a_mark_of_constants_travels() {
 }
 
 /// The plan of the chart of the widget `name` over the column `column` of `table`, which writes
-/// the selection `f`, with the options `named`.
+/// a typed variable, with the options `named`.
 fn widget_plan(
     table: &Arc<dyn TableProvider>,
     name: &str,
@@ -147,8 +147,8 @@ fn widget_plan(
     let function = widget(name).unwrap();
     let field = table.schema().field_with_name(column).unwrap().clone();
     let mut call = function.call();
-    call.selections([("f".to_string(), proto::SelectionResolution::Intersect)]);
-    call.selection("f", Some(column), field.data_type());
+    let ty = function.kind.value_type(field.data_type());
+    call.variable("filter", arrow::array::new_null_array(&ty, 1), true);
     let mut args: Vec<Option<Arg>> = vec![None; function.params.len()];
     for (param, arg) in named {
         let index = (function.params.iter())

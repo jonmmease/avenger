@@ -45,7 +45,7 @@ pub(crate) struct ComponentParam {
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
-    /// selection of the caller that the body's tools and widgets write and its view reads.
+    /// selection of the caller that the body's tools and SET statements write and its view reads.
     pub selection: bool,
     /// The declared type, or `None` for `ANY TYPE`, which takes the type of each instance's
     /// argument, or of the caller's variable for a target.

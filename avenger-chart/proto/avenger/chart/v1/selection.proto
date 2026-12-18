@@ -10,7 +10,7 @@ import "avenger/chart/v1/channel.proto";
 import "avenger/chart/v1/partition.proto";
 import "avenger/chart/v1/value.proto";
 
-// A named selection. The tools of plots and layers, and widgets, write its clauses, the conditional values of
+// A named selection. Plot and layer tools and external owners write its clauses, the conditional values of
 // encodings style rows by it, and a selection domain reads its values. A query that filters data
 // by a selection reads the same clauses with the same rules.
 message Selection {
@@ -39,21 +39,16 @@ enum SelectionResolution {
   SELECTION_RESOLUTION_INTERSECT = 3;
 }
 
-// The part of a selection that one owner wrote, a tool of a plot or of a layer, or a widget:
-// conditions that a row matches when it matches all of them.
+// A row matches a clause when it matches every condition.
 message Clause {
-  // The owner: the id of the plot or the layer that declares the tool that wrote the clause, which
-  // with `partition` names it, as `Node` describes, or the id of the widget that wrote the
-  // clause, a widget of the selection. An id names one thing, so the id of a widget is the id of
-  // no plot and of no layer.
+  // A plot or layer ID with its partition, or a declared external owner.
   string owner = 1;
   // The conditions, at least one. A row matches the clause when it matches every condition, so
   // a box of `x` and `y` is two ranges, and the clicked bars of a grouped chart are one set of
   // two columns.
   repeated Condition conditions = 2 [(avenger.chart.v1.required) = true];
   // The partition of the owner, as `PartitionValue` describes, keyed by column. The plots of the
-  // facets of one table can share an id, so the partition tells their clauses apart. It is empty
-  // for the clause of a widget, whose key alone is its identity.
+  // facets of one table can share an id, so the partition tells their clauses apart.
   repeated PartitionValue partition = 3;
 }
 

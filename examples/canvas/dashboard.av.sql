@@ -1,6 +1,11 @@
 -- Resize across 600 pixels. The filter moves above the plot and keeps its selection.
-IMPORT MODULE avenger.controls.checkboxes;
+IMPORT MODULE avenger.controls.*;
+DECLARE origins ARRAY<STRING>;
+DECLARE enabled BOOL DEFAULT TRUE;
 DECLARE chosen SELECTION;
+
+SET chosen = IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)
+  OPTIONS (id = 'origin_filter');
 
 -- A small sample of the Vega cars dataset, with weight in pounds.
 FROM UNNEST([
@@ -19,7 +24,11 @@ FROM UNNEST([
   STRUCT('Japan', 2930, 24.2)
 ])
 |> AGGREGATE layout(
-     checkboxes(&chosen, origin, title => 'Origin'),
+     layout(
+       checkbox(&enabled, title => 'Filter by origin'),
+       checkboxes(&origins, origin, title => 'Origin'),
+       flex_direction => 'column'
+     ),
      mark_symbol(
        title => 'Fuel economy',
        x => x(weight, title => 'Weight (lb)', scale => scale(zero => FALSE)),

@@ -41,7 +41,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     (
         "TextInputWidget",
         &[
-            "target",
+            "variable",
             "submissions",
             "placeholder",
             "update",
@@ -980,8 +980,6 @@ const DEFERRED: &[(&str, &[&str])] = &[(
         "CheckboxesWidget",
         "CheckboxWidget",
         "ModeWidget",
-        "WidgetTarget",
-        "SelectionTarget",
         "WidgetDomain",
         "WidgetSummaryDomain",
     ],

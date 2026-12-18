@@ -208,18 +208,18 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     };
     write(
         "controls",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+        "DECLARE f STRUCT<low INT64, high INT64>; DECLARE items ARRAY<STRING>;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
          range_slider(&f, Horsepower, id => 'power'),\n    \
-         checkboxes(&f, Origin, id => 'origins'),\n   ) AS controls\n",
+         checkboxes(&items, Origin, id => 'origins'),\n   ) AS controls\n",
     );
     let plot = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
     write("plain", plot);
     write(
         "attached",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE minimum INT64;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE minimum IS NULL OR Cylinders >= minimum\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
-         controls => [slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least')],\n   ) AS chart\n",
+         controls => [slider(&minimum, domain => [3, 8])],\n   ) AS chart\n",
     );
     let size = |name: &str| -> [f32; 2] {
         let chart = format!("charts/{name}.av.sql");

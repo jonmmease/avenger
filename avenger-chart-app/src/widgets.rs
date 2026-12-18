@@ -1,6 +1,6 @@
 //! The widgets of the last chart evaluation, in drawing and Tab order.
 
-use avenger_chart_eval::{Control, EvaluatedWidget, WidgetValue, Written};
+use avenger_chart_eval::{Control, EvaluatedWidget, WidgetValue};
 use avenger_eventstream::stream::Rebuild;
 use avenger_layout::Rect;
 use avenger_widgets::{WidgetList, Widgets};
@@ -8,7 +8,7 @@ use avenger_widgets::{WidgetList, Widgets};
 use crate::{
     focus::KeyboardFocus,
     state::{ChartAppState, ChartChange},
-    BRUSH_SCENE, CHART_SCENE, TOOLTIP_SCENE, WIDGET_SCENE,
+    BRUSH_SCENE, TOOLTIP_SCENE, WIDGET_SCENE,
 };
 
 #[derive(Default)]
@@ -119,8 +119,7 @@ fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
         }
 }
 
-/// The control of the widget `index` of the app, which reads its value from the widget's clause,
-/// its variable, or the chart's modes, and writes its clause, its variable, or the modes.
+/// Bind the control to the variable or modes of the chart.
 fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
     let control = Control::new(
         widget,
@@ -167,15 +166,12 @@ impl ChartAppState {
         &self.controls.widgets
     }
 
-    /// The value of the widget `index`, from its clause, its variable, or the chart's modes.
+    /// The value of the widget `index`, from its variable, or the chart's modes.
     fn widget_value(&self, index: usize) -> WidgetValue {
         self.evaluator.widget_value(&self.controls.widgets[index])
     }
 
-    /// Writes `value` of the widget `index`: its clause to its selection, the value of its
-    /// variable, or the chart's modes. Reports the selection, the variable, or the modes that are
-    /// on, as settled when `settled` holds or the widget is not a slider, whose gesture settles at
-    /// its end.
+    /// Update variables or modes and report whether the gesture has settled.
     fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Option<Rebuild> {
         let widget = self.controls.widgets[index].clone();
         // Reject input from an editor that a pending chart already retired.
@@ -194,16 +190,12 @@ impl ChartAppState {
         // Slider changes have already been applied. Rewriting the displayed
         // position here would replace a restored NULL with a concrete value.
         let written = if let (true, Some(name)) = (settled && slider, widget.variable()) {
-            Some(Written::Variables(vec![name.to_owned()]))
+            Some(vec![name.to_owned()])
         } else {
             self.evaluator.write_widget(&widget, &value)
         };
         let modes = match &written {
-            Some(Written::Selection(name)) => {
-                self.touch(name);
-                None
-            }
-            Some(Written::Variables(names)) => {
+            Some(names) => {
                 if names.is_empty() {
                     return Some(Rebuild::none());
                 }
@@ -221,13 +213,10 @@ impl ChartAppState {
             modes,
             ..ChartChange::default()
         });
-        Some(match (turned, written) {
-            // New modes change the tools that are active: the handles of the boxes and the
-            // tooltips that show.
-            (true, _) => Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE),
-            // Nothing in the chart reads a variable, so only the widgets draw again.
-            (false, Some(Written::Variables(_))) => Rebuild::none(),
-            (false, _) => Rebuild::scene(CHART_SCENE),
+        Some(if turned {
+            Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE)
+        } else {
+            Rebuild::none()
         })
     }
 }

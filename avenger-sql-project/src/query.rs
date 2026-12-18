@@ -38,7 +38,7 @@ pub enum SharedName {
 }
 
 /// What a query does with the names that the queries of its file share: the names that it
-/// writes, the selections that its tools and its widgets write and the variables that its
+/// writes, the selections that its tools and SET statements write and the variables that its
 /// widgets set, and the names that it reads, the selections that its query filters by or its
 /// marks restyle by and the variables that its rows depend on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

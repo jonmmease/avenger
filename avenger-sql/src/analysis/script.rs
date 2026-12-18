@@ -79,6 +79,7 @@ pub(super) struct VariableWidget {
     /// The id of the widget, its own or the one that the pass generated.
     pub id: String,
     pub kind: WidgetKind,
+    pub fitted: bool,
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,
@@ -1238,16 +1239,12 @@ impl Pass<'_> {
                     continue;
                 }
             } else if !variable.default && widget.kind == WidgetKind::TextInput {
-                let fname = avenger_chart::functions::widgets()
-                    .iter()
-                    .find(|function| function.kind == widget.kind)
-                    .map_or("the widget", |function| function.name);
                 let (at, message) = self.check_span(
                     widget.instance,
                     widget.target,
                     format!(
                         "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
-                         of {fname}: give its `DECLARE` the first value of the widget with \
+                         of text_input: give its `DECLARE` the first value of the widget with \
                          `DEFAULT`"
                     ),
                 );

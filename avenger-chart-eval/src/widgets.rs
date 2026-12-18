@@ -1,9 +1,5 @@
-//! The widgets of a chart: the controls that plots and widget leaves declare, which write clauses
-//! of the chart's selections, set the chart's variables, or turn the chart's modes on and off.
-//! The declarations of one id are one widget, whose spec and domain the evaluator prepares once,
-//! and whose value is the clause of its id in the state of its selection, the value of its
-//! variable, or whether the chart's modes are on. A widget draws in one place: the widget of plots
-//! in the guide area of the node that holds them, and the widget of a leaf in its own cell.
+//! Chart widgets read and update variables or modes. The evaluator prepares a shared
+//! spec and domain for all copies of a widget and draws it in one place.
 //!
 //! A summary domain of a widget fits by its fit fields as the domain of a scale does,
 //! through the fit of avenger-scales. The extent of a slider or a range slider is the domain that
@@ -15,8 +11,7 @@
 //! A slider or a range slider runs over numbers. Over dates or timestamps, its numbers are the
 //! whole numbers that hold them in the type of its domain: the days of a `Date32`, the
 //! milliseconds of a `Date64`, and the units of a `Timestamp`. Its step is a duration, its
-//! readout shows dates or timestamps as the label engine formats them, and it writes the ends of
-//! its clause and the value of its variable in the type of its domain.
+//! readout shows dates or timestamps as the label engine formats them, and it writes its variable in the type of its domain.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -52,7 +47,7 @@ use avenger_scales::scales::{
     ScaleImpl,
 };
 use avenger_scenegraph::marks::mark::SceneMark;
-use avenger_selection::{Clause, Condition, SelectionState};
+
 use avenger_style::{ComputedStyle, ComputedStyles, NodeId, Property};
 use avenger_typst_label::{LabelEngine, LabelError, LabelValue};
 use avenger_widgets::{
@@ -75,17 +70,6 @@ use crate::{
     EvalError, EvalWarning,
 };
 
-/// How a slider compares its target's column with its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SliderComparison {
-    /// The rows in the bin of the slider's step at its value.
-    Equal,
-    /// The rows at or above its value.
-    AtLeast,
-    /// The rows at or below its value.
-    AtMost,
-}
-
 /// What a widget is, with its domain fitted.
 ///
 /// A slider and a range slider run over numbers. Over a `data_type` of dates or of timestamps,
@@ -94,9 +78,8 @@ pub enum SliderComparison {
 /// units of a `Timestamp`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetSpec {
-    /// One thumb over `domain`, which writes a range by its comparison.
+    /// A single thumb over the fitted domain.
     Slider {
-        comparison: SliderComparison,
         domain: [f64; 2],
         step: Option<f64>,
         /// The pattern of the readout. Without one, a slider over numbers shows no readout, and a
@@ -125,8 +108,7 @@ pub enum WidgetSpec {
         items: ArrayRef,
         labels: Vec<String>,
     },
-    /// One check box, which writes `value` while it is checked.
-    Checkbox { value: ArrayRef },
+    Checkbox,
     TextInput {
         placeholder: String,
         initial_text: Option<String>,
@@ -142,10 +124,12 @@ pub enum WidgetSpec {
         labels: Vec<Text>,
     },
     /// One check box, which turns the toggle `mode` on and off.
-    ModeToggle { mode: String },
+    ModeToggle {
+        mode: String,
+    },
 }
 
-/// The value that a widget shows: what the clause of its identity holds, or its clear state.
+/// The value displayed by a widget.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetValue {
     /// The value of a slider.
@@ -167,8 +151,6 @@ pub enum WidgetValue {
 /// What a widget writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetTarget {
-    /// The widget's clause of `selection`, over `column`.
-    Selection { selection: String, column: String },
     /// The value of the chart's variable `variable`, a scalar of `data_type`.
     Variable {
         variable: String,
@@ -184,7 +166,7 @@ pub enum WidgetTarget {
 /// widget of a leaf draws in the leaf's cell.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
-    /// The id of the widget, which owns its clause.
+    /// The id of the widget.
     pub id: String,
     pub target: WidgetTarget,
     /// The title, or empty for a widget without one: a widget's `Title`, Typst markup unless its
@@ -207,36 +189,16 @@ pub struct EvaluatedWidget {
 }
 
 impl EvaluatedWidget {
-    /// The name of the selection that the widget writes, or `None` for a widget of a variable
-    /// and for a mode widget.
-    pub fn selection(&self) -> Option<&str> {
-        match &self.target {
-            WidgetTarget::Selection { selection, .. } => Some(selection),
-            WidgetTarget::Variable { .. } | WidgetTarget::Modes => None,
-        }
-    }
-
-    /// The name of the variable that the widget sets, or `None` for a widget of a selection and
-    /// for a mode widget.
+    /// The name of the variable, or None for a mode widget.
     pub fn variable(&self) -> Option<&str> {
         match &self.target {
             WidgetTarget::Variable { variable, .. } => Some(variable),
-            WidgetTarget::Selection { .. } | WidgetTarget::Modes => None,
+            WidgetTarget::Modes => None,
         }
     }
 
-    /// The clause of the widget in `state`, the state of its selection.
-    pub fn clause<'a>(&self, state: Option<&'a SelectionState>) -> Option<&'a Clause> {
-        let position = self.position(state?)?;
-        Some(&state?.clauses[position])
-    }
-
-    /// The value that the widget shows for `state`, the state of its selection, or for
-    /// `variable`, the value of its variable, with `on`, which tells whether a mode of the chart
-    /// is on.
     pub(crate) fn value(
         &self,
-        state: Option<&SelectionState>,
         variable: Option<&ArrayRef>,
         on: impl Fn(&str) -> bool,
     ) -> WidgetValue {
@@ -246,9 +208,6 @@ impl EvaluatedWidget {
             }
             (WidgetTarget::Modes, WidgetSpec::ModeToggle { mode }) => {
                 WidgetValue::Checked(on(mode))
-            }
-            (WidgetTarget::Selection { column, .. }, spec) => {
-                spec.value(column, self.clause(state))
             }
             (WidgetTarget::Variable { data_type, .. }, spec) => {
                 let null = new_null_array(data_type, 1);
@@ -265,38 +224,6 @@ impl EvaluatedWidget {
             return None;
         };
         self.spec.scalar(value, data_type)
-    }
-
-    /// The clause that the widget writes for `value`, or `None` in its clear state, for a widget
-    /// of a variable, and for a mode widget.
-    pub fn clause_for(&self, value: &WidgetValue) -> Option<Clause> {
-        let WidgetTarget::Selection { column, .. } = &self.target else {
-            return None;
-        };
-        let mut clause = Clause::new(self.id.as_str());
-        clause.conditions = self.spec.conditions(column, value)?;
-        Some(clause)
-    }
-
-    /// Writes the widget's clause for `value` to `state`, the state of its selection, in place of
-    /// its clause, or removes its clause in its clear state.
-    pub(crate) fn write(&self, state: &mut SelectionState, value: &WidgetValue) {
-        let position = self.position(state);
-        match (position, self.clause_for(value)) {
-            (Some(position), Some(clause)) => state.clauses[position] = clause,
-            (None, Some(clause)) => state.clauses.push(clause),
-            (Some(_), None) => {
-                let owner = self.id.as_str();
-                state.clauses.retain(|clause| clause.owner != owner);
-            }
-            (None, None) => {}
-        }
-    }
-
-    /// The position of the widget's clause among the clauses of `state`.
-    fn position(&self, state: &SelectionState) -> Option<usize> {
-        let owner = self.id.as_str();
-        (state.clauses.iter()).position(|clause| clause.owner == owner)
     }
 }
 
@@ -347,165 +274,9 @@ fn texts(values: &ArrayRef) -> Vec<String> {
 }
 
 impl WidgetSpec {
-    /// The value that the widget shows for `clause`, its clause over `column`: the clause's range
-    /// or set, or the clear state without a clause. A mode widget, whose value is whether the
-    /// chart's modes are on and not a clause, shows no mode on.
-    pub fn value(&self, column: &str, clause: Option<&Clause>) -> WidgetValue {
-        let condition = clause.and_then(|clause| {
-            (clause.conditions.iter()).find(|condition| condition.columns() == [column])
-        });
-        // The ends of the clause's range as the numbers of a slider over `data_type`.
-        let ends = |data_type: &DataType| match condition {
-            Some(Condition::Range { ends, .. }) => {
-                let numbers = slider_numbers(ends, data_type);
-                [0, 1].map(|end| numbers.get(end).copied().flatten())
-            }
-            _ => [None, None],
-        };
-        let set = match condition {
-            Some(Condition::Set {
-                values,
-                complement: false,
-                ..
-            }) => Some(texts(&values[0])),
-            _ => None,
-        };
-        match self {
-            Self::Slider {
-                comparison,
-                domain,
-                data_type,
-                ..
-            } => {
-                let [low, high] = ends(data_type);
-                WidgetValue::Number(match comparison {
-                    SliderComparison::Equal | SliderComparison::AtLeast => low.unwrap_or(domain[0]),
-                    SliderComparison::AtMost => high.unwrap_or(domain[1]),
-                })
-            }
-            Self::RangeSlider {
-                domain, data_type, ..
-            } => {
-                let [low, high] = ends(data_type);
-                WidgetValue::Range([low.unwrap_or(domain[0]), high.unwrap_or(domain[1])])
-            }
-            Self::Radio { items, .. } => WidgetValue::Item(set.and_then(|set| {
-                let first = set.first()?;
-                texts(items).iter().position(|item| item == first)
-            })),
-            Self::Checkboxes { items, .. } => WidgetValue::Items(match set {
-                Some(set) => (texts(items).iter().enumerate())
-                    .filter(|(_, item)| set.contains(item))
-                    .map(|(index, _)| index)
-                    .collect(),
-                // Every box is checked in the clear state, which keeps every row.
-                None => (0..items.len()).collect(),
-            }),
-            Self::TextInput { .. } => WidgetValue::Text(String::new()),
-            Self::Checkbox { .. } => WidgetValue::Checked(set.is_some()),
-            Self::ModeGroup { .. } => WidgetValue::Item(None),
-            Self::ModeToggle { .. } => WidgetValue::Checked(false),
-        }
-    }
-
-    /// The conditions that the widget writes over `column` for `value`, or `None` in its clear
-    /// state and for a mode widget. A slider writes a range whose end at the end of its domain is
-    /// open, so the range keeps the rows past the domain, and the other widgets write a set. The
-    /// ends of the range of a slider over dates or timestamps are in the type of its domain, and
-    /// the ends of a slider over numbers are numbers of 64 bits. A thumb over dates or timestamps
-    /// stands at the nearest whole number, which is the date or the timestamp that it writes, so a
-    /// thumb less than half a unit from an end of the domain stands at the end.
-    pub fn conditions(&self, column: &str, value: &WidgetValue) -> Option<Vec<Condition>> {
-        let whole = |value: f64, data_type: &DataType| match is_temporal(data_type) {
-            true => value.round(),
-            false => value,
-        };
-        let range = |ends: [Option<f64>; 2], exclude_end: bool, data_type: &DataType| {
-            if ends == [None, None] {
-                return None;
-            }
-            let ends = match is_temporal(data_type) {
-                true => typed_numbers(&ends, data_type)?,
-                false => Arc::new(Float64Array::from(ends.to_vec())) as ArrayRef,
-            };
-            Some(Condition::Range {
-                column: column.to_string(),
-                channel: None,
-                ends,
-                exclude_start: false,
-                exclude_end,
-                cells: None,
-            })
-        };
-        let set = |values: ArrayRef| Condition::values(column.to_string(), None, values);
-        let condition = match (self, value) {
-            (
-                Self::Slider {
-                    comparison,
-                    domain,
-                    step,
-                    data_type,
-                    ..
-                },
-                WidgetValue::Number(value),
-            ) => {
-                let value = whole(*value, data_type);
-                match comparison {
-                    // Without a step, the bin is the value alone.
-                    SliderComparison::Equal => match step.filter(|step| *step > 0.0) {
-                        Some(step) => range([Some(value), Some(value + step)], true, data_type),
-                        None => range([Some(value), Some(value)], false, data_type),
-                    },
-                    SliderComparison::AtLeast => range(
-                        [(value > domain[0]).then_some(value), None],
-                        false,
-                        data_type,
-                    ),
-                    SliderComparison::AtMost => range(
-                        [None, (value < domain[1]).then_some(value)],
-                        false,
-                        data_type,
-                    ),
-                }
-            }
-            (
-                Self::RangeSlider {
-                    domain, data_type, ..
-                },
-                WidgetValue::Range([low, high]),
-            ) => {
-                let [low, high] = [*low, *high].map(|end| whole(end, data_type));
-                range(
-                    [
-                        (low > domain[0]).then_some(low),
-                        (high < domain[1]).then_some(high),
-                    ],
-                    false,
-                    data_type,
-                )
-            }
-            (Self::Radio { items, .. }, WidgetValue::Item(Some(item))) if *item < items.len() => {
-                Some(set(items.slice(*item, 1)))
-            }
-            (Self::Checkboxes { items, .. }, WidgetValue::Items(checked))
-                if checked.len() < items.len() =>
-            {
-                let indices: UInt32Array = checked.iter().map(|item| *item as u32).collect();
-                take(items.as_ref(), &indices, None).ok().map(set)
-            }
-            (Self::Checkbox { value }, WidgetValue::Checked(true)) => Some(set(value.clone())),
-            _ => None,
-        };
-        condition.map(|condition| vec![condition])
-    }
-
-    /// The value that the widget shows for `scalar`, the value of its variable: the number of a
-    /// slider, the `low` and the `high` of the struct of a range slider, the position of the item
-    /// of a radio group, the positions of the items that the list of a check box list holds, and
-    /// the Boolean of a check box. A variable has no clear state, so a null draws no value: a
-    /// slider at the start of its domain, a range slider at its ends, a radio group at its
-    /// clearing item, a check box list without a checked item, and a check box unchecked. A value
-    /// of a radio group that is no item is a position past the items.
+    /// Map the stored variable to the control without assigning a default.
+    /// A null slider uses the low end, a null range spans its domain, and
+    /// null discrete values leave items unchecked or select the clear item.
     pub fn variable_value(&self, scalar: &ArrayRef) -> WidgetValue {
         let null = scalar.is_empty() || scalar.is_null(0);
         match self {
@@ -550,7 +321,7 @@ impl WidgetSpec {
             Self::TextInput { .. } => WidgetValue::Text(
                 arrow::util::display::array_value_to_string(scalar, 0).unwrap_or_default(),
             ),
-            Self::Checkbox { .. } => WidgetValue::Checked(
+            Self::Checkbox => WidgetValue::Checked(
                 !null && (scalar.as_boolean_opt()).is_some_and(|checked| checked.value(0)),
             ),
             Self::ModeGroup { .. } => WidgetValue::Item(None),
@@ -605,7 +376,7 @@ impl WidgetSpec {
                 data_type,
             )
             .ok(),
-            (Self::Checkbox { .. }, WidgetValue::Checked(checked)) => {
+            (Self::Checkbox, WidgetValue::Checked(checked)) => {
                 let checked: ArrayRef = Arc::new(BooleanArray::from(vec![*checked]));
                 cast(&checked, data_type).ok()
             }
@@ -853,7 +624,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 }
                 Self::TextInput(input)
             }
-            WidgetSpec::Checkbox { .. } | WidgetSpec::ModeToggle { .. } => {
+            WidgetSpec::Checkbox | WidgetSpec::ModeToggle { .. } => {
                 let mut checkbox = Checkbox::new(id);
                 if !title.source().is_empty() {
                     checkbox = checkbox.label(title.clone());
@@ -1469,11 +1240,6 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
         widget::Kind::Slider(slider) => {
             let (domain, step, data_type) = interval(slider.step.as_ref())?;
             WidgetSpec::Slider {
-                comparison: match proto::SliderComparison::try_from(slider.comparison) {
-                    Ok(proto::SliderComparison::AtLeast) => SliderComparison::AtLeast,
-                    Ok(proto::SliderComparison::AtMost) => SliderComparison::AtMost,
-                    _ => SliderComparison::Equal,
-                },
                 domain,
                 step,
                 readout: format(slider.readout.as_ref()),
@@ -1528,12 +1294,7 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
             clear: input.clear_on_submit(),
             submissions: input.submissions.clone(),
         },
-        widget::Kind::Checkbox(checkbox) => WidgetSpec::Checkbox {
-            value: checkbox.value.as_ref().map_or_else(
-                || new_null_array(&DataType::Null, 1),
-                |value| chart.value(value).clone(),
-            ),
-        },
+        widget::Kind::Checkbox(_) => WidgetSpec::Checkbox,
     })
 }
 
@@ -1585,16 +1346,12 @@ pub(crate) fn widgets(
                 continue;
             }
         };
-        let target = match (group.widget.selection_target(), variable) {
-            (Some(target), _) => WidgetTarget::Selection {
-                selection: target.selection.clone(),
-                column: target.column.clone(),
-            },
-            (None, Some((variable, data_type))) => WidgetTarget::Variable {
+        let target = match variable {
+            Some((variable, data_type)) => WidgetTarget::Variable {
                 variable: variable.to_string(),
                 data_type,
             },
-            (None, None) => WidgetTarget::Modes,
+            None => WidgetTarget::Modes,
         };
         let style = &inputs.styles[nodes.widget];
         // A widget without a title takes the name of its column or of its variable, a mode
@@ -1607,7 +1364,6 @@ pub(crate) fn widgets(
                 title.text.as_str(),
                 crate::guides::title_syntax(Some(title)),
             ),
-            (None, WidgetTarget::Selection { column, .. }, _) => Text::plain(column.as_str()),
             (None, WidgetTarget::Variable { variable, .. }, _) => Text::plain(variable.as_str()),
             (None, WidgetTarget::Modes, WidgetSpec::ModeToggle { mode }) => {
                 (inputs.chart.message().modes.iter())
