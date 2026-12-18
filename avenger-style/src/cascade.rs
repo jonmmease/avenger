@@ -649,6 +649,8 @@ impl Computer<'_> {
                 && match property {
                     Property::Width
                     | Property::Height
+                    | Property::MinWidth
+                    | Property::MinHeight
                     | Property::MaxHeight
                     | Property::MaxWidth => true,
                     Property::Background

@@ -777,6 +777,12 @@ fn sized(child: Layout<SlabId>, style: &ComputedStyle, cross: Option<Direction>)
     grid.child(GridSlot::new(0, 0), child).into()
 }
 
+fn flex_basis(style: &ComputedStyle, length: Property) -> Option<f32> {
+    style
+        .number(Property::FlexBasis)
+        .or_else(|| style.number(length))
+}
+
 fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> FlexItem<SlabId> {
     let (basis, cross) = if column {
         (Property::Height, Direction::Horizontal)
@@ -792,10 +798,7 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
     let mut item = FlexItem::new(position::relative(child, style))
         .grow(style_number(style, Property::FlexGrow))
         .shrink(style_number(style, Property::FlexShrink));
-    if let Some(v) = style
-        .number(Property::FlexBasis)
-        .or_else(|| style.number(basis))
-    {
+    if let Some(v) = flex_basis(style, basis) {
         item = item.basis(v);
     }
     if let Some(v) = style.number(min) {

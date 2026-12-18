@@ -368,7 +368,9 @@ impl Lowering<'_> {
                         } else {
                             Property::MinWidth
                         };
-                        style_number(item, Property::FlexBasis).max(style_number(item, min))
+                        flex_basis(item, length)
+                            .unwrap_or_default()
+                            .max(style_number(item, min))
                     },
                     |r| size(r.slot),
                 );
@@ -381,9 +383,10 @@ impl Lowering<'_> {
                     .keyword(Property::AlignSelf)
                     .filter(|a| *a != "auto")
                     .or_else(|| style.keyword(Property::AlignItems));
-                if align != Some("stretch") || region.is_none() {
+                if align != Some("stretch") || item.number(length).is_some() {
                     continue;
                 }
+                let Some(region) = region else { continue };
                 // A stretched label or empty cell can fill the slot, but has no
                 // content that can use more length. Look through nested layouts.
                 let available = match &child.node {
@@ -392,7 +395,10 @@ impl Lowering<'_> {
                     }
                     _ => plot_spare.unwrap_or(0.),
                 };
-                spare = spare.max(available);
+                let remaining = item
+                    .number(cap)
+                    .map_or(f32::INFINITY, |max| (max - size(region.slot)).max(0.));
+                spare = spare.max(available.min(remaining));
             }
             if spare.is_infinite() {
                 break;

@@ -1650,6 +1650,7 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
             ""
         };
         let cap = if vertical { "max-height" } else { "max-width" };
+        let length = if vertical { "height" } else { "width" };
         let track = if vertical { "rows" } else { "columns" };
         let growth = "layout.player[guide] > plot {flex-grow:1}";
         let cross = if vertical { "row" } else { "column" };
@@ -1671,6 +1672,14 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
                 [120., 280.],
             ),
             (format!("{growth} {stretch}"), [180., 220.]),
+            (
+                format!("{growth} {stretch} .buttons > plot {{{cap}:150px}}"),
+                [150., 250.],
+            ),
+            (
+                format!("{growth} {stretch} .buttons > plot {{{length}:120px}}"),
+                [120., 280.],
+            ),
         ] {
             let css = format!("{column} {rules}");
             let mut eval =
