@@ -52,7 +52,7 @@ pub enum LayoutError {
     /// A node with a span is not a child of an HConcat or VConcat.
     SpanOutsideSequence { path: Vec<PathStep> },
     /// A sequence that joins its parent's table sets what only the table's outermost sequence
-    /// can: `distribute`, `Contain` on a side, padding, a maximum or a placement.
+    /// can: `distribute`, `Contain` on a side, a border, padding, a maximum or a placement.
     SharedSequenceSetting {
         path: Vec<PathStep>,
         setting: &'static str,
@@ -317,8 +317,9 @@ pub(crate) fn validate<Id: Eq + Hash>(
                 }
             }
         }
-        for padding in node.padding {
-            non_negative(path, "padding", padding)?;
+        for side in Side::ALL {
+            non_negative(path, "padding", node.padding.side(side))?;
+            non_negative(path, "border", node.border.side(side))?;
         }
         if let Some(span) = node.span {
             if node
@@ -503,8 +504,10 @@ fn check_sequence<Id>(
             Some("distribute")
         } else if node.overflow.contains(&Overflow::Contain) {
             Some("Contain")
-        } else if node.padding.iter().any(|&padding| padding != 0.0) {
+        } else if node.padding != Default::default() {
             Some("padding")
+        } else if node.border != Default::default() {
+            Some("border")
         } else if node.max.width.is_finite() || node.max.height.is_finite() {
             Some("a maximum")
         } else if node.place != [Placement::default(); 2] {

@@ -148,6 +148,64 @@ fn content_padding_outer_and_root_have_distinct_bounds() {
 }
 
 #[test]
+fn exported_guides_stay_outside_the_border_and_badges_inside() {
+    let card = Leaf::new()
+        .id(0)
+        .border(Edges::all(4.))
+        .padding(Edges::all(16.))
+        .min_size(Size::new(160., 60.))
+        .slab(Side::Left, Slab::new().id(1).min_width(30.))
+        .overlay(
+            Overlay::new(Leaf::new().id(2).min_size(Size::new(20., 10.)))
+                .frame(Frame::Padding)
+                .position(BoxPlacement::start(Px(0.)), BoxPlacement::start(Px(0.))),
+        );
+    let page: Layout = HConcat::new([card]).into();
+    let s = page.solve(&SolveOptions::default()).unwrap();
+    let r = s.region(&0).unwrap();
+    assert_eq!(r.outer, Rect::new(0., 0., 230., 100.));
+    assert_eq!(r.slot, Rect::new(30., 0., 200., 100.));
+    assert_eq!(r.boxed, r.slot);
+    assert_eq!(r.padding, Rect::new(34., 4., 192., 92.));
+    assert_eq!(r.content, Rect::new(50., 20., 160., 60.));
+    assert_eq!(s.region(&1).unwrap().slot.right(), r.boxed.x);
+    let badge = s.region(&2).unwrap();
+    assert_eq!(badge.reference, Some(r.padding));
+    assert_eq!(badge.boxed, Rect::new(34., 4., 20., 10.));
+}
+
+#[test]
+fn named_padding_anchor_moves_with_asymmetric_borders() {
+    let anchor = Leaf::new()
+        .id(1)
+        .border(Edges::new(2., 4., 8., 6.))
+        .padding(Edges::all(5.))
+        .relative(Px(10.), Px(20.));
+    let badge = Leaf::new()
+        .id(2)
+        .border(Edges::all(1.))
+        .overlay(Overlay::new(Leaf::new().id(3)).frame(Frame::Padding));
+    let page: Layout = HConcat::new([anchor])
+        .overlay(
+            Overlay::new(badge)
+                .anchor(1)
+                .frame(Frame::Padding)
+                .position(
+                    BoxPlacement::end(Fraction(0.1)).size(20.),
+                    BoxPlacement::start(Px(0.)).size(10.),
+                ),
+        )
+        .into();
+    let s = page.solve(&SolveOptions::sized(110., 70.)).unwrap();
+    let anchor = s.region(&1).unwrap();
+    assert_eq!(anchor.boxed, Rect::new(10., 20., 110., 70.));
+    assert_eq!(anchor.padding, Rect::new(12., 24., 100., 60.));
+    assert_eq!(anchor.content, Rect::new(17., 29., 90., 50.));
+    assert_eq!(s.region(&2).unwrap().boxed, Rect::new(82., 24., 20., 10.));
+    assert_eq!(s.region(&3).unwrap().boxed, Rect::new(83., 25., 18., 8.));
+}
+
+#[test]
 fn named_anchor_can_follow_a_later_sibling_and_its_relative_move() {
     let badge = Overlay::new(Leaf::new().id(3).min_size(Size::new(10., 5.)))
         .anchor(2)
@@ -303,6 +361,29 @@ fn end_alignment_counts_flush_guides_even_when_stretch_hits_a_maximum() {
 }
 
 #[test]
+fn contained_and_flush_guides_use_opposite_edges_of_the_border() {
+    use avenger_layout::Overflow;
+    let panel = Leaf::new()
+        .id(1)
+        .border(Edges::all(4.))
+        .padding(Edges::all(8.))
+        .overflow(Side::Left, Overflow::Contain)
+        .slab(Side::Left, Slab::new().id(2).min_width(18.))
+        .overflow(Side::Right, Overflow::Flush)
+        .slab(Side::Right, Slab::new().id(3).min_width(10.));
+    let page: Layout = Leaf::new()
+        .overlay(Overlay::new(panel).position(BoxPlacement::end(Px(0.)).size(200.), fill()))
+        .into();
+    let s = page.solve(&SolveOptions::sized(240., 60.)).unwrap();
+    let r = s.region(&1).unwrap();
+    assert_eq!(r.outer, Rect::new(40., 0., 200., 60.));
+    assert_eq!(r.boxed, Rect::new(40., 0., 190., 60.));
+    assert_eq!(s.region(&2).unwrap().slot.x, 52.);
+    assert_eq!(r.content, Rect::new(70., 12., 148., 36.));
+    assert_eq!(s.region(&3).unwrap().slot.x, 230.);
+}
+
+#[test]
 fn fitted_toolbar_reflows_before_bottom_alignment_and_nested_placement() {
     use avenger_layout::FlexWrap;
     let page = |inset| -> Layout {
@@ -337,6 +418,31 @@ fn fitted_toolbar_reflows_before_bottom_alignment_and_nested_placement() {
         .measure_reusing(&measured, &opts, &mut ())
         .unwrap();
     check(reused.solution(), Rect::new(0., 52., 82., 40.));
+}
+
+#[test]
+fn a_centered_border_box_keeps_its_content_minimum_after_snapping() {
+    let card = Leaf::new()
+        .id(0)
+        .min_width(10.)
+        .border(Edges::new(1., 0., 0., 0.))
+        .place(
+            avenger_layout::Direction::Horizontal,
+            Placement::fit(Position::Center),
+        );
+    let page: Layout = Grid::new([Track::px(12.)], [Track::px(10.)])
+        .child(GridSlot::new(0, 0), card)
+        .into();
+    let s = page
+        .solve(&SolveOptions {
+            pixel_ratio: Some(1.25),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = s.region(&0).unwrap();
+    assert_eq!(r.boxed, r.outer);
+    assert_eq!(r.content, r.padding);
+    assert!(r.content.width >= 10.);
 }
 
 #[test]

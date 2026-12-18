@@ -3739,6 +3739,28 @@ fn warnings_flag_flush_overhangs_that_reach_another_region() {
     );
 }
 
+#[test]
+fn warnings_include_borders_even_when_content_fits() {
+    let card = leaf(100., 50.).border(Edges::all(20.));
+    let s = L::from(card.clone())
+        .solve(&SolveOptions::sized(125., 75.))
+        .unwrap();
+    assert!(matches!(
+        s.warnings().as_slice(),
+        [Warning::PastCanvas { .. }]
+    ));
+    let row = auto_row([
+        leaf(40., 40.)
+            .slab(Side::Right, Slab::new().min_width(8.))
+            .overflow(Side::Right, Overflow::Flush),
+        card,
+    ]);
+    assert!(matches!(
+        no_canvas(row).warnings().as_slice(),
+        [Warning::Overlap { .. }]
+    ));
+}
+
 // --- canvas padding ---
 
 #[test]

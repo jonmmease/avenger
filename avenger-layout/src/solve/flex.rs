@@ -63,27 +63,27 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
     fn item(&self, child: usize, sizing: crate::node::FlexSizing, dir: Direction) -> Item {
         let state = &self.states[dir.index()];
         let node = &self.tree.nodes[child];
-        let padding = dir
-            .sides()
-            .iter()
-            .map(|s| f64::from(node.padding[s.index()]))
-            .sum();
+        let insets = dir.sides().map(|side| self.inset(child, side)).iter().sum();
+        let contained = state.contain[child].iter().sum::<f64>();
         let hard = state.box_min[child];
         let intrinsic = if dir == H {
-            hard.max(self.min_content_width(child) + state.contain[child].iter().sum::<f64>())
+            hard.max(self.min_content_width(child) + contained)
         } else {
             hard
         };
         // A bare leaf has no preferred content size. Use an explicit basis
         // for it, while respecting a host that actually answered zero.
         let mut fit = state.box_fit[child];
-        if fit == 0.
+        if fit == contained
+            && let Some(basis) = sizing.basis
             && matches!(node.kind, NodeKind::Leaf { .. })
             && self.max_content_of(child, dir).is_none()
         {
-            fit = f64::from(sizing.basis.unwrap_or_default().min(node.max.along(dir)));
+            fit = f64::from(basis)
+                .min(box_max(self.tree, state, child, dir))
+                .max(contained);
         }
-        Item::new(sizing, hard, intrinsic, fit, padding)
+        Item::new(sizing, hard, intrinsic, fit, insets)
     }
 
     pub(super) fn measure_flex(&mut self, node: usize, dir: Direction, flex: &FlexNode) {

@@ -65,8 +65,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                 return state.export[node][k];
             }
             let reach = self.slab_base(dir, node, k) + self.slab_sum(dir, node, side);
-            (reach.max(self.overhang_reach(dir, node, k)) - f64::from(entry.padding[side.index()]))
-                .max(0.)
+            (reach.max(self.overhang_reach(dir, node, k)) - self.inset(node, side)).max(0.)
         })
     }
 
@@ -78,10 +77,13 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             match frame {
                 Frame::Content => state.content[node],
                 Frame::Padding => {
-                    let [before, after] = dir.sides().map(|s| f64::from(entry.padding[s.index()]));
+                    let sides = dir.sides();
+                    let [before, after] = sides.map(|s| f64::from(entry.padding.side(s)));
+                    let [leading, trailing] = sides.map(|s| self.border_width(node, s));
                     let (start, end) = state.content[node];
                     let (left, right) = state.boxed[node];
-                    ((start - before).max(left), (end + after).min(right))
+                    let low = (start - before).max(left + leading).min(right);
+                    (low, (end + after).min(right - trailing).max(low))
                 }
                 Frame::Outer => {
                     let [before, after] = self.outside(node, dir);
@@ -113,6 +115,10 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                 }
             }
         })
+    }
+
+    pub(super) fn padding_frame(&self, node: usize) -> Rect {
+        rect(self.frame(node, Frame::Padding))
     }
 
     pub(super) fn outer(&self, node: usize) -> Rect {

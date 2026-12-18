@@ -31,7 +31,7 @@ use crate::explain::{
     AspectFit, ExplainedSizes, Explanation, GapExplanation, GapTerm, MatchGroup, MatchedParts,
     RaisedOverhang, RaisedWidth, Representation, TrackExplanation, TrackOwnerExplanation,
 };
-use crate::geometry::{Direction, Rect, Side, Size};
+use crate::geometry::{Direction, Edges, Rect, Side, Size};
 use crate::lower::{Arrangement, DirPlan, Extras, GridKind, NodeKind, Tree};
 use crate::measure::{Answer, AnswerKey, History, Holds, Intrinsic, Measure, Measurement};
 use crate::node::{
@@ -1058,26 +1058,36 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .sum()
     }
 
+    /// Reserve a whole number of device pixels, as for a guide's thickness.
+    fn border_width(&self, node: usize, side: Side) -> f64 {
+        let width = f64::from(self.tree.nodes[node].border.side(side));
+        self.snap.map_or(width, |snap| snap.up(width))
+    }
+
+    fn inset(&self, node: usize, side: Side) -> f64 {
+        f64::from(self.tree.nodes[node].padding.side(side)) + self.border_width(node, side)
+    }
+
     /// Sets what a leaf or an owner grid exports and contains, from its edge overflow, its
     /// slabs and the overhang of its other slabs, by its overflow policy. A root contains what
     /// it would propagate.
     fn finish_overflow(&mut self, direction: Direction, node: usize) {
         for (k, side) in direction.sides().into_iter().enumerate() {
-            let padding = f64::from(self.tree.nodes[node].padding[side.index()]);
+            let inset = self.inset(node, side);
             let slabs = self.slab_sum(direction, node, side);
             let base = self.slab_base(direction, node, k);
             let reach = (base + slabs).max(self.overhang_reach(direction, node, k));
             let policy = self.policy(node, side);
             let state = &mut self.states[direction.index()];
             match policy {
-                // Padding, then the slabs, then the children's overflow, inside the box.
-                Overflow::Contain => state.contain[node][k] = padding + reach,
-                // The padding inside the box, and the rest outside it.
+                // Border and padding, then the slabs, then the children's overflow, inside the box.
+                Overflow::Contain => state.contain[node][k] = inset + reach,
+                // The border and padding inside the box, and the rest outside it.
                 Overflow::Propagate => {
-                    state.contain[node][k] = padding;
-                    state.export[node][k] = reach - padding;
+                    state.contain[node][k] = inset;
+                    state.export[node][k] = reach - inset;
                 }
-                Overflow::Flush => state.contain[node][k] = padding,
+                Overflow::Flush => state.contain[node][k] = inset,
             }
         }
     }
@@ -1142,13 +1152,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     }
 
     /// How far from a node's content edge on side `k` its innermost slab starts: past its
-    /// children's overflow, and on a side that the node does not contain, past its padding too.
+    /// children's overflow, and on a side that the node does not contain, past its padding and border.
     fn slab_base(&self, direction: Direction, node: usize, k: usize) -> f64 {
         let side = direction.sides()[k];
         let edge = self.states[direction.index()].edge[node][k];
         match self.policy(node, side) {
             Overflow::Contain => edge,
-            _ => edge.max(f64::from(self.tree.nodes[node].padding[side.index()])),
+            _ => edge.max(self.inset(node, side)),
         }
     }
 
@@ -1656,7 +1666,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let flex = tree.flex(node).is_some();
         let item = tree.is_flex_item(node);
         let d = direction.index();
-        let min = self.placement_min(node, direction);
+        // A centered box can lose a pixel when its two edges round toward each other.
+        let mut min = self.placement_min(node, direction);
+        if let Some(snap) = self.snap
+            && direction
+                .sides()
+                .iter()
+                .any(|&side| tree.nodes[node].border.side(side) > 0.)
+        {
+            min = snap.up(min);
+        }
         let state = &mut self.states[d];
         let snap = |r| self.snap.map_or(r, |s| s.range(r));
         let range = if root && !flex { snap(slot) } else { slot };
@@ -1683,7 +1702,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             *end = end.max(*start + snap.up(min));
         }
         let [before, after] = state.contain[node];
-        let inset = |(start, end): (f64, f64)| (start + before, (end - after).max(start + before));
+        let inset = |(start, end): (f64, f64)| {
+            let low = (start + before).min(end);
+            (low, (end - after).max(low))
+        };
         state.content[node] = if flex {
             let inner = inset(outer);
             self.flex.get_mut(&node).unwrap().range = inner;
@@ -2696,6 +2718,14 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 cell: self.cell(index),
                 slot: rect(|state| &state.slot),
                 outer: self.outer(index),
+                boxed: rect(|state| &state.boxed),
+                border_widths: Edges::new(
+                    self.border_width(index, Side::Left) as f32,
+                    self.border_width(index, Side::Top) as f32,
+                    self.border_width(index, Side::Right) as f32,
+                    self.border_width(index, Side::Bottom) as f32,
+                ),
+                padding: self.padding_frame(index),
                 reference: self.references.get(&index).copied(),
                 content: rect(|state| &state.content),
             });
@@ -2708,6 +2738,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         );
         if !regions.iter().all(|region| {
             position::finite(region.slot)
+                && position::finite(region.boxed)
+                && position::finite(region.padding)
                 && position::finite(region.content)
                 && position::finite(region.outer)
         }) || !size.width.is_finite()

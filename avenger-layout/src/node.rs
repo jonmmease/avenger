@@ -331,8 +331,8 @@ pub(crate) struct Common<Id> {
     pub place: [Placement; 2],
     /// The tracks that the node spans along its parent [`HConcat`] or [`VConcat`].
     pub span: Option<usize>,
-    /// By [`Side::index`].
-    pub padding: [f32; 4],
+    pub padding: Edges,
+    pub border: Edges,
     pub min: Size,
     pub max: Size,
 }
@@ -347,7 +347,8 @@ impl<Id> Default for Common<Id> {
             overflow: [Overflow::Propagate; 4],
             place: [Placement::default(); 2],
             span: None,
-            padding: [0.0; 4],
+            padding: Edges::default(),
+            border: Edges::default(),
             min: Size::ZERO,
             max: UNBOUNDED,
         }
@@ -442,12 +443,16 @@ macro_rules! common_methods {
             self
         }
 
-        /// Space inside the node's slot on each side, between the slot's edge and what the node
-        /// keeps inside: its content, and on a contained side its slabs and its children's
-        /// overflow. It is reserved whatever the side's overflow policy, and slabs that a side
-        /// propagates or flushes hang outside it.
+        /// Reserve the used border widths outside the padding. Each width must be finite
+        /// and nonnegative. Propagated and flush guides sit outside the border.
+        pub fn border(mut self, border: Edges) -> Self {
+            self.$($common).+.border = border;
+            self
+        }
+
+        /// Space inside the border on each side, around the content and any contained guides.
         pub fn padding(mut self, padding: Edges) -> Self {
-            self.$($common).+.padding = Side::ALL.map(|side| padding.side(side));
+            self.$($common).+.padding = padding;
             self
         }
 
@@ -513,7 +518,7 @@ impl<Id> Leaf<Id> {
         self
     }
 
-    /// The intrinsic width before padding. A flex item can override this
+    /// The intrinsic width before padding and borders. A flex item can override this
     /// suggestion with an explicit minimum. Use [`Leaf::min_width`] for a hard limit.
     pub fn min_content_width(mut self, width: f32) -> Self {
         self.min_content_width = Some(width);
@@ -858,7 +863,7 @@ macro_rules! rule_methods {
 /// table.
 ///
 /// A grid's minimum and maximum size bound its content, its tracks and gaps, as a leaf's bound
-/// its content, so padding and contained slabs add to them. A minimum that is larger than the
+/// its content, so borders, padding and contained slabs add to them. A minimum that is larger than the
 /// tracks need grows them as a larger canvas would, and a grid larger than its maximum keeps its
 /// maximum and is placed in its slot by its placement.
 #[derive(Clone, Debug)]
@@ -1003,7 +1008,7 @@ macro_rules! sequence {
         /// Its minimum and maximum size bound its content, its tracks and gaps, as a [`Grid`]'s
         /// do. In a sequence that joins its parent's table, a minimum spreads over the tracks
         /// that it spans, as a spanning child's does. Only the outermost sequence of a table
-        /// can take a maximum, padding, a placement, `distribute` or a contained side.
+        /// can take a maximum, a border, padding, a placement, `distribute` or a contained side.
         #[derive(Clone, Debug)]
         pub struct $name<Id = usize> {
             pub(crate) sequence: Sequence<Id>,
@@ -1363,7 +1368,7 @@ impl<Id> FlexItem<Id> {
         self
     }
 
-    /// The starting length including padding and contained guides, before enforcing limits.
+    /// The starting length including borders, padding and contained guides, before enforcing limits.
     pub fn basis(mut self, basis: f32) -> Self {
         self.sizing.basis = Some(basis);
         self

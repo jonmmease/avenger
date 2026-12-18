@@ -5,7 +5,7 @@ use std::fmt;
 use std::hash::Hash;
 
 use crate::explain::Explanation;
-use crate::geometry::{Rect, Side, Size};
+use crate::geometry::{Edges, Rect, Side, Size};
 use crate::node::{Extent, GridSlot, Tag};
 
 /// One step from a node to a part of it, in a region's path from the root.
@@ -156,11 +156,23 @@ pub struct Region<Id> {
     pub slot: Rect,
     /// The placed box, including guides exported beyond its edges.
     pub outer: Rect,
+    /// The placed border box, excluding guides that extend beyond it.
+    pub boxed: Rect,
+    /// The widths reserved along the inside edges of [`Self::boxed`].
+    pub border_widths: Edges,
+    /// The reference rectangle for [`crate::Frame::Padding`].
+    pub padding: Rect,
     /// Original reference frame before offsets, for an out-of-flow root.
     pub reference: Option<Rect>,
     /// The node's content: its slot without contained slabs, at its placement. Slabs and
     /// propagated overflow lie outside it.
     pub content: Rect,
+}
+
+impl<Id> Region<Id> {
+    pub(crate) fn has_border(&self) -> bool {
+        self.border_widths != Edges::default()
+    }
 }
 
 /// A solved layout.

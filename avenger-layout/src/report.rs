@@ -17,7 +17,7 @@ const TOLERANCE: f32 = 1e-3;
 /// Something in a solution that the layout probably did not mean.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Warning {
-    /// A slab overlaps another leaf or slab, as a flushed overhang does when it reaches past the
+    /// A slab overlaps a bordered box, leaf or slab, as a flushed overhang does when it reaches past the
     /// space next to it.
     Overlap {
         slab: Vec<PathStep>,
@@ -29,7 +29,7 @@ pub enum Warning {
         direction: Direction,
         excess: f32,
     },
-    /// A leaf or slab reaches past the canvas.
+    /// A bordered box, leaf or slab reaches past the canvas.
     PastCanvas { path: Vec<PathStep> },
     /// An extra width pass capped a grid's Fr columns to fit its Aspect rows.
     AspectFit(AspectFit),
@@ -128,6 +128,7 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
             .iter()
             .filter(|region| !in_overlay(&region.path))
             .filter_map(|region| match region.kind {
+                _ if region.has_border() => Some((region, region.boxed)),
                 RegionKind::Leaf => Some((region, region.content)),
                 RegionKind::Slab { .. } => Some((region, region.slot)),
                 // A stack's members are slab regions, which the check covers.
