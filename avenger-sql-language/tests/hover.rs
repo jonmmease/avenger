@@ -595,7 +595,8 @@ FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
     let (range, markdown) = hover(&document, "tally", 1).unwrap();
     assert_eq!(range, "tally");
     for part in [
-        "tally([&n: INT64], color: STRING NOT AGGREGATE) -> CHART",
+        "tally([&n: INT64], color: STRING NOT AGGREGATE[, id => STRING][, classes => ARRAY<STRING>][, orient => STRING]) -> CHART",
+        "CSS classes on this instance",
         "Counts the clicks",
     ] {
         assert!(markdown.contains(part), "{part}: {markdown}");
@@ -615,7 +616,7 @@ FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm,
     let (range, markdown) = hover(&document, "crosshair", 1).unwrap();
     assert_eq!(range, "crosshair");
     for part in [
-        "crosshair(spot: FLOAT64 NOT AGGREGATE) -> CHART",
+        "crosshair(spot: FLOAT64 NOT AGGREGATE[, id => STRING][, classes => ARRAY<STRING>]) -> CHART",
         "Draws a guide line",
     ] {
         assert!(markdown.contains(part), "{part}: {markdown}");

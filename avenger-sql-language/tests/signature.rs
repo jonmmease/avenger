@@ -276,6 +276,11 @@ fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument()
     assert!(at("tally($0)").unwrap().starts_with("&n"));
     assert!(at("tally(&cl$0)").unwrap().starts_with("&n"));
     assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
+    assert_eq!(
+        at("tally(&clicks, 'red', CLASSES => $0)").as_deref(),
+        Some("classes => ARRAY<STRING>")
+    );
+    assert!(at("tally(&clicks, 'red', $0)").is_none());
 }
 
 #[test]

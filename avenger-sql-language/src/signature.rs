@@ -213,7 +213,7 @@ pub(crate) struct Header {
     generics: Option<ast::GenericList>,
     pub(crate) aliases: Vec<(avenger_sql_syntax::TextRange, String)>,
     window: bool,
-    component: bool,
+    pub(crate) call_options: &'static [avenger_sql::library::standard::ComponentOption],
     pub(crate) params: Option<ast::ParamList>,
     pub(crate) returns: Option<ast::ReturnsClause>,
     pub(crate) options: Option<ast::Options>,
@@ -224,7 +224,7 @@ impl From<&ast::CreateFunctionStmt> for Header {
         Header {
             path: create.name_path(),
             window: create.caller_window().is_some(),
-            component: false,
+            call_options: &[],
             generics: create.generic_list(),
             aliases: Vec::new(),
             params: create.param_list(),
@@ -239,7 +239,7 @@ impl From<&ast::CreateComponentStmt> for Header {
         Header {
             path: create.path(),
             window: false,
-            component: true,
+            call_options: avenger_sql::library::standard::component_options(create.is_tool()),
             generics: create.generic_list(),
             aliases: Vec::new(),
             params: create.param_list(),
@@ -449,11 +449,20 @@ fn active_declared(header: &Header, list: &ast::ArgList, offset: Offset) -> Opti
 
     let params = header.params.as_ref()?;
     if let Some(name) = at.name {
-        return params.parameters().position(|p| {
-            p.name()
-                .and_then(|n| n.text())
-                .is_some_and(|n| n.eq_ignore_ascii_case(&name))
-        });
+        return params
+            .parameters()
+            .position(|p| {
+                p.name()
+                    .and_then(|n| n.text())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+            })
+            .or_else(|| {
+                header
+                    .call_options
+                    .iter()
+                    .position(|o| o.name.eq_ignore_ascii_case(&name))
+                    .map(|i| params.parameters().count() + i)
+            });
     }
     at.position.filter(|&p| p < params.parameters().count())
 }
@@ -518,6 +527,16 @@ impl Header {
                 documentation: crate::hover::parameter_doc(&param),
             });
         }
+        for option in self.call_options {
+            label.parameter(
+                &format!("{} => {}", option.name, option.ty),
+                Arity::Optional,
+            );
+            parameters.push(ParameterInfo {
+                range: label.args.last().unwrap().clone(),
+                documentation: Some(option.doc.into()),
+            });
+        }
         label.text.push(')');
         let result = self
             .returns
@@ -532,7 +551,7 @@ impl Header {
                     .unwrap_or_default()
             })
             .filter(|result| !result.is_empty())
-            .or_else(|| self.component.then(|| "CHART".into()))
+            .or_else(|| (!self.call_options.is_empty()).then(|| "CHART".into()))
             .or_else(|| match &call?.form {
                 avenger_sql::analysis::CallSignature::Bound { result, .. }
                     if !result.is_empty() =>
@@ -620,7 +639,11 @@ impl Header {
             ));
         }
         crate::hover::describe(&mut markdown, info.documentation.as_deref());
-        for (param, info) in params.iter().zip(&info.parameters) {
+        let names = params
+            .iter()
+            .map(String::as_str)
+            .chain(self.call_options.iter().map(|o| o.name));
+        for (param, info) in names.zip(&info.parameters) {
             if let Some(doc) = &info.documentation {
                 markdown.push_str(&format!("\n\n+ `{param}`: {doc}"));
             }
