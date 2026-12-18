@@ -1293,6 +1293,7 @@ impl Function {
         } = selection;
         let form = &self.forms[index];
         let mut resolved = Resolved {
+            slots: binding.clone(),
             form: index,
             args: (binding.iter().zip(&observed))
                 .map(|(&slot, observed)| {
@@ -1823,6 +1824,7 @@ pub(crate) fn exact(current: &DataType, ty: &Ty) -> bool {
 /// which it coerced each argument, in the order of the call, and the type of its result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
+    pub slots: Vec<usize>,
     pub form: usize,
     pub args: Vec<String>,
     pub result: Ty,

@@ -392,7 +392,7 @@ impl Pass<'_> {
             range,
             form: format!(
                 "lump({ty}) -> STRUCT<value {ty}, other STRING, weight FLOAT64, category_count INT64>"
-            ),
+            ).into(),
             index: None,
         });
         self.record_enum_options("lump", &args);

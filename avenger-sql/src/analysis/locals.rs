@@ -394,7 +394,7 @@ impl Pass<'_> {
         self.model.calls.push(model::CallForm {
             range: call.range(),
             index: Some(0),
-            form: format!("APPLY({input_ty}, ({input_ty}) -> {output}) -> {output}"),
+            form: format!("APPLY({input_ty}, ({input_ty}) -> {output}) -> {output}").into(),
         });
         Some(library::apply::call(
             value,
@@ -553,7 +553,8 @@ impl Pass<'_> {
                     ", ARRAY_FIND_MODE"
                 },
                 ty(&output)
-            ),
+            )
+            .into(),
         });
         Some(value)
     }
@@ -998,7 +999,7 @@ impl Pass<'_> {
         self.model.calls.push(model::CallForm {
             range: call.range(),
             index,
-            form: format!("ARRAY_REDUCE({}) -> {}", types.join(", "), ty(&out)),
+            form: format!("ARRAY_REDUCE({}) -> {}", types.join(", "), ty(&out)).into(),
         });
         Some(value)
     }
@@ -1195,7 +1196,7 @@ impl Pass<'_> {
         self.model.calls.push(model::CallForm {
             range: call.range(),
             index: Some(index),
-            form: format!("ARRAY_ZIP({}) -> {}", args.join(", "), ty(&output)),
+            form: format!("ARRAY_ZIP({}) -> {}", args.join(", "), ty(&output)).into(),
         });
         Some(value)
     }

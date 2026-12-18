@@ -4101,7 +4101,14 @@ impl Pass<'_> {
             };
             let input = self.call_input(&value, syntax, arg_scope)?;
             let found = input.ty.clone();
-            types.push(found.to_string());
+            types.push(super::CallArgument {
+                slot: types.len(),
+                range: given.then_some(at),
+                ty: match &param.ty {
+                    ParamTy::Value(t) => t.to_string(),
+                    _ => found.to_string(),
+                },
+            });
             let value = match &param.ty {
                 ParamTy::Value(want) => {
                     if input.cost(want).is_none() {
@@ -4255,7 +4262,14 @@ impl Pass<'_> {
             let result = types::googlesql_name(&def.output().arrow());
             self.model.calls.push(CallForm {
                 range,
-                form: format!("{}({}) -> {result}", function.name, types.join(", ")),
+                form: super::CallSignature::Bound {
+                    name: function.name.clone(),
+                    definition: function.definition,
+                    module: function.module.clone(),
+                    arguments: types,
+                    result,
+                    columns: Vec::new(),
+                },
                 index: None,
             });
             return Some(body);
@@ -4341,7 +4355,14 @@ impl Pass<'_> {
             .unwrap_or_default();
         self.model.calls.push(CallForm {
             range,
-            form: format!("{}({}) -> {result}", function.name, types.join(", ")),
+            form: super::CallSignature::Bound {
+                name: function.name.clone(),
+                definition: function.definition,
+                module: function.module.clone(),
+                arguments: types,
+                result,
+                columns: Vec::new(),
+            },
             index: None,
         });
         Some(body)
@@ -4565,6 +4586,10 @@ impl Pass<'_> {
         let Some(bound) = self.bind(&function, indexed, range) else {
             return failed;
         };
+        let supplied = bound
+            .iter()
+            .map(|arg| arg.as_ref().map(|(_, at)| *at))
+            .collect::<Vec<_>>();
         let mut values: Vec<Option<Value>> =
             args.into_iter().map(|(_, value, _)| Some(value)).collect();
         let mut origins = Vec::new();
@@ -4576,6 +4601,7 @@ impl Pass<'_> {
         let mut evidence = Evidence::default();
         let mut pending = Vec::new();
         let mut invalid_selector = false;
+        let mut actual_types = vec![None; function.params.len()];
         let mut arguments = bound
             .into_iter()
             .zip(&function.params)
@@ -4739,7 +4765,14 @@ impl Pass<'_> {
                     }
                     bindings.push((param.name.clone(), value));
                 }
-                (Value::Expr(expr), ParamTy::Any) => bindings.push((param.name.clone(), expr)),
+                (Value::Expr(expr), ParamTy::Any) => {
+                    let empty = DFSchema::empty();
+                    let scope = Scope::constant(&empty, "a table function's argument");
+                    actual_types[slot] = self
+                        .call_input(&expr, syntax.as_ref(), scope)
+                        .map(|i| i.ty.to_string());
+                    bindings.push((param.name.clone(), expr));
+                }
                 _ => {
                     self.error(
                         at,
@@ -4818,6 +4851,47 @@ impl Pass<'_> {
             (Some(plan), false) => checked_once(plan, &guards),
             (plan, _) => plan,
         };
+        if rows.plan.is_some() {
+            let arguments = function
+                .params
+                .iter()
+                .enumerate()
+                .map(|(slot, p)| super::CallArgument {
+                    slot,
+                    range: supplied[slot],
+                    ty: match &p.ty {
+                        ParamTy::Table => "ANY TABLE".to_owned(),
+                        ParamTy::Any => actual_types[slot]
+                            .take()
+                            .unwrap_or_else(|| "ANY TYPE".to_owned()),
+                        ParamTy::Value(t) => t.to_string(),
+                        ParamTy::Selector(s) => {
+                            let name = if s.many { "COLUMNS" } else { "COLUMN" };
+                            s.ty.as_ref()
+                                .map_or_else(|| name.into(), |t| format!("{name}<{t}>"))
+                        }
+                        ParamTy::OutputName(_) => "COLUMN NAME".to_owned(),
+                    },
+                })
+                .collect();
+            let columns = rows
+                .columns
+                .iter()
+                .map(|col| (col.name.clone(), rows.sql_type(col).unwrap_or(Ty::Any)))
+                .collect();
+            self.model.calls.push(CallForm {
+                range,
+                index: None,
+                form: super::CallSignature::Bound {
+                    name: function.name.clone(),
+                    definition: function.definition,
+                    module: function.module.clone(),
+                    arguments,
+                    result: "TABLE".into(),
+                    columns,
+                },
+            });
+        }
         let alias =
             alias_name(alias).or_else(|| Some((function.name.clone(), path.syntax().text_range())));
         self.close(rows, alias, false, range)

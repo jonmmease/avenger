@@ -148,8 +148,8 @@ fn the_model_keeps_a_body_from_its_create() {
     // The body's forms are those of its `CREATE`, and each call is one form of its own.
     let text = "CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x) AS y, f(2) AS z";
     let analysis = pass::analysis_in(&catalog(), text);
-    let forms: Vec<&str> = (analysis.model.calls.iter())
-        .map(|call| call.form.as_str())
+    let forms: Vec<String> = (analysis.model.calls.iter())
+        .map(|call| call.form.to_string())
         .collect();
     assert_eq!(
         forms,

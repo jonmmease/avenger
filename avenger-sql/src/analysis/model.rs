@@ -378,12 +378,91 @@ impl Definition {
     }
 }
 
+/// A supplied argument or declared default. Use `slot` to identify the parameter.
+/// Optional library slots can be absent, and repeated slots occur more than once.
+/// Defaults and implicit inputs have no written argument range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallArgument {
+    pub slot: usize,
+    pub range: Option<TextRange>,
+    pub ty: String,
+}
+
+/// Specialized syntax such as lambdas can supply its own label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallSignature {
+    Specialized(String),
+    Bound {
+        name: String,
+        definition: Option<TextRange>,
+        module: Option<String>,
+        arguments: Vec<CallArgument>,
+        result: String,
+        columns: Vec<(String, crate::library::Ty)>,
+    },
+}
+impl From<String> for CallSignature {
+    fn from(s: String) -> Self {
+        Self::Specialized(s)
+    }
+}
+impl std::fmt::Display for CallSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Specialized(text) => f.write_str(text),
+            Self::Bound {
+                name,
+                arguments,
+                result,
+                ..
+            } => {
+                write!(f, "{name}(")?;
+                for (i, a) in arguments.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(&a.ty)?;
+                }
+                write!(f, ") -> {result}")
+            }
+        }
+    }
+}
+
+impl CallSignature {
+    pub(super) fn library(
+        name: &str,
+        resolved: &crate::library::Resolved,
+        ranges: &[TextRange],
+    ) -> Self {
+        let mut arguments = resolved
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| CallArgument {
+                slot: resolved.slots[i],
+                range: ranges.get(i).copied(),
+                ty: ty.clone(),
+            })
+            .collect::<Vec<_>>();
+        arguments.sort_by_key(|a| a.slot);
+        Self::Bound {
+            name: name.into(),
+            definition: None,
+            module: None,
+            arguments,
+            result: resolved.result.to_string(),
+            columns: Vec::new(),
+        }
+    }
+}
+
 /// The form of a resolved call or operator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallForm {
     /// The range of the call or of the operator's expression.
     pub range: TextRange,
-    pub form: String,
+    pub form: CallSignature,
     /// The index of the form of the library's function that the call resolved to, among
     /// [`crate::library::Function::forms`]. A temporary function and `lump`, which the pass binds
     /// itself, have none.
@@ -422,10 +501,7 @@ impl Model {
 
     /// The form of the outermost call or operator whose range is `range`, as `$not` of
     /// `x IS NOT NULL`.
-    pub fn call_at(&self, range: TextRange) -> Option<&str> {
-        self.calls
-            .iter()
-            .rfind(|call| call.range == range)
-            .map(|call| call.form.as_str())
+    pub fn call_at(&self, range: TextRange) -> Option<&CallForm> {
+        self.calls.iter().rfind(|call| call.range == range)
     }
 }

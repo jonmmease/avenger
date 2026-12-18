@@ -159,7 +159,8 @@ impl Pass<'_> {
             form: format!(
                 "REPLACE_FIELDS(input, value AS field.path, ...) -> {}",
                 types::googlesql_name(&ty)
-            ),
+            )
+            .into(),
             index: Some(0),
         });
         Some(udf(paths).call(args))

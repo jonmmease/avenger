@@ -1139,7 +1139,7 @@ impl Pass<'_> {
         self.model.calls.push(CallForm {
             range: call.range(),
             index: Some(index),
-            form: function.signatures()[index].text.clone(),
+            form: function.signatures()[index].text.clone().into(),
         });
         Some(library::bucket::udf(safe).call(vec![value, width, origin]))
     }
@@ -1229,7 +1229,7 @@ impl Pass<'_> {
         self.model.calls.push(CallForm {
             range: call.range(),
             index: Some(0),
-            form: function.signatures()[0].text.clone(),
+            form: function.signatures()[0].text.clone().into(),
         });
         Some(step.call(safe, start, end, count, scale))
     }
@@ -2367,7 +2367,7 @@ impl Pass<'_> {
             Ok((Planned::Scalar(expr), resolved)) => {
                 self.model.calls.push(CallForm {
                     range,
-                    form: resolved.render(&function.name),
+                    form: model::CallSignature::library(&function.name, &resolved, &ranges),
                     index: Some(resolved.form),
                 });
                 Some(expr)
@@ -5168,7 +5168,7 @@ impl Pass<'_> {
             };
         self.model.calls.push(CallForm {
             range,
-            form: resolved.render(fname),
+            form: model::CallSignature::library(fname, &resolved, &ranges),
             index: Some(resolved.form),
         });
         for (at, param) in &resolved.enums {
