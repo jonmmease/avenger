@@ -443,6 +443,10 @@ mod tests {
         );
         let (_, query) = GRAMMAR[1];
         let query = String::from_utf8_lossy(query);
-        assert!(!query.contains("@variable.special") && !query.contains("@comment.doc "));
+        let captures = query.split_whitespace().collect::<Vec<_>>();
+        assert!(captures.contains(&"@comment.documentation"));
+        assert!(captures.contains(&"@variable.builtin"));
+        assert!(!captures.contains(&"@comment.doc"));
+        assert!(!captures.contains(&"@variable.special"));
     }
 }
