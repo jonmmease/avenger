@@ -506,6 +506,22 @@ async fn a_selector_can_be_compared_to_another_selector() {
 }
 
 #[test]
+fn independent_children_register_their_input_before_the_outer_view() {
+    let text = "CREATE COMPONENT child(v INT64) BEGIN
+        CREATE TABLE c AS (FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n);
+        FROM c |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
+    END;
+    CREATE COMPONENT parent<T>(v T) BEGIN
+        FROM GROUP ROWS |> AGGREGATE child(v) AS chart;
+    END;
+    CREATE COMPONENT outer_view(v INT64) BEGIN
+        FROM GROUP ROWS |> AGGREGATE parent(v) AS chart;
+    END;
+    FROM t |> AGGREGATE outer_view(x) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
 fn a_child_can_use_a_type_bound_by_its_parents_view() {
     let sql = "CREATE COMPONENT child(matches BOOL NOT AGGREGATE) BEGIN
         FROM one_row |> AGGREGATE mark_text(text=>IF(matches, 'same','different')) AS chart;

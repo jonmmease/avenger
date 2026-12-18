@@ -297,6 +297,27 @@ impl Generics {
         )
     }
 
+    pub(super) fn needs_binding(&self, types: &Types, call: &ast::CallExpr) -> bool {
+        let missing = |name: String| {
+            let key = name.to_ascii_uppercase();
+            !types.contains_key(&key) && self.names.iter().any(|(n, _)| *n == key)
+        };
+        call.syntax().descendants().any(|node| {
+            if let Some(test) = ast::TypeTestExpr::cast(node.clone()) {
+                if test_name(&test).is_some_and(missing) {
+                    return true;
+                }
+            }
+            target(node).is_some_and(|ty| {
+                ty.syntax()
+                    .descendants()
+                    .filter_map(ast::NamedType::cast)
+                    .filter_map(|n| n.name_ref()?.text())
+                    .any(missing)
+            })
+        })
+    }
+
     pub(super) fn complete(&self, types: &Types) -> bool {
         self.names.iter().all(|(n, _)| types.contains_key(n))
     }
@@ -485,6 +506,9 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
             })
             .chain(targets)
         {
+            if ast::RangeType::can_cast(slot.kind()) {
+                continue;
+            }
             for t in slot.descendants().filter_map(ast::NamedType::cast) {
                 if t.type_params().is_some()
                     || t.syntax().ancestors().take_while(|n| n != &slot).any(|n| {

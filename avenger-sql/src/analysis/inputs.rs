@@ -84,18 +84,30 @@ impl Pass<'_> {
     }
 
     pub(super) fn defer_entry(&mut self, index: usize, entry: &Entry) -> bool {
-        let mut next = entry.instance();
+        let mut child = entry.instance();
+        let mut next = child;
         while let Some(i) = next {
             if let Some(queue) = self.inputs.pending.get_mut(&i) {
                 queue.push((index, entry.clone()));
                 return true;
             }
-            if Some(i) != entry.instance() {
+            // Independent children must register their row projections and
+            // event targets before planning the caller. Defer only the subtree
+            // whose call actually reads one of the missing types.
+            if let Some(index_of_child) = child.filter(|c| *c != i) {
                 if let Some(queue) = self.inputs.children.get_mut(&i) {
-                    queue.push((index, entry.clone()));
-                    return true;
+                    let call = &self.instances[index_of_child].call;
+                    if self.instances[i]
+                        .definition
+                        .as_ref()
+                        .is_some_and(|d| d.child_needs_row_types(call))
+                    {
+                        queue.push((index, entry.clone()));
+                        return true;
+                    }
                 }
             }
+            child = Some(i);
             next = self.instances[i].parent;
         }
         false

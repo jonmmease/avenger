@@ -141,6 +141,10 @@ impl Component {
         !self.generics.complete(&self.types)
     }
 
+    pub(super) fn child_needs_row_types(&self, call: &ast::CallExpr) -> bool {
+        self.generics.needs_binding(&self.types, call)
+    }
+
     fn conditional_types(&self) -> bool {
         !self.generics.is_empty()
             && self
