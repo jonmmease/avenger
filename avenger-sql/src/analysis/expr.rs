@@ -4230,9 +4230,13 @@ impl Pass<'_> {
                             };
                             // lift() projects widget aggregates into columns. Check
                             // the decoded root before attaching any such column.
+                            let child = match &expr {
+                                Expr::ScalarFunction(call) if wrapped => call.args.first(),
+                                _ => Some(&expr),
+                            };
                             let column =
                                 matches!(&inner, ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
-                                    && (wrapped || is_chart_expr(&expr, scope.schema));
+                                    && child.is_some_and(|e| is_chart_expr(e, scope.schema));
                             let control = if inline {
                                 library::subquery::inline_control(expr)
                             } else if column {

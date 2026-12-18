@@ -3637,7 +3637,7 @@ fn hosted_items_reject_layout_only_options_at_the_argument() {
             "{option} {errors:?}"
         );
     }
-    for child in ["item(layout())", "mark_symbol(x => x)", "42"] {
+    for child in ["item(layout())", "mark_symbol(x => x)", "42", "x"] {
         let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [item({child}, top => 4)]) AS chart");
         assert!(!pass::errors(&sql).is_empty(), "{sql}");
     }
