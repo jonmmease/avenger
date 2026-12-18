@@ -168,11 +168,6 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "CLASSES => NULL",
         ),
         (
-            counter("click_counter(&clicks, classes => ['two words'])"),
-            "`classes` takes a constant array of nonempty strings without whitespace",
-            "['two words']",
-        ),
-        (
             counter("click_counter(clicks)"),
             "`clicks` is the target that component click_counter writes, and a call marks what it writes with `&`",
             "clicks",
@@ -293,9 +288,14 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "placement = 'plot'",
         ),
         (
-            "CREATE TOOL t() OPTIONS (orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE TOOL t() OPTIONS (orient = 'bogus') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a tool draws over the plot, so it takes no `orient`",
-            "orient = 'top'",
+            "orient = 'bogus'",
+        ),
+        (
+            "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END; FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [t(orient => 'left')]) AS chart".to_string(),
+            "Tool t draws over the plot, so its call takes no `orient`",
+            "orient => 'left'",
         ),
         (
             "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT t() AS chart".to_string(),
@@ -766,6 +766,10 @@ BEGIN
 END;";
 
 fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
+    styled_evaluator(chart, "")
+}
+
+fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvaluator {
     use avenger_chart_eval::{ChartEvaluator, Registry};
     use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
@@ -774,7 +778,7 @@ fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
         ..Default::default()
     };
     let (sheet, _) = Sheet::load(
-        "@import 'std:base.css';",
+        &format!("@import 'std:base.css'; {css}"),
         None,
         SourceId(1),
         options,
@@ -2448,11 +2452,13 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
             ),
         ]
     );
-    // The two marks share one focusable tool. Unmatched classes must not
-    // change the title, the top control's offset or the plot allocation.
-    let plain = chart(&text.replace(", classes => ['Guide']", "")).await;
-    let mut styled = evaluator(&built);
-    let mut baseline = evaluator(&plain);
+    // The two marks share a focusable tool. An opacity rule on one mark
+    // leaves the title, top control and plot allocation unchanged.
+    let mut styled = styled_evaluator(
+        &built,
+        "tool.Guide[type=mean_rule] mark#rule { opacity: 0.25; }",
+    );
+    let mut baseline = evaluator(&built);
     let tree = styled.style_tree();
     assert_eq!(
         tree.nodes()
@@ -2460,10 +2466,18 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
             .count(),
         1
     );
+    let rule = tree
+        .nodes()
+        .find(|&node| tree.node(node).id.as_deref() == Some("rule"))
+        .unwrap();
     for host in [
         avenger_style::HostInputs::default(),
         avenger_style::HostInputs::sized(420., 300.),
     ] {
+        assert_eq!(
+            styled.styles(&host)[rule].number(avenger_style::Property::Opacity),
+            Some(0.25)
+        );
         let actual = styled.evaluate(&host).unwrap();
         let expected = baseline.evaluate(&host).unwrap();
         assert_eq!(actual.plots[0].rect, expected.plots[0].rect);
@@ -3902,6 +3916,7 @@ fn component_option_names_are_reserved_and_classes_are_tokens() {
     }
     for value in [
         "['']",
+        "['two words']",
         "['a', NULL]",
         "[1]",
         "ARRAY<INT64>[]",
@@ -3915,5 +3930,24 @@ fn component_option_names_are_reserved_and_classes_are_tokens() {
                 .any(|(message, at)| message.contains("`classes`") && at == value),
             "{sql}"
         );
+    }
+}
+
+#[test]
+fn bad_options_do_not_hide_other_call_errors() {
+    let errors = pass::errors(
+        "CREATE COMPONENT badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;
+        FROM one_row |> SELECT layout(
+            badge(id => 'bad id'),
+            badge(id => 'bad id', classes => [1], unknown => 2)
+        ) AS chart",
+    );
+    assert_eq!(
+        errors.iter().filter(|(_, at)| at == "'bad id'").count(),
+        2,
+        "{errors:?}"
+    );
+    for range in ["[1]", "unknown => 2"] {
+        assert!(errors.iter().any(|(_, at)| at == range), "{errors:?}");
     }
 }

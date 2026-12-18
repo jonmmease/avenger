@@ -83,6 +83,29 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             "scope id",
         );
     }
+    for (module, classes, field) in [
+        (Some(String::new()), vec![], "module"),
+        (None, vec!["two words".into()], "classes[0]"),
+    ] {
+        let layer = proto::CartesianLayer {
+            scopes: vec![proto::Scope {
+                id: "test".into(),
+                module,
+                classes,
+                ..Default::default()
+            }],
+            ..symbols(0)
+        };
+        invalid(
+            parts(plot(vec![layer]), vec![]),
+            &format!("root.plot.cartesian.layers[0].scopes[0].{field}"),
+            if field == "module" {
+                "defining module"
+            } else {
+                "class"
+            },
+        );
+    }
     let bad_kind = proto::CartesianLayer {
         scopes: vec![proto::Scope {
             id: "mean".to_string(),

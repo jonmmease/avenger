@@ -489,7 +489,7 @@ fn call_id(call: &ast::CallExpr) -> Option<String> {
     if ids.next().is_some() {
         return None;
     }
-    super::expr::literal_string(&first.expr()?)
+    super::expr::literal_string(&first.expr()?).filter(|id| avenger_chart::valid_scope_id(id))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -773,6 +773,7 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
     options: CallOptions,
+    args: Vec<Option<Argument>>,
     // The final view can add row types before deferred state is planned.
     pub(super) early_types: generic::TypeScope,
     /// Each variable name that the body reads, a target's or a declared variable's, with the
@@ -907,7 +908,7 @@ impl super::Pass<'_> {
                 super::script::Item::Function,
             );
         }
-        let mut orient: Option<(String, TextRange)> = None;
+        let mut orient = None;
         let mut inherit_scales = Vec::new();
         let mut seen_inherit = false;
         let mut focusable = false;
@@ -995,6 +996,11 @@ impl super::Pass<'_> {
                     continue;
                 }
                 if option.eq_ignore_ascii_case("orient") {
+                    if is_tool {
+                        self.report(entry.syntax().text_range(), "a tool draws over the plot, so it takes no `orient`")
+                            .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
+                        return;
+                    }
                     if orient.is_some() {
                         self.error(
                             entry.syntax().text_range(),
@@ -1004,7 +1010,7 @@ impl super::Pass<'_> {
                     }
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
                     match value.filter(|side| SIDES.contains(&side.as_str())) {
-                        Some(side) => orient = Some((side, entry.syntax().text_range())),
+                        Some(side) => orient = Some(side),
                         None => {
                             self.error(entry.syntax().text_range(), ORIENT_SIDES);
                             return;
@@ -1021,11 +1027,6 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if let Some((_, at)) = orient.as_ref().filter(|_| is_tool) {
-            self.report(*at, "a tool draws over the plot, so it takes no `orient`")
-                .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
-            return;
-        }
         if let Some((_, at)) = focus_ring.filter(|_| !focusable) {
             self.report(
                 at,
@@ -1038,7 +1039,7 @@ impl super::Pass<'_> {
             return;
         }
         let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
-        let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
+        let orient = orient.unwrap_or_else(|| "bottom".to_string());
         let Some(body) = create.component_body() else {
             return;
         };
@@ -1815,6 +1816,7 @@ impl super::Pass<'_> {
     fn bind_options(&mut self, component: &Component, call: &ast::CallExpr) -> Option<CallOptions> {
         let mut options = CallOptions::default();
         let mut seen = Vec::new();
+        let mut complete = true;
         let start = self.diagnostics.len();
         for (name, arg) in call_options(call) {
             if seen.contains(&name) {
@@ -1822,19 +1824,23 @@ impl super::Pass<'_> {
                 continue;
             }
             seen.push(name);
-            let expr = arg.expr()?;
+            if name == "orient" && component.is_tool {
+                self.report(
+                    arg.range(),
+                    format!(
+                        "Tool {} draws over the plot, so its call takes no `orient`",
+                        component.name
+                    ),
+                )
+                .help("remove the `orient`");
+                continue;
+            }
+            let Some(expr) = arg.expr() else {
+                complete = false;
+                continue;
+            };
             let at = expr.syntax().text_range();
             match name {
-                "orient" if component.is_tool => {
-                    self.report(
-                        arg.range(),
-                        format!(
-                            "Tool {} draws over the plot, so its call takes no `orient`",
-                            component.name
-                        ),
-                    )
-                    .help("remove the `orient`");
-                }
                 "orient" => {
                     options.orient = super::expr::literal_string(&expr)
                         .filter(|side| SIDES.contains(&side.as_str()));
@@ -1846,10 +1852,10 @@ impl super::Pass<'_> {
                     let noun = component.noun();
                     let reason = match super::expr::literal_string(&expr) {
                         None => "is a string literal",
+                        Some(id) if avenger_chart::valid_scope_id(&id) => continue,
                         Some(id) if id.is_empty() => "is not empty",
                         Some(id) if id.contains('.') => "has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot",
-                        Some(id) if id.chars().any(char::is_whitespace) => "contains no whitespace",
-                        _ => continue,
+                        Some(_) => "contains no whitespace",
                     };
                     self.error(at, format!("the `id` of a {noun}'s call {reason}"));
                 }
@@ -1857,6 +1863,7 @@ impl super::Pass<'_> {
                     let empty = datafusion::common::DFSchema::empty();
                     let scope = super::expr::Scope::constant(&empty, "component classes");
                     let Some(value) = self.expr(&expr, scope) else {
+                        complete = false;
                         continue;
                     };
                     match class_names(&value) {
@@ -1867,7 +1874,7 @@ impl super::Pass<'_> {
                 _ => unreachable!(),
             }
         }
-        (self.diagnostics.len() == start).then_some(options)
+        (complete && self.diagnostics.len() == start).then_some(options)
     }
 
     /// The arguments of `call` by the parameters of `component`, in order, each with its
@@ -2092,10 +2099,10 @@ impl super::Pass<'_> {
             }
             self.child_errors(instance, parent, &component);
         }
-        let Some(options) = self.bind_options(&component, &call) else {
-            return Vec::new();
-        };
-        let Some(args) = self.component_args(&component, &call) else {
+        let (Some(options), Some(args)) = (
+            self.bind_options(&component, &call),
+            self.component_args(&component, &call),
+        ) else {
             return Vec::new();
         };
         // Account for all target markers even if another argument cannot be typed.
@@ -2396,6 +2403,7 @@ impl super::Pass<'_> {
         }
         self.bindings[instance] = Some(Bindings {
             options,
+            args,
             early_types: component.generics.scope(&component.types),
             names,
             tables: Vec::new(),
@@ -2837,10 +2845,11 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        let options = self.bindings[instance].as_ref()?.options.clone();
+        let bindings = self.bindings[instance].as_ref()?;
+        let options = bindings.options.clone();
+        let args = bindings.args.clone();
         let placement = guide.then(|| options.orient.unwrap_or_else(|| definition.orient.clone()));
         self.instances[instance].statement = Some(self.statement);
-        let args = self.component_args(&definition, call)?;
         if !panel_columns.is_empty() {
             for (param, arg) in definition.params.iter().zip(&args) {
                 if param.selection || param.mode == Mode::In {

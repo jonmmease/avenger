@@ -639,17 +639,24 @@ fn overlay_roles(roles: &[String], path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks the enclosing scopes of a layer at `path`: each id is not empty and holds no whitespace
-/// or dot, and each kind is a known [`proto::ScopeKind`].
+/// A local instance ID is a single token. Dots separate nested instances.
+pub fn valid_scope_id(id: &str) -> bool {
+    valid_class(id) && !id.contains('.')
+}
+
+/// Check the identity and class tokens of each layer or view scope.
 fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     for (index, scope) in scopes.iter().enumerate() {
-        if scope.id.is_empty()
-            || scope.id.chars().any(char::is_whitespace)
-            || scope.id.contains('.')
-        {
+        if !valid_scope_id(&scope.id) {
             return Err(fail(
                 format!("{path}.scopes[{index}].id"),
                 "a scope id is not empty and holds no whitespace and no dot",
+            ));
+        }
+        if scope.module.as_deref().is_some_and(|m| m.trim().is_empty()) {
+            return Err(fail(
+                format!("{path}.scopes[{index}].module"),
+                "a defining module needs a name",
             ));
         }
         if !scope.classes.is_empty() {

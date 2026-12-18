@@ -68,7 +68,7 @@ pub use codec::{
 };
 pub use error::ChartError;
 pub use layer::{CoordKind, LayerRef, MarkMessage, MarkType};
-pub use validate::{valid_class, FitKind};
+pub use validate::{valid_class, valid_scope_id, FitKind};
 
 #[cfg(feature = "functions")]
 pub mod functions;
