@@ -148,7 +148,7 @@ impl Lowering<'_> {
                         }
                     }
                 } else {
-                    ids.warnings.push(crate::EvalWarning::NotDrawn {
+                    ids.warnings.push(crate::EvalWarning::Anchor {
                         path: slot,
                         reason: format!(
                             "anchor {name} is missing or ambiguous, using the containing layout"

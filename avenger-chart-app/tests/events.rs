@@ -1272,3 +1272,173 @@ async fn invalid_grid_clears_pointer_targets_and_recovers_on_resize() {
         .iter()
         .any(|e| e.ty == types::CLICK && e.mark_id.as_deref() == Some("tile")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_absolute_button_blocks_new_brushes_and_navigation_but_not_a_base_drag() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let button = Layout::builder()
+        .interactive(true)
+        .id("button")
+        .padding(8.)
+        .children([TextBox::new("Action")]);
+    let chart = Chart::builder(
+        Layout::builder().children([
+            NodeBuilder::from(tools()).item(LayoutItem::builder().flex_grow(1.)),
+            NodeBuilder::from(button).item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .position_area("center"),
+            ),
+        ]),
+    )
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let at = center(&app, 0);
+    let away = [at[0] + 90., at[1] + 70.];
+    let fitted = domains(&app, 0);
+    send(&mut app, [moved(at), wheel(3.)]).await;
+    send(&mut app, drag(at, away)).await;
+    assert_eq!(domains(&app, 0), fitted);
+    updates.set_mode("box", true);
+    app.refresh().await;
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(events(&mut app)
+        .iter()
+        .any(|row| row.ty == types::CLICK && row.mark_id.as_deref() == Some("button")));
+    assert!(app.state().evaluator().selections()["brush"]
+        .clauses
+        .is_empty());
+    send(&mut app, drag(away, at)).await;
+    assert_eq!(
+        app.state().evaluator().selections()["brush"].clauses.len(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn positioned_content_passes_through_decoration_and_keeps_a_base_drag() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let canvas = |id: &str, interactive| {
+        Plot::canvas([CanvasLayer::rect(
+            cars().slice(0, 1),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_value(20.))
+                .y(Encoding::direct_value(0.))
+                .width(300.)
+                .height(200.),
+        )
+        .id(id)
+        .interactive(interactive)])
+        .id(format!("{id}_plot"))
+    };
+    let button = Layout::builder()
+        .id("button")
+        .interactive(true)
+        .padding(4.)
+        .children([TextBox::new("Click").min_width(60.)]);
+    let chart = Chart::builder(
+        Layout::builder().children([
+            NodeBuilder::from(button).item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .left("10px")
+                    .top("10px"),
+            ),
+            NodeBuilder::from(canvas("game", true)).item(LayoutItem::builder().flex_grow(1.)),
+            NodeBuilder::from(canvas("paint", false)).item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .left("0")
+                    .top("0")
+                    .bottom("0")
+                    .right("0"),
+            ),
+        ]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart.clone()).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let game = [110., 60.];
+    let button = [15., 15.];
+    for (at, id) in [(game, "game"), (button, "button")] {
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let clicks = rows
+            .iter()
+            .filter(|r| r.ty == types::CLICK)
+            .collect::<Vec<_>>();
+        assert_eq!(clicks.len(), 1, "{rows:?}");
+        assert_eq!(clicks[0].mark_id.as_deref(), Some(id));
+    }
+    // Cross the edge of the game mark without leaving the button.
+    send(
+        &mut app,
+        [
+            moved(button),
+            mouse(ElementState::Pressed),
+            moved([25., 15.]),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(events(&mut app)
+        .iter()
+        .any(|r| r.ty == types::CLICK && r.mark_id.as_deref() == Some("button")));
+    send(
+        &mut app,
+        [
+            moved(game),
+            mouse(ElementState::Pressed),
+            moved(button),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let up = rows.iter().find(|r| r.ty == types::MOUSE_UP).unwrap();
+    assert_eq!(up.plot_marks, [Some("game".into())]);
+    assert!(!rows.iter().any(|r| r.ty == types::CLICK));
+
+    let plain = Chart::builder(canvas("game", true)).build().unwrap();
+    for (at, held) in [(button, false), (game, true)] {
+        send(&mut app, [moved(at), mouse(ElementState::Pressed)]).await;
+        for next in [&plain, &chart] {
+            updates.send(next.clone());
+            refresh_until(&mut app, |app| app.state().chart() == next).await;
+        }
+        send(&mut app, [mouse(ElementState::Released)]).await;
+        let rows = events(&mut app);
+        let up = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+        if held {
+            assert_eq!(up.plot_marks, [Some("game".into())]);
+        } else {
+            assert!(up.mark_id.is_none() && up.plot_marks.is_empty());
+            assert!(!rows.iter().any(|row| row.ty == types::CLICK));
+        }
+    }
+}

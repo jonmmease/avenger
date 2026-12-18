@@ -1172,13 +1172,7 @@ fn absolute_items_skip_grid_placement_and_recover_their_anchor_on_resize() {
         let [left, top, w, h] = result.boxes[0].rect;
         assert_eq!([left, w, h], [x, 24., 16.]);
         assert!((top - 20.).abs() < 1e-4);
-        assert_eq!(
-            result
-                .warnings
-                .iter()
-                .any(|w| format!("{w:?}").contains("--tile")),
-            ambiguous
-        );
+        assert_eq!(warns(&result, "--tile"), ambiguous);
         if width >= 300. {
             assert_eq!(result.boxes[2].rect, [110., 0., width - 110., 200.]);
         }
@@ -1204,5 +1198,134 @@ fn positioning_uses_the_nearest_nonstatic_layout_without_moving_flow_siblings() 
         let result = eval.evaluate(&host([width, 200.])).unwrap();
         assert_eq!(result.boxes[1].rect[0], x);
         assert_eq!(result.boxes[3].rect[0], 200.);
+    }
+}
+
+fn playfield() -> NodeBuilder {
+    let dot = CanvasLayer::symbol(
+        cars_dataset().slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(50.))
+            .y(Encoding::direct_value(25.)),
+    );
+    Plot::canvas(CanvasPlot::new([dot]).options(Canvas::builder().view_box([100., 50.]))).into()
+}
+
+#[test]
+fn positioned_badge_uses_the_fitted_canvas_and_outer_item_overrides() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let field = playfield().item(LayoutItem::builder().classes(["field"]));
+    let badge = Node::layout(
+        Layout::builder()
+            .interactive(true)
+            .id("badge")
+            .position("relative")
+            .top("8px")
+            .right("20px"),
+    )
+    .item(
+        LayoutItem::builder()
+            .position("absolute")
+            .right("0")
+            .width(40.)
+            .height(20.)
+            .position_anchor("--field")
+            .position_area("center"),
+    );
+    let mut eval = grid_eval(
+        Layout::builder().children([field, badge]),
+        ".dashboard {display:grid} .field > plot-area {anchor-name:--field}
+          .dashboard > plot {position:static;top:40px}",
+    );
+    for (size, expected) in [
+        ([400., 100.], [260., 8.]),
+        ([200., 200.], [160., 58.]),
+        ([400., 100.], [260., 8.]),
+    ] {
+        let out = eval.evaluate(&host(size)).unwrap();
+        assert_eq!(
+            out.boxes[0].rect,
+            [expected[0], expected[1], 40., 20.],
+            "{:?}",
+            out.warnings
+        );
+    }
+}
+
+#[test]
+fn only_absolute_children_size_from_the_available_space() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let mut eval = grid_eval(
+        Layout::builder().children([
+            grid_tile("badge").item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .position_area("center")
+                    .width(80.)
+                    .max_width(40.)
+                    .height(24.),
+            ),
+            grid_tile("bar").item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .left("5%")
+                    .right("5%")
+                    .bottom("0")
+                    .height(10.),
+            ),
+        ]),
+        ".dashboard {display:grid; gap: 20px}",
+    );
+    let out = eval.evaluate(&host([200., 100.])).unwrap();
+    assert_eq!(out.boxes[0].rect, [80., 38., 40., 24.]);
+    assert_eq!(out.boxes[1].rect.map(f32::round), [10., 90., 180., 10.]);
+}
+
+#[test]
+fn absolute_text_respects_its_maximum_in_an_otherwise_empty_flex_box() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let label = NodeBuilder::from(TextBox::new(
+        "A long label with a natural width above forty pixels",
+    ))
+    .item(
+        LayoutItem::builder()
+            .position("absolute")
+            .right("8px")
+            .max_width(40.),
+    );
+    let mut eval = grid_eval(
+        Layout::builder().children([label]),
+        ".dashboard {display:flex}",
+    );
+    let out = eval.evaluate(&host([300., 100.])).unwrap();
+    assert_eq!(scene_text_positions(&out.scene.marks)[0].1[0], 252.);
+}
+
+#[test]
+fn item_size_is_an_auto_flex_basis_and_a_definite_grid_size() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let tile = |id| {
+        grid_tile(id).item(
+            LayoutItem::builder()
+                .classes([id])
+                .width(80.)
+                .height(24.)
+                .flex_grow(1.),
+        )
+    };
+    let layout = Layout::builder().children([tile("a"), tile("b")]);
+    let mut eval = grid_eval(
+        layout,
+        ".dashboard {display:flex}
+      .dashboard > .b {flex-basis:40px}
+      @container (width < 300px) {.dashboard {display:grid; grid-template-columns:1fr 1fr}}",
+    );
+    for (width, a, b) in [(320., 180., 140.), (280., 80., 80.), (320., 180., 140.)] {
+        let out = eval.evaluate(&host([width, 100.])).unwrap();
+        assert_eq!(out.boxes[0].rect, [0., 0., a, 24.]);
+        assert_eq!(
+            out.boxes[1].rect,
+            [if width < 300. { 140. } else { a }, 0., b, 24.]
+        );
     }
 }

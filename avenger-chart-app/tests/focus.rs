@@ -772,3 +772,54 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
         "{restored:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_receives_focus_through_its_foreground_mark() {
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind};
+    let plot = |id: &str| {
+        Plot::canvas([
+            CanvasLayer::rect(cars().slice(0, 1), CanvasRectMark::builder())
+                .interactive(true)
+                .id(id),
+        ])
+    };
+    let chart = Chart::builder(
+        Layout::builder().children([
+            NodeBuilder::from(plot("base")).item(LayoutItem::builder().flex_grow(1.)),
+            NodeBuilder::from(plot("front")).item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .left("0")
+                    .top("0")
+                    .bottom("0")
+                    .right("0"),
+            ),
+        ]),
+    )
+    .build()
+    .unwrap()
+    .with_scope("player", ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(chart).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    send(
+        &mut app,
+        [
+            moved([x + w / 2., y + h / 2.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = app.state_mut().take_events();
+    assert!(
+        rows.iter()
+            .any(|r| r.ty == types::FOCUS && r.mark_id.as_deref() == Some("player")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.ty == types::CLICK && r.mark_id.as_deref() == Some("player.front")),
+        "{rows:?}"
+    );
+}

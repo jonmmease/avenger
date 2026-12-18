@@ -50,6 +50,8 @@ pub enum EvalWarning {
     Style(avenger_style::StyleWarning),
     /// A part of the chart that the evaluator draws without, at `path`.
     NotDrawn { path: String, reason: String },
+    /// A positioned item used its containing box because its anchor was unavailable.
+    Anchor { path: String, reason: String },
     /// Marks at `path` that reach past the edges of their plot, because no domain of a position
     /// scale keeps them inside at the plot's size.
     Fit { path: String, reason: String },

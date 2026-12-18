@@ -989,11 +989,19 @@ impl Lowering<'_> {
                     return Leaf::new().into();
                 }
                 let size = self.labels[&path].size;
+                // Keep the full advance for max-content. A definite box or
+                // upper bound can be smaller than an unwrapped label.
+                let style = self.plot_style(&path);
+                let minimum = |natural: f32, size, max| {
+                    natural
+                        .min(style.number(size).unwrap_or(natural))
+                        .min(style.number(max).unwrap_or(natural))
+                };
                 boxed!(
                     Leaf::new()
                         .id(ids.node(&path))
-                        .min_width(size.width)
-                        .min_height(size.height)
+                        .min_width(minimum(size.width, Property::Width, Property::MaxWidth))
+                        .min_height(minimum(size.height, Property::Height, Property::MaxHeight))
                         .max_content(size),
                     [Direction::Horizontal, Direction::Vertical]
                 )

@@ -1092,7 +1092,10 @@ impl ChartEvaluator {
             marks.extend(parts.into_iter().map(|(_, mark)| mark));
         } else {
             for (id, mark) in parts {
-                let order = lowered.order.get(&id).copied().unwrap_or_default();
+                let order = match id {
+                    SlabId::Widget(_) | SlabId::Leaf(_) => lowered.layers + 1,
+                    _ => lowered.order.get(&id).copied().unwrap_or_default(),
+                };
                 marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, None));
             }
         }
