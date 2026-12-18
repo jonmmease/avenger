@@ -19,13 +19,6 @@ use datafusion::{
 
 /// Offer a local fix for the condition that triggered the diagnostic.
 fn case_edits(op: &ast::PipeIf) -> Option<Vec<TextEdit>> {
-    if op
-        .syntax()
-        .descendants()
-        .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
-    {
-        return None;
-    }
     let mut edits = vec![TextEdit::new(op.if_kw()?.text_range(), "CASE WHEN")];
     op.condition()?;
     op.then_kw()?;
@@ -220,33 +213,6 @@ impl Pass<'_> {
         result
     }
 
-    pub(super) fn type_test(&mut self, test: &ast::TypeTestExpr) -> Option<Expr> {
-        let Some(name) = super::generic::test_name(test) else {
-            self.error(
-                test.range(),
-                "A type test requires a type parameter on the left",
-            );
-            return None;
-        };
-        let Some(actual) = self.type_args.get(&name.to_ascii_uppercase()) else {
-            self.error(
-                test.range(),
-                format!("No type parameter {name} is bound here"),
-            );
-            return None;
-        };
-        let actual = actual.generalize();
-        let target = self
-            .aliases
-            .resolve(&test.ty()?)
-            .map_err(|e| self.error(e.range, e.message))
-            .ok()?;
-        let matched = super::generic::same_type(&actual, &crate::library::Ty::of_arrow(&target)?);
-        Some(datafusion::logical_expr::lit(
-            matched != test.not_kw().is_some(),
-        ))
-    }
-
     fn choice(&mut self, op: &ast::PipeIf) -> Option<Option<ast::Subpipeline>> {
         let arms = std::iter::once((op.condition(), op.subpipeline()))
             .chain(op.if_else_ifs().map(|a| (a.condition(), a.subpipeline())));
@@ -324,6 +290,12 @@ pub(super) fn has_conditional_body(root: &avenger_sql_syntax::SyntaxNode) -> boo
 }
 
 use avenger_sql_syntax::{SyntaxKind, SyntaxNode};
+
+pub(super) fn in_branch(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .filter_map(ast::Subpipeline::cast)
+        .any(|arm| owner(&arm).is_some())
+}
 
 fn owner(arm: &ast::Subpipeline) -> Option<ast::PipeIf> {
     let parent = arm.syntax().parent()?;

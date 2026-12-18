@@ -74,12 +74,6 @@ const UNSUPPORTED_OPERATORS: &[&str] = &[
 impl Parser<'_> {
     /// `FROM from_clause pipe_operator*`, or `(query) [AS alias] pipe_operator*`.
     pub(super) fn query(&mut self) -> Option<CompletedMarker> {
-        let saved = std::mem::take(&mut self.in_static_guard);
-        let query = self.query_body();
-        self.in_static_guard = saved;
-        query
-    }
-    fn query_body(&mut self) -> Option<CompletedMarker> {
         if !self.enter() {
             return None;
         }
@@ -1511,7 +1505,7 @@ impl Parser<'_> {
         while self.at_keyword("WHEN") {
             let marker = self.start();
             self.bump_keyword();
-            if !self.if_case(false) {
+            if !self.if_case() {
                 self.skip_until(boundary);
             }
             marker.complete(self, PIPE_WHEN);
@@ -1544,14 +1538,14 @@ impl Parser<'_> {
     /// [ELSE (subpipeline)]`. Skip the rest of a malformed operator to avoid cascading errors.
     fn pipe_if(&mut self) {
         self.bump_keyword();
-        if !self.if_case(true) {
+        if !self.if_case() {
             self.skip_until(|p| p.at_sync());
             return;
         }
         while self.at_keyword("ELSEIF") {
             let marker = self.start();
             self.bump_keyword();
-            let read = self.if_case(true);
+            let read = self.if_case();
             marker.complete(self, IF_ELSE_IF);
             if !read {
                 self.skip_until(|p| p.at_sync());
@@ -1588,11 +1582,8 @@ impl Parser<'_> {
     }
 
     /// `condition THEN (subpipeline)`, after `WHEN`, `IF` or `ELSEIF`, and whether it has no error.
-    fn if_case(&mut self, static_guard: bool) -> bool {
-        let saved = std::mem::replace(&mut self.in_static_guard, static_guard);
-        let condition = self.expr();
-        self.in_static_guard = saved;
-        if condition.is_none() {
+    fn if_case(&mut self) -> bool {
+        if self.expr().is_none() {
             return false;
         }
         self.expect_keyword("THEN") && self.if_branch()

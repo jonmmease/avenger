@@ -1653,3 +1653,28 @@ fn named_parameters_exclude_positional_inputs_and_repeated_values() {
     let items = complete("FROM penguins |> SELECT CONCAT(species,$0)").0;
     assert!(!labels(&items, CompletionKind::Parameter).contains(&"values"));
 }
+
+#[test]
+fn only_type_parameters_offer_types_after_is() {
+    let header = "CREATE TYPE Point AS STRUCT<x FLOAT64>; CREATE FUNCTION f<T>(v T) AS (";
+    let (start, _) = complete(&format!("{header}$0)"));
+    assert!(item(&start, "T IS").is_some());
+    let (default, _) = complete("CREATE FUNCTION f<T>(v T, flag BOOL DEFAULT $0) AS (v)");
+    assert!(item(&default, "T IS").is_none());
+    for op in ["IS", "IS NOT"] {
+        let (generic, _) = complete(&format!("{header}T {op} $0)"));
+        let types = labels(&generic, CompletionKind::Type);
+        assert!(
+            types.contains(&"Point") && types.contains(&"INT64"),
+            "{types:?}"
+        );
+        let (value, _) = complete(&format!("{header}v {op} $0)"));
+        assert!(labels(&value, CompletionKind::Type).is_empty());
+        for keyword in ["ARRAY", "STRUCT", "INTERVAL"] {
+            assert!(item(&value, keyword).is_none(), "{keyword}");
+        }
+        for keyword in ["NULL", "TRUE", "FALSE", "UNKNOWN", "DISTINCT FROM"] {
+            assert!(item(&value, keyword).is_some(), "{keyword}");
+        }
+    }
+}

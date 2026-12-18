@@ -249,12 +249,71 @@ fn group_rows_check_uses_the_invocations_type() {
     );
 }
 
+#[tokio::test]
+async fn type_tests_are_boolean_values_for_each_call() {
+    let sql = "CREATE TYPE Point AS STRUCT<x FLOAT64>;
+        CREATE FUNCTION is_point<T>(v T) AS (T IS Point);
+        CREATE FUNCTION label<T>(v T) AS (
+            IF(T IS NOT STRING, 'other', CASE WHEN v IS NULL THEN 'missing' ELSE 'text' END)
+        );
+        FROM t |> WHERE is_point(STRUCT(1.0 AS x)) AND NOT is_point(STRUCT(1 AS x))
+        |> SELECT label(x) AS a, label(s) AS b";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows("FROM t |> SELECT 'other' AS a, IF(s IS NULL, 'missing', 'text') AS b").await
+    );
+}
+
 #[test]
-fn type_tests_have_a_separate_namespace_and_require_static_guards() {
-    for condition in ["v IS DATE", "Unknown IS DATE", "T IS INT64 AND v > 0"] {
-        let errors=pass::errors(&format!("CREATE TABLE FUNCTION pick<T>(src ANY TABLE,v COLUMN<T> OF src) AS (FROM src |> IF {condition} THEN (|> LIMIT 1)); FROM u |> CALL pick(x)"));
-        assert!(!errors.is_empty(), "{condition}");
+fn only_a_type_parameter_can_be_tested() {
+    for lhs in ["v", "Unknown", "v + 1", "v.x"] {
+        let sql = format!("CREATE FUNCTION f<T>(v T) AS ({lhs} IS DATE); FROM t |> SELECT f(x)");
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|e| e.0.contains("type parameter")),
+            "{sql}: {errors:?}"
+        );
     }
+}
+
+#[test]
+fn type_tests_preserve_the_branch_rules_of_the_enclosing_expression() {
+    for body in [
+        "IF(T IS INT64, v, 'text')",
+        "CASE WHEN T IS INT64 THEN v ELSE 'text' END",
+    ] {
+        let sql = format!("CREATE FUNCTION f<T>(v T) AS ({body}); FROM t |> SELECT f(x)");
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("INT64") && msg.contains("STRING")),
+            "{sql}: {errors:?}"
+        );
+    }
+    let sql = "CREATE TABLE FUNCTION pick<T>(src ANY TABLE, v COLUMN<T> OF src) AS (
+        FROM src |> CASE WHEN T IS INT64 AND v > 0 THEN () ELSE (|> WHERE FALSE) END
+    ); FROM u |> CALL pick(x)";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let dynamic = sql.replace("CASE WHEN", "IF").replace(" END", "");
+    assert!(pass::errors(&dynamic)
+        .iter()
+        .any(|e| e.0.contains("constant condition")));
+    let invalid = sql.replace("AND v > 0", "").replace("FALSE", "missing");
+    assert!(pass::errors(&invalid)
+        .iter()
+        .any(|e| e.0.contains("missing")));
+}
+
+#[test]
+fn only_selected_pipe_if_branches_resolve_type_tests() {
+    let sql = "CREATE TABLE FUNCTION pick<T>(src ANY TABLE, v COLUMN<T> OF src) AS (
+        FROM src |> IF T IS INT64 THEN () ELSE (|> WHERE T IS MissingType)
+    ); FROM t |> CALL pick(x)";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let errors = pass::errors(&format!("{sql}; FROM t |> CALL pick(s)"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].0.contains("MissingType"), "{errors:?}");
 }
 
 #[tokio::test]
@@ -277,12 +336,18 @@ async fn static_if_uses_the_selected_bound() {
 
 #[test]
 fn private_state_cannot_wait_for_a_row_type() {
-    let sql="CREATE COMPONENT label<T>(v T) BEGIN
+    let sql = "CREATE COMPONENT label<T>(v T) BEGIN
         DECLARE n INT64;
-        SET n=(FROM one_row |> IF T IS INT64 THEN (|> WHERE EXISTS(FROM GROUP ROWS)) |> AGGREGATE COUNT(*));
-        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+        SET n=(FROM one_row |> IF TRUE THEN (|> WHERE T IS INT64) |> AGGREGATE COUNT(*));
+        FROM GROUP ROWS |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
     END;
     FROM t |> AGGREGATE label(x) AS chart";
+    let inactive = sql.replace("IF TRUE", "IF FALSE");
+    assert!(
+        pass::errors(&inactive).is_empty(),
+        "{:?}",
+        pass::errors(&inactive)
+    );
     let errors = pass::errors(sql);
     assert!(
         errors
