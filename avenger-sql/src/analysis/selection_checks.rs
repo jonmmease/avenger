@@ -1,9 +1,5 @@
-//! The checks of a script's selections against the tools and the widgets that write them: each
-//! selection's fields, the columns that its writers' clauses test, which every read of it needs
-//! among the columns of its rows, the ids of `exclude`, and the warnings of a mark and of a
-//! widget whose rows its own selection filters, and the check that an id names one thing. The
-//! checks run after the pass, so a writer in one statement or one Quarto cell checks the reads
-//! in every other.
+//! Check selection fields, writer exclusions and part IDs across statements
+//! and Quarto cells. Warn if a control filters its own input rows.
 
 use super::{
     lifting::{self, Written},
@@ -11,7 +7,7 @@ use super::{
     selection::{named, single_name},
     Diagnostic, Pass,
 };
-use avenger_chart::functions::{WidgetFunction, WidgetKind};
+use avenger_chart::functions::WidgetFunction;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
@@ -32,19 +28,19 @@ pub(super) struct WidgetCall {
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
 
-/// A writer of a selection: a select tool of a mark, or a widget.
+/// A selection writer declared by a mark or a SET statement.
 #[derive(Clone, Debug)]
 pub(super) struct Write {
     pub selection: String,
     /// The columns that the writer's clauses test, or `None` when it does not name them, as a
     /// point tool without keys.
     pub fields: Option<Vec<String>>,
-    /// The mark's own `id`, or the id of a widget, its own or the one that the pass generated.
+    /// The explicit or generated ID of the writer.
     pub id: Option<String>,
     pub statement: usize,
-    /// The range of the call of the mark or of the widget.
+    /// The source range of the writer.
     pub mark: TextRange,
-    /// The instance whose body or view holds the mark or widget, so two instances of a component
+    /// The instance whose body or view holds the writer, so two instances of a component
     /// with an anonymous mark never deduplicate against each other.
     pub instance: Option<usize>,
     pub writer: Writer,
@@ -97,10 +93,6 @@ pub(super) enum Writer {
     Set,
     /// A select tool of a mark.
     Tool,
-    /// A widget, and whether it fits its domain to its rows: its call gives no `domain`.
-    Widget {
-        fitted: bool,
-    },
 }
 
 /// A read of a selection.
@@ -159,6 +151,123 @@ impl Pass<'_> {
                 "Use a bound of type {expected} in SET or convert the reader's column explicitly"
             ));
             break;
+        }
+    }
+
+    // Only a WHERE on the input of this exact call can shrink its fitted domain.
+    // A sibling's filter or a conditional mark encoding does not affect it.
+    fn check_widget_domains(
+        &mut self,
+        root: &SyntaxNode,
+        reads: &[Read],
+        statements: &[super::Statement],
+    ) {
+        if !self.variable_widgets.iter().any(|w| w.fitted) {
+            return;
+        }
+        // Share the graph's dependency analysis, including intermediate SETs.
+        let writers: Vec<_> = statements
+            .iter()
+            .enumerate()
+            .filter_map(|(at, statement)| {
+                let super::StatementPlan::Clause(writer) = &statement.plan else {
+                    return None;
+                };
+                let variables: std::collections::BTreeSet<_> = writer
+                    .plans()
+                    .flat_map(|plan| super::variable_reads(&statements[..at], plan))
+                    .collect();
+                Some((writer, variables))
+            })
+            .collect();
+        for widget in self.variable_widgets.iter().filter(|w| w.fitted) {
+            let (mut scope, mut call, mut statement) =
+                (widget.instance, widget.call, widget.statement);
+            loop {
+                let tree = match scope {
+                    Some(i) => self.instances[i].body.as_ref().map(|b| b.syntax()),
+                    None => Some(root),
+                };
+                let Some(tree) = tree else { break };
+                let filters = |range| filters_input(tree, call, range);
+                let script = self.model.names.iter().filter(|_| scope.is_none());
+                let local = self
+                    .instance_names
+                    .iter()
+                    .filter(|(index, _)| Some(*index) == scope)
+                    .map(|(_, name)| name);
+                let direct = script.chain(local).find(|usage| {
+                    matches!(&usage.definition, super::Definition::Variable { name, .. }
+                    if name == &widget.variable)
+                        && filters(usage.range)
+                });
+                let warning = direct.map(|u| (u.range, String::new())).or_else(|| {
+                    let inputs = reads.iter().filter(|r| {
+                        r.instance == scope
+                            && r.statement == statement
+                            && !r.restyle
+                            && filters(r.range)
+                    });
+                    for read in inputs {
+                        for (writer, variables) in &writers {
+                            if writer.selection != read.selection
+                                || !variables.contains(&widget.variable)
+                            {
+                                continue;
+                            }
+                            let excluded = read
+                                .excluded
+                                .iter()
+                                .chain(&read.partition_ids)
+                                .any(|(exclude, _)| self.excludes(exclude, &writer.id));
+                            if excluded {
+                                continue;
+                            }
+                            // The compiler qualifies local IDs at the call site.
+                            // Suggest an exclusion only when the ID is visible here.
+                            let local = match scope {
+                                None => Some(writer.id.as_str()),
+                                Some(i) => writer
+                                    .id
+                                    .strip_prefix(&self.instances[i].id)
+                                    .and_then(|s| s.strip_prefix('.')),
+                            };
+                            let hint = local.map_or_else(String::new, |id| {
+                                format!(" or add `exclude => '{id}'` to `selected`")
+                            });
+                            return Some((read.range, hint));
+                        }
+                    }
+                    None
+                });
+                if let Some((range, hint)) = warning {
+                    let name = &widget.variable;
+                    let message = format!(
+                        "This filter uses `{name}` to limit the rows that set its widget's domain. \
+                         Use unfiltered rows or supply a fixed `domain`{hint}."
+                    );
+                    let (at, message) = self.check_span(scope, range, message);
+                    self.warnings.push(Diagnostic::new(at, message));
+                    break;
+                }
+                // Only GROUP ROWS connects a component's own query to the
+                // input of its call. A fixed input inside the body is independent.
+                let Some(i) = scope else { break };
+                let Some(query) = query_of(tree, call) else {
+                    break;
+                };
+                let element = tree.covering_element(query);
+                if element
+                    .as_node()
+                    .and_then(|node| super::inputs::source(self, node))
+                    .is_none()
+                {
+                    break;
+                }
+                let caller = &self.instances[i];
+                let Some(index) = caller.statement else { break };
+                (scope, call, statement) = (caller.parent, caller.range(), index);
+            }
         }
     }
 
@@ -425,18 +534,12 @@ impl Pass<'_> {
         }
     }
 
-    /// Records the widget call of `spec` at `range`, whose arguments are `list`, whose target reads
-    /// the name `target` at its range, and whose planned column is `column`, as a writer of the
-    /// selection of its target, or as the widget of the variable of its target, and returns the
-    /// id that the pass generates for a call without an `id`. The clause of a widget of a
-    /// selection tests its `selection_field`, or the name of its column.
+    /// Record the variable binding once per call and return any generated id.
     pub(super) fn widget_writes(
         &mut self,
         list: Option<&ast::ArgList>,
         spec: &'static WidgetFunction,
         call: WidgetCall,
-        column: Option<&Expr>,
-        propagated_field: Option<&str>,
         range: TextRange,
     ) -> Option<String> {
         // The writer and its owner must use the same folded id as the chart.
@@ -449,89 +552,51 @@ impl Pass<'_> {
         let Some((name, at)) = call.target else {
             return generated;
         };
-        // Inside a component body, resolve targets through the instance's own bindings alone so an
-        // invalid reference to an outer script selection cannot record a bogus write.
-        let bound = match self.instance {
-            Some(instance) => self.instance_variable(instance, &name),
-            None => Some(name.clone()),
-        };
-        let selection = bound.as_deref().and_then(|bound| {
-            (self.selections.iter())
-                .find(|selection| selection.name.eq_ignore_ascii_case(bound))
-                .map(|selection| selection.name.clone())
-        });
-        let Some(selection) = selection else {
-            // A widget of a variable, once for its range in each instance, as a lifted call plans
-            // its arguments again. The id of a widget of an instance is qualified by it, as the
-            // chart of the instance's view qualifies it.
-            let known = (self.variable_widgets.iter())
-                .any(|widget| widget.call == range && widget.instance == self.instance);
-            let id = id.map(|id| self.instance_qualified(&id));
-            if let (false, Some(variable), Some(id)) = (known, self.declared_variable(&name), id) {
-                let outputs: Vec<_> = spec
-                    .outputs()
-                    .iter()
-                    .map(|output| {
-                        let (name, at) = single_name(&named(list, output.name)?)?;
-                        Some((self.declared_variable(&name)?, at, output))
-                    })
-                    .collect();
-                let primary = VariableWidget {
-                    statement: self.statement,
-                    variable,
-                    id,
-                    kind,
-                    call: range,
-                    target: at,
-                    instance: self.instance,
-                    output: None,
-                };
-                self.variable_widgets.push(primary.clone());
-                for (name, at, output) in outputs.into_iter().flatten() {
-                    if name == primary.variable {
-                        self.error(
-                            at,
-                            format!(
-                                "each output of `{}` requires a separate variable",
-                                primary.id
-                            ),
-                        );
-                        continue;
-                    }
-                    self.variable_widgets.push(VariableWidget {
-                        variable: name,
-                        target: at,
-                        output: Some(output),
-                        ..primary.clone()
-                    });
-                }
-            }
-            return generated;
-        };
+        // A widget of a variable, once for its range in each instance, as a lifted call plans
+        // its arguments again. The id of a widget of an instance is qualified by it, as the
+        // chart of the instance's view qualifies it.
+        let known = (self.variable_widgets.iter())
+            .any(|widget| widget.call == range && widget.instance == self.instance);
         let id = id.map(|id| self.instance_qualified(&id));
-        let known = (self.selection_writes.iter())
-            .any(|write| write.mark == range && write.instance == self.instance);
-        if !known && !self.defining && kind != WidgetKind::TextInput {
-            let field = named(list, "selection_field")
-                .and_then(|field| string(&field))
-                .or_else(|| propagated_field.map(str::to_string))
-                .or_else(|| match column {
-                    Some(Expr::Column(column)) => Some(column.name.clone()),
-                    _ => None,
-                });
-            // A check box has no domain, and another widget fits its domain without `domain`.
-            let fits = kind != WidgetKind::Checkbox;
-            self.selection_writes.push(Write {
-                selection,
-                fields: field.map(|field| vec![field]),
-                id,
+        if let (false, Some(variable), Some(id)) = (known, self.declared_variable(&name), id) {
+            let outputs: Vec<_> = spec
+                .outputs()
+                .iter()
+                .map(|output| {
+                    let (name, at) = single_name(&named(list, output.name)?)?;
+                    Some((self.declared_variable(&name)?, at, output))
+                })
+                .collect();
+            let primary = VariableWidget {
                 statement: self.statement,
-                mark: range,
+                variable,
+                id,
+                kind,
+                fitted: spec.has_column() && named(list, "domain").is_none(),
+                call: range,
+                target: at,
                 instance: self.instance,
-                writer: Writer::Widget {
-                    fitted: fits && named(list, "domain").is_none(),
-                },
-            });
+                output: None,
+            };
+            self.variable_widgets.push(primary.clone());
+            for (name, at, output) in outputs.into_iter().flatten() {
+                if name == primary.variable {
+                    self.error(
+                        at,
+                        format!(
+                            "each output of `{}` requires a separate variable",
+                            primary.id
+                        ),
+                    );
+                    continue;
+                }
+                self.variable_widgets.push(VariableWidget {
+                    variable: name,
+                    target: at,
+                    output: Some(output),
+                    ..primary.clone()
+                });
+            }
         }
         generated
     }
@@ -596,11 +661,7 @@ impl Pass<'_> {
         }
     }
 
-    /// The errors of the ids that name two things. An id names one part of the charts of a
-    /// script: the id of a mark and of a layer own the clauses of their select tools, the id of
-    /// a widget owns the clause of the widget, and a stylesheet selects each part by its id. So
-    /// a widget whose id a mark, a layer, or another composition has is an error, at the later
-    /// call.
+    /// Every chart part has a unique ID for styling and interaction.
     pub(super) fn check_ids(&mut self) {
         let mut ids = std::mem::take(&mut self.owner_ids);
         ids.sort_by_key(|id| {
@@ -648,16 +709,14 @@ impl Pass<'_> {
         }
     }
 
-    /// The errors of the reads of selections whose rows lack a field of the selection, and of
-    /// `exclude` ids that name no mark and no widget that writes it, and the warnings of a mark
-    /// that filters by its own selection and of a widget that fits its domain to rows that its
-    /// own selection filters. A selection that the script does not write has nothing to check.
+    /// Check fields, exclusions and filters that depend on their own inputs.
     pub(super) fn check_selections(
         &mut self,
         root: &SyntaxNode,
         statements: &mut [super::Statement],
     ) {
         let reads = std::mem::take(&mut self.selection_reads);
+        self.check_widget_domains(root, &reads, statements);
         let mut writes = std::mem::take(&mut self.selection_writes);
         let mut clauses: Vec<_> = statements
             .iter_mut()
@@ -828,7 +887,7 @@ impl Pass<'_> {
                             read.instance,
                             *at,
                             format!(
-                                "`{id}` does not name a SET, mark or widget writing `{}`",
+                                "`{id}` does not name a SET or mark writing `{}`",
                                 read.selection
                             ),
                         );
@@ -839,8 +898,7 @@ impl Pass<'_> {
                         read.instance,
                         *at,
                         format!(
-                            "`{id}` is not the `id` of a mark whose select tool writes `{}`, or \
-                             of a widget that writes it, which `exclude` names",
+                            "`{id}` is not the `id` of a mark whose select tool writes `{}`, which `exclude` names",
                             read.selection
                         ),
                     );
@@ -897,13 +955,7 @@ impl Pass<'_> {
                         "`{name}` filters the rows of the mark that writes it, so its rows change \
                          under the pointer: {skip}"
                     ),
-                    // An explicit domain does not follow the rows, so the widget keeps it.
-                    Writer::Set | Writer::Widget { fitted: false } => continue,
-                    Writer::Widget { fitted: true } => format!(
-                        "`{name}` filters the rows of the widget that writes it, so the \
-                         widget's domain shrinks to the rows that it kept: {skip}, or give the \
-                         widget a `domain`, which does not follow its rows"
-                    ),
+                    Writer::Set => continue,
                 };
                 let (at, message) = self.check_span(read.instance, read.range, message);
                 self.warnings.push(Diagnostic::new(at, message));
@@ -972,6 +1024,43 @@ impl Pass<'_> {
             }
         }
     }
+}
+
+/// Follow only the pipeline that feeds this widget, including a FROM
+/// subquery. A scalar subquery or a sibling conditional arm has its own rows.
+fn filters_input(tree: &SyntaxNode, call: TextRange, read: TextRange) -> bool {
+    if read.start() >= call.start() || !tree.text_range().contains_range(read) {
+        return false;
+    }
+    let element = tree.covering_element(read);
+    let Some(node) = element.as_node().cloned().or_else(|| element.parent()) else {
+        return false;
+    };
+    let mut filtered = false;
+    for ancestor in node.ancestors() {
+        if ast::PipeWhere::can_cast(ancestor.kind()) {
+            filtered = true;
+        }
+        if ast::Subpipeline::can_cast(ancestor.kind())
+            && !ancestor.text_range().contains_range(call)
+        {
+            return false;
+        }
+        if ast::Query::can_cast(ancestor.kind()) {
+            if ancestor.text_range().contains_range(call) {
+                return filtered && query_of(tree, call) == Some(ancestor.text_range());
+            }
+            if !ancestor
+                .ancestors()
+                .skip(1)
+                .find(|parent| !ast::ParenQuery::can_cast(parent.kind()))
+                .is_some_and(|parent| ast::SubquerySource::can_cast(parent.kind()))
+            {
+                return false;
+            }
+        }
+    }
+    false
 }
 
 /// The range of the innermost query of `root` that holds `range`.

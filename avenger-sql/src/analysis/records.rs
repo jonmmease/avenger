@@ -54,7 +54,7 @@ pub(crate) struct Record {
     options: Vec<RecordOption>,
     /// The field of the argument's value in a selection: the column's name, or the text of
     /// another value, which a mark's channel or a widget over the parameter in the body names as
-    /// its `selection_field`, so a select tool or widget in the body tests the caller's column.
+    /// its `selection_field`, so a select tool in the body tests the caller's column.
     /// `None` for a constant, and for a record of a column's options.
     field: Option<String>,
     /// The range of the argument.
@@ -705,20 +705,6 @@ impl Pass<'_> {
             self.records[root].taken |= !title_only;
         }
         (channel_call(function, inner, options), None)
-    }
-
-    /// The `selection_field` carried by the parameter record of a widget's column argument `value`
-    /// inside a component or SQL function body, when it names a different column than the local
-    /// parameter.
-    pub(super) fn widget_selection_field(
-        &mut self,
-        value: &ast::Expr,
-        scope: Scope,
-    ) -> Option<String> {
-        let name = self.fielded(value)?;
-        let record = self.record_of(value, scope)?;
-        let field = self.records[record].field.as_ref()?;
-        (!name.eq_ignore_ascii_case(field)).then(|| field.clone())
     }
 
     /// The name that a selection through a channel whose value is `node` tests in place of the

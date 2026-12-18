@@ -1,6 +1,4 @@
-//! The widgets of a chart in its app: they draw in their own scene, a click or a drag writes the
-//! clause of the widget to its selection or sets its variable, and the app reports the selection
-//! or the variable.
+//! Widget rendering, input and variable reports.
 
 mod support;
 
@@ -20,12 +18,16 @@ use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
 
 use support::*;
 
-/// A plot of the cars, gray outside the selection `filter`, which declares `widgets`.
 fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
-    let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
-        Predicate::negate(Predicate::selected("filter")),
-        "lightgray",
-    )]);
+    let vars = [
+        Variable::new("weight", 1800.0),
+        Variable::new("origin", "Europe"),
+        Variable::new(
+            "day",
+            Value::scalar(arrow::array::new_null_array(&DataType::Date32, 1)),
+        ),
+    ];
+    let color = Encoding::scaled_field("origin");
     let symbols = CartesianLayer::symbol(
         cars,
         SymbolMark::builder().x("weight").y("mpg").color(color),
@@ -33,7 +35,7 @@ fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
     Chart::builder(Plot::cartesian([symbols]).widgets(widgets))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .variables(vars)
         .build()
         .unwrap()
 }
@@ -46,20 +48,12 @@ fn fit(table: &RecordBatch, column: &str) -> WidgetDomainBuilder {
 
 fn radio() -> WidgetBuilder {
     let origins = fit(&cars(), "origin");
-    Widget::radio(
-        RadioWidget::new(SelectionTarget::new("filter", "origin"), origins).clear_label("All"),
-    )
-    .id("origin")
+    Widget::radio(RadioWidget::new("origin", origins).clear_label("All")).id("origin")
 }
 
 fn slider() -> WidgetBuilder {
     let weights = fit(&cars(), "weight");
-    Widget::slider(
-        SliderWidget::new(SelectionTarget::new("filter", "weight"), weights)
-            .comparison(SliderComparison::AtLeast)
-            .step(100.0),
-    )
-    .id("weight")
+    Widget::slider(SliderWidget::new("weight", weights).step(100.0)).id("weight")
 }
 
 /// The scene of the widgets, or with `chart`, the scene of the chart.
@@ -143,7 +137,7 @@ async fn the_widgets_draw_in_their_own_scene() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_click_on_an_item_of_a_radio_group_writes_its_clause() {
+async fn a_click_on_an_item_of_a_radio_group_sets_its_variable() {
     let (mut app, _, changes) = app(cars_with(cars(), vec![radio()])).await;
     let at = text_at(&scene(&app, false), "Japan").expect("the item's label");
     send(&mut app, click([at[0], at[1]])).await;
@@ -151,31 +145,26 @@ async fn a_click_on_an_item_of_a_radio_group_writes_its_clause() {
     let widget = &app.state().widgets()[0];
     let evaluator = app.state().evaluator();
     assert_eq!(evaluator.widget_value(widget), WidgetValue::Item(Some(1)));
-    let filter = evaluator.selections().get("filter");
-    let clauses = &filter.unwrap().clauses;
-    assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, widget.id);
     // The click is a gesture of its own, which settles.
     let last = changes.lock().unwrap().last().cloned();
     let Some(ChartChange {
-        selections,
+        variables,
         settled: true,
         ..
     }) = last
     else {
         panic!("a settled change, and not {last:?}");
     };
-    assert_eq!(selections[0].0, "filter");
+    assert_eq!(variables[0].0, "origin");
 
-    // The clearing item removes the clause.
+    // The clearing item sets a typed NULL.
     let at = text_at(&scene(&app, false), "All").expect("the clearing item's label");
     send(&mut app, click(at)).await;
-    let filter = app.state().evaluator().selections().get("filter");
-    assert!(filter.unwrap().clauses.is_empty());
+    assert!(variable(&app, "origin").is_null(0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
+async fn a_drag_of_a_slider_sets_its_variable_and_settles_at_its_end() {
     let (mut app, _, changes) = app(cars_with(cars(), vec![slider()])).await;
     let from = rect_center(&scene(&app, false), "thumb").expect("the thumb");
     let rect = app.state().widgets()[0].rect;
@@ -206,7 +195,7 @@ async fn a_slider_inside_an_inline_guide_owns_its_drag() {
         NodeBuilder::from(TextBox::new("Minimum")),
         WidgetNode::new(slider()).into(),
     ]))
-    .selections([Selection::new("filter", SelectionResolution::Intersect)])
+    .variables([Variable::new("weight", 1800.0)])
     .build()
     .unwrap()
     .as_guide(Side::Bottom)
@@ -221,15 +210,18 @@ async fn a_slider_inside_an_inline_guide_owns_its_drag() {
     let [x, y, w, _] = app.state().widgets()[0].rect;
     assert!(y > app.state().plots()[0].rect[1]);
     send(&mut app, drag(from, [x + w * 0.75, y - 30.])).await;
-    let selection = &app.state().evaluator().selections()["filter"];
-    assert_eq!(selection.clauses[0].owner, "weight");
+    assert!(
+        variable(&app, "weight")
+            .as_primitive::<Float64Type>()
+            .value(0)
+            > 1800.0
+    );
     assert!(changes.lock().unwrap().last().unwrap().settled);
 }
 
-/// A drag of a slider over dates moves its thumb by whole days, writes a clause whose low end is
-/// the date at the thumb, and shows the date in its readout.
+/// A date slider reports the date shown in its readout.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
+async fn a_drag_of_a_slider_over_dates_writes_a_date() {
     use arrow::array::{Date32Array, DurationMillisecondArray};
     use arrow::datatypes::Date32Type;
 
@@ -245,8 +237,7 @@ async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
     let cars = RecordBatch::try_from_iter(columns).unwrap();
     let day = Value::scalar(Arc::new(DurationMillisecondArray::from(vec![86_400_000])));
     let slider = Widget::slider(
-        SliderWidget::new(SelectionTarget::new("filter", "day"), fit(&cars, "day"))
-            .comparison(SliderComparison::AtLeast)
+        SliderWidget::new("day", fit(&cars, "day"))
             .step(day)
             .readout(Labels::builder().format("%Y-%m-%d")),
     )
@@ -276,13 +267,10 @@ async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
         value > f64::from(first) && value < f64::from(last) && value.fract() == 0.0,
         "{value}"
     );
-    let clauses = &evaluator.selections()["filter"].clauses;
-    let [avenger_selection::Condition::Range { ends, .. }] = &clauses[0].conditions[..] else {
-        panic!("a range: {clauses:?}");
-    };
+    let ends = variable(&app, "day");
     assert_eq!(
         ends.as_ref(),
-        &Date32Array::from(vec![Some(value as i32), None]) as &dyn Array
+        &Date32Array::from(vec![value as i32]) as &dyn Array
     );
     // The readout shows the date of the thumb, and the thumb moved.
     let date = (ends.as_primitive::<Date32Type>().value_as_date(0)).unwrap();
@@ -311,32 +299,6 @@ async fn a_new_chart_with_other_widgets_draws_them() {
     updates.send(ChartUpdate::new(cars_with(cars(), Vec::new())));
     refresh_until(&mut app, |app| app.state().widgets().is_empty()).await;
     assert!(marks(&scene(&app, false)).is_empty());
-}
-
-/// A new chart keeps the clause of a widget that it still declares, so the widget keeps its value
-/// when a query sends the chart again, and it drops the clause of a widget that it no longer
-/// declares, which nothing could draw or clear.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_chart_keeps_the_clause_of_a_widget_that_it_still_declares() {
-    let (mut app, updates, _) = app(cars_with(cars(), vec![radio()])).await;
-    let at = text_at(&scene(&app, false), "Japan").expect("the item's label");
-    send(&mut app, click(at)).await;
-
-    updates.send(ChartUpdate::new(cars_with(cars(), vec![radio(), slider()])));
-    refresh_until(&mut app, |app| app.state().widgets().len() == 2).await;
-    let widgets = app.state().widgets();
-    let radio = (widgets.iter()).find(|widget| widget.id == "origin");
-    let radio = radio.expect("the radio group");
-    let evaluator = app.state().evaluator();
-    assert_eq!(evaluator.widget_value(radio), WidgetValue::Item(Some(1)));
-    let clauses = &evaluator.selections()["filter"].clauses;
-    assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, radio.id);
-
-    updates.send(ChartUpdate::new(cars_with(cars(), vec![slider()])));
-    refresh_until(&mut app, |app| app.state().widgets().len() == 1).await;
-    let filter = app.state().evaluator().selections().get("filter");
-    assert!(filter.unwrap().clauses.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -408,22 +370,9 @@ async fn clicks_on_mode_widgets_turn_the_modes_that_decide_the_active_tools() {
 /// next move writes the next value.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chart_update_during_a_drag_of_a_slider_keeps_the_drag() {
-    // A slider of a selection, and a slider of a variable.
-    for variable in [false, true] {
-        a_drag_across_an_update(variable).await;
-    }
-}
-
-/// The drag of a slider of the selection `filter`, or with `variable`, of the variable `weight`,
-/// across a chart update that changes the domain of the slider.
-async fn a_drag_across_an_update(variable: bool) {
     let slider = |domain: [f64; 2]| {
         let domain = WidgetDomain::explicit(domain.to_vec());
-        let slider = match variable {
-            true => SliderWidget::new(WidgetTarget::variable("weight"), domain),
-            false => SliderWidget::new(SelectionTarget::new("filter", "weight"), domain)
-                .comparison(SliderComparison::AtLeast),
-        };
+        let slider = SliderWidget::new("weight", domain);
         Widget::slider(slider).id("weight")
     };
     let chart = |domain: [f64; 2]| {
@@ -437,7 +386,7 @@ async fn a_drag_across_an_update(variable: bool) {
         );
         Chart::builder(Plot::cartesian([symbols]).widgets([slider(domain)]))
             .selections([Selection::new("filter", SelectionResolution::Intersect)])
-            .variables(variable.then(|| Variable::new("weight", 1000.0)))
+            .variables([Variable::new("weight", 1000.0)])
             .build()
             .unwrap()
     };
@@ -527,22 +476,11 @@ fn variable_widgets() -> Vec<WidgetBuilder> {
     let numbers = || WidgetDomain::explicit(vec![0.0, 100.0]);
     let items = || WidgetDomain::explicit(vec!["Europe", "Japan", "USA"]);
     vec![
-        Widget::slider(SliderWidget::new(
-            WidgetTarget::variable("level"),
-            numbers(),
-        )),
-        Widget::range_slider(RangeSliderWidget::new(
-            WidgetTarget::variable("span"),
-            numbers(),
-        )),
-        Widget::radio(
-            RadioWidget::new(WidgetTarget::variable("origin"), items()).clear_label("All"),
-        ),
-        Widget::checkboxes(CheckboxesWidget::new(
-            WidgetTarget::variable("origins"),
-            items(),
-        )),
-        Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("trend"))),
+        Widget::slider(SliderWidget::new("level", numbers())),
+        Widget::range_slider(RangeSliderWidget::new("span", numbers())),
+        Widget::radio(RadioWidget::new("origin", items()).clear_label("All")),
+        Widget::checkboxes(CheckboxesWidget::new("origins", items())),
+        Widget::checkbox(CheckboxWidget::new("trend")),
     ]
 }
 
@@ -758,9 +696,7 @@ async fn a_new_chart_keeps_the_value_of_a_variable_that_it_still_declares() {
     assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
 
     let mut widgets = variable_widgets();
-    widgets.push(Widget::checkbox(CheckboxWidget::new(
-        WidgetTarget::variable("grid"),
-    )));
+    widgets.push(Widget::checkbox(CheckboxWidget::new("grid")));
     let mut values = variable_values();
     values.push(Variable::new("grid", true));
     updates.send(ChartUpdate::new(leaves(widgets, values)));
@@ -768,6 +704,73 @@ async fn a_new_chart_keeps_the_value_of_a_variable_that_it_still_declares() {
     assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
     assert_eq!(shown(&app, "grid"), WidgetValue::Checked(true));
     assert_eq!(shown(&app, "level"), WidgetValue::Number(20.0));
+}
+
+/// A drag may return to the displayed endpoint before cancellation. Restoring
+/// that number would turn a previously inactive filter on.
+#[tokio::test(flavor = "multi_thread")]
+async fn canceling_the_first_drag_restores_the_typed_null() {
+    use avenger_chart_app::Reports;
+    for range in [false, true] {
+        let domain = WidgetDomain::explicit(vec![0.0, 100.0]);
+        let (widget, ty) = if range {
+            (
+                Widget::range_slider(RangeSliderWidget::new("value", domain)),
+                ends(0.0, 100.0).data_type().clone(),
+            )
+        } else {
+            (
+                Widget::slider(SliderWidget::new("value", domain)),
+                DataType::Float64,
+            )
+        };
+        let initial = Value::scalar(arrow::array::new_null_array(&ty, 1));
+        let chart = Chart::builder(WidgetNode::new(widget))
+            .variables([Variable::new("value", initial)])
+            .build()
+            .unwrap();
+        for reports in [Reports::Every, Reports::Settled] {
+            let (mut app, _, changes) = app_reporting(chart.clone(), reports).await;
+            for lost_focus in [false, true] {
+                let [x, _, w, _] = app.state().widgets()[0].rect;
+                let from = rect_center(&scene(&app, false), "thumb").unwrap();
+                send(
+                    &mut app,
+                    [
+                        moved(from),
+                        mouse(ElementState::Pressed),
+                        moved([x + w * 0.4, from[1]]),
+                    ],
+                )
+                .await;
+                assert!(!variable(&app, "value").is_null(0));
+                if lost_focus {
+                    send(
+                        &mut app,
+                        [
+                            WindowEvent::WindowFocused(false),
+                            WindowEvent::WindowFocused(true),
+                        ],
+                    )
+                    .await;
+                } else {
+                    send(
+                        &mut app,
+                        [
+                            moved(from),
+                            keypress(NamedKey::Escape),
+                            mouse(ElementState::Released),
+                        ],
+                    )
+                    .await;
+                }
+                assert!(variable(&app, "value").is_null(0));
+                assert!(last(&changes).variable("value").unwrap().is_null(0));
+                assert!(last(&changes).settled);
+                changes.lock().unwrap().clear();
+            }
+        }
+    }
 }
 
 /// The first values that a widget draws without a value: a null of each kind, a value past the
@@ -832,52 +835,6 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
     assert_eq!(shown(&app, "origins"), WidgetValue::Items(vec![2]));
 }
 
-/// A leaf beside a plot draws in its own cell, and its clause restyles the marks of the plot.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_leaf_beside_a_plot_writes_the_clause_that_restyles_the_plot() {
-    let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
-        Predicate::negate(Predicate::selected("filter")),
-        "lightgray",
-    )]);
-    let symbols = CartesianLayer::symbol(
-        cars(),
-        SymbolMark::builder().x("weight").y("mpg").color(color),
-    );
-    let origins = Widget::radio(
-        RadioWidget::new(
-            SelectionTarget::new("filter", "origin"),
-            WidgetDomain::explicit(vec!["Europe", "Japan", "USA"]),
-        )
-        .clear_label("All"),
-    )
-    .id("origin");
-    let row = Concat::new(Direction::Row).children([
-        NodeBuilder::from(WidgetNode::new(origins)),
-        Plot::cartesian([symbols]).into(),
-    ]);
-    let chart = Chart::builder(row)
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
-        .build()
-        .unwrap();
-    let (mut app, _, changes) = app(chart).await;
-    let [widget] = app.state().widgets() else {
-        panic!("one widget");
-    };
-    assert_eq!(
-        widget.leaf.as_deref(),
-        Some("root.concat.children[0].widget")
-    );
-    // The leaf stands left of the plot.
-    let plot = app.state().plots()[0].rect;
-    assert!(widget.rect[0] + widget.rect[2] <= plot[0]);
-    let at = text_at(&scene(&app, false), "Japan").expect("the item's label");
-    send(&mut app, click(at)).await;
-    let clauses = &app.state().evaluator().selections()["filter"].clauses;
-    assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, app.state().widgets()[0].id);
-    assert_eq!(last(&changes).selections[0].0, "filter");
-}
-
 fn key(key: NamedKey, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
         key: Key::Named(key),
@@ -891,10 +848,7 @@ async fn tab_reaches_a_widget_after_the_first_64() {
     let names = (0..65).map(|i| format!("option{i}")).collect::<Vec<_>>();
     let widgets = names
         .iter()
-        .map(|name| {
-            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(name.as_str())))
-                .id(name.as_str())
-        })
+        .map(|name| Widget::checkbox(CheckboxWidget::new(name.as_str())).id(name.as_str()))
         .collect();
     let variables = names
         .iter()
@@ -922,10 +876,8 @@ async fn tab_reaches_a_widget_after_the_first_64() {
 #[tokio::test(flavor = "multi_thread")]
 async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
     let chart = |first: bool, target: &str| {
-        let toggle =
-            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(target))).id("toggle");
-        let other =
-            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("other"))).id("other");
+        let toggle = Widget::checkbox(CheckboxWidget::new(target)).id("toggle");
+        let other = Widget::checkbox(CheckboxWidget::new("other")).id("other");
         let controls = if first {
             vec![toggle, other]
         } else {
@@ -1015,7 +967,7 @@ fn keypress(key: NamedKey) -> WindowEvent {
 
 fn guess_chart(prefix: bool) -> Chart {
     let field = Widget::text_input(
-        TextInputWidget::new(WidgetTarget::variable("guess"))
+        TextInputWidget::new("guess")
             .update(TextInputUpdate::Submit)
             .clear_on_submit(true)
             .submissions("attempts")
@@ -1026,7 +978,7 @@ fn guess_chart(prefix: bool) -> Chart {
     if prefix {
         widgets.insert(
             0,
-            Widget::text_input(TextInputWidget::new(WidgetTarget::variable("other"))).id("other"),
+            Widget::text_input(TextInputWidget::new("other")).id("other"),
         );
     }
     leaves(
@@ -1139,7 +1091,7 @@ async fn text_input_keeps_an_identical_draft_if_the_counter_overflows() {
 async fn text_input_clears_an_unchanged_draft_without_reporting_a_write() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
     let field = Widget::text_input(
-        TextInputWidget::new(WidgetTarget::variable("guess"))
+        TextInputWidget::new("guess")
             .update(TextInputUpdate::Submit)
             .clear_on_submit(true)
             .placeholder("Type"),
@@ -1157,8 +1109,7 @@ async fn text_input_clears_an_unchanged_draft_without_reporting_a_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_text_input_counts_enters_separately_from_edits() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
-    let field =
-        Widget::text_input(TextInputWidget::new(WidgetTarget::variable("guess")).submissions("n"));
+    let field = Widget::text_input(TextInputWidget::new("guess").submissions("n"));
     let chart = leaves(
         vec![field],
         vec![Variable::new("guess", ""), Variable::new("n", 0_i64)],
@@ -1212,7 +1163,7 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
     let chart = |counter: &str| {
         let field = Widget::text_input(
-            TextInputWidget::new(WidgetTarget::variable("guess"))
+            TextInputWidget::new("guess")
                 .update(TextInputUpdate::Submit)
                 .submissions(counter)
                 .placeholder("Type"),
@@ -1248,7 +1199,7 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
 fn seeded_chart(seed: &str) -> Chart {
     leaves(
         vec![Widget::text_input(
-            TextInputWidget::new(WidgetTarget::variable("guess"))
+            TextInputWidget::new("guess")
                 .update(TextInputUpdate::Submit)
                 .initial_text(seed)
                 .autofocus(true)
@@ -1365,16 +1316,10 @@ async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
 #[tokio::test(flavor = "multi_thread")]
 async fn autofocus_respects_a_focused_checkbox() {
     let make = |open: bool| {
-        let mut fields =
-            vec![
-                Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("check"))).id("check"),
-            ];
+        let mut fields = vec![Widget::checkbox(CheckboxWidget::new("check")).id("check")];
         if open {
             fields.push(
-                Widget::text_input(
-                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
-                )
-                .id("editor"),
+                Widget::text_input(TextInputWidget::new("guess").autofocus(true)).id("editor"),
             );
         }
         leaves(
@@ -1404,7 +1349,7 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
     app.state_mut().set_host_focused(true);
     let field = |name: &str| {
         Widget::text_input(
-            TextInputWidget::new(WidgetTarget::variable(name))
+            TextInputWidget::new(name)
                 .update(TextInputUpdate::Submit)
                 .initial_text(name)
                 .autofocus(true),
@@ -1425,15 +1370,11 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
 #[tokio::test(flavor = "multi_thread")]
 async fn autofocus_preserves_a_field_focused_while_the_editor_was_pending() {
     let make = |open: bool| {
-        let mut fields =
-            vec![Widget::text_input(TextInputWidget::new(WidgetTarget::variable("add"))).id("add")];
+        let mut fields = vec![Widget::text_input(TextInputWidget::new("add")).id("add")];
         if open {
             fields.insert(
                 0,
-                Widget::text_input(
-                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
-                )
-                .id("editor"),
+                Widget::text_input(TextInputWidget::new("guess").autofocus(true)).id("editor"),
             );
         }
         leaves(

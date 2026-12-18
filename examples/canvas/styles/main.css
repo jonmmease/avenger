@@ -5,7 +5,7 @@ layout.dashboard {
   padding: 8px;
 }
 
-layout.dashboard > widget {
+layout.dashboard > layout {
   align-self: start;
 }
 

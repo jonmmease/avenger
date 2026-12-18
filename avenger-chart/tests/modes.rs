@@ -130,7 +130,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     ];
     let chart = modal(widgets).modes(drag_modes()).build().unwrap();
     for group in &chart.resolve().widgets {
-        assert!(group.widget.target().is_none());
+        assert!(group.widget.variable().is_none());
         assert!(group.widget.domain().is_none());
     }
 
@@ -172,7 +172,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
         .build();
     match built {
         Err(ChartError::Invalid { reason, .. }) => {
-            assert!(reason.contains("sets the chart's modes"), "{reason}")
+            assert!(reason.contains("no plot or layer"), "{reason}")
         }
         other => panic!("a clause of a mode widget is invalid: {other:?}"),
     }
@@ -195,7 +195,7 @@ fn a_plot_and_a_leaf_declare_mode_widgets() {
     };
     assert_eq!(group.id, "drag");
     assert_eq!(group.members.len(), 2);
-    assert!(group.widget.target().is_none());
+    assert!(group.widget.variable().is_none());
 
     let leaf = |widget: ModeWidgetBuilder| {
         Chart::builder(WidgetNode::new(Widget::mode(widget)))

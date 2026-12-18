@@ -268,7 +268,7 @@ async fn the_focus_moves_between_an_instance_and_the_widgets() {
     let origins = cars().column_by_name("origin").unwrap().clone();
     let radio = Widget::radio(
         RadioWidget::new(
-            SelectionTarget::new("filter", "origin"),
+            "origin",
             WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins))),
         )
         .clear_label("All"),
@@ -280,6 +280,7 @@ async fn the_focus_moves_between_an_instance_and_the_widgets() {
         NodeBuilder::from(Plot::cartesian([filtered]).widgets(vec![radio])),
     ];
     let chart = Chart::builder(Concat::new(Direction::Column).children(children))
+        .variables([Variable::new("origin", "Japan")])
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
         .build()
         .unwrap();
@@ -519,7 +520,7 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
     let origins = cars().column_by_name("origin").unwrap().clone();
     let radio = |id: &str, selection: &str| {
         Widget::radio(RadioWidget::new(
-            SelectionTarget::new(selection, "origin"),
+            selection,
             WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins.clone()))),
         ))
         .id(id)
@@ -527,10 +528,7 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
     let points = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
     let plot = Plot::cartesian([points]).widgets(vec![radio("one", "a"), radio("two", "b")]);
     let chart = Chart::builder(plot)
-        .selections([
-            Selection::new("a", SelectionResolution::Intersect),
-            Selection::new("b", SelectionResolution::Intersect),
-        ])
+        .variables([Variable::new("a", "Japan"), Variable::new("b", "Japan")])
         .build()
         .unwrap();
     let mut app = capturing(chart).await;

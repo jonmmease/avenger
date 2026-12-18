@@ -209,7 +209,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             "CREATE COMPONENT picked() BEGIN DECLARE own SELECTION; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked() AS chart".to_string(),
-            "In picked: a component's body declares no SELECTION: its tools and widgets write a selection of the caller, through a target",
+            "In picked: a component's body declares no SELECTION: its tools and SET statements write a selection of the caller, through a target",
             "picked()",
         ),
         (
@@ -1081,7 +1081,8 @@ async fn the_instances_of_a_component_write_the_selection_of_their_target_throug
     assert_eq!(
         pass::errors(&text),
         [(
-            "`bars` is not the `id` of a mark whose select tool writes `f`, or of a widget that writes it, which `exclude` names".to_string(),
+            "`bars` is not the `id` of a mark whose select tool writes `f`, which `exclude` names"
+                .to_string(),
             "'bars'".to_string()
         )]
     );
@@ -1164,24 +1165,16 @@ FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
         Some(vec!["body_mass_g".to_string()])
     );
 
-    // 3) A widget over a row parameter inside a component propagates `selection_field`.
+    // A component can still write a selection, but its nested widget needs a variable.
     let with_widget = "DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
 CREATE COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
 END;
-FROM penguins |> AGGREGATE range_ctl(&f, body_mass_g, id => 'm') AS controls;
-FROM penguins |> WHERE f |> AGGREGATE COUNT(*) AS n";
-    let analysis = pass::analysis(with_widget);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    assert_eq!(
-        analysis.selections[0].fields,
-        Some(vec!["body_mass_g".to_string()])
-    );
+FROM penguins |> AGGREGATE range_ctl(&f, body_mass_g, id => 'm') AS controls";
+    assert!(pass::errors(with_widget)
+        .iter()
+        .any(|(reason, _)| reason.contains("edits a variable")));
 
     // 4) An invalid component body referencing an outer script selection does not record a bogus
     //    write that poisons the script's reads of that selection.
@@ -1556,8 +1549,8 @@ CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
         tools => [select(&sel, type => interval(channels => ['x']))],
         id => 'bars') AS chart;
 END;
-CREATE PUBLIC COMPONENT bad_widget(INOUT n INT64) BEGIN
-    FROM one_row |> AGGREGATE slider(&n, domain => [0, 10], id => 'dup') AS chart;
+CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
+    FROM one_row |> AGGREGATE text_input(&n, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
     DECLARE flag BOOL DEFAULT FALSE;
@@ -1584,7 +1577,7 @@ FROM one_row |> SELECT longmod.bad_sel(&f) AS chart";
     );
 
     // 2) Missing DEFAULT error on a widget in a long module must report at the script call.
-    let s2 = "DECLARE n INT64;
+    let s2 = "DECLARE n STRING;
 IMPORT MODULE longmod;
 FROM one_row |> SELECT longmod.bad_widget(&n) AS chart";
     let a2 = pass::analysis_in(&catalog, s2);

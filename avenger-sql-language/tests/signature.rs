@@ -238,7 +238,7 @@ fn a_channel_function_shows_the_options_of_its_channel() {
 fn a_widget_shows_its_target_its_column_and_its_options() {
     let at = |call: &str| {
         let text = format!(
-            "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {call} AS chart"
+            "DECLARE f FLOAT64;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {call} AS chart"
         );
         let help = help(&text).unwrap();
         let signature = &help.signatures[help.active_signature];
@@ -252,8 +252,8 @@ fn a_widget_shows_its_target_its_column_and_its_options() {
     assert_eq!(at("slider($0)").as_deref(), Some("&target: ANY"));
     assert_eq!(at("slider(&f, $0)").as_deref(), Some("column: ANY"));
     assert_eq!(
-        at("slider(&f, body_mass_g, comparison => $0)").as_deref(),
-        Some("comparison => 'equal' | 'at_least' | 'at_most'")
+        at("slider(&f, body_mass_g, step => $0)").as_deref(),
+        Some("step => ANY")
     );
 }
 

@@ -424,10 +424,9 @@ struct Drawable {
 }
 
 impl Drawable {
-    /// Whether the cell's chart acts on a selection: a statement of its part names one, which
-    /// a tool or a widget of the chart writes, a mark restyles by, or the query reads. Each
-    /// chart of a document declares every selection that the document declares before it, so
-    /// the selections of the chart alone do not tell.
+    /// A tool can write a selection, a mark can restyle by it, or a query
+    /// can filter rows with it. Marks also carry unused declarations, so
+    /// prefer the query's actual references when available.
     fn selects(&self) -> bool {
         match &self.query {
             Some(query) => !query.named_selections().is_empty(),

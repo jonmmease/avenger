@@ -1517,31 +1517,19 @@ impl ChartEvaluator {
         true
     }
 
-    /// The value that `widget`, a widget of an evaluation of the chart, shows: from its clause in
-    /// the state of its selection, from the value of its variable, or whether the chart's modes
-    /// are on.
+    /// Read the displayed value from the current variable or mode.
     pub fn widget_value(&self, widget: &EvaluatedWidget) -> WidgetValue {
-        let state = (widget.selection()).and_then(|name| self.state.selections.get(name));
         let variable = (widget.variable()).and_then(|name| self.state.variables.get(name));
-        widget.value(state, variable, |name| self.is_on(name))
+        widget.value(variable, |name| self.is_on(name))
     }
 
-    /// Writes `value` of `widget`, a widget of an evaluation of the chart: its clause to its
-    /// selection, in place of its clause, or no clause in its clear state, the value of its
-    /// variable, or the chart's modes. Returns the selection or the variable that it wrote, or
-    /// `None` for a mode widget and for a value that the widget does not write.
+    /// Apply a widget edit and return the names of the variables written, if any.
     pub fn write_widget(
         &mut self,
         widget: &EvaluatedWidget,
         value: &WidgetValue,
-    ) -> Option<Written> {
+    ) -> Option<Vec<String>> {
         match (&widget.target, &widget.spec, value) {
-            (WidgetTarget::Selection { selection, .. }, _, _) => {
-                let mut states = self.state.selections.clone();
-                widget.write(states.get_mut(selection)?, value);
-                self.set_selections(states);
-                Some(Written::Selection(selection.clone()))
-            }
             (
                 WidgetTarget::Variable { variable, .. },
                 WidgetSpec::TextInput { submissions, .. },
@@ -1573,12 +1561,12 @@ impl ChartEvaluator {
                     variables.insert(variable.clone(), scalar);
                     names.push(variable.clone());
                 }
-                Some(Written::Variables(names))
+                Some(names)
             }
             (WidgetTarget::Variable { variable, .. }, _, _) => {
                 let scalar = widget.scalar_for(value)?;
                 *self.state.variables.get_mut(variable)? = scalar;
-                Some(Written::Variables(vec![variable.clone()]))
+                Some(vec![variable.clone()])
             }
             (WidgetTarget::Modes, WidgetSpec::ModeGroup { modes, .. }, WidgetValue::Item(item)) => {
                 if let Some(name) = item.and_then(|item| modes.get(item)) {
@@ -2072,22 +2060,10 @@ impl ChartEvaluator {
     }
 }
 
-/// The state of a chart that a widget wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Written {
-    /// A clause of the selection of the name.
-    Selection(String),
-    /// The value of the variable of the name.
-    Variables(Vec<String>),
-}
-
-/// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the
-/// ids of its plots, its layers, and its nodes, and the keys of its widgets.
+/// The local plot, layer and node identities that can own clauses.
 fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
-    let widgets = resolved.widgets.iter().map(|group| group.id.clone());
     (resolved.tree.identities())
         .filter_map(|(identity, _)| identity.given_id().map(String::from))
-        .chain(widgets)
         .collect()
 }
 

@@ -348,7 +348,7 @@ pub(crate) fn merge_widget(
     {
         return Err("are of two kinds".to_string());
     }
-    if (merged.selection(), merged.variable()) != (other.selection(), other.variable()) {
+    if merged.variable() != other.variable() {
         return Err("have different targets".to_string());
     }
     if let (Some(Kind::TextInput(a)), Some(Kind::TextInput(b))) = (&merged.kind, &other.kind) {
@@ -391,10 +391,6 @@ pub(crate) fn merge_widget(
             Some(Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_)) | None => {}
         };
     let mut rest = other.clone();
-    let column = merged.column().to_string();
-    if let Some(own) = rest.column_mut() {
-        *own = column;
-    }
     let other_domain = domain(&mut rest);
     let mut merged_domain = domain(merged);
     let fields = merged.merge_fields(&rest, same, "widget");

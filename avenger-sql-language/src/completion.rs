@@ -536,6 +536,10 @@ impl Document {
         let place = before
             .as_ref()
             .and_then(|token| self.model().place_at(token.text_range().start()));
+        let widget = before
+            .as_ref()
+            .and_then(|token| self.argument_list(token))
+            .is_some_and(|(_, function)| function.family == Family::Widget);
         let mut expression = false;
         let mut names = false;
         let mut tables = false;
@@ -622,7 +626,9 @@ impl Document {
                         });
                 }
                 Expected::Name(NameRole::Function(FunctionRole::Table)) => table_functions = true,
-                Expected::Name(NameRole::Variable) => self.variables(&root, start, &mut items),
+                Expected::Name(NameRole::Variable) => {
+                    self.variables(&root, start, widget, &mut items)
+                }
                 Expected::Name(NameRole::Parameter) => {
                     if let Some(before) = &before {
                         self.parameters(before, &mut items);
@@ -769,7 +775,7 @@ impl Document {
                 self.columns(scope, expected, calls, &mut items);
             }
             if calls {
-                self.variables(&root, start, &mut items);
+                self.variables(&root, start, widget, &mut items);
                 let chart = before
                     .as_ref()
                     .is_some_and(|before| self.in_chart_call(before));
@@ -1209,11 +1215,21 @@ impl Document {
     }
 
     /// The variables of the `DECLARE`s before `start`.
-    fn variables(&self, root: &SyntaxNode, start: Offset, items: &mut Items) {
+    fn variables(&self, root: &SyntaxNode, start: Offset, widget: bool, items: &mut Items) {
         for stmt in statements(root).filter(|stmt| before_statement(&self.text, stmt, start)) {
             let ast::Stmt::DeclareStmt(declare) = stmt else {
                 continue;
             };
+            if widget
+                && declare.ty().is_some_and(|ty| {
+                    ty.syntax()
+                        .text()
+                        .to_string()
+                        .eq_ignore_ascii_case("SELECTION")
+                })
+            {
+                continue;
+            }
             for name in declare.names() {
                 let Some(text) = name.text() else {
                     continue;

@@ -45,3 +45,5 @@ avenger view reports/panels.av.qmd
 ```
 
 Drag from 3,300 to 4,200 grams on Biscoe. Dream shows bird 2. Drag from 3,800 to 5,100 grams on Dream. Biscoe shows bird 3. The detail chart shows bird 2, which passes both filters. Each plot uses `exclude_partition` to skip only its own brush. Click Biscoe to clear its brush. Dream now shows both of its birds.
+
+[Filter by price and origin](reports/filters.av.qmd) combines a fitted range slider and a checkbox list. Turn either filter off to keep editing its value without changing the rows.

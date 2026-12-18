@@ -18,7 +18,7 @@ use super::{
     domain::{domain_options, source, DomainSource, FitDefaults},
     format,
     scale::{options, range, range_shape, scale_impl, RangeShape, ScaleRange},
-    selection::{domain_values, predicate, states, SelectionValues},
+    selection::{domain_values, states, SelectionValues},
 };
 use crate::{EvalError, EvalWarning, Registry};
 
@@ -500,53 +500,6 @@ fn an_intersection_of_ranges_with_open_ends_stays_open_only_where_every_range_is
     };
     assert_eq!(f64s(&low.unwrap()), [2.0]);
     assert_eq!(f64s(&high.unwrap()), [9.0]);
-}
-
-/// A widget's initial clause and a brush of the plot that declares the widget have different
-/// owners, the id of the widget and the id of the plot, so a conditional value that skips the
-/// plot's own clause still reads the widget's.
-#[test]
-fn a_widget_clause_and_a_brush_of_one_plot_keep_apart() {
-    let table = RecordBatch::try_from_iter([
-        ("a", numbers(&[1.0, 2.0, 3.0, 4.0])),
-        ("b", numbers(&[1.0, 1.0, 1.0, 1.0])),
-    ])
-    .unwrap();
-    let magnitude = Widget::range_slider(RangeSliderWidget::new(
-        SelectionTarget::new("brush", "a"),
-        WidgetDomain::explicit(vec![1.0, 4.0]),
-    ))
-    .id("magnitude");
-    let symbols = CartesianLayer::symbol(table, SymbolMark::builder().x("a").y("b"));
-    let plot = Plot::cartesian([symbols])
-        .id("scatter")
-        .tools([Select::interval("brush", IntervalSelect::builder())])
-        .widgets([magnitude]);
-    let widget_clause = range_clause("magnitude", ValueRange::new("a").low(1.0).high(2.5));
-    let brush_clause = range_clause("scatter", ValueRange::new("a").low(2.5).high(4.0));
-    let chart = Chart::builder(plot)
-        .selections([Selection::new("brush", SelectionResolution::Intersect)
-            .initial([widget_clause, brush_clause])])
-        .build()
-        .unwrap();
-    let states = states(&chart).unwrap();
-    let owners: Vec<&str> = (states["brush"].clauses.iter())
-        .map(|clause| clause.owner.as_str())
-        .collect();
-    // The canonical form orders the clauses by their owners: the plot, then its widgets.
-    assert_eq!(owners, ["scatter", "magnitude"]);
-
-    let selected = Predicate::selected(Selected::new("brush").exclude_own(true))
-        .build()
-        .unwrap();
-    let test = predicate(&selected, &["scatter".to_string()], false);
-    let rows = RecordBatch::try_from_iter([("a", numbers(&[1.0, 2.0, 3.0, 4.0]))]).unwrap();
-    let mask = test.mask(&states, &rows).unwrap();
-    // The brush of the plot is its own, so only the widget's range from 1 to 2.5 applies.
-    assert_eq!(
-        mask.values().iter().collect::<Vec<_>>(),
-        [true, true, false, false]
-    );
 }
 
 #[test]

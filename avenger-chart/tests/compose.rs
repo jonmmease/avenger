@@ -564,16 +564,15 @@ fn an_overlay_moves_the_role_of_each_plot_to_its_layers() {
 /// widget. A plot declares an id once, so an overlay of the two is an error.
 #[test]
 fn combined_charts_share_the_widgets_that_they_declare() {
-    // A scatter plot that declares a magnitude filter over `a`, which writes `filters`.
     let filtered = || {
-        let magnitude = Widget::range_slider(RangeSliderWidget::new(
-            SelectionTarget::new("filters", "a"),
+        let magnitude = Widget::slider(SliderWidget::new(
+            "filters",
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
         .id("magnitude");
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).widgets([magnitude]))
-            .selections([Selection::new("filters", SelectionResolution::Intersect)])
+            .variables([Variable::new("filters", 2.0)])
             .build()
             .unwrap()
     };
@@ -597,8 +596,8 @@ fn combined_charts_share_the_widgets_that_they_declare() {
 #[test]
 fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     let slider = |key: &str| {
-        Widget::range_slider(RangeSliderWidget::new(
-            SelectionTarget::new("filters", "a"),
+        Widget::slider(SliderWidget::new(
+            key,
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
         .id(key)
@@ -611,7 +610,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     };
     // A chart of one widget, whose root is a leaf, holds no table.
     let panel = Chart::builder(WidgetNode::new(slider("leaf")))
-        .selections([Selection::new("filters", SelectionResolution::Intersect)])
+        .variables([Variable::new("leaf", 2.0)])
         .build()
         .unwrap();
     assert!(panel.tables().is_empty());
@@ -622,6 +621,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
         scatter().widgets([slider("plot")]).into(),
         WidgetNode::new(slider("last")).into(),
     ]))
+    .variables([Variable::new("plot", 2.0), Variable::new("last", 2.0)])
     .build()
     .unwrap();
     let plot = root_plot(&chart);
@@ -633,7 +633,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     assert_eq!(keys, ["leaf", "plot", "last"]);
     assert_eq!(layers(plot).len(), 1);
     assert_eq!(plot.id, "");
-    assert_eq!(chart.selections().len(), 1);
+    assert_eq!(chart.variables().len(), 3);
     assert_eq!(chart.resolve().widgets.len(), 3);
 
     // A plot with layers of its own holds the widgets of the leaves that it overlays.
@@ -756,17 +756,17 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
 #[test]
 fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots() {
     let slider = || {
-        Widget::range_slider(RangeSliderWidget::new(
-            SelectionTarget::new("filters", "a"),
+        Widget::slider(SliderWidget::new(
+            "filters",
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
         .id("magnitude")
     };
-    let filters = || [Selection::new("filters", SelectionResolution::Intersect)];
+    let filters = || [Variable::new("filters", 2.0)];
     let leaf = NodeBuilder::from(WidgetNode::new(slider()))
         .partition([PartitionValue::new("sex", "female")]);
     fails(
-        Chart::builder(leaf).selections(filters()).build(),
+        Chart::builder(leaf).variables(filters()).build(),
         "root.widget",
         "a widget leaf takes no partition value",
     );
@@ -779,7 +779,7 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
     };
     fails(
         Chart::builder(Plot::overlay([scatter(), scatter()]))
-            .selections(filters())
+            .variables(filters())
             .build(),
         "root.plot.widgets[1].id",
         "a plot declares the id `magnitude` of a widget at most once",
@@ -792,7 +792,7 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
 fn embedded_charts_bring_their_variables() {
     let panel = |initial: i64| {
         let bins = Widget::slider(SliderWidget::new(
-            WidgetTarget::variable("bins"),
+            "bins",
             WidgetDomain::explicit(vec![5_i64, 50]),
         ));
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));

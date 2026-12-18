@@ -1,0 +1,50 @@
+---
+title: Filter cars by price and origin
+---
+
+Set a price range and check **Filter by price** to apply it. Uncheck the filter to see all prices, then turn it back on to reuse the range. Try the same with origins. Before the first edit, each filter leaves all rows visible. After picking an origin, clearing the last item matches no rows.
+
+```{avenger-sql}
+IMPORT MODULE avenger.controls.*;
+
+DECLARE use_price BOOL DEFAULT FALSE;
+DECLARE prices STRUCT<low FLOAT64, high FLOAT64>;
+DECLARE use_origin BOOL DEFAULT FALSE;
+DECLARE origins ARRAY<STRING>;
+DECLARE filters SELECTION;
+
+CREATE TABLE cars AS (
+  FROM UNNEST([
+    STRUCT(10.0 AS price, 'USA' AS origin),
+    (40.0, 'Japan'), (100.0, 'Europe')
+  ])
+  |> SELECT price, origin
+);
+
+SET filters = IF(
+  use_price AND prices IS NOT NULL,
+  price BETWEEN prices.low AND prices.high,
+  NULL
+) OPTIONS (id = 'price_filter');
+
+SET filters = IF(
+  use_origin AND origins IS NOT NULL,
+  origin IN UNNEST(origins),
+  NULL
+) OPTIONS (id = 'origin_filter');
+
+FROM cars
+|> AGGREGATE layout(
+     checkbox(&use_price, title => 'Filter by price'),
+     range_slider(&prices, price, title => 'Price'),
+     checkbox(&use_origin, title => 'Filter by origin'),
+     checkboxes(&origins, origin, title => 'Origin'),
+     flex_direction => 'column'
+   ) AS panel;
+```
+
+```{avenger-sql}
+FROM cars
+|> WHERE filters
+|> AGGREGATE mark_bar(x => origin, y => price) AS chart
+```

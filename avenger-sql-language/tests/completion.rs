@@ -930,7 +930,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     assert!(item(&unimported, "slider").is_none());
 
     let script = |rest: &str| {
-        format!("DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {rest}")
+        format!("DECLARE f FLOAT64;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {rest}")
     };
     let (completions, _) = complete(&script("$0"));
     let slider = item(&completions, "slider").unwrap();
@@ -952,37 +952,25 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     // A widget's options complete by name, after its target and its column.
     let (completions, _) = complete(&script("slider(&f, body_mass_g, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
-    for name in ["domain", "nice", "step", "comparison", "readout", "id"] {
+    for name in ["domain", "nice", "step", "readout", "id"] {
         assert!(parameters.contains(&name), "{name}: {parameters:?}");
     }
     assert!(!parameters.contains(&"sort"), "{parameters:?}");
     assert_eq!(item(&completions, "step").unwrap().insert, "step => ");
-    // The values of a set, and the constructors of an option.
-    let (completions, _) = complete(&script(
-        "slider(&f, body_mass_g, comparison => $0) AS chart",
-    ));
-    assert!(
-        item(&completions, "'at_least'").is_some(),
-        "{:?}",
-        completions.items
-    );
+    assert!(!parameters.contains(&"comparison") && !parameters.contains(&"selection_field"));
     let (completions, _) = complete(&script("slider(&f, body_mass_g, pin => $0) AS chart"));
     let constructors = labels(
         &completions,
         CompletionKind::Function(FunctionRole::Constructor),
     );
     assert!(constructors.contains(&"pin"), "{constructors:?}");
-    // The target of a widget completes the script's selections and its variables.
-    let (completions, _) = complete(
-        "DECLARE f SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE \
-         slider($0) AS chart",
-    );
-    for name in ["f", "bins"] {
-        assert!(
-            item(&completions, name).is_some(),
-            "{name}: {:?}",
-            completions.items
-        );
+    // Widgets edit variables. SET and component calls still accept selections.
+    for target in ["$0", "&$0"] {
+        let (completions, _) = complete(&format!(
+            "DECLARE f SELECTION; DECLARE bins INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE slider({target}) AS chart"
+        ));
+        assert!(item(&completions, "bins").is_some());
+        assert!(item(&completions, "f").is_none(), "{target}");
     }
 }
 

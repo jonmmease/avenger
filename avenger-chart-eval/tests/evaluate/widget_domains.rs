@@ -5,21 +5,26 @@ use std::sync::Arc;
 
 use arrow::array::{
     Array, ArrayRef, AsArray, Date32Array, DurationMillisecondArray, DurationSecondArray,
-    Float64Array, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
-    TimestampMillisecondArray,
+    RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Float64Type, TimeUnit};
 use avenger_chart::prelude::*;
 use avenger_chart_eval::{
-    ChartEvaluator, EvalWarning, EvaluatedWidget, ScaleIdentity, WidgetSpec, WidgetValue, Written,
+    ChartEvaluator, EvalWarning, EvaluatedWidget, ScaleIdentity, WidgetSpec, WidgetValue,
 };
 use avenger_scales::scales::domain_summary::{
     DomainOptions, DomainPin as ScalePin, Extents, IntervalOptions,
 };
-use avenger_selection::Condition as StateCondition;
 
 use crate::support::*;
+
+fn unset_number(name: &str) -> VariableBuilder {
+    Variable::new(
+        name,
+        Value::scalar(arrow::array::new_null_array(&DataType::Float64, 1)),
+    )
+}
 
 /// A summary of the weights of the cars.
 fn weights() -> WidgetSummaryDomainBuilder {
@@ -36,8 +41,7 @@ fn series_dates() -> WidgetSummaryDomainBuilder {
     summary_of(&series(), "date")
 }
 
-/// A plot of the symbols of `table` by `x` and `y`, colored by `color`, which declares `widgets`,
-/// in a chart with the selection `filter`.
+/// A plot of the symbols of `table` by `x` and `y`, colored by `color`, which declares `widgets`.
 fn chart_of(
     table: RecordBatch,
     [x, y]: [&str; 2],
@@ -53,7 +57,14 @@ fn chart_of(
     Chart::builder(Plot::cartesian([symbols]).widgets(widgets))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .variables([
+            unset_number("weight"),
+            Variable::new("origin", "Europe"),
+            Variable::new(
+                "date",
+                Value::scalar(arrow::array::new_null_array(&DataType::Date32, 1)),
+            ),
+        ])
         .build()
         .unwrap()
 }
@@ -63,6 +74,49 @@ fn widgets_of(chart: &Chart) -> (ChartEvaluator, Vec<EvaluatedWidget>, Vec<EvalW
     let mut evaluator = evaluator(chart);
     let evaluated = evaluator.evaluate(&host([480.0, 360.0])).unwrap();
     (evaluator, evaluated.widgets, evaluated.warnings)
+}
+
+/// A null struct can have non-null children. Neither endpoint contributes
+/// to the domain, including when the host reloads a new summary.
+#[test]
+fn an_unedited_range_refits_without_reading_hidden_endpoints() {
+    use arrow::{array::Float64Array, buffer::NullBuffer};
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions};
+    let hidden = StructArray::new(
+        vec![
+            Field::new("low", DataType::Float64, true),
+            Field::new("high", DataType::Float64, true),
+        ]
+        .into(),
+        vec![
+            Arc::new(Float64Array::from(vec![-100.])),
+            Arc::new(Float64Array::from(vec![500.])),
+        ],
+        Some(NullBuffer::new_null(1)),
+    );
+    let chart = |low: f64| {
+        let domain = WidgetDomain::summary(WidgetSummaryDomain::new(vec![low, 100.]));
+        let widget = Widget::range_slider(RangeSliderWidget::new("price", domain));
+        Chart::builder(WidgetNode::new(widget))
+            .variables([Variable::new(
+                "price",
+                Value::scalar(Arc::new(hidden.clone())),
+            )])
+            .build()
+            .unwrap()
+    };
+    let mut eval = evaluator(&chart(10.));
+    assert!(eval.set_variable("price", Arc::new(hidden.clone())));
+    for low in [10., 25.] {
+        let prepared = PreparedChart::new(chart(low), &engine(), &Registry::new()).unwrap();
+        eval.install(prepared, &UpdateOptions::new()).unwrap();
+        let result = eval.evaluate(&host([480., 360.])).unwrap();
+        assert_eq!(
+            eval.widget_value(&result.widgets[0]),
+            WidgetValue::Range([low, 100.])
+        );
+        assert!(eval.variables()["price"].is_null(0));
+    }
 }
 
 /// The domain of the color scale of the last evaluation of `evaluator`.
@@ -119,13 +173,7 @@ fn labels(widget: &EvaluatedWidget) -> Vec<String> {
 /// domain of a linear color scale of the weights with the fit fields of `scale`.
 #[track_caller]
 fn weight_extents(domain: WidgetSummaryDomainBuilder, scale: ScaleBuilder) -> ([f64; 2], Vec<f64>) {
-    let slider = Widget::slider(
-        SliderWidget::new(
-            SelectionTarget::new("filter", "weight"),
-            WidgetDomain::summary(domain),
-        )
-        .comparison(SliderComparison::AtLeast),
-    );
+    let slider = Widget::slider(SliderWidget::new("weight", WidgetDomain::summary(domain)));
     let color = Encoding::scaled_field("weight").scale(scale.linear(LinearScale::builder()));
     let chart = chart_of(cars(), ["weight", "mpg"], Some(color), vec![slider]);
     let (evaluator, widgets, warnings) = widgets_of(&chart);
@@ -200,13 +248,7 @@ fn pin_holds_a_value_of_the_extent_of_a_slider() {
 #[test]
 fn domain_empty_is_the_extent_of_a_slider_without_values() {
     let chart = |domain: WidgetSummaryDomainBuilder, scale: ScaleBuilder| {
-        let slider = Widget::slider(
-            SliderWidget::new(
-                SelectionTarget::new("filter", "weight"),
-                WidgetDomain::summary(domain),
-            )
-            .comparison(SliderComparison::AtLeast),
-        );
+        let slider = Widget::slider(SliderWidget::new("weight", WidgetDomain::summary(domain)));
         let color = Encoding::scaled_field("weight").scale(scale.linear(LinearScale::builder()));
         chart_of(
             cars().slice(0, 0),
@@ -242,10 +284,7 @@ fn origin_items(
     domain: WidgetSummaryDomainBuilder,
     scale: ScaleBuilder,
 ) -> (Vec<String>, Vec<String>) {
-    let radio = Widget::radio(RadioWidget::new(
-        SelectionTarget::new("filter", "origin"),
-        WidgetDomain::summary(domain),
-    ));
+    let radio = Widget::radio(RadioWidget::new("origin", WidgetDomain::summary(domain)));
     let color = Encoding::scaled_field("origin").scale(scale.ordinal(OrdinalScale::builder()));
     let chart = chart_of(cars(), ["weight", "mpg"], Some(color), vec![radio]);
     let (evaluator, widgets, warnings) = widgets_of(&chart);
@@ -295,18 +334,10 @@ fn preferred_items_come_first_in_their_order() {
 #[test]
 fn a_summary_domain_fits_its_values_by_its_fit_fields() {
     let slider = |key: &str, domain: WidgetDomainBuilder| {
-        Widget::range_slider(RangeSliderWidget::new(
-            SelectionTarget::new("filter", "weight"),
-            domain,
-        ))
-        .id(key)
+        Widget::slider(SliderWidget::new(key, domain)).id(key)
     };
     let boxes = |key: &str, domain: WidgetDomainBuilder| {
-        Widget::checkboxes(CheckboxesWidget::new(
-            SelectionTarget::new("filter", "origin"),
-            domain,
-        ))
-        .id(key)
+        Widget::radio(RadioWidget::new(key, domain)).id(key)
     };
     let summary = |values: Vec<f64>| WidgetSummaryDomain::new(values);
     let origins = || {
@@ -352,7 +383,15 @@ fn a_summary_domain_fits_its_values_by_its_fit_fields() {
             .map(|widget| NodeBuilder::from(WidgetNode::new(widget))),
     );
     let chart = Chart::builder(column)
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .variables(
+            ["plain", "nice", "pinned", "empty", "single", "explicit"]
+                .map(unset_number)
+                .into_iter()
+                .chain(
+                    ["ascending", "descending", "preferred", "listed"]
+                        .map(|name| Variable::new(name, "a")),
+                ),
+        )
         .build()
         .unwrap();
     let (_, widgets, warnings) = widgets_of(&chart);
@@ -393,11 +432,7 @@ fn step_of(milliseconds: i64) -> Value {
 
 /// A slider of the dates of the series, which selects the rows at or after its date.
 fn date_slider(domain: WidgetSummaryDomainBuilder) -> SliderWidgetBuilder {
-    SliderWidget::new(
-        SelectionTarget::new("filter", "date"),
-        WidgetDomain::summary(domain),
-    )
-    .comparison(SliderComparison::AtLeast)
+    SliderWidget::new("date", WidgetDomain::summary(domain))
 }
 
 /// The series by date and value with `widgets`, colored by `color`.
@@ -528,127 +563,13 @@ fn the_step_of_a_slider_over_dates_is_a_duration_in_days() {
     assert_eq!(step(step_of(DAY_MS / 2)), Some(1.0));
 }
 
-/// A slider of a selection over dates writes the ends of its range as dates, and shows the date of
-/// its clause.
-#[test]
-fn a_slider_over_dates_writes_a_clause_of_dates() {
-    let at_least = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).id("from");
-    let week = Widget::slider(
-        SliderWidget::new(
-            SelectionTarget::new("filter", "date"),
-            WidgetDomain::summary(series_dates()),
-        )
-        .comparison(SliderComparison::Equal)
-        .step(step_of(7 * DAY_MS)),
-    )
-    .id("week");
-    let chart = series_with(None, vec![at_least, week]);
-    let (mut evaluator, widgets, warnings) = widgets_of(&chart);
-    assert!(warnings.is_empty(), "{warnings:#?}");
-    let [from, week] = &widgets[..] else {
-        panic!("two widgets: {widgets:#?}");
-    };
-    let first = f64::from(FIRST_DAY);
-    // Without a clause, the thumb stands at the start of the dates, which is its clear state.
-    assert_eq!(evaluator.widget_value(from), WidgetValue::Number(first));
-    assert!(from.clause_for(&WidgetValue::Number(first)).is_none());
-
-    // The thumb two steps along writes the date 14 days after the first, and no high end.
-    let moved = WidgetValue::Number(first + 14.0);
-    let written = evaluator.write_widget(from, &moved);
-    assert_eq!(written, Some(Written::Selection("filter".to_string())));
-    evaluator.write_widget(week, &WidgetValue::Number(first + 28.0));
-    let clauses = evaluator.selections()["filter"].clauses.clone();
-    let ends_of = |widget: &EvaluatedWidget| {
-        let clause = (clauses.iter().find(|clause| clause.owner == widget.id)).unwrap();
-        let [StateCondition::Range {
-            ends, exclude_end, ..
-        }] = &clause.conditions[..]
-        else {
-            panic!("a range: {clause:?}");
-        };
-        (ends.clone(), *exclude_end)
-    };
-    let (ends, exclude_end) = ends_of(from);
-    assert_eq!(
-        ends.as_ref(),
-        &Date32Array::from(vec![Some(FIRST_DAY + 14), None]) as &dyn Array
-    );
-    assert!(!exclude_end);
-    // An `equal` slider writes the bin of its step, without its end.
-    let (ends, exclude_end) = ends_of(week);
-    assert_eq!(
-        ends.as_ref(),
-        &Date32Array::from(vec![FIRST_DAY + 28, FIRST_DAY + 35]) as &dyn Array
-    );
-    assert!(exclude_end);
-
-    // The widgets show the dates of their clauses, and the clauses match the rows of their dates.
-    assert_eq!(evaluator.widget_value(from), moved);
-    assert_eq!(
-        evaluator.widget_value(week),
-        WidgetValue::Number(first + 28.0)
-    );
-    let dates = series().column_by_name("date").unwrap().clone();
-    let matched = |widget: &EvaluatedWidget| {
-        let clause = (clauses.iter().find(|clause| clause.owner == widget.id)).unwrap();
-        let mask = (clause.conditions[0].matches(std::slice::from_ref(&dates))).unwrap();
-        mask.true_count()
-    };
-    // Each of the three series has a date every 30 days: 12 dates, of which the first is before
-    // the range of `from`, and one, 30 days after the first, is in the week of `week`.
-    assert_eq!(matched(from), 33);
-    assert_eq!(matched(week), 3);
-
-    // A thumb without a step stands at the nearest date: less than half a day from the start of
-    // the dates is the start, the clear state, and more is the next day.
-    let free = Widget::slider(date_slider(series_dates()));
-    let (_, widgets, _) = widgets_of(&series_with(None, vec![free]));
-    let free = &widgets[0];
-    assert!(free.clause_for(&WidgetValue::Number(first + 0.3)).is_none());
-    let clause = free.clause_for(&WidgetValue::Number(first + 0.6));
-    let Some([StateCondition::Range { ends, .. }]) =
-        clause.as_ref().map(|clause| &clause.conditions[..])
-    else {
-        panic!("a range: {clause:?}");
-    };
-    assert_eq!(
-        ends.as_ref(),
-        &Date32Array::from(vec![Some(FIRST_DAY + 1), None]) as &dyn Array
-    );
-
-    // An initial clause of dates gives the slider its first value.
-    let clause = Clause::new([Condition::range(
-        ValueRange::new("date").low(Value::scalar(days(&[FIRST_DAY + 70]))),
-    )])
-    .owner("from");
-    let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
-    let from = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).id("from");
-    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([from]))
-        .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect).initial([clause])])
-        .build()
-        .unwrap();
-    let (evaluator, widgets, _) = widgets_of(&chart);
-    assert_eq!(
-        evaluator.widget_value(&widgets[0]),
-        WidgetValue::Number(first + 70.0)
-    );
-}
-
 /// The readout of a slider over dates shows the date of its thumb through its pattern, and without
 /// a pattern in the default format of the label engine, as an axis of a time scale labels its
 /// ticks.
 #[test]
 fn the_readout_of_a_slider_over_dates_shows_its_date() {
-    let clause = |key: &str| {
-        Clause::new([Condition::range(
-            ValueRange::new("date").low(Value::scalar(days(&[FIRST_DAY + 70]))),
-        )])
-        .owner(key)
-    };
     let patterned = Widget::slider(
-        date_slider(series_dates())
+        SliderWidget::new("patterned", WidgetDomain::summary(series_dates()))
             .step(step_of(7 * DAY_MS))
             .readout(Labels::builder().format("%Y-%m-%d")),
     )
@@ -658,8 +579,10 @@ fn the_readout_of_a_slider_over_dates_shows_its_date() {
     let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([patterned, default]))
         .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)
-            .initial([clause("patterned"), clause("default")])])
+        .variables(
+            ["date", "patterned"]
+                .map(|name| Variable::new(name, Value::scalar(days(&[FIRST_DAY + 70])))),
+        )
         .build()
         .unwrap();
     let evaluated = evaluate(&chart, [480.0, 360.0]);
@@ -674,7 +597,7 @@ fn the_readout_of_a_slider_over_dates_shows_its_date() {
 #[test]
 fn a_slider_of_a_variable_over_dates_sets_a_date() {
     let summary = WidgetSummaryDomain::new(Value::list(days(&[LAST_DAY, FIRST_DAY, FIRST_DAY])));
-    let slider = SliderWidget::new(WidgetTarget::variable("at"), WidgetDomain::summary(summary))
+    let slider = SliderWidget::new("at", WidgetDomain::summary(summary))
         .step(step_of(DAY_MS))
         .readout(Labels::builder().format("%Y-%m-%d"));
     let chart = Chart::builder(WidgetNode::new(Widget::slider(slider)))
@@ -696,7 +619,7 @@ fn a_slider_of_a_variable_over_dates_sets_a_date() {
     assert!(texts.iter().any(|text| text == "2020-01-11"), "{texts:?}");
 
     let written = evaluator.write_widget(widget, &WidgetValue::Number(first + 45.0));
-    assert_eq!(written, Some(Written::Variables(vec!["at".to_string()])));
+    assert_eq!(written, Some(vec!["at".to_string()]));
     assert_eq!(
         evaluator.variables()["at"].as_ref(),
         &Date32Array::from(vec![FIRST_DAY + 45]) as &dyn Array
@@ -719,8 +642,7 @@ fn a_slider_over_dates_of_milliseconds_runs_over_their_milliseconds() {
         ))
     };
     let summary = WidgetSummaryDomain::new(Value::list(dates(&[FIRST_DAY, LAST_DAY])));
-    let slider = SliderWidget::new(WidgetTarget::variable("at"), WidgetDomain::summary(summary))
-        .step(step_of(DAY_MS));
+    let slider = SliderWidget::new("at", WidgetDomain::summary(summary)).step(step_of(DAY_MS));
     let chart = Chart::builder(WidgetNode::new(Widget::slider(slider)))
         .datetime_format_syntax("d3")
         .variables([Variable::new("at", Value::scalar(dates(&[FIRST_DAY + 10])))])
@@ -755,81 +677,6 @@ fn a_slider_over_dates_of_milliseconds_runs_over_their_milliseconds() {
 
 const HOUR_MS: i64 = 3_600_000;
 
-/// 48 readings, one each hour from the start of the first of January of 2020, as timestamps of
-/// milliseconds.
-fn readings() -> RecordBatch {
-    let start = i64::from(FIRST_DAY) * DAY_MS;
-    let at =
-        TimestampMillisecondArray::from_iter_values((0..48).map(|hour| start + hour * HOUR_MS));
-    let level = Float64Array::from_iter_values((0..48).map(|hour| f64::from(hour % 7)));
-    RecordBatch::try_from_iter([
-        ("at", Arc::new(at) as ArrayRef),
-        ("level", Arc::new(level) as ArrayRef),
-    ])
-    .unwrap()
-}
-
-/// A range slider of a selection over timestamps runs over the units of its values, steps by a
-/// duration, and writes the ends of its range as timestamps.
-#[test]
-fn a_range_slider_over_timestamps_writes_a_range_of_timestamps() {
-    let slider = Widget::range_slider(
-        RangeSliderWidget::new(
-            SelectionTarget::new("filter", "at"),
-            WidgetDomain::summary(summary_of(&readings(), "at")),
-        )
-        .step(step_of(HOUR_MS))
-        .readout(Labels::builder().format("%m-%d %H:%M")),
-    );
-    let chart = chart_of(readings(), ["at", "level"], None, vec![slider]);
-    let mut evaluator = evaluator(&chart);
-    let evaluated = evaluator.evaluate(&host([480.0, 360.0])).unwrap();
-    assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);
-    let widget = &evaluated.widgets[0];
-    let start = (i64::from(FIRST_DAY) * DAY_MS) as f64;
-    let hour = HOUR_MS as f64;
-    let WidgetSpec::RangeSlider {
-        domain,
-        step,
-        data_type,
-        ..
-    } = &widget.spec
-    else {
-        panic!("a range slider: {:?}", widget.spec);
-    };
-    assert_eq!(*domain, [start, start + 47.0 * hour]);
-    assert_eq!(*step, Some(hour));
-    assert_eq!(data_type, &DataType::Timestamp(TimeUnit::Millisecond, None));
-    // Both thumbs at the ends are the clear state, and the readout shows both ends.
-    let whole = WidgetValue::Range(*domain);
-    assert_eq!(evaluator.widget_value(widget), whole);
-    assert!(widget.clause_for(&whole).is_none());
-    let texts = scene_texts(&evaluated.scene.marks);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("01-01 00:00") && text.contains("01-02 23:00")),
-        "{texts:?}"
-    );
-
-    let range = WidgetValue::Range([start + 6.0 * hour, start + 12.0 * hour]);
-    evaluator.write_widget(widget, &range);
-    let clauses = &evaluator.selections()["filter"].clauses;
-    let [StateCondition::Range { ends, .. }] = &clauses[0].conditions[..] else {
-        panic!("a range: {clauses:?}");
-    };
-    let expected = [6, 12].map(|hours| i64::from(FIRST_DAY) * DAY_MS + hours * HOUR_MS);
-    assert_eq!(
-        ends.as_ref(),
-        &TimestampMillisecondArray::from(expected.to_vec()) as &dyn Array
-    );
-    assert_eq!(evaluator.widget_value(widget), range);
-    // The range holds the seven readings from 6 hours to 12 hours, with both ends.
-    let at = readings().column_by_name("at").unwrap().clone();
-    let mask = clauses[0].conditions[0].matches(&[at]).unwrap();
-    assert_eq!(mask.true_count(), 7);
-}
-
 /// A range slider of a variable over timestamps with a timezone sets a struct of timestamps.
 #[test]
 fn a_range_slider_of_a_variable_over_timestamps_sets_timestamps() {
@@ -849,7 +696,7 @@ fn a_range_slider_of_a_variable_over_timestamps_sets_timestamps() {
         ),
     ]);
     let slider = RangeSliderWidget::new(
-        WidgetTarget::variable("span"),
+        "span",
         WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(zoned(vec![
             0,
             24 * hour,
@@ -886,7 +733,7 @@ fn a_range_slider_of_a_variable_over_timestamps_sets_timestamps() {
 // ---------------------------------------------------------------------------------------------
 // Images
 
-/// A slider over dates above its plot, with the date of its clause in its readout, and a range
+/// A slider over dates above its plot, with its date in the readout, and a range
 /// slider over the same dates, whose readout shows both ends in the default format.
 #[test]
 fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
@@ -898,22 +745,21 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
     .id("from")
     .title("From");
     let between = Widget::range_slider(
-        RangeSliderWidget::new(
-            SelectionTarget::new("filter", "date"),
-            WidgetDomain::summary(series_dates()),
-        )
-        .step(step_of(DAY_MS)),
+        RangeSliderWidget::new("between", WidgetDomain::summary(series_dates()))
+            .step(step_of(DAY_MS)),
     )
     .id("between")
     .title("Between");
-    let low = |day: i32| ValueRange::new("date").low(Value::scalar(days(&[day])));
-    let clauses = [
-        Clause::new([Condition::range(low(FIRST_DAY + 105))]).owner("from"),
-        Clause::new([Condition::range(
-            low(FIRST_DAY + 45).high(Value::scalar(days(&[FIRST_DAY + 200]))),
-        )])
-        .owner("between"),
-    ];
+    let span = StructArray::from(vec![
+        (
+            Arc::new(Field::new("low", DataType::Date32, true)),
+            days(&[FIRST_DAY + 45]),
+        ),
+        (
+            Arc::new(Field::new("high", DataType::Date32, true)),
+            days(&[FIRST_DAY + 200]),
+        ),
+    ]);
     let lines = CartesianLayer::line(
         series(),
         LineMark::builder().x("date").y("value").color("symbol"),
@@ -921,7 +767,10 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
     let chart = Chart::builder(Plot::cartesian([lines]).widgets([from, between]))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect).initial(clauses)])
+        .variables([
+            Variable::new("date", Value::scalar(days(&[FIRST_DAY + 105]))),
+            Variable::new("between", Value::scalar(Arc::new(span))),
+        ])
         .build()
         .unwrap();
     let evaluated = render(&chart, [480.0, 320.0], "widget-date-slider");
@@ -948,7 +797,7 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
 fn a_radio_group_lists_its_items_in_descending_order() {
     let radio = Widget::radio(
         RadioWidget::new(
-            SelectionTarget::new("filter", "origin"),
+            "origin",
             WidgetDomain::summary(
                 summary_of(&cars_dataset(), "origin").direction(CategorySort::Descending),
             ),
@@ -957,8 +806,6 @@ fn a_radio_group_lists_its_items_in_descending_order() {
     )
     .id("origin")
     .orient(Side::Right);
-    let clause =
-        Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).owner("origin");
     let symbols = CartesianLayer::symbol(
         cars_dataset(),
         SymbolMark::builder().x("weight").y("mpg").color("origin"),
@@ -966,7 +813,7 @@ fn a_radio_group_lists_its_items_in_descending_order() {
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([radio]))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect).initial([clause])])
+        .variables([Variable::new("origin", "Japan")])
         .build()
         .unwrap();
     let evaluated = render(&chart, [480.0, 320.0], "widget-radio-descending");
@@ -975,7 +822,7 @@ fn a_radio_group_lists_its_items_in_descending_order() {
         panic!("one widget: {:#?}", evaluated.widgets);
     };
     assert_eq!(labels(radio), ["USA", "Japan", "Europe"]);
-    // The clause of Japan chooses the second item.
+    // The initial value Japan chooses the second item.
     assert_eq!(
         evaluator(&chart).widget_value(radio),
         WidgetValue::Item(Some(1))

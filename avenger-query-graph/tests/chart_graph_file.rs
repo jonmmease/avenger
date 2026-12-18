@@ -69,6 +69,11 @@ async fn a_checked_in_file_follows_its_variable() {
     let moved = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
     assert_eq!(chart(&moved[1]), BINS_8);
     assert_ne!(chart(&first[1]), BINS_8);
+    let controls = avenger_chart::Chart::from_bytes(chart(&first[0])).unwrap();
+    assert_eq!(
+        controls.resolve().widgets[0].widget.variable(),
+        Some("bins")
+    );
     assert_eq!(chart(&moved[0]), chart(&first[0]));
 }
 

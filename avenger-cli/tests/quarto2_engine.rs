@@ -859,7 +859,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let (_directory, root) = project();
     let document = root.join("ids.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE range_slider(&f, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(&f, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power STRUCT<low INT64, high INT64>; DECLARE mpg STRUCT<low FLOAT64, high FLOAT64>;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; SET f = IF(power IS NOT NULL, Horsepower BETWEEN power.low AND power.high, NULL) OPTIONS (id='power_filter'); SET f = IF(mpg IS NOT NULL, Miles_per_Gallon BETWEEN mpg.low AND mpg.high, NULL) OPTIONS (id='mpg_filter'); FROM vega_datasets.cars |> AGGREGATE range_slider(&power, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(&mpg, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);

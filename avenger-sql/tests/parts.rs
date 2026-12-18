@@ -257,13 +257,13 @@ fn a_failed_import_of_one_item_fails_the_statements_that_read_its_name() {
 }
 
 /// A part tells what its statements write and read of the names that the parts of a script
-/// share, which tells the parts that change each other: the selections that its tools and its
-/// widgets write, the selections that its query reads or its marks restyle by, and the
+/// share, which tells the parts that change each other: the selections that its tools and
+/// SET statements write, the selections that its query reads or its marks restyle by, and the
 /// variables that its widgets set.
 #[tokio::test]
 async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads() {
     let text = "DECLARE brush SELECTION;\n\
-                DECLARE picks SELECTION;\n\
+                DECLARE picks SELECTION; DECLARE mass_range STRUCT<low FLOAT64, high FLOAT64>;\n\
                 DECLARE top INT64 DEFAULT 3000;\n\
                 IMPORT MODULE avenger.tools.*;\n\
                 IMPORT MODULE avenger.controls.*;\n\
@@ -276,8 +276,9 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
                 FROM penguins\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
                      opacity => IF(brush, value(0.9), value(0.2))) AS restyled;\n\
-                FROM penguins |> WHERE selected(picks, exclude => 'mass')\n\
-                |> AGGREGATE range_slider(&picks, body_mass_g, id => 'mass') AS filter;\n\
+                SET picks = IF(mass_range IS NOT NULL, body_mass_g BETWEEN mass_range.low AND mass_range.high, NULL) OPTIONS (id = 'mass_filter');
+FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
+                |> AGGREGATE range_slider(&mass_range, body_mass_g, id => 'mass') AS filter;\n\
                 FROM penguins |> AGGREGATE COUNT(*) AS n";
     let (ctx, script) = (pass::session(), script(text));
     assert_eq!(script.diagnostics(), Vec::new());
@@ -306,7 +307,7 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
             "FROM penguins |> WHERE selected",
             &["picks"],
             &["picks"],
-            &[],
+            &["mass_range"],
         ),
         ("FROM penguins |> AGGREGATE COUNT", &[], &[], &[]),
     ];

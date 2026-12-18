@@ -209,7 +209,7 @@ pub struct Analysis {
     /// [`EVENTS`] holds the values of those that its statement names in `value`.
     pub event_variables: Vec<(String, datafusion::arrow::datatypes::DataType)>,
     /// What the script's charts write and what its statements read of the names that its parts
-    /// share, in the order of their kinds: each tool and each widget that writes a selection,
+    /// share, in the order of their kinds: each tool and SET that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
     /// a script that change each other: see [`PlannedQuery::written_selections`].
     pub shared: Vec<SharedUse>,
@@ -237,7 +237,7 @@ pub struct SharedUse {
 /// What a [`SharedUse`] does with its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharedUseKind {
-    /// A SET, a select tool or a widget writes the selection.
+    /// A SET or a select tool writes the selection.
     WritesSelection,
     /// A query reads the selection, or a mark restyles by it.
     ReadsSelection,

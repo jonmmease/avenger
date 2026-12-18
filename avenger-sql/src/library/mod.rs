@@ -1348,7 +1348,7 @@ impl Function {
             );
         }
         if self.family == Family::Widget {
-            // An option of another kind of widget, such as the `comparison` of a slider.
+            // An option of another kind of widget, such as the `step` of a slider.
             let takers: Vec<String> = (avenger_chart::functions::widgets().iter())
                 .filter(|widget| {
                     (widget.params.iter()).any(|param| param.name.eq_ignore_ascii_case(name))

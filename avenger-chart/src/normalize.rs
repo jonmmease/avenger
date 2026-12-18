@@ -30,7 +30,7 @@ use prost::bytes::Bytes;
 use crate::{
     layer::MarkMessage,
     proto::{self, node::Node, plot::Coord},
-    resolve::{Identity, Tree, WidgetRef, WidgetSite},
+    resolve::{Identity, Tree},
     walk::{VisitTables, VisitValues},
     Chart,
 };
@@ -100,27 +100,10 @@ pub(crate) fn tree(chart: &mut Chart) {
     chart.values = canonical_values(&mut chart.message, &chart.values);
 }
 
-/// The position of each owner of clauses in tree order, by the key of its identity: each
-/// identified plot, then its identified layers, then the widgets that the plot declares, and the
-/// widget of each leaf at its place among the plots. A widget owns its clause by its id, without
-/// a partition, at the place of the first declaration of the id.
+/// Order local clause owners by plot, then by layer within the plot.
 fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
     let mut order = HashMap::new();
-    let widget = |order: &mut HashMap<Vec<u8>, usize>, declaration: &WidgetRef| {
-        let position = order.len();
-        let owner = Identity::given(declaration.widget.id.as_str(), BTreeMap::new());
-        order.entry(owner.key()).or_insert(position);
-    };
-    // The declarations of widgets are in tree order: those of the leaves before a plot, then those
-    // of the plot.
-    let mut widgets = tree.widgets.iter().peekable();
-    for (index, plot) in tree.plots.iter().enumerate() {
-        while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
-            WidgetSite::Leaf(leaf) => tree.leaves[leaf].plots_before <= index,
-            WidgetSite::Plot(_) => false,
-        }) {
-            widget(&mut order, declaration);
-        }
+    for plot in &tree.plots {
         let layers = tree.layers[plot.layers.clone()].iter();
         let identities = (plot.identity.named().into_iter())
             .chain(layers.filter_map(|layer| layer.identity.named()));
@@ -128,16 +111,6 @@ fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
             let position = order.len();
             order.entry(identity.key()).or_insert(position);
         }
-        // The widgets that the plot declares, by their ids, after the plot's tools and layers.
-        while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
-            WidgetSite::Plot(plot) => plot == index,
-            WidgetSite::Leaf(_) => false,
-        }) {
-            widget(&mut order, declaration);
-        }
-    }
-    for declaration in widgets {
-        widget(&mut order, declaration);
     }
     order
 }

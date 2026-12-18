@@ -45,7 +45,7 @@ pub(crate) struct ComponentParam {
     /// A `COLUMN` row parameter keeps the caller's field name and type.
     pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
-    /// selection of the caller that the body's tools and widgets write and its view reads.
+    /// selection of the caller that the body's tools and SET statements write and its view reads.
     pub selection: bool,
     /// The declared type, or `None` for `ANY TYPE`, which takes the type of each instance's
     /// argument, or of the caller's variable for a target.
@@ -2455,7 +2455,7 @@ impl super::Pass<'_> {
     /// the script: `id` qualified by the instance (e.g. `one.bars` for `bars`, or `range.lo` for
     /// a private part `lo`), resolved to the canonical id of any matching instance
     /// (case-insensitively). Runtime selection evaluation matches both exact owner ids and
-    /// `{instance_id}.{rest}` prefixes, so marks, widgets, and private parts of the instance are
+    /// `{instance_id}.{rest}` prefixes, so marks, assignments, and private parts of the instance are
     /// excluded automatically.
     pub(super) fn excluded_id(&self, id: &str) -> String {
         let qualified = self.instance_qualified(id);

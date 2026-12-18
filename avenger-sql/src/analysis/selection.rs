@@ -100,7 +100,7 @@ impl Pass<'_> {
         if self.instance.is_some() {
             self.report(
                 declare.syntax().text_range(),
-                "a component's body declares no SELECTION: its tools and widgets write a \
+                "a component's body declares no SELECTION: its tools and SET statements write a \
                  selection of the caller, through a target",
             )
             .help("give the component an `INOUT name SELECTION` target, and the call `&name`");
@@ -485,14 +485,14 @@ impl Pass<'_> {
         selection.map(|selection| selection.name)
     }
 
-    /// The target that `value`, the first argument of the widget `fname`, names: a selection or
-    /// a variable that the script declares, as the argument of the call, the name of the
-    /// selection or the variable with the placeholder of its value. Another value is an error.
+    /// Resolve the variable that the widget edits.
     pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<Expr> {
         use crate::functions::widget::variable_target;
         if let Some((name, at)) = single_name(value) {
-            if let Some(selection) = self.use_selection(&name, at) {
-                return Some(Expr::Literal(ScalarValue::from(selection.name), None));
+            if self.use_selection(&name, at).is_some() {
+                self.report(at, format!("{fname} edits a variable, but `{name}` is a selection"))
+                    .help(format!("Pass a variable with `&` and use SET {name} = IF(enabled, field = value, NULL) to filter rows"));
+                return None;
             }
             if let Some(variable) = self.declared_variable(&name) {
                 let placeholder = self.variable(&name, at)?;
@@ -502,9 +502,7 @@ impl Pass<'_> {
         self.error(
             value.syntax().text_range(),
             format!(
-                "a widget takes a selection or a variable as its target, by the name of its \
-                 declaration, as `{fname}(&f, ...)` after `DECLARE f SELECTION`, or \
-                 `{fname}(&v, ...)` after `DECLARE v INT64 DEFAULT 0`"
+                "a widget takes a variable as its target, as `{fname}(&v, ...)` after declaring `v`"
             ),
         );
         None
@@ -759,7 +757,7 @@ fn ids(expr: &ast::Expr) -> Option<Vec<(String, TextRange)>> {
 }
 
 /// The call of `selected` on the state of `selection`, with what an empty selection selects,
-/// and the ids of the marks and the widgets whose clauses it skips.
+/// and the ids of the marks and assignments whose clauses it skips.
 fn selected(
     selection: &Selection,
     empty: Option<&str>,

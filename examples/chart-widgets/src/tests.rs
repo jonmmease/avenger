@@ -1,5 +1,5 @@
 //! The widgets of the movies: where they stand at two window sizes, and a click on a genre that
-//! fades its movies and reports its clause.
+//! keeps its movies and reports its clause.
 
 use std::{sync::Mutex, time::Duration};
 
@@ -16,10 +16,7 @@ type App = avenger_app::app::AvengerApp<ChartAppState>;
 
 /// The app of the chart at `size`, with each settled change's clauses in `heard`.
 async fn app(size: [f32; 2], heard: Arc<Mutex<Vec<Vec<String>>>>) -> App {
-    ChartApp::new(chart(&movies()), cascade(), engine())
-        .size(size)
-        .reports(Reports::Settled)
-        .on_change(move |change| heard.lock().unwrap().push(clauses(change)))
+    movie_app(size, move |clauses| heard.lock().unwrap().push(clauses))
         .build()
         .await
         .unwrap()
@@ -102,7 +99,7 @@ async fn the_sliders_share_a_row_above_the_plot_until_the_window_narrows() {
     let genres = (wide.state().widgets().iter()).find(|widget| widget.id == "genres");
     assert_eq!(
         genres.unwrap().leaf.as_deref(),
-        Some("root.concat.children[1].widget")
+        Some("root.concat.children[1].concat.children[3].widget")
     );
     let (action, drama) = (text_at(&wide, "Action"), text_at(&wide, "Drama"));
     assert!(
@@ -117,7 +114,7 @@ async fn the_sliders_share_a_row_above_the_plot_until_the_window_narrows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_click_on_a_genre_fades_its_movies_and_reports_its_clause() {
+async fn a_click_on_a_genre_keeps_its_movies_and_reports_its_clause() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let mut app = app(SIZE, heard.clone()).await;
     let before = opacities(
@@ -142,7 +139,17 @@ async fn a_click_on_a_genre_fades_its_movies_and_reports_its_clause() {
         std::thread::sleep(Duration::from_millis(10));
         app.update(&event, Instant::now()).await;
     }
-    // The dramas fade, and the movies of the other genres stay.
+    for _ in 0..100 {
+        app.refresh().await;
+        if !app.state().evaluator().selections()[FILTER]
+            .clauses
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Only dramas stay bright after the first click.
     let after = opacities(
         &app.scene(avenger_chart_app::CHART_SCENE).unwrap().marks,
         "movies",
@@ -150,10 +157,45 @@ async fn a_click_on_a_genre_fades_its_movies_and_reports_its_clause() {
     assert!(after.iter().any(|opacity| *opacity < 0.1), "{after:?}");
     assert!(after.iter().any(|opacity| *opacity > 0.5), "{after:?}");
     let heard = heard.lock().unwrap();
+    assert_eq!(heard.as_slice(), [vec!["genre in [Drama]".to_string()]]);
+}
+
+#[test]
+fn disabling_years_preserves_the_other_filters() {
+    use arrow::array::{BooleanArray, StringArray, StructArray};
+    let span = StructArray::from(
+        vec![("low", 1990.0), ("high", 2010.0)]
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    Arc::new(Field::new(name, DataType::Float64, true)),
+                    Arc::new(Float64Array::from(vec![value])) as ArrayRef,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let mut values = BTreeMap::<String, ArrayRef>::new();
+    for key in ["use_years", "use_rating", "use_genres"] {
+        values.insert(key.into(), Arc::new(BooleanArray::from(vec![true])));
+    }
+    values.insert("years".into(), Arc::new(span));
+    values.insert("rating".into(), Arc::new(Float64Array::from(vec![7.0])));
+    values.insert(
+        "genres".into(),
+        avenger_chart::list_value(Arc::new(StringArray::from(vec!["Drama"]))),
+    );
+    let all = filters(&values);
+    assert_eq!(all.len(), 3);
+    values.insert(
+        "use_years".into(),
+        Arc::new(BooleanArray::from(vec![false])),
+    );
+    let remaining = filters(&values);
     assert_eq!(
-        heard.as_slice(),
-        [vec![
-            "genres: genre in [Action, Adventure, Comedy, Horror, Thriller/Suspense]".to_string()
-        ]]
+        remaining
+            .iter()
+            .map(|c| c.owner.as_str())
+            .collect::<Vec<_>>(),
+        ["rating_filter", "genre_filter"]
     );
 }

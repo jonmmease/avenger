@@ -79,6 +79,7 @@ pub(super) struct VariableWidget {
     /// The id of the widget, its own or the one that the pass generated.
     pub id: String,
     pub kind: WidgetKind,
+    pub fitted: bool,
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,
@@ -1181,8 +1182,8 @@ impl Pass<'_> {
 
     /// The errors of the variables that the widgets of the script set, and those variables. A
     /// widget is the one writer of its variable after the `DEFAULT`, so a `SET` of the variable
-    /// is an error, wherever it stands, and so is a second widget of another id. A variable
-    /// without a `DEFAULT` is `NULL`, which only a radio group shows, as no chosen item. The
+    /// is an error, wherever it stands, and so is a second widget of another id. A typed variable
+    /// may start as NULL except for a text input, which requires a string. The
     /// checks run after the pass, so a widget in one statement or one Quarto cell checks the
     /// `SET`s and the widgets of every other.
     pub(super) fn check_variables(
@@ -1237,17 +1238,13 @@ impl Pass<'_> {
                     self.error(at, message);
                     continue;
                 }
-            } else if !variable.default && widget.kind != WidgetKind::Radio {
-                let fname = avenger_chart::functions::widgets()
-                    .iter()
-                    .find(|function| function.kind == widget.kind)
-                    .map_or("the widget", |function| function.name);
+            } else if !variable.default && widget.kind == WidgetKind::TextInput {
                 let (at, message) = self.check_span(
                     widget.instance,
                     widget.target,
                     format!(
                         "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
-                         of {fname}: give its `DECLARE` the first value of the widget with \
+                         of text_input: give its `DECLARE` the first value of the widget with \
                          `DEFAULT`"
                     ),
                 );

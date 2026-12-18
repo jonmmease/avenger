@@ -217,10 +217,10 @@ fn values_round_trip_through_their_stream() {
 
 /// A chart with a widget leaf, a widget of a plot, and a variable, as a producer writes them.
 fn controls() -> Chart {
-    let slider = |target: Option<proto::WidgetTarget>| proto::Widget {
+    let slider = |name: &str| proto::Widget {
         width: Some(240.0),
         kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
-            target,
+            variable: name.into(),
             domain: Some(proto::WidgetDomain {
                 domain: Some(proto::widget_domain::Domain::Explicit(proto::ValueRef {
                     index: 0,
@@ -232,17 +232,12 @@ fn controls() -> Chart {
         ..Default::default()
     };
     let mut scatter = plot(vec![symbols(0)]);
-    plot_mut(&mut scatter).widgets = vec![slider(selection_target("filters", "a"))];
+    plot_mut(&mut scatter).widgets = vec![slider("filters")];
     let mut message = chart(concat(
         proto::Direction::Row,
-        vec![leaf(slider(variable_target("level"))), scatter],
+        vec![leaf(slider("level")), scatter],
     ));
-    message.selections = vec![proto::Selection {
-        name: "filters".to_string(),
-        resolution: proto::SelectionResolution::Intersect as i32,
-        ..Default::default()
-    }];
-    message.variables = vec![variable("level", 2)];
+    message.variables = vec![variable("level", 2), variable("filters", 2)];
     let values: Vec<ArrayRef> = vec![
         list_value(Arc::new(Float64Array::from(vec![0.0, 10.0]))),
         Arc::new(Float64Array::from(vec![0.5])),
@@ -258,9 +253,10 @@ fn widget_leaves_plot_widgets_and_variables_round_trip() {
     let decoded = Chart::from_bytes(bytes.clone()).unwrap();
     assert_eq!(decoded, chart);
     assert_eq!(decoded.to_bytes().unwrap(), bytes);
-    let [level] = decoded.variables() else {
-        panic!("one variable: {:?}", decoded.variables());
+    let [filters, level] = decoded.variables() else {
+        panic!("two variables: {:?}", decoded.variables());
     };
+    assert_eq!(filters.name, "filters");
     assert_eq!(level.name, "level");
     let initial = decoded.value(level.initial.as_ref().unwrap());
     assert_eq!(initial.as_ref(), &Float64Array::from(vec![4.0]));

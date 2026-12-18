@@ -4066,11 +4066,6 @@ impl Pass<'_> {
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
-        // The planned column of a widget, whose name its clause tests, the `selection_field`
-        // propagated from a component/function parameter record, and the name that its target
-        // reads, with its range.
-        let mut widget_column = None;
-        let mut widget_selection_field = None;
         let widget = if function.family == library::Family::Widget {
             avenger_chart::functions::widget(fname)
         } else {
@@ -4688,8 +4683,6 @@ impl Pass<'_> {
                     // The patterns of a widget's readout and labels format its column's values.
                     if widget.is_some() && param_is(crate::functions::widget::COLUMN) {
                         text_type = self.type_of(&expr, arg_scope);
-                        widget_column = Some(expr.clone());
-                        widget_selection_field = self.widget_selection_field(&value, arg_scope);
                     }
                     if position == 0 && (bit_aggregate || fname == "BIT_COUNT") {
                         if let Some(ast::Expr::Literal(lit)) = unparen(value.clone()) {
@@ -4741,30 +4734,9 @@ impl Pass<'_> {
                 strings.push(None);
             }
         }
-        // A widget writes clauses that it owns by its id, or sets a variable as the widget of
-        // its id, which the call generates when it writes none.
+        // Bind the variable and supply a stable widget id when the call omits it.
         if let Some(spec) = widget {
-            let has_selection_field =
-                super::selection::named(list.as_ref(), "selection_field").is_some();
-            let propagated_field = widget_selection_field.filter(|_| !has_selection_field);
-            let generated = self.widget_writes(
-                list.as_ref(),
-                spec,
-                widget_call,
-                widget_column.as_ref(),
-                propagated_field.as_deref(),
-                range,
-            );
-            if let Some(field) = propagated_field {
-                if function.param_named("selection_field").is_some() {
-                    args.push((
-                        Some("selection_field".to_string()),
-                        Arg::Value(Expr::Literal(ScalarValue::from(field), None)),
-                    ));
-                    ranges.push(range);
-                    strings.push(None);
-                }
-            }
+            let generated = self.widget_writes(list.as_ref(), spec, widget_call, range);
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
@@ -5281,14 +5253,9 @@ impl Pass<'_> {
                         order_by,
                         null_treatment,
                     );
-                    // A mark or a widget declares the script's selections in its chart, after its
-                    // parameters.
+                    // Only marks need the selection declarations for tools and encodings.
                     let mut args = args;
-                    let declares = matches!(
-                        function.family,
-                        library::Family::Mark | library::Family::Widget
-                    );
-                    if declares && !self.selections.is_empty() {
+                    if function.family == library::Family::Mark && !self.selections.is_empty() {
                         let count = func
                             .signature()
                             .parameter_names

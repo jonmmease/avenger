@@ -28,6 +28,8 @@ pub struct Slider<State> {
     step: Option<f64>,
     value: Option<Get<State, f64>>,
     on_change: Option<Set<State, f64>>,
+    drag_start: Option<Set<State, ()>>,
+    drag_cancel: Option<Set<State, ()>>,
     on_settle: Option<Set<State, f64>>,
     readout: Option<Readout>,
     enabled: Option<Get<State, bool>>,
@@ -72,6 +74,8 @@ impl<State> Slider<State> {
             value: None,
             on_change: None,
             on_settle: None,
+            drag_start: None,
+            drag_cancel: None,
             readout: None,
             enabled: None,
         }
@@ -103,6 +107,22 @@ impl<State> Slider<State> {
         on_change: impl Fn(&mut State, f64) -> Rebuild + Send + Sync + 'static,
     ) -> Self {
         self.on_change = Some(Arc::new(on_change));
+        self
+    }
+
+    /// Let the host save and restore a value that the thumb positions cannot
+    /// represent exactly. On cancellation after a change, restore replaces the
+    /// usual numeric assignment. The gesture still settles on release.
+    pub fn drag_restore(
+        mut self,
+        save: impl Fn(&mut State) + Send + Sync + 'static,
+        restore: impl Fn(&mut State) -> Rebuild + Send + Sync + 'static,
+    ) -> Self {
+        self.drag_start = Some(Arc::new(move |app, ()| {
+            save(app);
+            Rebuild::none()
+        }));
+        self.drag_cancel = Some(Arc::new(move |app, ()| restore(app)));
         self
     }
 
@@ -579,6 +599,9 @@ impl<State: Send + Sync + 'static> Widget<State> for Slider<State> {
                 if !(row_top..=row_top + row_height).contains(&down.position[1]) {
                     return Rebuild::none();
                 }
+                if let Some(save) = &self.drag_start {
+                    save(app, ());
+                }
                 own.drag = Some(Drag {
                     start: self.current(app),
                     changed: false,
@@ -645,6 +668,13 @@ impl<State> Slider<State> {
             return Rebuild::none();
         };
         drag.canceled = true;
+        if let Some(restore) = &self.drag_cancel {
+            return if drag.changed {
+                restore(app, ())
+            } else {
+                Rebuild::none()
+            };
+        }
         let start = drag.start;
         let (changed, rebuild) = self.assign(start, app);
         if let Some(drag) = &mut own.drag {

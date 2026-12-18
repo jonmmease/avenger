@@ -1,35 +1,22 @@
-//! The widget functions in DataFusion: an aggregate function for each widget function of
-//! `avenger_chart::functions`, `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`,
-//! which builds the chart of one widget over the rows of its group.
+//! Each widget builds a chart and edits a variable. A fitted domain uses
+//! the extent or the distinct items of the input column in each group.
 //!
 //! ```sql
-//! DECLARE f SELECTION;
-//!
+//! IMPORT MODULE avenger.controls.*;
+//! DECLARE years STRUCT<low INT64, high INT64>;
+//! DECLARE origins ARRAY<STRING>;
 //! FROM cars
-//! |> AGGREGATE vconcat(range_slider(&f, year), checkboxes(&f, origin)) AS controls
-//! ```
-//!
-//! A widget writes a clause of the selection of its target over its column, or sets the variable
-//! of its target. Without `domain`, it fits its domain to its column in the rows of its group:
-//! the least and the greatest value for a slider or a range slider, and the distinct values for a
-//! radio group or a check box list.
-//!
-//! ```sql
-//! DECLARE bins INT64 DEFAULT 20;
-//!
-//! FROM cars
-//! |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls
+//! |> AGGREGATE vconcat(range_slider(&years, year), checkboxes(&origins, origin)) AS controls
 //! ```
 //!
 //! The registered function of a widget is a declaration, as the registered function of a mark
 //! is: DataFusion's expression simplifier binds each call to an aggregate of its own, which
 //! takes only the column of the call, so the errors of a call are planning errors. The analysis
-//! passes the selection of the target as its name, a string, and the variable of the target as
-//! [`variable_target`] writes it, with the placeholder of the variable.
+//! passes the target variable name and placeholder together.
 //! A call whose arguments hold the placeholder of a variable stays a declaration until a run
 //! binds the variable, as [`unbound`](super::unbound) tells, so the chart of the call declares the
 //! variable with the value of the run, in the session that planned the call and where a plan
-//! that bakes runs. The analysis passes the script's selections after the function's parameters.
+//! that bakes runs.
 
 use std::{
     collections::HashSet,
@@ -62,7 +49,7 @@ use avenger_chart::{
 };
 use avenger_chart_datafusion::functions::{WidgetInstance, FORMAT_SYNTAXES};
 
-use super::declaration::{column_name, constants, declared_selections};
+use super::declaration::{column_name, constants};
 use crate::library::Ty;
 
 /// The documentation section of the widget functions.
@@ -75,18 +62,14 @@ const SECTION: DocSection = DocSection {
 /// The name of the first parameter of a widget function, which names what the widget writes.
 pub(crate) const TARGET: &str = "target";
 
-/// The name of the second parameter of a widget function, whose values the widget's clause
-/// tests, and to whose values the widget fits its domain.
+/// Expression whose values determine a fitted domain.
 pub(crate) const COLUMN: &str = "column";
 
 /// The target of a widget call: what its first argument names.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Target {
-    /// The selection of the name.
-    Selection(String),
-    /// The variable `name`, with its value: its placeholder in the plan of the analysis, and a
-    /// literal after a run binds it.
-    Variable { name: String, value: Expr },
+pub(crate) struct Target {
+    pub name: String,
+    pub value: Expr,
 }
 
 /// The target argument of a widget of the variable `name`, whose value `value` reads, the
@@ -99,27 +82,19 @@ pub(crate) fn variable_target(name: &str, value: Expr) -> Expr {
     datafusion::functions::core::expr_fn::named_struct(vec![name, value])
 }
 
-/// The target that `expr`, the first argument of a widget call, names: the selection of a string,
-/// or the variable of a struct of one field, as [`variable_target`] writes it and as the
-/// simplifier folds it. `None` for another expression.
+/// Recover the variable name and placeholder or bound value of a widget target.
 pub(crate) fn target_of(expr: &Expr) -> Option<Target> {
     match expr {
-        Expr::Literal(
-            ScalarValue::Utf8(Some(name))
-            | ScalarValue::Utf8View(Some(name))
-            | ScalarValue::LargeUtf8(Some(name)),
-            _,
-        ) => Some(Target::Selection(name.clone())),
         Expr::Literal(ScalarValue::Struct(fields), _) if fields.num_columns() == 1 => {
             let value = ScalarValue::try_from_array(fields.column(0), 0).ok()?;
-            Some(Target::Variable {
+            Some(Target {
                 name: fields.fields()[0].name().clone(),
                 value: Expr::Literal(value, None),
             })
         }
         Expr::ScalarFunction(ScalarFunction { func, args }) if func.name() == "named_struct" => {
             match &args[..] {
-                [Expr::Literal(name, _), value] => Some(Target::Variable {
+                [Expr::Literal(name, _), value] => Some(Target {
                     name: name.try_as_str().flatten()?.to_string(),
                     value: value.clone(),
                 }),
@@ -208,17 +183,15 @@ impl WidgetDeclaration {
             if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
                 "A STRING variable with a non-null single-line DEFAULT."
             } else {
-                "The selection that the widget writes, or the variable that it sets."
+                "The variable this widget sets."
             },
         );
         for output in spec.outputs() {
             documentation = documentation.with_argument(output.name, output.doc);
         }
         if spec.has_column() {
-            documentation = documentation.with_argument(
-                COLUMN,
-                "The column whose values the widget's clause tests, and to whose values the widget fits its domain.",
-            );
+            documentation = documentation
+                .with_argument(COLUMN, "The column whose values determine the domain.");
         }
         for param in spec.params {
             documentation = documentation.with_argument(param.name, param.doc);
@@ -263,12 +236,8 @@ impl AggregateUDFImpl for WidgetDeclaration {
     }
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
-        // The target, the column, the options, and the script's selections after them, which the
-        // pass appends.
-        let (name, count) = (
-            self.spec.name,
-            self.spec.params.len() + self.spec.options_start() + 1,
-        );
+        let name = self.spec.name;
+        let count = self.spec.params.len() + self.spec.options_start();
         if arg_types.len() > count {
             return plan_err!(
                 "{name}() takes {count} arguments at most, not {}",
@@ -342,7 +311,7 @@ fn bind(
             None => {}
             Some(Expr::Literal(value, _)) if value.is_null() => {}
             Some(expr) => {
-                let Some(Target::Variable {
+                let Some(Target {
                     name: variable,
                     value: Expr::Literal(initial, _),
                 }) = target_of(&expr)
@@ -356,36 +325,11 @@ fn bind(
         }
     }
     let column = if spec.has_column() { args.next() } else { None };
-    let options: Vec<Expr> = args.by_ref().take(spec.params.len()).collect();
-    if let Some(selections) = args.next() {
-        widget.selections(declared_selections(&selections)?);
-    }
+    let options: Vec<Expr> = args.collect();
     let column =
         column.filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
-    // The analysis writes the selection of the target as its name, and the variable of the
-    // target with its value.
     let (field, args) = match target.as_ref().and_then(target_of) {
-        Some(Target::Selection(selection)) => {
-            let Some(column) = column else {
-                return plan_err!(
-                    "{name}() takes the column that its clause tests after its selection, as \
-                     `{name}({selection}, year)`"
-                );
-            };
-            let (_, field) = column.to_field(schema)?;
-            let bare = match &column {
-                Expr::Column(column) => Some(column.name.as_str()),
-                _ => None,
-            };
-            widget.selection(&selection, bare, field.data_type());
-            let field = Field::new(
-                column_name(&column),
-                field.data_type().clone(),
-                field.is_nullable(),
-            );
-            (field, vec![column])
-        }
-        Some(Target::Variable {
+        Some(Target {
             name: variable,
             value,
         }) => {
@@ -425,12 +369,7 @@ fn bind(
                 }
             }
         }
-        None => {
-            return plan_err!(
-                "{name}() takes a selection or a variable as its target, as `{name}(f, ...)` \
-                 after `DECLARE f SELECTION`"
-            )
-        }
+        None => return plan_err!("{name}() requires a variable target"),
     };
     // positional() fills omitted arguments with untyped NULL. A supplied
     // STRING expression can fold to a typed null after variable binding.
