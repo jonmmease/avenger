@@ -384,6 +384,7 @@ pub struct ChartAppState {
     pub(crate) evaluator: ChartEvaluator,
     /// The tools of the chart's plots and layers.
     declarations: Vec<Declaration>,
+    pub(crate) tool_target: crate::events::ToolTarget,
     pub(crate) plots: Vec<EvaluatedPlot>,
     pub(crate) boxes: Vec<avenger_chart_eval::EvaluatedBox>,
     pub(crate) warnings: Vec<EvalWarning>,
@@ -451,6 +452,7 @@ impl ChartAppState {
         Ok(Self {
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
+            tool_target: Default::default(),
             plots: Vec::new(),
             boxes: Vec::new(),
             warnings: Vec::new(),

@@ -1150,3 +1150,59 @@ fn grid_reports_invalid_nested_layouts_in_source_order() {
         "{err}"
     );
 }
+
+#[test]
+fn absolute_items_skip_grid_placement_and_recover_their_anchor_on_resize() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let item = |id, class| grid_tile(id).item(LayoutItem::builder().classes([class]));
+    let mut eval = grid_eval(Layout::builder().children([
+        item("badge","badge"),item("base","base"),item("other","other")
+    ]),".dashboard {display:grid;grid-template-columns: 100px 1fr;grid-template-rows:1fr;gap:10px}
+        .base {anchor-name:--tile}
+        .badge {position:absolute;position-anchor:--tile;top:10%;right:4px;width:24px;height:16px;grid-column:99}
+        @container (width < 400px) {.other {anchor-name:--tile}}
+        @container (width < 300px) {.other,.base {display:none}}");
+    for (width, x, ambiguous) in [
+        (500., 72., false),
+        (380., 352., true),
+        (280., 252., true),
+        (500., 72., false),
+    ] {
+        let result = eval.evaluate(&host([width, 200.])).unwrap();
+        let [left, top, w, h] = result.boxes[0].rect;
+        assert_eq!([left, w, h], [x, 24., 16.]);
+        assert!((top - 20.).abs() < 1e-4);
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .any(|w| format!("{w:?}").contains("--tile")),
+            ambiguous
+        );
+        if width >= 300. {
+            assert_eq!(result.boxes[2].rect, [110., 0., width - 110., 200.]);
+        }
+    }
+}
+
+#[test]
+fn positioning_uses_the_nearest_nonstatic_layout_without_moving_flow_siblings() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let group = Node::layout(Layout::builder().classes(["inner"]).children([
+        grid_tile("badge").item(LayoutItem::builder().classes(["badge"])),
+        grid_tile("normal"),
+    ]));
+    let mut eval = grid_eval(
+        Layout::builder().children([grid_tile("before"), group, grid_tile("after")]),
+        ".dashboard {display:grid;grid-template-columns:80px 120px 1fr}
+        .inner {position:relative;left:10px}
+        .badge {position:absolute;inset:4px 5px auto auto;width:30px;height:18px}
+        @container (width < 400px) {.inner {position:static}}
+        @container (width < 300px) {.badge {position:static}}",
+    );
+    for (width, x) in [(500., 175.), (350., 315.), (280., 80.), (500., 175.)] {
+        let result = eval.evaluate(&host([width, 200.])).unwrap();
+        assert_eq!(result.boxes[1].rect[0], x);
+        assert_eq!(result.boxes[3].rect[0], 200.);
+    }
+}

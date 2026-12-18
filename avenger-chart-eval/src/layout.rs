@@ -41,6 +41,7 @@ use avenger_layout::{
     Placement, Position, Rect, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
     VConcat, Wrap,
 };
+mod position;
 use avenger_layout::{Flex, FlexItem, FlexWrap, Grid, GridSlot};
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
@@ -289,6 +290,9 @@ pub(crate) struct Lowering<'a> {
 /// each plot, concat, wrap, and empty cell, by its path, and the identity and the content key of
 /// each strip that keeps a floor.
 pub(crate) struct Lowered {
+    pub(crate) order: HashMap<SlabId, usize>,
+    pub(crate) warnings: Vec<crate::EvalWarning>,
+    pub(crate) layers: usize,
     /// Placed item boxes in style tree order, so descendants paint after parents.
     pub(crate) items: Vec<(avenger_style::NodeId, SlabId, String)>,
     pub(crate) layout: Layout<SlabId>,
@@ -308,6 +312,10 @@ pub(crate) struct Lowered {
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
 #[derive(Default)]
 struct Ids {
+    order: HashMap<SlabId, usize>,
+    layer: usize,
+    next_layer: usize,
+    warnings: Vec<crate::EvalWarning>,
     slabs: Vec<SlabId>,
     nodes: HashMap<String, SlabId>,
     count: usize,
@@ -321,6 +329,7 @@ struct Ids {
 
 impl Ids {
     fn slab(&mut self, id: SlabId) -> SlabId {
+        self.order.insert(id, self.layer);
         self.slabs.push(id);
         id
     }
@@ -338,6 +347,7 @@ impl Ids {
     fn node(&mut self, path: &str) -> SlabId {
         let id = SlabId::Node(self.count);
         self.count += 1;
+        self.order.insert(id, self.layer);
         self.nodes.insert(path.to_string(), id);
         id
     }
@@ -442,6 +452,9 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         .collect();
     items.sort_unstable_by_key(|(id, _, _)| *id);
     Lowered {
+        order: ids.order,
+        layers: ids.next_layer,
+        warnings: ids.warnings,
         items,
         layout,
         slabs: ids.slabs,
@@ -591,8 +604,9 @@ pub(crate) fn validate_layouts(
         let items = layout.children.iter().enumerate().filter_map(|(i, child)| {
             let slot = format!("{path}.children[{i}]");
             let item = &styles[nodes.items[&node_path(child, &slot)]];
-            (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve))
-                .then_some((i, item))
+            (!position::absolute(item)
+                && (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve)))
+            .then_some((i, item))
         });
         if style.keyword(Property::Display) == Some("grid") {
             grids.insert(
@@ -639,6 +653,7 @@ fn grid_item(
     parent: &ComputedStyle,
     item: &ComputedStyle,
 ) -> Layout<SlabId> {
+    let child = sized(child, item, None);
     let align = |this, default| {
         item.keyword(this)
             .filter(|v| *v != "auto")
@@ -657,7 +672,50 @@ fn grid_item(
         .into()
 }
 
+// Apply bounds outside the chart, keeping plot-area sizing independent.
+fn sized(child: Layout<SlabId>, style: &ComputedStyle, cross: Option<Direction>) -> Layout<SlabId> {
+    use Property::*;
+    let bounds = |axis, size, min, max| {
+        if cross.is_some_and(|c| c != axis) {
+            return (None, None);
+        }
+        let low = style.number(min);
+        let high = style.number(max).map(|v| v.max(low.unwrap_or(0.)));
+        if let Some(v) = style.number(size) {
+            let v = v.clamp(low.unwrap_or(0.), high.unwrap_or(f32::MAX));
+            (Some(v), Some(v))
+        } else {
+            (low, high)
+        }
+    };
+    let (w, x) = bounds(Direction::Horizontal, Width, MinWidth, MaxWidth);
+    let (h, y) = bounds(Direction::Vertical, Height, MinHeight, MaxHeight);
+    if [w, x, h, y].iter().all(Option::is_none) {
+        return child;
+    }
+    let mut grid = Grid::new([Track::auto()], [Track::auto()]).independent_cells();
+    if let Some(v) = w {
+        grid = grid.min_width(v);
+    }
+    if let Some(v) = x {
+        grid = grid.max_width(v);
+    }
+    if let Some(v) = h {
+        grid = grid.min_height(v);
+    }
+    if let Some(v) = y {
+        grid = grid.max_height(v);
+    }
+    grid.child(GridSlot::new(0, 0), child).into()
+}
+
 fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> FlexItem<SlabId> {
+    let (basis, cross) = if column {
+        (Property::Height, Direction::Horizontal)
+    } else {
+        (Property::Width, Direction::Vertical)
+    };
+    let child = sized(child, style, Some(cross));
     let mut item = FlexItem::new(child);
     let (min, max) = if column {
         (Property::MinHeight, Property::MaxHeight)
@@ -670,7 +728,10 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
         item = item
             .grow(style_number(style, Property::FlexGrow))
             .shrink(style_number(style, Property::FlexShrink));
-        if let Some(v) = style.number(Property::FlexBasis) {
+        if let Some(v) = style
+            .number(Property::FlexBasis)
+            .or_else(|| style.number(basis))
+        {
             item = item.basis(v);
         }
         if let Some(v) = style.number(min) {
@@ -874,6 +935,35 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
+        let layout = self.in_flow(node, slot, table_root, ids);
+        let item = self.nodes.items.get(&path).map(|&i| &self.styles[i]);
+        let layout = if let Some(Node::Layout(group)) = &node.node {
+            let style = self.plot_style(&path);
+            if !style.is_hidden()
+                && (item.is_none() || style.keyword(Property::Position) != Some("static"))
+            {
+                self.attach(layout, group, &path, ids)
+            } else {
+                layout
+            }
+        } else {
+            layout
+        };
+        if let Some(style) = item {
+            position::relative(layout, style)
+        } else {
+            layout
+        }
+    }
+
+    fn in_flow(
+        &self,
+        node: &proto::Node,
+        slot: &str,
+        table_root: bool,
+        ids: &mut Ids,
+    ) -> Layout<SlabId> {
+        let path = node_path(node, slot);
         // A facet wrap hosts the strip on the child itself. Fit a standalone
         // control to its contents. Parents allocate nested slots explicitly.
         macro_rules! boxed {
@@ -967,6 +1057,9 @@ impl Lowering<'_> {
                 for (i, child) in p.children.iter().enumerate() {
                     let slot = format!("{path}.children[{i}]");
                     let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
+                    if position::absolute(item) {
+                        continue;
+                    }
                     let content = if item.is_hidden() {
                         if !child.item.as_ref().is_some_and(|p| p.reserve) {
                             continue;
@@ -1614,6 +1707,7 @@ impl Lowering<'_> {
         // The name of the plot, which the identities of its strips hold.
         let name = plot_ref.identity.name();
         let id = SlabId::Plot(plot);
+        ids.order.insert(id, ids.layer);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_area_style(plot);
         let mut leaf = Leaf::new()
@@ -2066,7 +2160,7 @@ pub(crate) fn draw(
     guides: &Guides,
     lowered: &Lowered,
     solution: &Solution<SlabId>,
-) -> Vec<SceneMark> {
+) -> Vec<(SlabId, SceneMark)> {
     let mut drawn = HashSet::new();
     let mut marks = Vec::new();
     for id in &lowered.slabs {
@@ -2153,7 +2247,7 @@ pub(crate) fn draw(
             | SlabId::Widget(_)
             | SlabId::Leaf(_) => None,
         };
-        marks.extend(group.map(SceneMark::from));
+        marks.extend(group.map(|g| (*id, SceneMark::from(g))));
     }
     marks
 }
