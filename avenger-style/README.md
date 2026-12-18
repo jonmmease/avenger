@@ -191,8 +191,16 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 <!-- properties -->
 | Property | Values | Initial | Inherited | Elements |
 |---|---|---|---|---|
-| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget` |
-| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark` |
+| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget`, `plot`, `empty` |
+| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget`, `plot`, `empty` |
+| `position` | `static \| relative \| absolute` | `static` | no | `plot`, `widget`, `empty` |
+| `top` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `right` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `bottom` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `left` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `anchor-name` | `<dashed-ident> \| none` | `none` | no | `plot`, `plot-area`, `widget` |
+| `position-anchor` | `<dashed-ident> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
+| `position-area` | `none \| center` | `none` | no | `plot`, `widget`, `empty` |
 | `contain-intrinsic-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
 | `contain-intrinsic-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
 | `aspect-ratio` | `<ratio> \| auto \| none` | `auto` | no | `plot-area` |

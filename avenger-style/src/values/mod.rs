@@ -64,6 +64,8 @@ impl Wide {
 #[derive(Clone, Copy, Debug)]
 pub enum Syntax {
     GridTemplate,
+    Edge,
+    DashedIdent,
     GridStart,
     GridEnd,
     /// A length, where a number without a unit is a number of pixels.
@@ -128,6 +130,8 @@ impl Syntax {
         }
         match self {
             Syntax::GridTemplate => "none | [ auto | <length [0,∞]> | <positive-fr> ]+".into(),
+            Syntax::Edge => "<length> | <percentage> | auto".into(),
+            Syntax::DashedIdent => "<dashed-ident>".into(),
             Syntax::GridStart => "auto | <positive-integer>".into(),
             Syntax::GridEnd => "auto | span <positive-integer>".into(),
             Syntax::Length { min } => format!("<length{}>", bound(*min, None)),
@@ -200,6 +204,21 @@ const LINE_STYLES: &[&str] = &["none", "solid", "dashed", "dotted"];
 /// Parses a value of `syntax` from `input`, without the end of the input.
 pub(crate) fn parse(syntax: &Syntax, input: &mut Parser<'_>) -> Result<Value, ()> {
     match syntax {
+        Syntax::Edge => input.try_parse(|p| keyword(p, &["auto"])).or_else(|_| {
+            numeric(
+                input,
+                &[Category::Length, Category::Number, Category::Percentage],
+                None,
+                None,
+            )
+        }),
+        Syntax::DashedIdent => {
+            let name = input.expect_ident().map_err(|_| ())?;
+            if !name.starts_with("--") || name.len() == 2 {
+                return Err(());
+            }
+            Ok(Value::String(name.to_string()))
+        }
         Syntax::GridStart | Syntax::GridEnd => {
             if let Ok(auto) = input.try_parse(|p| keyword(p, &["auto"])) {
                 return Ok(auto);

@@ -899,8 +899,8 @@ fn declaration<'i>(
         ));
     }
     let (longhands, shorthand) = match (Property::from_name(name), Shorthand::from_name(name)) {
-        (Some(property), _) => (vec![property], None),
-        (None, Some(shorthand)) => {
+        (Some(property), None) => (vec![property], None),
+        (_, Some(shorthand)) => {
             let longhands = match (shorthand, focus) {
                 (Shorthand::All, true) => (Property::ALL.iter())
                     .copied()
@@ -984,8 +984,13 @@ pub(crate) fn expand(shorthand: Shorthand, text: &str) -> Option<Vec<(Property, 
         _ => None,
     };
     Some(match shorthand {
-        Shorthand::Padding => {
-            let sides = values(&Syntax::Repeat(&SIZE_FOR_PADDING, 1, 4), &mut parser)?;
+        Shorthand::Padding | Shorthand::Inset => {
+            let syntax = if shorthand == Shorthand::Inset {
+                &crate::properties::EDGE
+            } else {
+                &SIZE_FOR_PADDING
+            };
+            let sides = values(&Syntax::Repeat(syntax, 1, 4), &mut parser)?;
             let [top, right, bottom, left] = match sides.as_slice() {
                 [all] => [all, all, all, all],
                 [vertical, horizontal] => [vertical, horizontal, vertical, horizontal],
@@ -993,12 +998,19 @@ pub(crate) fn expand(shorthand: Shorthand, text: &str) -> Option<Vec<(Property, 
                 [top, right, bottom, left] => [top, right, bottom, left],
                 _ => return None,
             };
-            let mut expanded = vec![
-                (Property::PaddingTop, Declared::Value(top.clone())),
-                (Property::PaddingRight, Declared::Value(right.clone())),
-                (Property::PaddingBottom, Declared::Value(bottom.clone())),
-                (Property::PaddingLeft, Declared::Value(left.clone())),
-            ];
+            let mut expanded: Vec<_> = shorthand
+                .longhands()
+                .into_iter()
+                .zip([top, right, bottom, left])
+                .map(|(p, v)| (p, Declared::Value(v.clone())))
+                .collect();
+            if shorthand == Shorthand::Inset {
+                // Marks accept only a single nonnegative length. Box edges never apply to marks.
+                if let Some(inset) = Property::Inset.parse_value(text) {
+                    expanded.push((Property::Inset, Declared::Value(inset)));
+                }
+                return Some(expanded);
+            }
             // One number is also the padding of a scale.
             if let [Value::Numeric(values::Calc::Leaf(number, values::Unit::Number))] =
                 sides.as_slice()
