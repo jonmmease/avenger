@@ -199,6 +199,33 @@ async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
     assert!(thumb[0] > from[0] + 10.0, "{thumb:?} {from:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slider_inside_an_inline_guide_owns_its_drag() {
+    use avenger_chart::proto::{Layout, Side, TextBox};
+    let toolbar = Chart::builder(Layout::builder().children([
+        NodeBuilder::from(TextBox::new("Minimum")),
+        WidgetNode::new(slider()).into(),
+    ]))
+    .selections([Selection::new("filter", SelectionResolution::Intersect)])
+    .build()
+    .unwrap()
+    .as_guide(Side::Bottom)
+    .unwrap();
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight"),
+    )]);
+    let chart = Chart::builder(host.overlay([toolbar])).build().unwrap();
+    let (mut app, _, changes) = app(chart).await;
+    let from = rect_center(&scene(&app, false), "thumb").unwrap();
+    let [x, y, w, _] = app.state().widgets()[0].rect;
+    assert!(y > app.state().plots()[0].rect[1]);
+    send(&mut app, drag(from, [x + w * 0.75, y - 30.])).await;
+    let selection = &app.state().evaluator().selections()["filter"];
+    assert_eq!(selection.clauses[0].owner, "weight");
+    assert!(changes.lock().unwrap().last().unwrap().settled);
+}
+
 /// A drag of a slider over dates moves its thumb by whole days, writes a clause whose low end is
 /// the date at the thumb, and shows the date in its readout.
 #[tokio::test(flavor = "multi_thread")]

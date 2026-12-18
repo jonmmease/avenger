@@ -108,16 +108,15 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     else {
         return Vec::new();
     };
-    if let Some(b) = state
+    // A private guide can receive focus for its host without drawing
+    // its own ring. In that case the host plots still draw theirs.
+    if let Some(ring) = state
         .boxes
         .iter()
-        .find(|b| crate::focus::component(b).as_ref() == Some(id))
+        .filter(|b| crate::focus::component(b).as_ref() == Some(id))
+        .find_map(|b| b.ring.map(|ring| (b.rect, ring, b.clip)))
     {
-        return b
-            .ring
-            .map(|ring| (b.rect, ring, b.clip))
-            .into_iter()
-            .collect();
+        return vec![ring];
     }
     (state.plots.iter())
         .filter_map(|plot| {

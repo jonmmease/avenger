@@ -3831,8 +3831,7 @@ impl Pass<'_> {
             None
         };
         let mut widget_call = super::selection_checks::WidgetCall::default();
-        // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
-        // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
+        // Tools and controls attached to a mark or a layer.
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
         let is_plot_host = function.family == library::Family::Mark || is_layer;
         let mut attached: Vec<(Expr, TextRange)> = Vec::new();
@@ -4128,8 +4127,8 @@ impl Pass<'_> {
                     _ => {}
                 }
             }
-            // `controls => [...]` on a mark or a `layer` accepts widgets (`slider`, `radio`, ...)
-            // and SQL `CREATE COMPONENT` calls, drawn in the host plot's guide area.
+            // Each direct control gets one slot. An arbitrary chart expression
+            // could otherwise merge a plot into the host as a positional layer.
             if is_plot_host && param_is(library::avenger::CONTROLS) {
                 if seen_controls {
                     self.error(arg_range, "Duplicate named argument: controls");
@@ -4147,14 +4146,12 @@ impl Pass<'_> {
                                 ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
                                 _ => false,
                             };
-                            if is_component || widget_call_name(self, &elem).is_some() {
-                                match self.expr(&elem, scope) {
-                                    Some(expr) => {
-                                        attached.push((expr, elem_range));
-                                        elem_ranges.push(elem_range);
-                                    }
-                                    None => ok = false,
-                                }
+                            if self.in_guide && !is_component {
+                                self.error(
+                                    elem_range,
+                                    "A plot inside a hosted view cannot have controls of its own",
+                                );
+                                ok = false;
                                 continue;
                             }
                             if let Some(cname) = tool_constructor_name(self, &elem) {
@@ -4171,37 +4168,53 @@ impl Pass<'_> {
                                 ok = false;
                                 continue;
                             }
-                            if let Some(mname) = chart_call_name(&elem) {
+                            let chart_call = chart_call_name(&elem);
+                            let inline =
+                                matches!(chart_call.as_deref(), Some("layout" | "text_box"));
+                            if let Some(name) = chart_call.filter(|_| !inline && !is_component) {
                                 self.report(
                                     elem_range,
-                                    format!(
-                                        "`{mname}(...)` is a mark or composition, not a control, \
-                                         so it does not go in `controls => [...]`"
-                                    ),
+                                    format!("`{name}(...)` cannot be a direct entry in `controls`"),
                                 )
-                                .help("layer marks together with `layer(...)` instead");
+                                .help(
+                                    "Wrap marks in `layout(...)` for a separate plot or use \
+                                     `layer(...)` to share coordinates",
+                                );
                                 ok = false;
                                 continue;
                             }
-                            match self.expr(&elem, scope) {
-                                Some(expr) if is_chart_expr(&expr, scope.schema) => {
-                                    attached.push((expr, elem_range));
-                                    elem_ranges.push(elem_range);
-                                }
-                                Some(_) => {
-                                    self.report(
-                                        elem_range,
-                                        "`controls` takes an array of widgets (such as `slider` \
-                                         or `radio`) and components (`CREATE COMPONENT`)",
-                                    )
-                                    .help(
-                                        "pass built-in widgets or `CREATE COMPONENT` calls in \
-                                         `controls => [...]`",
-                                    );
-                                    ok = false;
-                                }
-                                None => ok = false,
-                            }
+                            // Plan inner marks alongside the host aggregate. Resolve other
+                            // calls here too, so missing imports still get a quick fix.
+                            let saved = self.in_guide;
+                            self.in_guide |= inline;
+                            let value = self.expr(&elem, scope);
+                            self.in_guide = saved;
+                            let Some(expr) = value else {
+                                ok = false;
+                                continue;
+                            };
+                            // lift() projects widget aggregates into columns. Check
+                            // the decoded root before attaching any such column.
+                            let column =
+                                matches!(&elem, ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
+                                    && is_chart_expr(&expr, scope.schema);
+                            let control = if inline {
+                                library::subquery::inline_control(expr)
+                            } else if column {
+                                library::subquery::projected_control(expr)
+                            } else if is_component || widget_call_name(self, &elem).is_some() {
+                                expr
+                            } else {
+                                self.error(
+                                    elem_range,
+                                    "`controls` takes direct calls to widgets, components, \
+                                     `layout` or `text_box`",
+                                );
+                                ok = false;
+                                continue;
+                            };
+                            attached.push((control, elem_range));
+                            elem_ranges.push(elem_range);
                         }
                         if !elem_ranges.is_empty() {
                             controls_printed = Some(super::print::PrintedControls {

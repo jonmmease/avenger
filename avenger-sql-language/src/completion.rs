@@ -1256,6 +1256,11 @@ impl Document {
         host_array: Option<HostArray>,
         items: &mut Items,
     ) {
+        // array_elements offers only eligible roots at a control entry.
+        // Nested arguments, such as layout children, regain ordinary calls.
+        if host_array == Some(HostArray::Controls) {
+            return;
+        }
         for function in self.library.functions() {
             let takes = match place {
                 Some(place) => place.takes(function),
@@ -1777,6 +1782,14 @@ impl Document {
                 true
             }
             Some(HostArray::Controls) => {
+                for name in ["layout", "text_box"] {
+                    if let Some(function) = self.library.get(name) {
+                        items.push(CompletionItem {
+                            sort: format!("{}!{name}", rank::ARGUMENT),
+                            ..self.function_item(function)
+                        });
+                    }
+                }
                 for (index, (name, builtin, builtin_fn)) in
                     self.imported_builtins().into_iter().enumerate()
                 {

@@ -90,7 +90,7 @@ pub(crate) fn check(chart: &Chart) -> Result<()> {
         selections,
     };
     checker.variables()?;
-    checker.node(root, "root", &tree::Scope::default())?;
+    checker.root(root)?;
     checker.initial_clauses()?;
     Ok(())
 }

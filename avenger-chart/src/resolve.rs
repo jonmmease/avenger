@@ -542,12 +542,7 @@ impl<'a> Walk<'a> {
                 }
                 proto::ControlKind::View => {
                     let (position, node) = views.next().unwrap();
-                    let placement = node
-                        .node
-                        .as_ref()
-                        .and_then(Node::view)
-                        .and_then(|v| v.guide.as_ref())
-                        .expect("validated control");
+                    let placement = node.guide.as_ref().expect("validated control");
                     let slot = format!("{path}.guide_views[{position}]");
                     self.control = Some((index, placement));
                     self.node(

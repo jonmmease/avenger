@@ -297,7 +297,7 @@ impl Finish for proto::Plot {
             let path = format!("overlay[{index}]");
             let node = parts.embed(&path, overlay);
             match node.node {
-                Some(ref view) if view.view().is_some_and(|v| v.guide.is_some()) => {
+                _ if node.guide.is_some() => {
                     order.push(Kind::View);
                     message.guide_views.push(node);
                 }

@@ -139,6 +139,7 @@ fn a_plot_has_a_layer() {
 fn enum_fields_hold_declared_values() {
     let mut parts = base();
     parts.0.root = Some(proto::Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Concat(Concat {
             direction: 7,
@@ -294,6 +295,7 @@ fn the_second_channel_of_a_pair_follows_the_scale_of_the_first() {
             ..Default::default()
         };
         let root = proto::Node {
+            guide: None,
             item: None,
             node: Some(node::Node::Plot(Plot {
                 coord: Some(plot::Coord::Polar(proto::PolarPlot {
@@ -601,6 +603,7 @@ fn a_polar_text_turns_by_its_text_orient_or_by_its_angle() {
             ..Default::default()
         };
         let root = proto::Node {
+            guide: None,
             item: None,
             node: Some(node::Node::Plot(Plot {
                 coord: Some(plot::Coord::Polar(proto::PolarPlot {
@@ -747,6 +750,7 @@ fn keyed_lists_accept_equal_duplicates_and_reject_different_ones() {
 /// A geo plot of a symbol layer at the places of the columns `a` and `b`, with the options `geo`.
 fn geo_plot(geo: Option<proto::Geo>) -> proto::Node {
     proto::Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Plot(Plot {
             coord: Some(plot::Coord::Geo(proto::GeoPlot {
@@ -1921,6 +1925,7 @@ fn a_widget_width_is_positive_and_a_leaf_has_a_widget() {
     );
     let mut parts = base();
     parts.0.root = Some(proto::Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Widget(proto::WidgetNode::default())),
     });
@@ -2179,6 +2184,7 @@ fn a_track_has_a_maximum_only_with_fr() {
     let concat = |track: proto::Track| {
         let mut parts = base();
         parts.0.root = Some(proto::Node {
+            guide: None,
             item: None,
             node: Some(node::Node::Concat(Concat {
                 direction: proto::Direction::Row as i32,
@@ -2219,6 +2225,7 @@ fn a_track_has_a_maximum_only_with_fr() {
     let wrap = |track: proto::Track| {
         let mut parts = base();
         parts.0.root = Some(proto::Node {
+            guide: None,
             item: None,
             node: Some(node::Node::Wrap(proto::Wrap {
                 children: vec![plot(vec![symbols(0)])],
