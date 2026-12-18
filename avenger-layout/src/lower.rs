@@ -207,8 +207,7 @@ pub(crate) struct OverlayNode<Id> {
     pub anchor: Option<Id>,
     pub frame: crate::Frame,
     pub mapping: Option<crate::position::Mapping>,
-    pub rect: Option<[f32; 4]>,
-    pub axes: Option<[crate::Axis; 2]>,
+    pub placements: [crate::BoxPlacement; 2],
     pub root: usize,
 }
 
@@ -519,11 +518,10 @@ impl<Id: Clone> Tree<Id> {
             self.roots.push(overlay_root);
             self.overlays.push(OverlayNode {
                 reference_node: index,
-                rect: overlay.rect,
                 anchor: overlay.anchor.clone(),
                 frame: overlay.frame,
                 mapping: overlay.mapping.clone(),
-                axes: overlay.axes,
+                placements: overlay.placements,
                 root: overlay_root,
             });
             let mut overlay_path = path.clone();

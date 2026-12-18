@@ -383,30 +383,59 @@ These policies allocate rectangles. Your renderer controls clipping.
 ## Position a subtree
 
 An `Overlay` follows a solved host without taking a grid cell, a flex item,
-or space in the host's minimum size. This badge stays eight pixels from the
-top right of the host's content as the host resizes.
+or space in the host's minimum size. `Overlay::new(child)` stretches the
+child across the reference frame, subject to size limits. Use
+`.position(horizontal, vertical)` to set each dimension independently.
+
+This badge stays eight pixels from the top right of the host's content
+as the host resizes.
 
 ```rust
-use avenger_layout::{Axis, Layout, Leaf, Offset::Px, Overlay, Rect, Size, SolveOptions};
+use avenger_layout::{BoxPlacement, Layout, Leaf, Offset::Px, Overlay, Rect, Size, SolveOptions};
 
 let badge = Leaf::new().id(1).min_size(Size::new(60., 20.));
 let page: Layout = Leaf::new()
-    .overlay(Overlay::new(badge).axes(Axis::end(Px(8.)), Axis::start(Px(8.))))
+    .overlay(Overlay::new(badge).position(
+        BoxPlacement::end(Px(8.)),
+        BoxPlacement::start(Px(8.)),
+    ))
     .into();
 let solution = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
 assert_eq!(solution.region(&1).unwrap().outer, Rect::new(232., 8., 60., 20.));
 ```
 
-`Overlay::new(child)` fills the content rectangle by default. Use
-`.rect(left, top, right, bottom)` for fractional corner coordinates or
-`.axes(horizontal, vertical)` for independent sizing and alignment.
+Start and end mean left and right horizontally, top and bottom vertically.
+A `BoxPlacement` fits its content by default.
 
-- An `Axis` fits its content by default. Set `placement` to
-  `Placement::stretch(Position::Start)` to fill the space between insets.
-  Use `size`, `min` and `max` to constrain the box, including padding and guides.
-- A single inset pins that edge. With both edges set or both omitted,
-  `placement.position` aligns the box. `Offset::Fraction` uses the original
-  frame length. Signed offsets can move a box beyond the frame.
+| Placement | Result in one dimension |
+| --- | --- |
+| `BoxPlacement::start(Px(8.))` | Pin the start edge eight pixels from the frame. |
+| `BoxPlacement::end(Px(8.))` | Pin the end edge eight pixels from the frame. |
+| `BoxPlacement::stretch(Px(12.), Px(12.))` | Fill the space between two 12 px insets. |
+| `BoxPlacement::center()` | Center the fitted box. |
+| `BoxPlacement::center().size(120.)` | Center a box with a requested length of 120 px. |
+
+Both arguments to `stretch` are distances from their respective edges.
+For example, to fill the upper right quadrant, inset the left and bottom
+edges by half the original frame width and height.
+
+```rust
+use avenger_layout::{BoxPlacement, Layout, Leaf, Offset::{Fraction, Px}, Overlay, Rect, SolveOptions};
+
+let inset = Overlay::new(Leaf::new().id(1)).position(
+    BoxPlacement::stretch(Fraction(0.5), Px(0.)),
+    BoxPlacement::stretch(Px(0.), Fraction(0.5)),
+);
+let page: Layout = Leaf::new().overlay(inset).into();
+let solution = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
+assert_eq!(solution.region(&1).unwrap().outer, Rect::new(150., 0., 150., 100.));
+```
+
+- Signed offsets can move a box beyond the frame. When insets cross,
+  the available length is zero at the start inset.
+- The requested size, minimum and maximum include padding and guides.
+  A minimum can make the box larger than the available space.
+  With two insets or neither, `placement.position` aligns the box.
 - Use `.frame(Frame::Padding)` to include the host's padding,
   `Frame::Outer` to include its guides, or `Frame::Root` for the enclosing
   root allocation. The padding frame expands the content by the declared

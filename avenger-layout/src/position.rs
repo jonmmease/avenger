@@ -32,11 +32,12 @@ pub enum Frame {
     Root,
 }
 
-/// One axis of an absolutely positioned box. A missing inset leaves that
-/// edge free. A single inset pins its edge. Otherwise alignment chooses
-/// where the box sits within the remaining space.
+/// Sizing and alignment in one dimension of a positioned box.
+/// Start and end mean left and right horizontally, top and bottom vertically.
+/// A single inset pins its edge. With both insets or neither, the placement
+/// aligns the box in the remaining space. The default fits content at the start.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Axis {
+pub struct BoxPlacement {
     pub start: Option<Offset>,
     pub end: Option<Offset>,
     pub placement: Placement,
@@ -46,7 +47,7 @@ pub struct Axis {
     pub max: Option<f32>,
 }
 
-impl Default for Axis {
+impl Default for BoxPlacement {
     fn default() -> Self {
         Self {
             start: None,
@@ -59,7 +60,8 @@ impl Default for Axis {
     }
 }
 
-impl Axis {
+impl BoxPlacement {
+    /// Fit the content and pin the start edge.
     pub fn start(offset: Offset) -> Self {
         Self {
             start: Some(offset),
@@ -67,11 +69,36 @@ impl Axis {
         }
     }
 
+    /// Fit the content and pin the end edge.
     pub fn end(offset: Offset) -> Self {
         Self {
             end: Some(offset),
             ..Self::default()
         }
+    }
+
+    /// Fill the space between two insets, subject to size limits.
+    pub fn stretch(start: Offset, end: Offset) -> Self {
+        Self {
+            start: Some(start),
+            end: Some(end),
+            placement: Placement::stretch(Position::Start),
+            ..Self::default()
+        }
+    }
+
+    /// Center the fitted box in the reference frame.
+    pub fn center() -> Self {
+        Self {
+            placement: Placement::fit(Position::Center),
+            ..Self::default()
+        }
+    }
+
+    /// Request a length in layout pixels, subject to size limits.
+    pub fn size(mut self, length: f32) -> Self {
+        self.size = Some(length);
+        self
     }
 
     pub(crate) fn fits(self) -> bool {
@@ -129,32 +156,25 @@ pub struct Overlay<Id = usize> {
     pub(crate) anchor: Option<Id>,
     pub(crate) frame: Frame,
     pub(crate) mapping: Option<Mapping>,
-    pub(crate) rect: Option<[f32; 4]>,
-    pub(crate) axes: Option<[Axis; 2]>,
+    pub(crate) placements: [BoxPlacement; 2],
 }
 
 impl<Id> Overlay<Id> {
-    /// Cover the host's content unless given a rectangle or axes.
+    /// Stretch to fill the reference frame, subject to size limits.
     pub fn new(node: impl Into<Layout<Id>>) -> Self {
         Self {
             node: Box::new(node.into()),
             anchor: None,
             frame: Frame::Content,
             mapping: None,
-            rect: None,
-            axes: None,
+            placements: [BoxPlacement::stretch(Offset::Px(0.), Offset::Px(0.)); 2],
         }
     }
 
-    /// Fractional coordinates of the two corners within the frame, from 0 to 1.
-    pub fn rect(mut self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        self.rect = Some([left, top, right, bottom]);
-        self
-    }
-
-    /// Size and align independently on each axis. Mutually exclusive with `rect`.
-    pub fn axes(mut self, horizontal: Axis, vertical: Axis) -> Self {
-        self.axes = Some([horizontal, vertical]);
+    /// Set the horizontal placement first and the vertical placement second.
+    /// Each placement uses the original reference frame for fractional insets.
+    pub fn position(mut self, horizontal: BoxPlacement, vertical: BoxPlacement) -> Self {
+        self.placements = [horizontal, vertical];
         self
     }
 

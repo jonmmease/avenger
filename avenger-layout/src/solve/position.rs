@@ -1,7 +1,7 @@
 //! Resolve each attachment against final in-flow geometry.
 use super::{Solver, box_max, length};
 use crate::{
-    Axis, Direction, Frame, LayoutError, Overflow, Rect,
+    BoxPlacement, Direction, Frame, LayoutError, Overflow, Rect,
     lower::{OverlayNode, Tree},
 };
 use std::{collections::HashMap, hash::Hash};
@@ -152,17 +152,10 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
         for overlay in &tree.overlays {
             let frame = self.reference(overlay)?;
             self.references.insert(overlay.root, rect(frame));
-            self.axes = overlay.axes;
+            self.placements = Some(&overlay.placements);
             let available = [0, 1].map(|d| {
                 let (start, end) = frame[d];
-                let span = end - start;
-                if let Some(axes) = overlay.axes {
-                    axes[d].range(start, span)
-                } else {
-                    // Fractional corners are coordinates, not opposing insets.
-                    let bounds = overlay.rect.unwrap_or([0., 0., 1., 1.]).map(f64::from);
-                    (start + bounds[d] * span, (bounds[d + 2] - bounds[d]) * span)
-                }
+                overlay.placements[d].range(start, end - start)
             });
             self.solve_root(
                 overlay.root,
@@ -191,12 +184,12 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             state.box_fit[root]
         };
         let span = available.unwrap_or(open);
-        let Some(axes) = self.axes else {
+        let Some(placements) = self.placements else {
             return (origin, origin + span);
         };
-        let axis = axes[d];
+        let placement = placements[d];
         let mut minimum = self.placement_min(root, dir);
-        if axis.fits() {
+        if placement.fits() {
             // A fit box must have room for its smallest line. A definite
             // flex slot can instead let the items overflow inside it.
             minimum = state.box_min[root];
@@ -205,7 +198,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                     .max(self.min_content_width(root) + state.contain[root].iter().sum::<f64>());
             }
         }
-        let (start, end) = self.positioned_range(root, dir, axis, span, minimum);
+        let (start, end) = self.positioned_range(root, dir, placement, span, minimum);
         (origin + start, origin + end)
     }
 
@@ -215,23 +208,23 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
         &self,
         root: usize,
         dir: Direction,
-        axis: Axis,
+        placement: BoxPlacement,
         span: f64,
         minimum: f64,
     ) -> (f64, f64) {
         let state = &self.states[dir.index()];
         let [before, after] = self.outside(root, dir);
         let extra = before + after;
-        let mut min = (minimum + extra).max(f64::from(axis.min.unwrap_or_default()));
+        let mut min = (minimum + extra).max(f64::from(placement.min.unwrap_or_default()));
         let mut max = (box_max(self.tree, state, root, dir) + extra)
-            .min(axis.max.map_or(f64::INFINITY, f64::from));
+            .min(placement.max.map_or(f64::INFINITY, f64::from));
         // Enforce pixel bounds before alignment. Expanding from the start
         // afterward would move a pinned end edge by a device pixel.
         if let Some(snap) = self.snap {
             min = snap.up(min);
             max = snap.down(max);
         }
-        let (delta, size) = axis.allocate(span, state.box_fit[root] + extra, min, max);
+        let (delta, size) = placement.allocate(span, state.box_fit[root] + extra, min, max);
         (delta + before, delta + size - after)
     }
 

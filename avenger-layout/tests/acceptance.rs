@@ -3404,7 +3404,14 @@ fn overlays_change_no_sizes_and_ignore_ancestor_matches() {
             let inset = leaf(0.0, 0.0)
                 .id("inset")
                 .slab(Side::Top, header(50.0).id("inset-header"));
-            first = first.overlay(Overlay::new(inset).rect(0.5, 0.0, 1.0, 0.5));
+            use avenger_layout::{
+                BoxPlacement,
+                Offset::{Fraction, Px},
+            };
+            first = first.overlay(Overlay::new(inset).position(
+                BoxPlacement::stretch(Fraction(0.5), Px(0.)),
+                BoxPlacement::stretch(Px(0.), Fraction(0.5)),
+            ));
         }
         auto_row([
             first,
@@ -3418,14 +3425,14 @@ fn overlays_change_no_sizes_and_ignore_ancestor_matches() {
         assert_eq!(content(&plain, id), content(&overlaid, id));
     }
     assert_eq!(content(&overlaid, "a"), Rect::new(0.0, 30.0, 100.0, 50.0));
-    // The overlay sits in the right half of the top half of a's content, and its own header
-    // keeps its 50 px instead of the match.
+    // The upper right quadrant is only 25 px tall. The inset keeps its own
+    // 50 px header minimum without joining the host's match group.
     assert_eq!(
         slot(&overlaid, "inset-header"),
         Rect::new(50.0, 30.0, 50.0, 50.0)
     );
     let inset = region(&overlaid, "inset");
-    assert_eq!(inset.slot, Rect::new(50.0, 30.0, 50.0, 25.0));
+    assert_eq!(inset.slot, Rect::new(50.0, 30.0, 50.0, 50.0));
     // The overlay comes after its host's subtree in drawing order.
     let order: Vec<Id> = overlaid.regions().filter_map(|r| r.id).collect();
     let position = |id| order.iter().position(|&o| o == id).unwrap();

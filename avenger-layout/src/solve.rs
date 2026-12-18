@@ -593,7 +593,7 @@ struct Solver<'a, 's, Id> {
     height_follows_width: bool,
     /// The lines that this solve's height pass broke each left or right stack that wraps into.
     broken_lines: Vec<Option<Vec<usize>>>,
-    axes: Option<[crate::Axis; 2]>,
+    placements: Option<&'a [crate::BoxPlacement; 2]>,
     references: std::collections::HashMap<usize, Rect>,
     shifts: Vec<[f64; 2]>,
 }
@@ -643,7 +643,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             overhang_grew: false,
             height_follows_width: false,
             broken_lines: vec![None; count],
-            axes: None,
+            placements: None,
             references: Default::default(),
             shifts: if tree.relative {
                 vec![[0.; 2]; count]
@@ -712,7 +712,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     ) -> Result<(), LayoutError> {
         let mut solves = 0;
         self.height_follows_width = available[0].is_some()
-            && (available[1].is_none() || self.axes.is_some_and(|a| a[1].fits()));
+            && (available[1].is_none() || self.placements.is_some_and(|a| a[1].fits()));
         self.measure_intrinsic(root)?;
         loop {
             solves += 1;
@@ -1577,7 +1577,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                     node == root
                         && !self.minimums
                         && (available.is_none()
-                            || self.axes.is_some_and(|a| a[direction.index()].fits())),
+                            || self.placements.is_some_and(|a| a[direction.index()].fits())),
                 );
             } else if let Some(owner) = self.plans[direction.index()].owner_plan[node] {
                 let content = self.states[direction.index()].content[node];
@@ -1598,8 +1598,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let state = &mut self.states[d];
         let snap = |r| self.snap.map_or(r, |s| s.range(r));
         let range = if root && !flex { snap(slot) } else { slot };
-        let outer = if root && self.axes.is_some() {
-            // The positioning axis already resolved size, alignment and overflow.
+        let outer = if root && self.placements.is_some() {
+            // The overlay placement already resolved size, alignment and overflow.
             range
         } else if (root || flex || item) && length(slot) < min {
             (range.0, range.0 + min)
@@ -2258,7 +2258,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             let key = tree.answer_key(node, id);
             let ask_min = matches!(tree.nodes[node].kind, NodeKind::Leaf { .. })
                 && (tree.is_flex_item(node)
-                    || (node == root && self.axes.is_some_and(|a| a[0].fits())));
+                    || (node == root && self.placements.is_some_and(|a| a[0].fits())));
             let queries = directions
                 .iter()
                 .copied()
@@ -2414,8 +2414,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let Some(height) = available[1] else {
             return Ok(true);
         };
-        let height = match self.axes {
-            Some(axes) => length(self.positioned_range(root, V, axes[1], height, 0.)),
+        let height = match self.placements {
+            Some(placements) => length(self.positioned_range(root, V, placements[1], height, 0.)),
             None => height,
         };
         let deficit = self.states[1].box_min[root] - height;

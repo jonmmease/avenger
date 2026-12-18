@@ -70,7 +70,7 @@ pub use node::{
     Layout, Leaf, Overflow, Placement, Position, Sizing, Slab, SlabStack, SolveOptions, Tag, Track,
     TrackSize, VConcat, Wrap,
 };
-pub use position::{Axis, Frame, Offset, Overlay};
+pub use position::{BoxPlacement, Frame, Offset, Overlay};
 pub use report::{GapAt, PointExplanation, TrackAt, Warning};
 pub use solution::{Cell, GridTracks, PathStep, Region, RegionKind, Solution, TrackSpan};
 pub use validate::LayoutError;

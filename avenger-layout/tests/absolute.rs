@@ -1,5 +1,5 @@
 use avenger_layout::{
-    Axis, Edges, Flex, Frame, Grid, GridSlot, HConcat, Layout, LayoutError, Leaf,
+    BoxPlacement, Edges, Flex, Frame, Grid, GridSlot, HConcat, Layout, LayoutError, Leaf,
     Offset::{Fraction, Px},
     Overlay, PathStep, Placement, Position, Rect, Side, Size, Slab, SolveOptions, Track,
 };
@@ -11,7 +11,7 @@ fn corner_badge_leaves_the_host_alone() {
     let plain = host.measure(&opts, &mut ()).unwrap();
     let page = host.overlay(
         Overlay::new(Leaf::new().id(1).min_size(Size::new(60., 20.)))
-            .axes(Axis::end(Px(8.)), Axis::start(Px(8.))),
+            .position(BoxPlacement::end(Px(8.)), BoxPlacement::start(Px(8.))),
     );
     let measured = page.measure(&opts, &mut ()).unwrap();
     let s = measured.solution();
@@ -20,21 +20,32 @@ fn corner_badge_leaves_the_host_alone() {
     assert_eq!(measured.min_size().unwrap(), plain.min_size().unwrap());
 }
 
-fn fill() -> Axis {
-    Axis {
-        placement: Placement::stretch(Position::Start),
-        ..Axis::default()
-    }
+fn fill() -> BoxPlacement {
+    BoxPlacement::stretch(Px(0.), Px(0.))
+}
+
+#[test]
+fn default_overlay_stretches_and_explicit_sizes_center() {
+    let child = |id| Leaf::new().id(id).max_content(Size::new(40., 20.));
+    let page: Layout = Leaf::new()
+        .overlay(Overlay::new(child(1)))
+        .overlay(Overlay::new(child(2)).position(fill(), fill()))
+        .overlay(Overlay::new(child(3)).position(
+            BoxPlacement::center().size(120.),
+            BoxPlacement::center().size(80.),
+        ))
+        .into();
+    let s = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
+    let full = s.region(&1).unwrap().outer;
+    assert_eq!(full, Rect::new(0., 0., 300., 200.));
+    assert_eq!(s.region(&2).unwrap().outer, full);
+    assert_eq!(s.region(&3).unwrap().outer, Rect::new(90., 60., 120., 80.));
 }
 
 #[test]
 fn percentages_follow_the_original_frame_across_resizes() {
-    let x = Axis {
-        start: Some(Fraction(0.1)),
-        end: Some(Px(12.)),
-        ..fill()
-    };
-    let badge = Overlay::new(Leaf::new().id(2)).axes(x, Axis::default());
+    let x = BoxPlacement::stretch(Fraction(0.1), Px(12.));
+    let badge = Overlay::new(Leaf::new().id(2)).position(x, BoxPlacement::default());
     let page: Layout = Leaf::new().id(1).overlay(badge).into();
     let mut measured = page
         .measure(&SolveOptions::sized(300., 200.), &mut ())
@@ -54,19 +65,11 @@ fn percentages_follow_the_original_frame_across_resizes() {
 
 #[test]
 fn pinning_fit_and_stretch_use_the_final_constrained_size() {
-    let fixed = Axis {
-        size: Some(40.),
-        ..Axis::default()
-    };
-    let both = Axis {
-        start: Some(Px(8.)),
-        end: Some(Px(8.)),
-        ..fill()
-    };
+    let both = BoxPlacement::stretch(Px(8.), Px(8.));
     for (x, left, width) in [
         (both, 8., 84.),
         (
-            Axis {
+            BoxPlacement {
                 max: Some(40.),
                 placement: Placement::stretch(Position::Center),
                 ..both
@@ -75,7 +78,7 @@ fn pinning_fit_and_stretch_use_the_final_constrained_size() {
             40.,
         ),
         (
-            Axis {
+            BoxPlacement {
                 min: Some(120.),
                 placement: Placement::fit(Position::End),
                 ..both
@@ -83,40 +86,19 @@ fn pinning_fit_and_stretch_use_the_final_constrained_size() {
             -28.,
             120.,
         ),
-        (
-            Axis {
-                start: Some(Px(60.)),
-                end: Some(Px(60.)),
-                ..fill()
-            },
-            60.,
-            0.,
-        ),
-        (
-            Axis {
-                end: Some(Px(-5.)),
-                ..fixed
-            },
-            65.,
-            40.,
-        ),
-        (
-            Axis {
-                end: Some(Px(120.)),
-                ..fixed
-            },
-            -60.,
-            40.,
-        ),
-        (Axis::end(Px(8.)), 0., 92.),
+        (BoxPlacement::stretch(Px(60.), Px(60.)), 60., 0.),
+        (BoxPlacement::end(Px(-5.)).size(40.), 65., 40.),
+        (BoxPlacement::end(Px(120.)).size(40.), -60., 40.),
+        (BoxPlacement::center().size(40.), 30., 40.),
+        (BoxPlacement::end(Px(8.)), 0., 92.),
     ] {
         let page: Layout = Leaf::new()
             .overlay(
-                Overlay::new(Leaf::new().id(1).max_content(Size::new(150., 60.))).axes(
+                Overlay::new(Leaf::new().id(1).max_content(Size::new(150., 60.))).position(
                     x,
-                    Axis {
+                    BoxPlacement {
                         max: Some(30.),
-                        ..Axis::end(Px(5.))
+                        ..BoxPlacement::end(Px(5.))
                     },
                 ),
             )
@@ -169,7 +151,7 @@ fn content_padding_outer_and_root_have_distinct_bounds() {
 fn named_anchor_can_follow_a_later_sibling_and_its_relative_move() {
     let badge = Overlay::new(Leaf::new().id(3).min_size(Size::new(10., 5.)))
         .anchor(2)
-        .axes(Axis::end(Px(4.)), Axis::start(Px(3.)));
+        .position(BoxPlacement::end(Px(4.)), BoxPlacement::start(Px(3.)));
     let host = Leaf::new().id(1).overlay(badge);
     let anchor = avenger_layout::VConcat::new([Leaf::new().id(4)])
         .id(2)
@@ -203,7 +185,7 @@ fn named_anchor_can_follow_a_later_sibling_and_its_relative_move() {
 #[test]
 fn relative_grid_moves_its_tracks_guides_flex_lines_and_nested_badges_once() {
     let badge = Overlay::new(Leaf::new().id(4).min_size(Size::new(12., 10.)))
-        .axes(Axis::end(Px(2.)), Axis::start(Px(2.)));
+        .position(BoxPlacement::end(Px(2.)), BoxPlacement::start(Px(2.)));
     let row = Flex::row()
         .id(2)
         .child(Leaf::new().id(3).min_size(Size::new(30., 10.)))
@@ -214,7 +196,9 @@ fn relative_grid_moves_its_tracks_guides_flex_lines_and_nested_badges_once() {
         .child(GridSlot::new(0, 0), row)
         .relative(Px(8.), Px(-4.));
     let base: Layout = Leaf::new()
-        .overlay(Overlay::new(grid).axes(Axis::start(Px(20.)), Axis::start(Px(10.))))
+        .overlay(
+            Overlay::new(grid).position(BoxPlacement::start(Px(20.)), BoxPlacement::start(Px(10.))),
+        )
         .into();
     let opts = SolveOptions {
         explain: true,
@@ -273,30 +257,23 @@ fn invalid_attachments_are_rejected() {
     for o in [
         child().anchor(2),
         child().anchor(3),
-        child().axes(Axis::start(Px(f32::NAN)), fill()),
-        child().axes(
-            Axis {
-                size: Some(-1.),
-                ..fill()
-            },
-            fill(),
-        ),
-        child().axes(
-            Axis {
+        child().position(BoxPlacement::start(Px(f32::NAN)), fill()),
+        child().position(BoxPlacement::center().size(-1.), fill()),
+        child().position(
+            BoxPlacement {
                 min: Some(8.),
                 max: Some(4.),
                 ..fill()
             },
             fill(),
         ),
-        child().axes(fill(), fill()).rect(0., 0., 1., 1.),
         child().map_frame(|_| Rect::new(0., 0., f32::INFINITY, 2.)),
         Overlay::new(Leaf::new().id(2).overlay(Overlay::new(Leaf::new().id(1)))),
     ] {
         assert!(solve(o).is_err());
     }
     assert!(matches!(
-        solve(child().axes(Axis::start(Fraction(f32::MAX)), fill())),
+        solve(child().position(BoxPlacement::start(Fraction(f32::MAX)), fill())),
         Err(LayoutError::CoordinateOverflow)
     ));
 }
@@ -309,12 +286,12 @@ fn end_alignment_counts_flush_guides_even_when_stretch_hits_a_maximum() {
         .overflow(Side::Right, avenger_layout::Overflow::Flush)
         .slab(Side::Right, Slab::new().id(2).min_width(12.))
         .overlay(Overlay::new(Leaf::new().id(3)).frame(Frame::Outer));
-    let x = Axis {
-        end: Some(Px(8.)),
-        ..fill()
+    let x = BoxPlacement {
+        placement: Placement::stretch(Position::Start),
+        ..BoxPlacement::end(Px(8.))
     };
     let page: Layout = Leaf::new()
-        .overlay(Overlay::new(panel).axes(x, fill()))
+        .overlay(Overlay::new(panel).position(x, fill()))
         .into();
     let s = page.solve(&SolveOptions::sized(100., 40.)).unwrap();
     let panel = s.region(&1).unwrap();
@@ -336,10 +313,13 @@ fn fitted_toolbar_reflows_before_bottom_alignment_and_nested_placement() {
             .child(child())
             .overlay(
                 Overlay::new(Leaf::new().id(2).min_size(Size::new(4., 4.)))
-                    .axes(Axis::end(Px(0.)), Axis::end(Px(0.))),
+                    .position(BoxPlacement::end(Px(0.)), BoxPlacement::end(Px(0.))),
             );
         Leaf::new()
-            .overlay(Overlay::new(toolbar).axes(Axis::end(Px(inset)), Axis::end(Px(8.))))
+            .overlay(
+                Overlay::new(toolbar)
+                    .position(BoxPlacement::end(Px(inset)), BoxPlacement::end(Px(8.))),
+            )
             .into()
     };
     let opts = SolveOptions::sized(120., 100.);
@@ -363,7 +343,7 @@ fn fitted_toolbar_reflows_before_bottom_alignment_and_nested_placement() {
 fn snapping_a_minimum_outward_preserves_the_pinned_edge() {
     let badge = Flex::row().id(1).min_width(10.);
     let page: Layout = Leaf::new()
-        .overlay(Overlay::new(badge).axes(Axis::end(Px(4.)), fill()))
+        .overlay(Overlay::new(badge).position(BoxPlacement::end(Px(4.)), fill()))
         .into();
     let solution = page
         .solve(&SolveOptions {
@@ -378,34 +358,22 @@ fn snapping_a_minimum_outward_preserves_the_pinned_edge() {
 
 #[test]
 fn aspect_tracks_fit_the_positioned_height() {
-    for (axis, expected) in [
+    for (vertical, expected) in [
+        (fill().size(100.), 100.),
         (
-            Axis {
-                size: Some(100.),
-                ..fill()
-            },
-            100.,
-        ),
-        (
-            Axis {
+            BoxPlacement {
                 max: Some(100.),
                 ..fill()
             },
             100.,
         ),
-        (
-            Axis {
-                size: Some(200.),
-                ..Axis::start(Px(350.))
-            },
-            200.,
-        ),
+        (BoxPlacement::start(Px(350.)).size(200.), 200.),
     ] {
         let plot = Grid::new([Track::fr(1.)], [Track::aspect(0, 1.)])
             .child(GridSlot::new(0, 0), Leaf::new().id(1))
             .fit_aspect();
         let page: Layout = Leaf::new()
-            .overlay(Overlay::new(plot).axes(fill(), axis))
+            .overlay(Overlay::new(plot).position(fill(), vertical))
             .into();
         let s = page.solve(&SolveOptions::sized(400., 400.)).unwrap();
         let content = s.region(&1).unwrap().content;
@@ -421,10 +389,11 @@ fn fitted_row_keeps_its_intrinsic_minimum_and_natural_width() {
     let natural = Flex::wrap(FlexWrap::Greedy)
         .item(FlexItem::new(item(3)).basis(180.))
         .child(item(4));
-    let axes = |row| Overlay::new(row).axes(Axis::end(Px(8.)), Axis::default());
+    let pinned =
+        |row| Overlay::new(row).position(BoxPlacement::end(Px(8.)), BoxPlacement::default());
     let page: Layout = Leaf::new()
-        .overlay(axes(buttons))
-        .overlay(axes(natural))
+        .overlay(pinned(buttons))
+        .overlay(pinned(natural))
         .into();
     for width in [100., 200.] {
         let s = page.solve(&SolveOptions::sized(width, 80.)).unwrap();
@@ -482,7 +451,7 @@ fn fitted_text_uses_its_measured_minimum_even_outside_the_frame() {
     }
     let label = Leaf::new().id(1).max_content(Size::new(80., 20.));
     let page: Layout = Leaf::new()
-        .overlay(Overlay::new(label).axes(Axis::end(Px(120.)), Axis::default()))
+        .overlay(Overlay::new(label).position(BoxPlacement::end(Px(120.)), BoxPlacement::default()))
         .into();
     let mut measured = page
         .measure(&SolveOptions::sized(200., 60.), &mut Text)

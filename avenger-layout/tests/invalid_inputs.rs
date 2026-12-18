@@ -1,7 +1,7 @@
 use avenger_layout::{
-    Direction, Distribute, Edges, Gap, Grid, GridSlot, HConcat, Layout, LayoutError, Leaf, Measure,
-    Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack, SolveOptions,
-    Track, VConcat, Wrap,
+    BoxPlacement, Direction, Distribute, Edges, Gap, Grid, GridSlot, HConcat, Layout, LayoutError,
+    Leaf, Measure, Measurement, Offset, Overflow, Overlay, Placement, Position, Side, Size, Slab,
+    SlabStack, SolveOptions, Track, VConcat, Wrap,
 };
 
 type L = Layout<&'static str>;
@@ -53,7 +53,10 @@ fn non_finite_inputs_are_rejected() {
             HConcat::new([leaf()]).track(0, Track::px(bad)).into(),
             HConcat::new([leaf()]).tracks(Track::fr(bad)).into(),
             leaf()
-                .overlay(Overlay::new(leaf()).rect(0.0, 0.0, bad, 1.0))
+                .overlay(Overlay::new(leaf()).position(
+                    BoxPlacement::end(Offset::Fraction(bad)),
+                    BoxPlacement::default(),
+                ))
                 .into(),
             Grid::new(auto(1), [Track::aspect(0, bad)]).into(),
             leaf()
@@ -350,23 +353,6 @@ fn matched_tracks_must_be_declared_alike() {
         auto(1),
     );
     assert!(solve(unmatched).is_ok());
-}
-
-#[test]
-fn overlay_fractions_must_form_a_rectangle_in_the_frame() {
-    for rect in [
-        [0.5, 0.0, 0.5, 1.0],
-        [0.0, 0.8, 1.0, 0.2],
-        [-0.1, 0.0, 1.0, 1.0],
-        [0.0, 0.0, 1.0, 1.5],
-    ] {
-        let [left, top, right, bottom] = rect;
-        let layout = leaf().overlay(Overlay::new(leaf()).rect(left, top, right, bottom));
-        assert!(
-            matches!(solve(layout), Err(LayoutError::InvalidOverlayRect { .. })),
-            "{rect:?}"
-        );
-    }
 }
 
 struct Answers(Measurement);

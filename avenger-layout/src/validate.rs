@@ -90,9 +90,6 @@ pub enum LayoutError {
         side: Side,
         tag: Tag,
     },
-    /// An overlay's fractions are outside 0 to 1, or its left is not before its right or its
-    /// top before its bottom.
-    InvalidOverlayRect { path: Vec<PathStep> },
     /// A measurement's size or overhang is NaN, infinite or negative, its range is not a range,
     /// or it gives an overhang for a leaf that is not a slab.
     InvalidMeasurement { path: Vec<PathStep> },
@@ -198,12 +195,6 @@ impl fmt::Display for LayoutError {
                 f,
                 "{}: two {side:?} slabs or stacks have tag {tag}, which a container around them \
                  collapses or merges",
-                path_text(path)
-            ),
-            Self::InvalidOverlayRect { path } => write!(
-                f,
-                "{}: an overlay's fractions must lie from 0 to 1, left before right and top \
-                 before bottom",
                 path_text(path)
             ),
             Self::InvalidMeasurement { path } => write!(
@@ -351,43 +342,27 @@ pub(crate) fn validate<Id: Eq + Hash>(
     check_shared_slabs(tree)?;
     for overlay in &tree.overlays {
         let path = &tree.nodes[overlay.root].path;
-        if let Some(axes) = overlay.axes {
-            if overlay.rect.is_some() {
-                return Err(LayoutError::InvalidValue {
+        for (placement, direction) in overlay.placements.into_iter().zip(Direction::BOTH) {
+            check_offsets(path, [placement.start, placement.end].into_iter().flatten())?;
+            for (field, value) in [
+                ("positioned size", placement.size),
+                ("positioned minimum", placement.min),
+                ("positioned maximum", placement.max),
+            ] {
+                if let Some(value) = value {
+                    non_negative(path, field, value)?;
+                }
+            }
+            if placement
+                .min
+                .zip(placement.max)
+                .is_some_and(|(min, max)| min > max)
+            {
+                return Err(LayoutError::MaxBelowMin {
                     path: path.clone(),
-                    field: "fractional rect with positioning axes",
+                    direction,
                 });
             }
-            for (axis, direction) in axes.into_iter().zip(Direction::BOTH) {
-                check_offsets(path, [axis.start, axis.end].into_iter().flatten())?;
-                for (field, value) in [
-                    ("positioned size", axis.size),
-                    ("positioned minimum", axis.min),
-                    ("positioned maximum", axis.max),
-                ] {
-                    if let Some(value) = value {
-                        non_negative(path, field, value)?;
-                    }
-                }
-                if axis.min.zip(axis.max).is_some_and(|(min, max)| min > max) {
-                    return Err(LayoutError::MaxBelowMin {
-                        path: path.clone(),
-                        direction,
-                    });
-                }
-            }
-        }
-        let Some(bounds) = overlay.rect else { continue };
-        let [left, top, right, bottom] = bounds;
-        if bounds.iter().any(|value| !value.is_finite()) {
-            return Err(LayoutError::NonFiniteInput {
-                path: path.clone(),
-                field: "overlay fraction",
-            });
-        }
-        let in_unit = |value: f32| (0.0..=1.0).contains(&value);
-        if !bounds.into_iter().all(in_unit) || left >= right || top >= bottom {
-            return Err(LayoutError::InvalidOverlayRect { path: path.clone() });
         }
     }
     Ok(())
