@@ -183,6 +183,19 @@ pub struct PlotFacet {
 }
 
 impl PlotRef<'_> {
+    /// A requested scale stays local when the host has no matching channel.
+    pub(crate) fn scale_host(&self, tree: &Tree<'_>, channel: Channel) -> Option<usize> {
+        let host = self.host?;
+        (self.control?.inherit_scales.contains(&(channel as i32))
+            && tree.plots[host].layers.clone().any(|i| {
+                tree.layers[i]
+                    .mark
+                    .encodings()
+                    .any(|(c, e)| c == channel && e.scale.is_some())
+            }))
+        .then_some(host)
+    }
+
     /// The margin reserved at each end of a Cartesian position scale.
     pub fn inset(&self, channel: Channel) -> f32 {
         match &self.plot.coord {
@@ -1002,18 +1015,9 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
         for (channel, encoding) in layer.mark.encodings() {
             if let Some(spec) = &encoding.scale {
                 let plot = &tree.plots[layer.plot];
-                if let (Some(host), Some(control)) = (plot.host, plot.control) {
-                    if control.inherit_scales.contains(&(channel as i32))
-                        && tree.plots[host].layers.clone().any(|i| {
-                            tree.layers[i]
-                                .mark
-                                .encodings()
-                                .any(|(c, e)| c == channel && e.scale.is_some())
-                        })
-                    {
-                        consumers.push((host, index, channel));
-                        continue;
-                    }
+                if let Some(host) = plot.scale_host(tree, channel) {
+                    consumers.push((host, index, channel));
+                    continue;
                 }
                 let mut entry_keys = vec![(channel, "", scope(tree, layer, channel))];
                 if !spec.family.is_empty() {

@@ -347,7 +347,11 @@ impl Checker<'_> {
         for group in &resolved.scales {
             for member in group.members.iter().filter(|m| !m.fits) {
                 let layer = &resolved.tree.layers[member.layer];
-                if resolved.tree.plots[layer.plot].host.is_none() {
+                // A local tool layer can also have fits == false.
+                if resolved.tree.plots[layer.plot]
+                    .scale_host(&resolved.tree, member.channel)
+                    .is_none()
+                {
                     continue;
                 }
                 let encoding = layer.mark.encoding(member.channel).expect(REQUIRED);
