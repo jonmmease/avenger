@@ -12,6 +12,9 @@ use avenger_sql_syntax::{
 use datafusion::arrow::datatypes::DataType;
 use std::{cell::RefCell, collections::HashMap};
 
+pub(crate) const MAX_TYPE_NODES: usize = 65_536;
+pub(crate) const MAX_TYPE_DEPTH: usize = 128;
+
 type Result<T> = std::result::Result<T, TypeError>;
 type Modules<'a> = dyn Fn(&[String]) -> Option<String> + 'a;
 
@@ -314,7 +317,7 @@ impl<'a> Resolver<'a> {
             // Shared Arrow fields become owned subtrees in Ty. Bound that
             // expansion even when declarations form a small acyclic diamond.
             fn fits(data: &DataType, remaining: &mut usize, depth: usize) -> bool {
-                if depth > 128 || *remaining == 0 {
+                if depth > MAX_TYPE_DEPTH || *remaining == 0 {
                     return false;
                 }
                 *remaining -= 1;
@@ -326,7 +329,8 @@ impl<'a> Resolver<'a> {
                     _ => true,
                 }
             }
-            if fits(&data, &mut 65536, 0) {
+            let mut left = MAX_TYPE_NODES;
+            if fits(&data, &mut left, 0) {
                 Ok(data)
             } else {
                 Err(TypeError::new(

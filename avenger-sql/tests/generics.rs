@@ -38,8 +38,8 @@ FROM UNNEST([1]) AS n |> SELECT pair(n,2.5).low AS widened, pair('a').low AS tex
 
 #[tokio::test]
 async fn aggregate_and_window_calls_use_the_concrete_type() {
-    let sql="CREATE AGGREGATE FUNCTION smallest<T>(v T) RETURNS T AS (MIN(v));
-CREATE FUNCTION running_min<T>(x T) OVER w RETURNS T AS (MIN(x) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
+    let sql="CREATE AGGREGATE FUNCTION smallest<T>(v T) RETURNS T AS (MIN(CAST(v AS T)));
+CREATE FUNCTION running_min<T>(x T) OVER w RETURNS T AS (MIN(CAST(x AS T)) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
 FROM UNNEST([2,1]) AS n |> SELECT running_min(n) OVER (ORDER BY n) AS m |> AGGREGATE smallest(m) AS result";
     let rows = pass::run(sql).await.unwrap();
     assert_eq!(rows[0].num_rows(), 1);
@@ -123,8 +123,64 @@ fn selected_charts_are_distinct_from_bytes() {
 RETURNS TABLE<COLUMN(c) T> AS (FROM src |> SELECT c AS COLUMN(c));
 FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL keep(ch)";
     assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let cast = sql.replace(
+        "RETURNS TABLE<COLUMN(c) T> AS (FROM src |> SELECT c AS COLUMN(c))",
+        "AS (FROM src |> SELECT SAFE_CAST('x' AS T) AS result)",
+    );
+    let errors = pass::errors(&cast);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("chart cannot be a cast target")),
+        "{errors:?}"
+    );
     let bad = sql.replace("OF src)", "OF src, d T DEFAULT b'x')");
     assert!(!pass::errors(&bad).is_empty());
+}
+
+#[tokio::test]
+async fn typed_constructors_keep_chart_fields_distinct_from_binary_data() {
+    let sql = |body: &str| {
+        format!(
+            "CREATE TABLE FUNCTION wrap<T>(src ANY TABLE, c COLUMN<T> OF src)
+        {body}; FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL wrap(ch)"
+        )
+    };
+    for value in ["STRUCT<c T>(c)", "STRUCT<c T>{c: c}"] {
+        let batches = pass::run(&sql(&format!(
+            "RETURNS TABLE<s STRUCT<c T>> AS (FROM src |> SELECT {value} AS s)"
+        )))
+        .await
+        .unwrap();
+        let schema = batches[0].schema();
+        let datafusion::arrow::datatypes::DataType::Struct(fields) = schema.field(0).data_type()
+        else {
+            panic!("{value}")
+        };
+        assert_eq!(
+            fields[0].metadata(),
+            avenger_chart::chart_field("c", true).metadata(),
+            "{value}"
+        );
+    }
+    for value in [
+        "ARRAY<STRUCT<c T>>[STRUCT(b'bad' AS c)]",
+        "STRUCT<v BYTES>(c)",
+        "ARRAY<BYTES>[c]",
+        "CAST(STRUCT<c T>(c) AS STRUCT<c BYTES>)",
+    ] {
+        let errors = pass::errors(&sql(&format!("AS (FROM src |> SELECT {value} AS s)")));
+        assert!(!errors.is_empty(), "{value}");
+    }
+    let errors = pass::errors(&sql(
+        "AS (FROM src |> IF SAFE_CAST('x' AS T) IS NULL THEN ())",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("chart cannot be a cast target")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -555,4 +611,43 @@ fn a_child_can_use_a_type_bound_by_its_parents_view() {
             .any(|e| e.0.contains("only known in the view")),
         "{errors:?}"
     );
+}
+
+#[tokio::test]
+async fn casts_and_empty_arrays_read_the_specialization() {
+    let sql = "CREATE FUNCTION parse_or<T>(s STRING, fallback T) RETURNS T AS (
+        COALESCE(SAFE_CAST(s AS T), fallback));
+    CREATE FUNCTION empty_for<T>(v T) AS (ARRAY<STRUCT<value T>>[]);
+    CREATE FUNCTION blank<T>(v T) AS (CAST(NULL AS STRUCT<value T>));
+    FROM one_row |> SELECT parse_or('23',0) AS a, parse_or('bad',CAST(2 AS FLOAT64)) AS b,
+        empty_for(DATE '2025-01-01') AS c, blank('x') AS d";
+    let concrete = "FROM one_row |> SELECT 23 AS a, CAST(2 AS FLOAT64) AS b,
+        ARRAY<STRUCT<value DATE>>[] AS c, CAST(NULL AS STRUCT<value STRING>) AS d";
+    assert_eq!(pass::rows(sql).await, pass::rows(concrete).await);
+    assert!(pass::run(&sql.replace("SAFE_CAST", "CAST")).await.is_err());
+    for cast in ["CAST", "SAFE_CAST"] {
+        let sql = format!(
+            "CREATE FUNCTION f<T>(v T) AS ({cast}('bad' AS T)); FROM one_row |> SELECT f([1])"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|e| e.0.contains("Invalid cast")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn generic_casts_in_guards_keep_the_static_rules() {
+    let sql = "CREATE TABLE FUNCTION choose<T>(src ANY TABLE, v COLUMN<T> OF src) AS (
+        FROM src |> IF SAFE_CAST('bad' AS T) IS NULL THEN (|> SELECT v AS ok)
+        ELSE (|> SELECT missing));
+        FROM t |> CALL choose(x)";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    assert!(pass::errors(&sql.replace("choose(x)", "choose(s)"))
+        .iter()
+        .any(|e| e.0.contains("missing")));
+    assert!(pass::errors(&sql.replace("'bad'", "v"))
+        .iter()
+        .any(|e| e.0.contains("constant condition")));
 }

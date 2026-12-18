@@ -26,10 +26,11 @@ impl TypeScope {
         aliases: &Resolver<'_>,
         syntax: &ast::Type,
     ) -> Result<Ty, TypeError> {
-        self.resolve_in(aliases, syntax, &mut 65536, 0)
+        let mut left = crate::aliases::MAX_TYPE_NODES;
+        self.resolve_in(aliases, syntax, &mut left, 0)
     }
 
-    fn resolve_in(
+    pub(super) fn resolve_in(
         &self,
         aliases: &Resolver<'_>,
         syntax: &ast::Type,
@@ -37,7 +38,7 @@ impl TypeScope {
         depth: usize,
     ) -> Result<Ty, TypeError> {
         let limit = || TypeError::new(syntax.range(), "Expanded type alias is too large");
-        if depth > 128 || *left == 0 {
+        if depth > crate::aliases::MAX_TYPE_DEPTH || *left == 0 {
             return Err(limit());
         }
         if !self.0.is_empty() {
@@ -97,7 +98,7 @@ impl TypeScope {
 
 // Bound types and aliases can occur many times in a single destination.
 fn fits(ty: &Ty, left: &mut usize, depth: usize) -> bool {
-    if *left == 0 || depth > 128 {
+    if *left == 0 || depth > crate::aliases::MAX_TYPE_DEPTH {
         return false;
     }
     *left -= 1;
@@ -108,12 +109,28 @@ fn fits(ty: &Ty, left: &mut usize, depth: usize) -> bool {
     }
 }
 
+pub(super) fn has_chart(ty: &Ty) -> bool {
+    match ty {
+        Ty::Chart => true,
+        Ty::Array(t) => has_chart(t),
+        Ty::Struct(fields) => fields.iter().any(|(_, t)| has_chart(t)),
+        _ => false,
+    }
+}
+
 fn body(node: &SyntaxNode) -> bool {
     ast::FunctionBody::can_cast(node.kind()) || ast::ComponentBody::can_cast(node.kind())
 }
 
 fn target(node: SyntaxNode) -> Option<ast::Type> {
-    ast::TypeTestExpr::cast(node)?.ty()
+    use avenger_sql_syntax::SyntaxKind::*;
+    match node.kind() {
+        TYPE_TEST_EXPR => ast::TypeTestExpr::cast(node)?.ty(),
+        CAST_EXPR => ast::CastExpr::cast(node)?.ty(),
+        ARRAY_EXPR => ast::ArrayExpr::cast(node)?.ty(),
+        STRUCT_FIELD if node.parent()?.kind() == STRUCT_EXPR => ast::StructField::cast(node)?.ty(),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,7 +190,7 @@ impl Generics {
         Some(name.to_ascii_uppercase())
     }
 
-    pub(super) fn validate_tests(
+    pub(super) fn validate_body_types(
         &self,
         pass: &mut Pass<'_>,
         root: &avenger_sql_syntax::SyntaxNode,
@@ -185,6 +202,31 @@ impl Generics {
             }
             self.test_parameter(pass, &test)?;
             self.pattern(pass, &test.ty()?)?;
+        }
+        if !self.is_empty() {
+            for node in root.children().filter(body).flat_map(|b| b.descendants()) {
+                if ast::TypeTestExpr::can_cast(node.kind())
+                    || (!ast::BracedExpr::can_cast(node.kind()) && target(node.clone()).is_none())
+                    || super::pipe_if::in_branch(&node)
+                {
+                    continue;
+                }
+                if let Some(named) =
+                    ast::BracedExpr::cast(node.clone()).and_then(|b| b.named_type())
+                {
+                    if named.name_ref().and_then(|n| n.text()).is_some_and(|name| {
+                        self.names
+                            .iter()
+                            .any(|(key, _)| key.eq_ignore_ascii_case(&name))
+                    }) {
+                        pass.error(named.range(), "NEW requires a concrete struct alias");
+                        return None;
+                    }
+                }
+                if let Some(ty) = target(node) {
+                    self.pattern(pass, &ty)?;
+                }
+            }
         }
         Some(())
     }

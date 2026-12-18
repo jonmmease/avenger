@@ -3028,6 +3028,15 @@ impl Pass<'_> {
         target
     }
 
+    pub(super) fn cast_target(&mut self, target: &ast::Type) -> Option<Ty> {
+        let ty = self.body_type(target)?;
+        if super::generic::has_chart(&ty) {
+            self.error(target.range(), "A chart cannot be a cast target");
+            return None;
+        }
+        Some(ty)
+    }
+
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {
         let range = cast_expr.syntax().text_range();
 
@@ -3041,20 +3050,15 @@ impl Pass<'_> {
             );
             return None;
         }
-        let target = match self.aliases.resolve(&target) {
-            Ok(target) => target,
-            Err(error) => {
-                self.error(error.range, error.message);
-                return None;
-            }
-        };
-        let value = self.typed_child(&cast_expr.expr()?, Ty::of_arrow(&target).as_ref(), scope)?;
+        let ty = self.cast_target(&target)?;
+        let value = self.typed_child(&cast_expr.expr()?, Some(&ty), scope)?;
         let from = self.type_of(&value, scope)?;
-        let target = Self::refine_interval(target, &from);
-        let castable = match (Ty::of_arrow(&from), Ty::of_arrow(&target)) {
-            (Some(from), Some(to)) => castable(&from, &to),
-            _ => false,
-        };
+        let target = Self::refine_interval(ty.arrow(), &from);
+        let castable = !is_chart_expr(&value, scope.schema)
+            && Ty::of_arrow(&from).is_some_and(|source| {
+                !super::generic::has_chart(&source)
+                    && Ty::of_arrow(&target).is_some_and(|to| castable(&source, &to))
+            });
         if !castable {
             self.error(
                 range,
@@ -3147,17 +3151,23 @@ impl Pass<'_> {
         }
     }
 
+    // Check the SQL types before coercion can turn a chart into bytes
+    // or attach a chart field to an arbitrary binary value.
+    fn compatible_chart_fields(source: &Ty, target: &Ty) -> bool {
+        if !super::generic::has_chart(source) && !super::generic::has_chart(target) {
+            return true;
+        }
+        if matches!(source, Ty::Array(t) if **t == Ty::Null) && matches!(target, Ty::Array(_)) {
+            return true;
+        }
+        library::form::coercion(source, false, target).is_some()
+    }
+
     fn array(&mut self, array: &ast::ArrayExpr, scope: Scope) -> Option<Expr> {
         let range = array.syntax().text_range();
 
         let declared = match array.ty() {
-            Some(ty) => match self.aliases.resolve(&ty) {
-                Ok(ty) => Some(Ty::of_arrow(&ty)?),
-                Err(error) => {
-                    self.error(error.range, error.message);
-                    return None;
-                }
-            },
+            Some(ty) => Some(self.body_type(&ty)?),
             None => None,
         };
         let elements: Vec<Expr> = array
@@ -3177,7 +3187,14 @@ impl Pass<'_> {
                     ty
                 };
                 let elements = (elements.into_iter())
-                    .map(|element| self.coerce_to(element, &ty, scope))
+                    .map(|element| {
+                        let source = self.call_input(&element, None, scope)?.ty;
+                        if !Self::compatible_chart_fields(&source, &ty) {
+                            self.error(range, format!("Array element expects {ty}, got {source}"));
+                            return None;
+                        }
+                        self.coerce_to(element, &ty, scope)
+                    })
                     .collect::<Option<_>>()?;
                 (elements, ty)
             }
@@ -3228,9 +3245,9 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            self.braced(&fields, Some(&target), false, scope)
+            self.braced(&fields, Some(&target), scope)
         } else if let Some(ty) = expected {
-            self.braced(&fields, Some(ty), false, scope)
+            self.braced(&fields, Some(ty), scope)
         } else {
             self.error(b.range(),"Unable to infer a type for braced constructor. Use NEW with a struct alias or STRUCT");
             None
@@ -3241,7 +3258,6 @@ impl Pass<'_> {
         &mut self,
         fields: &ast::BracedFields,
         expected: Option<&Ty>,
-        ordered: bool,
         scope: Scope,
     ) -> Option<Expr> {
         let mut seen = std::collections::HashSet::new();
@@ -3256,6 +3272,7 @@ impl Pass<'_> {
             inputs.push((name, key.range(), field.expr()?));
         }
         let mut args = Vec::new();
+        let mut declared = Vec::new();
         if let Some(ty) = expected {
             let Ty::Struct(shape) = ty else {
                 self.error(fields.range(), format!("Braces require a struct, got {ty}"));
@@ -3272,18 +3289,11 @@ impl Pass<'_> {
                 }
             }
             let mut values = vec![None; shape.len()];
-            for (index, (name, at, expr)) in inputs.into_iter().enumerate() {
+            for (name, at, expr) in inputs {
                 let Some(&i) = positions.get(&name.to_ascii_lowercase()) else {
                     self.error(at, format!("Unknown field {name} in {ty}"));
                     return None;
                 };
-                if ordered && i != index {
-                    self.error(
-                        at,
-                        format!("Expected field {} in declaration order", shape[index].0),
-                    );
-                    return None;
-                }
                 values[i] = Some(expr);
             }
             if let Some(i) = values.iter().position(Option::is_none) {
@@ -3299,7 +3309,7 @@ impl Pass<'_> {
             for ((name, target), expr) in shape.iter().zip(values) {
                 let expr = expr?;
                 let value = self.typed_child(&expr, Some(target), scope)?;
-                let (source, _) = self.observed(&value, scope)?;
+                let source = self.call_input(&value, None, scope)?.ty;
                 let target = target.join_intervals(&[&source]);
                 if library::form::coercion(&source, matches!(value, Expr::Literal(..)), &target)
                     .is_none()
@@ -3314,6 +3324,7 @@ impl Pass<'_> {
                     self.string_literal(name),
                     self.coerce_to(value, &target, scope)?,
                 ]);
+                declared.push((name.clone(), target));
             }
         } else {
             for (name, _, expr) in inputs {
@@ -3327,26 +3338,35 @@ impl Pass<'_> {
             );
             return None;
         }
-        Some(core::named_struct(args))
+        Some(Self::constructed_struct(args, declared))
+    }
+
+    // DataFusion's named_struct keeps physical types but drops the chart
+    // annotation on a field. Restore the checked schema in that case.
+    fn constructed_struct(args: Vec<Expr>, fields: Vec<(String, Ty)>) -> Expr {
+        let expr = core::named_struct(args);
+        if fields.iter().any(|(_, ty)| *ty == Ty::Chart) {
+            library::structure::positional(expr, Ty::Struct(fields).arrow())
+        } else {
+            expr
+        }
     }
 
     fn structure(&mut self, structure: &ast::StructExpr, scope: Scope) -> Option<Expr> {
         let range = structure.syntax().text_range();
         let mut declared = Vec::new();
+        let mut left = crate::aliases::MAX_TYPE_NODES - 1;
         for field in structure.struct_fields() {
-            let data = self
-                .aliases
-                .resolve(&field.ty()?)
+            let ty = self
+                .type_args
+                .resolve_in(&self.aliases, &field.ty()?, &mut left, 1)
                 .map_err(|e| self.error(e.range, e.message))
                 .ok()?;
-            declared.push((
-                field.name().and_then(|n| n.text()).unwrap_or_default(),
-                Ty::of_arrow(&data)?,
-            ));
+            declared.push((field.name().and_then(|n| n.text()).unwrap_or_default(), ty));
         }
         if let Some(fields) = structure.braced_fields() {
             let target = structure.lt().map(|_| Ty::Struct(declared));
-            return self.braced(&fields, target.as_ref(), true, scope);
+            return self.braced(&fields, target.as_ref(), scope);
         }
         let values: Vec<(Option<Expr>, String)> = structure
             .aliased_exprs()
@@ -3382,19 +3402,26 @@ impl Pass<'_> {
         for (index, (value, name)) in values.into_iter().enumerate() {
             let mut value = value?;
             let mut name = name;
-            if let Some((declared_name, ty)) = declared.get(index) {
-                if !declared_name.is_empty() {
-                    name = declared_name.clone();
-                }
-                let ty = ty.join_intervals(&[&Ty::of_arrow(&self.type_of(&value, scope)?)?]);
-                value = self.coerce_to(value, &ty, scope)?;
-            }
             if name.is_empty() {
                 name = format!("_field_{}", index + 1);
             }
+            if let Some((declared_name, ty)) = declared.get_mut(index) {
+                if declared_name.is_empty() {
+                    declared_name.clone_from(&name);
+                } else {
+                    name.clone_from(declared_name);
+                }
+                let source = self.call_input(&value, None, scope)?.ty;
+                if !Self::compatible_chart_fields(&source, ty) {
+                    self.error(range, format!("Field {name} expects {ty}, got {source}"));
+                    return None;
+                }
+                *ty = ty.join_intervals(&[&source]);
+                value = self.coerce_to(value, ty, scope)?;
+            }
             args.extend([self.string_literal(&name), value]);
         }
-        Some(core::named_struct(args))
+        Some(Self::constructed_struct(args, declared))
     }
 
     /// The sort keys of an `ORDER BY` in `scope`.
