@@ -48,6 +48,7 @@ mod lower;
 mod measure;
 mod measured;
 mod node;
+mod position;
 mod report;
 mod share;
 mod snap;
@@ -66,9 +67,10 @@ pub use measure::{Holds, Measure, Measurement};
 pub use measured::{Measured, NodeMeasurement};
 pub use node::{
     ContentKey, Distribute, Extent, Flex, FlexItem, FlexWrap, Flow, Gap, Grid, GridSlot, HConcat,
-    Layout, Leaf, Overflow, Overlay, Placement, Position, Sizing, Slab, SlabStack, SolveOptions,
-    Tag, Track, TrackSize, VConcat, Wrap,
+    Layout, Leaf, Overflow, Placement, Position, Sizing, Slab, SlabStack, SolveOptions, Tag, Track,
+    TrackSize, VConcat, Wrap,
 };
+pub use position::{BoxPlacement, Frame, Offset, Overlay};
 pub use report::{GapAt, PointExplanation, TrackAt, Warning};
 pub use solution::{Cell, GridTracks, PathStep, Region, RegionKind, Solution, TrackSpan};
 pub use validate::LayoutError;

@@ -1,6 +1,7 @@
 //! The layout tree: leaves, rows, columns, grids, slabs and overlays, and the options for
 //! solving it.
 
+use crate::{Offset, Overlay};
 use std::fmt;
 use std::sync::Arc;
 
@@ -323,6 +324,7 @@ pub(crate) struct Common<Id> {
     /// Slabs and stacks per side, by [`Side::index`], innermost first.
     pub slabs: [Vec<SideEntry<Id>>; 4],
     pub overlays: Vec<Overlay<Id>>,
+    pub relative: Option<[Offset; 2]>,
     /// By [`Side::index`].
     pub overflow: [Overflow; 4],
     /// By [`Direction::index`].
@@ -341,6 +343,7 @@ impl<Id> Default for Common<Id> {
             id: None,
             slabs: Default::default(),
             overlays: Vec::new(),
+            relative: None,
             overflow: [Overflow::Propagate; 4],
             place: [Placement::default(); 2],
             span: None,
@@ -404,6 +407,13 @@ macro_rules! common_methods {
         /// Attaches `stack` to `side`, outside the slabs and stacks already there.
         pub fn slab_stack(mut self, side: Side, stack: SlabStack<Id>) -> Self {
             self.$($common).+.slabs[side.index()].push(SideEntry::Stack(stack));
+            self
+        }
+
+        /// Move this box and its descendants after layout. The flow slot stays put.
+        /// Fractions use the parent's content span, or the root slot at a root.
+        pub fn relative(mut self, x: Offset, y: Offset) -> Self {
+            self.$($common).+.relative = Some([x, y]);
             self
         }
 
@@ -758,33 +768,6 @@ impl<Id> SlabStack<Id> {
     /// their position and the value.
     pub fn content_key(mut self, key: impl Into<ContentKey>) -> Self {
         self.content_key = Some(key.into());
-        self
-    }
-}
-
-/// A node placed over another node, at fractions of the host's content.
-///
-/// Overlays are solved after their host and never change any size.
-#[derive(Clone, Debug)]
-pub struct Overlay<Id = usize> {
-    pub(crate) node: Box<Layout<Id>>,
-    /// Left, top, right and bottom, as fractions of the host's content.
-    pub(crate) rect: [f32; 4],
-}
-
-impl<Id> Overlay<Id> {
-    /// An overlay that covers the host's content.
-    pub fn new(node: impl Into<Layout<Id>>) -> Self {
-        Self {
-            node: Box::new(node.into()),
-            rect: [0.0, 0.0, 1.0, 1.0],
-        }
-    }
-
-    /// The part of the host's content that the overlay covers, as fractions from 0 to 1 of its
-    /// width and height.
-    pub fn rect(mut self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        self.rect = [left, top, right, bottom];
         self
     }
 }
@@ -1419,6 +1402,28 @@ impl<Id> Layout<Id> {
             Layout::Flow(flow) => &flow.common,
             Layout::Flex(flex) => &flex.common,
         }
+    }
+    fn common_mut(&mut self) -> &mut Common<Id> {
+        match self {
+            Layout::Leaf(leaf) => &mut leaf.common,
+            Layout::HConcat(row) => &mut row.sequence.common,
+            Layout::VConcat(column) => &mut column.sequence.common,
+            Layout::Grid(grid) => &mut grid.common,
+            Layout::Wrap(wrap) => &mut wrap.common,
+            Layout::Flow(flow) => &mut flow.common,
+            Layout::Flex(flex) => &mut flex.common,
+        }
+    }
+    /// Attach an out-of-flow child after converting the host to a layout.
+    pub fn overlay(mut self, overlay: Overlay<Id>) -> Self {
+        self.common_mut().overlays.push(overlay);
+        self
+    }
+
+    /// Move the placed subtree without changing its allocation.
+    pub fn relative(mut self, x: Offset, y: Offset) -> Self {
+        self.common_mut().relative = Some([x, y]);
+        self
     }
 }
 

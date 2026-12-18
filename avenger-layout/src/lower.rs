@@ -44,6 +44,7 @@ pub(crate) struct Node<Id> {
     pub padding: [f32; 4],
     /// By [`Direction::index`].
     pub place: [Placement; 2],
+    pub relative: Option<[crate::Offset; 2]>,
     /// Band nodes per side, by [`Side::index`], innermost first: slabs, and stacks, whose
     /// members follow them in the tree.
     pub slabs: [Vec<usize>; 4],
@@ -200,10 +201,13 @@ impl SequenceNode {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct OverlayNode {
-    pub host: usize,
-    /// Left, top, right and bottom fractions of the host's content.
-    pub rect: [f32; 4],
+pub(crate) struct OverlayNode<Id> {
+    /// Starts at the host. Preparation resolves a named anchor once, after merges.
+    pub reference_node: usize,
+    pub anchor: Option<Id>,
+    pub frame: crate::Frame,
+    pub mapping: Option<crate::position::Mapping>,
+    pub placements: [crate::BoxPlacement; 2],
     pub root: usize,
 }
 
@@ -211,7 +215,10 @@ pub(crate) struct OverlayNode {
 #[derive(Clone, Debug)]
 pub(crate) struct Tree<Id> {
     pub nodes: Vec<Node<Id>>,
-    pub overlays: Vec<OverlayNode>,
+    pub overlays: Vec<OverlayNode<Id>>,
+    // Roots may interleave. Link each node to the next member of its own root.
+    next: Vec<usize>,
+    pub relative: bool,
     /// The layout's root, then each overlay's root after its host's root.
     pub roots: Vec<usize>,
     /// The first track that two sequences of one table declare differently, found while
@@ -230,11 +237,21 @@ impl<Id: Clone> Tree<Id> {
         let mut tree = Self {
             nodes: Vec::new(),
             overlays: Vec::new(),
+            next: Vec::new(),
+            relative: false,
             roots: vec![0],
             conflict: None,
             oversized: None,
         };
         tree.lower_node(layout, extras, None, None, None, Vec::new());
+        tree.relative = tree.nodes.iter().any(|n| n.relative.is_some());
+        if !tree.overlays.is_empty() {
+            let mut next = vec![tree.nodes.len(); tree.nodes.len()];
+            tree.next.resize(tree.nodes.len(), 0);
+            for (i, node) in tree.nodes.iter().enumerate().rev() {
+                tree.next[i] = std::mem::replace(&mut next[node.root], i);
+            }
+        }
         tree.build_tables();
         tree.lay_out_wraps(&[]);
         tree
@@ -385,6 +402,7 @@ impl<Id: Clone> Tree<Id> {
             overflow: common.overflow,
             padding: common.padding,
             place: common.place,
+            relative: common.relative,
             slabs: Default::default(),
             represented_by: None,
             moved: false,
@@ -499,8 +517,11 @@ impl<Id: Clone> Tree<Id> {
             let overlay_root = self.nodes.len();
             self.roots.push(overlay_root);
             self.overlays.push(OverlayNode {
-                host: index,
-                rect: overlay.rect,
+                reference_node: index,
+                anchor: overlay.anchor.clone(),
+                frame: overlay.frame,
+                mapping: overlay.mapping.clone(),
+                placements: overlay.placements,
                 root: overlay_root,
             });
             let mut overlay_path = path.clone();
@@ -551,6 +572,7 @@ fn slab_node<Id: Clone>(
         overflow: [Overflow::Propagate; 4],
         padding: [0.0; 4],
         place,
+        relative: None,
         slabs: Default::default(),
         represented_by: None,
         moved,
@@ -616,6 +638,7 @@ fn stack_node<Id: Clone>(
         overflow: [Overflow::Propagate; 4],
         padding: [0.0; 4],
         place: [Placement::default(); 2],
+        relative: None,
         slabs: Default::default(),
         represented_by: None,
         moved,
@@ -994,7 +1017,14 @@ impl<Id> Tree<Id> {
 
     /// The nodes of the tree that `root` starts, in index order.
     pub fn members(&self, root: usize) -> impl Iterator<Item = usize> + '_ {
-        (root..self.nodes.len()).filter(move |&index| self.nodes[index].root == root)
+        std::iter::successors(Some(root), move |&index| {
+            let next = if self.next.is_empty() {
+                index + 1
+            } else {
+                self.next[index]
+            };
+            (next < self.nodes.len()).then_some(next)
+        })
     }
 
     /// Whether a subgrid takes in its children's overflow on `side` of a shared direction: when

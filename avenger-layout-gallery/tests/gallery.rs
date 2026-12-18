@@ -4,9 +4,11 @@
 
 use avenger_layout::diagnostics::{diagnostic_layer, diagnostic_scene};
 use avenger_layout::{
-    Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat, Layout, Leaf,
-    Measure, Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack,
-    Solution, SolveOptions, Track, VConcat, Wrap,
+    BoxPlacement, Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat,
+    Layout, Leaf, Measure, Measurement,
+    Offset::{Fraction, Px},
+    Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack, Solution, SolveOptions,
+    Track, VConcat, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -343,12 +345,76 @@ fn wrapped_stacks() {
     render("wrapped_stacks", &solve(plot, explained(None, None)));
 }
 
+fn positioned_card(width: f32) -> Solution<Id> {
+    use avenger_layout::{Edges, Frame};
+    let card = leaf(0., 150.)
+        .id("Panel")
+        .padding(Edges::all(18.))
+        .slab(Side::Left, Slab::new().id("Axis").min_width(38.))
+        .slab(Side::Bottom, Slab::new().id("Labels").min_height(24.))
+        .overlay(
+            Overlay::new(leaf(84., 32.).id("Rate"))
+                .position(BoxPlacement::end(Px(12.)), BoxPlacement::start(Px(12.))),
+        )
+        .overlay(
+            Overlay::new(leaf(88., 34.).id("Reset"))
+                .frame(Frame::Padding)
+                .position(BoxPlacement::start(Px(8.)), BoxPlacement::end(Px(8.))),
+        );
+    solve(card, explained(Some(width), None))
+}
+
+fn positioned_grid(width: f32) -> Solution<Id> {
+    let tag = Overlay::new(leaf(28., 18.).id("3"))
+        .position(BoxPlacement::end(Px(-6.)), BoxPlacement::start(Px(-10.)));
+    let toolbar = Flex::row()
+        .gap(6.)
+        .child(leaf(56., 32.).id("Back"))
+        .child(leaf(56., 32.).id("Next"))
+        .overlay(tag);
+    let panel = ["A", "B", "C", "D"].into_iter().fold(
+        Flex::wrap(FlexWrap::Greedy).row_gap(10.).column_gap(10.),
+        |row, id| row.item(FlexItem::new(leaf(0., 60.).id(id)).basis(94.).grow(1.)),
+    );
+    let grid = Grid::new([Track::fr(1.)], [Track::fr(1.)])
+        .child(GridSlot::new(0, 0), panel.id("Tiles"))
+        .overlay(
+            Overlay::new(toolbar)
+                .anchor("Tiles")
+                .position(BoxPlacement::end(Px(12.)), BoxPlacement::end(Px(12.))),
+        );
+    solve(grid, explained(Some(width), Some(190.)))
+}
+
+#[test]
+fn positioned_frames() {
+    for (name, width) in [
+        ("positioned_frames", 440.),
+        ("positioned_frames_narrow", 300.),
+    ] {
+        render(name, &positioned_card(width));
+    }
+}
+
+#[test]
+fn positioned_nested() {
+    for (name, width) in [
+        ("positioned_nested", 440.),
+        ("positioned_nested_narrow", 300.),
+    ] {
+        render(name, &positioned_grid(width));
+    }
+}
+
 #[test]
 fn overlays() {
     let plot = leaf(260.0, 160.0)
         .id("plot")
         .slab(Side::Left, Slab::new().min_width(30.0).id("y axis"))
-        .overlay(Overlay::new(leaf(0.0, 0.0).id("inset")).rect(0.6, 0.05, 0.95, 0.4));
+        .overlay(Overlay::new(leaf(0.0, 0.0).id("inset")).position(
+            BoxPlacement::stretch(Fraction(0.6), Fraction(0.05)),
+            BoxPlacement::stretch(Fraction(0.05), Fraction(0.6)),
+        ));
     render("overlays", &solve(plot, explained(None, None)));
 }
 
@@ -499,7 +565,10 @@ fn small_elements() {
             .slab(Side::Top, Slab::new().id("thin slab")),
         leaf(70.0, 50.0)
             .id("d")
-            .overlay(Overlay::new(leaf(0.0, 0.0).id("dot")).rect(0.45, 0.45, 0.55, 0.55)),
+            .overlay(Overlay::new(leaf(0.0, 0.0).id("dot")).position(
+                BoxPlacement::stretch(Fraction(0.75), Fraction(0.15)),
+                BoxPlacement::stretch(Fraction(0.45), Fraction(0.45)),
+            )),
     ])
     .gap(Gap::new(2.0).clearance(0.0));
     let grid = auto_column([

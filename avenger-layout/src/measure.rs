@@ -96,8 +96,8 @@ pub enum Holds {
 /// with equal keys share answers, and the solver asks with the id of the first node in tree
 /// order that needs one.
 pub trait Measure<Id> {
-    /// The leaf's intrinsic minimum width before padding. Flex items use this
-    /// suggestion for their automatic minimum. Unlike [`Measure::width`], it
+    /// The leaf's intrinsic minimum width before padding. Flex items and fitted
+    /// overlays use this suggestion for their automatic minimum. Unlike [`Measure::width`], it
     /// is independent of height and an explicit item minimum can replace it.
     fn min_content_width(&mut self, id: &Id) -> Option<f32> {
         let _ = id;

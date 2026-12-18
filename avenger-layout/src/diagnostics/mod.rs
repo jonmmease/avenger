@@ -140,6 +140,7 @@ const GAP_MATCHED: [f32; 4] = [0.52, 0.27, 0.72, 0.3];
 const FLEX_LINE: [f32; 4] = [0.44, 0.31, 0.85, 0.09];
 const FLEX_EDGE: [f32; 4] = [0.34, 0.18, 0.66, 1.0];
 const FLEX_GAP: [f32; 4] = [0.44, 0.31, 0.85, 0.32];
+const REFERENCE: [f32; 4] = [0.0, 0.46, 0.31, 1.0];
 const FLEX_LARGER: [f32; 4] = [0.0, 0.48, 0.33, 1.0];
 const FLEX_SMALLER: [f32; 4] = [0.82, 0.32, 0.04, 1.0];
 const PADDING: [f32; 4] = [0.6, 0.64, 0.7, 0.18];
@@ -662,9 +663,13 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
             }
             let path = compact_path(&region.path);
             let name = format!("overlay:{path}");
-            self.push_outline(name.clone(), region.slot, INK, 1.5, true);
-            let text = format!("overlay {}", self.display_name(region));
-            self.label(name, text, region.slot);
+            if let Some(frame) = region.reference {
+                self.push_outline(format!("reference:{path}"), frame, REFERENCE, 1.25, true);
+            }
+            self.push_outline(name.clone(), region.outer, INK, 1.5, true);
+            if matches!(region.kind, RegionKind::Leaf) {
+                self.label(name, self.display_name(region), region.outer);
+            }
         }
     }
 
@@ -1044,6 +1049,20 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                 (
                     Some((FLEX_SMALLER, None, Edge::None)),
                     "smaller than basis".to_string(),
+                    INK,
+                ),
+            ]);
+        }
+        if self.solution.regions.iter().any(|r| r.reference.is_some()) {
+            rows.extend([
+                (
+                    Some(([0.; 4], None, Edge::Dashed(REFERENCE))),
+                    "reference frame".to_string(),
+                    INK,
+                ),
+                (
+                    Some(([0.; 4], None, Edge::Dashed(INK))),
+                    "positioned box".to_string(),
                     INK,
                 ),
             ]);

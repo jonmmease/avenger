@@ -23,6 +23,7 @@
 //! time, and the history keeps the answer under that length.
 
 mod flex;
+mod position;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -155,6 +156,7 @@ impl<Id: Clone + Eq + Hash> Prepared<Id> {
             Tree::lower(layout, &share::extras(&first, &found))
         };
         let representations = share::mark(&mut tree, &first, &found);
+        position::bind_anchors(&mut tree)?;
         let width_plan = DirPlan::new(&tree, H);
         let height_plan = DirPlan::new(&tree, V);
         let wraps = tree.wraps();
@@ -591,6 +593,9 @@ struct Solver<'a, 's, Id> {
     height_follows_width: bool,
     /// The lines that this solve's height pass broke each left or right stack that wraps into.
     broken_lines: Vec<Option<Vec<usize>>>,
+    placements: Option<&'a [crate::BoxPlacement; 2]>,
+    references: std::collections::HashMap<usize, Rect>,
+    shifts: Vec<[f64; 2]>,
 }
 
 impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
@@ -638,6 +643,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             overhang_grew: false,
             height_follows_width: false,
             broken_lines: vec![None; count],
+            placements: None,
+            references: Default::default(),
+            shifts: if tree.relative {
+                vec![[0.; 2]; count]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -670,16 +682,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         if self.recounted() {
             return Ok(Outcome::Recount(self.chosen.clone(), self.carried()));
         }
-        for overlay in &tree.overlays {
-            // The overlay's fractions of its host's content.
-            let [x, y] = [0, 1].map(|d| self.states[d].content[overlay.host]);
-            let [left, top, right, bottom] = overlay.rect.map(f64::from);
-            let origin = [x.0 + left * (x.1 - x.0), y.0 + top * (y.1 - y.0)];
-            let size = [(right - left) * (x.1 - x.0), (bottom - top) * (y.1 - y.0)];
-            self.solve_root(overlay.root, origin, size.map(Some))?;
-            if self.recounted() {
-                return Ok(Outcome::Recount(self.chosen.clone(), self.carried()));
-            }
+        // min_size asks only for the host. Its minimum may even be outside
+        // the domain of a foreground's projection.
+        if !self.minimums {
+            self.solve_attachments()?;
+        }
+        if self.recounted() {
+            return Ok(Outcome::Recount(self.chosen.clone(), self.carried()));
         }
         self.finish()
             .map(|solution| Outcome::Solved(Box::new(solution)))
@@ -702,11 +711,20 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         available: [Option<f64>; 2],
     ) -> Result<(), LayoutError> {
         let mut solves = 0;
-        self.height_follows_width = available[0].is_some() && available[1].is_none();
+        self.height_follows_width = available[0].is_some()
+            && (available[1].is_none() || self.placements.is_some_and(|a| a[1].fits()));
         self.measure_intrinsic(root)?;
         loop {
             solves += 1;
-            self.caps.fill(f64::INFINITY);
+            if solves > 1 {
+                for i in self
+                    .tree
+                    .members(root)
+                    .filter_map(|i| self.plans[0].owner_plan[i])
+                {
+                    self.caps[i] = f64::INFINITY;
+                }
+            }
             self.overhang_grew = false;
             if !self.passes(root, origin, available)?
                 || !self.fit_aspect(root, origin, available)?
@@ -727,6 +745,9 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 self.explanation.stopped_at_limit = true;
                 break;
             }
+        }
+        if !self.recounted() {
+            self.displace(root);
         }
         if root == self.tree.roots[0] {
             self.explanation.solves = self.solves_before + solves;
@@ -819,8 +840,9 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 _ => {}
             }
         }
-        let owners: Vec<usize> = (0..plan.owners.len())
-            .filter(|&owner| tree.nodes[plan.owners[owner].node].root == root)
+        let owners: Vec<usize> = members
+            .iter()
+            .filter_map(|&node| plan.owner_plan[node])
             .collect();
         self.gaps(direction, &owners, &members);
         // Reverse tree order interleaves grid and flex containers after their children.
@@ -1541,14 +1563,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     }
 
     fn allocate(&mut self, direction: Direction, root: usize, origin: f64, available: Option<f64>) {
-        let state = &mut self.states[direction.index()];
-        let open = if self.minimums {
-            state.box_min[root]
-        } else {
-            state.box_fit[root]
-        };
-        let length = available.unwrap_or(open);
-        self.place_node(direction, root, (origin, origin + length));
+        let slot = self.root_slot(direction, root, origin, available);
+        self.place_node(direction, root, slot);
 
         // Every parent precedes its children. A table owner places all of its
         // cells, including those reached through a shared row or column.
@@ -1558,7 +1574,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                     node,
                     direction,
                     flex,
-                    node == root && available.is_none() && !self.minimums,
+                    node == root
+                        && !self.minimums
+                        && (available.is_none()
+                            || self.placements.is_some_and(|a| a[direction.index()].fits())),
                 );
             } else if let Some(owner) = self.plans[direction.index()].owner_plan[node] {
                 let content = self.states[direction.index()].content[node];
@@ -1579,7 +1598,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let state = &mut self.states[d];
         let snap = |r| self.snap.map_or(r, |s| s.range(r));
         let range = if root && !flex { snap(slot) } else { slot };
-        let outer = if (root || flex || item) && length(slot) < min {
+        let outer = if root && self.placements.is_some() {
+            // The overlay placement already resolved size, alignment and overflow.
+            range
+        } else if (root || flex || item) && length(slot) < min {
             (range.0, range.0 + min)
         } else {
             place(
@@ -2234,13 +2256,14 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 NodeKind::Flex(_) | NodeKind::Grid(_) | NodeKind::Stack(_) => &[],
             };
             let key = tree.answer_key(node, id);
-            let flex_child =
-                matches!(tree.nodes[node].kind, NodeKind::Leaf { .. }) && tree.is_flex_item(node);
+            let ask_min = matches!(tree.nodes[node].kind, NodeKind::Leaf { .. })
+                && (tree.is_flex_item(node)
+                    || (node == root && self.placements.is_some_and(|a| a[0].fits())));
             let queries = directions
                 .iter()
                 .copied()
                 .map(Intrinsic::Max)
-                .chain(flex_child.then_some(Intrinsic::MinWidth));
+                .chain(ask_min.then_some(Intrinsic::MinWidth));
             for query in queries {
                 let answer =
                     self.answers
@@ -2391,6 +2414,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let Some(height) = available[1] else {
             return Ok(true);
         };
+        let height = match self.placements {
+            Some(placements) => length(self.positioned_range(root, V, placements[1], height, 0.)),
+            None => height,
+        };
         let deficit = self.states[1].box_min[root] - height;
         if deficit <= GROWTH {
             return Ok(true);
@@ -2521,7 +2548,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let tree = self.tree;
         let mut regions = Vec::with_capacity(tree.nodes.len());
         for (index, node) in tree.nodes.iter().enumerate() {
-            if node.moved {
+            if node.moved || (self.minimums && node.root != tree.roots[0]) {
                 continue;
             }
             let rect = |pick: fn(&DirState) -> &Vec<(f64, f64)>| {
@@ -2577,31 +2604,22 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 kind,
                 cell: self.cell(index),
                 slot: rect(|state| &state.slot),
+                outer: self.outer(index),
+                reference: self.references.get(&index).copied(),
                 content: rect(|state| &state.content),
             });
         }
-        let finite = |rect: &Rect| {
-            [
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                rect.right(),
-                rect.bottom(),
-            ]
-            .into_iter()
-            .all(f32::is_finite)
-        };
         let root = tree.roots[0];
         let [horizontal, vertical] = self.padding();
         let size = Size::new(
             (self.states[0].slot[root].1 + horizontal[1]) as f32,
             (self.states[1].slot[root].1 + vertical[1]) as f32,
         );
-        if !regions
-            .iter()
-            .all(|region| finite(&region.slot) && finite(&region.content))
-            || !size.width.is_finite()
+        if !regions.iter().all(|region| {
+            position::finite(region.slot)
+                && position::finite(region.content)
+                && position::finite(region.outer)
+        }) || !size.width.is_finite()
             || !size.height.is_finite()
         {
             return Err(LayoutError::CoordinateOverflow);
@@ -2695,9 +2713,15 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 .map_or(0, |g| g.tracks[direction.index()].len())
         };
         let offset = plan.offset[grid];
+        let shift = if self.shifts.is_empty() {
+            0.
+        } else {
+            let d = direction.index();
+            self.shifts[grid][d] - self.shifts[plan.owner[grid]][d]
+        };
         (offset..offset + count)
             .map(|track| TrackSpan {
-                start: (allocation.starts[track]) as f32,
+                start: (allocation.starts[track] + shift) as f32,
                 length: (allocation.sizes[track]) as f32,
             })
             .collect()

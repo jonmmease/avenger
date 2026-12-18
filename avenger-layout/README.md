@@ -380,8 +380,75 @@ its overflow policy.
 `SolveOptions::padding` reserves an outer margin within the requested canvas.
 These policies allocate rectangles. Your renderer controls clipping.
 
-For an inset or annotation that should not affect surrounding sizes, use an
-`Overlay`. Its rectangle is specified as fractions of its host's content.
+## Position a subtree
+
+An `Overlay` follows a solved host without taking a grid cell, a flex item,
+or space in the host's minimum size. `Overlay::new(child)` stretches the
+child across the reference frame, subject to size limits. Use
+`.position(horizontal, vertical)` to set each dimension independently.
+
+This badge stays eight pixels from the top right of the host's content
+as the host resizes.
+
+```rust
+use avenger_layout::{BoxPlacement, Layout, Leaf, Offset::Px, Overlay, Rect, Size, SolveOptions};
+
+let badge = Leaf::new().id(1).min_size(Size::new(60., 20.));
+let page: Layout = Leaf::new()
+    .overlay(Overlay::new(badge).position(
+        BoxPlacement::end(Px(8.)),
+        BoxPlacement::start(Px(8.)),
+    ))
+    .into();
+let solution = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
+assert_eq!(solution.region(&1).unwrap().outer, Rect::new(232., 8., 60., 20.));
+```
+
+Start and end mean left and right horizontally, top and bottom vertically.
+A `BoxPlacement` fits its content by default.
+
+| Placement | Result in one dimension |
+| --- | --- |
+| `BoxPlacement::start(Px(8.))` | Pin the start edge eight pixels from the frame. |
+| `BoxPlacement::end(Px(8.))` | Pin the end edge eight pixels from the frame. |
+| `BoxPlacement::stretch(Px(12.), Px(12.))` | Fill the space between two 12 px insets. |
+| `BoxPlacement::center()` | Center the fitted box. |
+| `BoxPlacement::center().size(120.)` | Center a box with a requested length of 120 px. |
+
+Both arguments to `stretch` are distances from their respective edges.
+For example, to fill the upper right quadrant, inset the left and bottom
+edges by half the original frame width and height.
+
+```rust
+use avenger_layout::{BoxPlacement, Layout, Leaf, Offset::{Fraction, Px}, Overlay, Rect, SolveOptions};
+
+let inset = Overlay::new(Leaf::new().id(1)).position(
+    BoxPlacement::stretch(Fraction(0.5), Px(0.)),
+    BoxPlacement::stretch(Px(0.), Fraction(0.5)),
+);
+let page: Layout = Leaf::new().overlay(inset).into();
+let solution = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
+assert_eq!(solution.region(&1).unwrap().outer, Rect::new(150., 0., 150., 100.));
+```
+
+- Signed offsets can move a box beyond the frame. When insets cross,
+  the available length is zero at the start inset.
+- The requested size, minimum and maximum include padding and guides.
+  A minimum can make the box larger than the available space.
+  With two insets or neither, `placement.position` aligns the box.
+- Use `.frame(Frame::Padding)` to include the host's padding,
+  `Frame::Outer` to include its guides, or `Frame::Root` for the enclosing
+  root allocation. The padding frame expands the content by the declared
+  padding within the box. It can overlap contained guides. Use the content
+  frame to keep the inset inside those guides.
+- Use `.anchor(id)` to follow another node in the same
+  flow. A pure `.map_frame(...)` can fit the frame to a projection on each solve.
+- The positioned root's `Region::reference` records the frame before insets.
+  `Region::outer` gives the placed bounds including guides.
+
+Use `.relative(x, y)` to move an in-flow subtree after allocation. Its slot
+and its siblings stay in place. Fractions use the parent's content size,
+or the root's slot size for a root.
 
 ## Share guides across panels
 
@@ -593,6 +660,10 @@ configured gaps. In a justified row, the lighter space beside a gap comes
 from justification. A green bar marks an item larger than its basis and
 an orange bar marks a smaller one. The bar runs along the main axis.
 Teal stripes show where a child extends beyond its fixed slot.
+
+Green dashes mark a positioned subtree's reference frame. Dark dashes mark
+its outer box. Compare the [content and padding frames](../avenger-layout-gallery/tests/baselines/positioned_frames.png)
+or follow a nested badge as its host [wraps](../avenger-layout-gallery/tests/baselines/positioned_nested_narrow.png).
 
 Compare the same seven cards at [430 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_wide.png)
 and [320 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_narrow.png).
