@@ -173,7 +173,7 @@ impl Acc {
         out.extend((state.len() as u32).to_le_bytes());
         out.extend(state);
         self.payload(&out)?;
-        let Some(operation) = &self.call.lease.0 else {
+        let Some(operation) = self.call.lease.operation() else {
             return self.call.denied();
         };
         Saved::new(out, &operation.state_bytes)

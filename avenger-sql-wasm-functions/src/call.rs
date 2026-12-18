@@ -20,6 +20,9 @@ use datafusion::{
     },
 };
 
+/// The lease and the budget of one run.
+type Run = (Lease, Arc<Budget>);
+
 use std::{collections::HashSet, sync::Arc};
 mod aggregate;
 pub fn register(state: &mut datafusion::execution::context::SessionState) -> Option<Owner> {
@@ -28,11 +31,45 @@ pub fn register(state: &mut datafusion::execution::context::SessionState) -> Opt
     state.config_mut().set_extension(Arc::new(owner.lease()));
     Some(owner)
 }
+/// The lease and the budget of the run that executes a plan's calls. A plan that is planned and
+/// executed once has a cell that its planning filled. A host that keeps a plan for later runs
+/// puts an empty cell in the config that plans it, fills the cell from the config of each run
+/// before the plan executes, and clears it after, so a call never reads the budget of a run
+/// that ended.
+#[derive(Clone, Debug, Default)]
+pub struct RunCell(Arc<std::sync::Mutex<Option<Run>>>);
+impl RunCell {
+    /// Take the lease and the budget of `config`, the config of the run that executes next.
+    pub fn fill(&self, config: &SessionConfig) -> Result<()> {
+        *self.lock() = Some(run_of(config)?);
+        Ok(())
+    }
+    pub fn clear(&self) {
+        self.lock().take();
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Run>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+fn run_of(config: &SessionConfig) -> Result<Run> {
+    let Some(lease) = config.get_extension::<Lease>() else {
+        return exec_err!("Wasm execution is disabled. Supply an approved Wasm engine");
+    };
+    let Some(budget) = config.get_extension::<Budget>() else {
+        return exec_err!("Missing Wasm operation");
+    };
+    Ok(((*lease).clone(), budget))
+}
 #[derive(Clone, Debug)]
 struct Bound {
+    run: RunCell,
+    plan: BindingPlan,
+}
+/// A call's plan with the lease and the budget of the run that executes it.
+struct Running<'a> {
     lease: Lease,
     budget: Arc<Budget>,
-    plan: BindingPlan,
+    plan: &'a BindingPlan,
 }
 #[derive(Clone, Debug, Default)]
 struct Binding(Option<Arc<Bound>>);
@@ -55,11 +92,9 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
     if !contains_wasm(&plan)? {
         return Ok(plan);
     }
-    let Some(lease) = config.get_extension::<Lease>() else {
-        return exec_err!("Wasm execution is disabled. Supply an approved Wasm engine");
-    };
-    let Some(budget) = config.get_extension::<Budget>() else {
-        return exec_err!("Missing Wasm operation");
+    let run = match config.get_extension::<RunCell>() {
+        Some(cell) => RunCell::clone(&cell),
+        None => RunCell(Arc::new(std::sync::Mutex::new(Some(run_of(config)?)))),
     };
     Ok(plan
         .transform_up_with_subqueries(|node| {
@@ -70,8 +105,7 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
             {
                 let mut bound = call.clone();
                 bound.lease = Binding(Some(Arc::new(Bound {
-                    lease: (*lease).clone(),
-                    budget: budget.clone(),
+                    run: run.clone(),
                     plan: call.definition.bind()?,
                 })));
                 changed = true;
@@ -88,8 +122,7 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
 
                     call.specialize(&expr)?;
                     call.lease = Binding(Some(Arc::new(Bound {
-                        lease: (*lease).clone(),
-                        budget: budget.clone(),
+                        run: run.clone(),
                         plan: call.definition.bind()?,
                     })));
                     call.install(&mut expr);
@@ -102,11 +135,18 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
         .data)
 }
 impl Call {
-    fn binding(&self) -> Result<&Bound> {
-        match self.lease.0.as_deref() {
-            Some(b) => Ok(b),
-            None => self.denied(),
-        }
+    fn binding(&self) -> Result<Running<'_>> {
+        let Some(bound) = self.lease.0.as_deref() else {
+            return self.denied();
+        };
+        let Some((lease, budget)) = bound.run.lock().clone() else {
+            return self.denied();
+        };
+        Ok(Running {
+            lease,
+            budget,
+            plan: &bound.plan,
+        })
     }
     fn evaluate(&self, cols: &[ColumnarValue], n: usize) -> Result<ArrayRef> {
         self.binding()?;
@@ -168,7 +208,7 @@ impl Call {
                     ranges: &[],
                     states: &[],
                 };
-                match Prepared::new(&b.plan, req, Rows::Broadcast(&broadcast)) {
+                match Prepared::new(b.plan, req, Rows::Broadcast(&broadcast)) {
                     Ok(call) if window || count == 1 || call.cost() <= 16 << 20 => break call,
                     Err(datafusion::common::DataFusionError::ResourcesExhausted(_))
                         if !window && count > 1 =>
@@ -390,6 +430,23 @@ impl PartitionEvaluator for Call {
     }
 }
 
+/// The arguments of `expr` that its Wasm function takes as constants, when `expr` is a
+/// call of one. The planner reads their values, so each must be a literal by then.
+pub fn constant_arguments(expr: &Expr) -> Vec<&Expr> {
+    let Some(call) = Call::of(expr) else {
+        return vec![];
+    };
+    let args = match expr {
+        Expr::WindowFunction(w) => &w.params.args,
+        Expr::AggregateFunction(a) => &a.params.args,
+        Expr::ScalarFunction(s) => &s.args,
+        _ => return vec![],
+    };
+    (call.definition.params.iter().zip(args))
+        .filter_map(|(p, arg)| p.constant.then_some(arg))
+        .collect()
+}
+
 impl Call {
     fn specialize(&mut self, expr: &Expr) -> Result<()> {
         let args = match expr {
@@ -532,10 +589,73 @@ impl table::Function for Call {
             ranges: &[],
             states: &[],
         };
-        let prepared = Prepared::new(&b.plan, request, Rows::Table(layout))?;
+        let prepared = Prepared::new(b.plan, request, Rows::Table(layout))?;
         let Output::Table(reply) = b.lease.execute(&b.budget, &prepared)? else {
             return Err(super::invalid());
         };
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod run_cell_tests {
+    use super::*;
+    use crate::Executor;
+    use datafusion::arrow::array::Float64Array;
+
+    #[derive(Debug)]
+    struct Echo;
+    impl Executor for Echo {
+        fn execute(&self, _: &Lease, _: &Budget, call: &Prepared<'_>) -> Result<Output> {
+            Ok(Output::Column(call.request.columns[0].clone()))
+        }
+        fn revoke(&self, _: u64) {}
+    }
+
+    /// The config of a run, with its lease and a new budget.
+    fn run(owner: &Owner) -> (SessionConfig, Arc<Budget>) {
+        let budget = Arc::new(Budget::default());
+        let mut config = SessionConfig::new();
+        config.set_extension(Arc::new(owner.lease()));
+        config.set_extension(budget.clone());
+        (config, budget)
+    }
+
+    #[test]
+    fn a_call_reads_the_run_that_fills_its_cell() {
+        let definition = Arc::new(crate::tests::def(Kind::Scalar));
+        let cell = RunCell::default();
+        let mut call = definition.call(false);
+        call.lease = Binding(Some(Arc::new(Bound {
+            run: cell.clone(),
+            plan: definition.bind().unwrap(),
+        })));
+        let rows = [ColumnarValue::Array(Arc::new(Float64Array::from(vec![
+            1., 2.,
+        ])))];
+        let message = |call: &Call| call.evaluate(&rows, 2).unwrap_err().to_string();
+
+        assert!(message(&call).contains("Wasm execution is disabled for square"));
+
+        let owner = Owner::new(Arc::new(Echo));
+        let (first, budget) = run(&owner);
+        cell.fill(&first).unwrap();
+        assert_eq!(call.evaluate(&rows, 2).unwrap().len(), 2);
+
+        // The first run ends. A plan that kept its budget would fail from here on.
+        budget
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(message(&call).contains("Wasm operation cancelled"));
+
+        let (second, _budget) = run(&owner);
+        cell.fill(&second).unwrap();
+        assert_eq!(call.evaluate(&rows, 2).unwrap().len(), 2);
+
+        cell.clear();
+        assert!(message(&call).contains("Wasm execution is disabled for square"));
+
+        // A config without a lease fills no cell.
+        assert!(cell.fill(&SessionConfig::new()).is_err());
     }
 }

@@ -4,7 +4,7 @@ use datafusion::arrow::array::{ArrayRef, Float64Array, ListArray};
 use datafusion::arrow::datatypes::Float64Type;
 use transfer::{Prepared, Request, Rows};
 
-fn def(kind: Kind) -> Definition {
+pub(crate) fn def(kind: Kind) -> Definition {
     let m = inspect(
         &include_bytes!("../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm")[..],
     )

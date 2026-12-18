@@ -119,12 +119,47 @@ impl Drop for Operation {
     }
 }
 
+/// The operation of the run that executes a plan's calls. A plan that is planned and executed
+/// once has a cell that its planning filled. A host that keeps a plan for later runs puts an
+/// empty cell in the config that plans it, fills the cell from the config of each run before
+/// the plan executes, and clears it after, so a call never reads the operation of a run that
+/// ended.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Lease(pub(crate) Option<Arc<Operation>>);
+pub struct OperationCell(Arc<std::sync::Mutex<Option<Arc<Operation>>>>);
+impl OperationCell {
+    /// Take the operation of `config`, the config of the run that executes next, or start one
+    /// as a plan of that config does. A config that allows no JavaScript is an error and
+    /// leaves the cell empty, so its calls are denied.
+    pub fn fill(&self, config: &SessionConfig) -> Result<()> {
+        let operation = (config.get_extension::<Operation>()).or_else(|| Operation::start(config));
+        let allowed = operation.is_some();
+        *self.lock() = operation;
+        if !allowed {
+            return exec_err!("JavaScript execution is disabled");
+        }
+        Ok(())
+    }
+    pub fn clear(&self) {
+        self.lock().take();
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<Operation>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lease(pub(crate) Option<OperationCell>);
+impl Lease {
+    /// The operation of the run that executes the call, if the call is bound and a run filled
+    /// its cell.
+    pub(crate) fn operation(&self) -> Option<Arc<Operation>> {
+        self.0.as_ref()?.lock().clone()
+    }
+}
 impl PartialEq for Lease {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
             (None, None) => true,
             _ => false,
         }
@@ -133,7 +168,7 @@ impl PartialEq for Lease {
 impl Eq for Lease {}
 impl Hash for Lease {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.0.as_ref().map(Arc::as_ptr).hash(h)
+        self.0.as_ref().map(|cell| Arc::as_ptr(&cell.0)).hash(h)
     }
 }
 
@@ -163,9 +198,13 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
     if !contains_js(&plan)? {
         return Ok(plan);
     }
-    let op = config
-        .get_extension::<Operation>()
-        .or_else(|| Operation::start(config));
+    let op = match config.get_extension::<OperationCell>() {
+        Some(cell) => Some(OperationCell::clone(&cell)),
+        None => config
+            .get_extension::<Operation>()
+            .or_else(|| Operation::start(config))
+            .map(|operation| OperationCell(Arc::new(std::sync::Mutex::new(Some(operation))))),
+    };
     Ok(plan
         .transform_up_with_subqueries(|mut node| {
             let mut changed = false;
@@ -220,7 +259,7 @@ impl Call {
         count: usize,
         rows: Option<&[usize]>,
     ) -> Result<Vec<u8>> {
-        let Some(op) = &self.lease.0 else {
+        let Some(op) = self.lease.operation() else {
             return self.denied();
         };
         if input.len() > MAX_BYTES {
@@ -229,7 +268,7 @@ impl Call {
         crate::packet::preflight(&input, &self.definition, count)?;
         let out = op
             .executor
-            .execute(self.definition.clone(), None, input, op)
+            .execute(self.definition.clone(), None, input, &op)
             .map_err(|mut e| {
                 e.row = e.row.filter(|i| *i < count).and_then(|i| match rows {
                     Some(rows) => rows.get(i).copied(),
@@ -338,6 +377,23 @@ impl Call {
 pub(crate) use avenger_sql_external_functions::{argument_bytes, check_allowed};
 pub use avenger_sql_external_functions::{constant, option_bytes};
 
+/// The arguments of `expr` that its JavaScript function takes as constants, when `expr` is a
+/// call of one. The planner reads their values, so each must be a literal by then.
+pub fn constant_arguments(expr: &Expr) -> Vec<&Expr> {
+    let Some(call) = Call::of(expr) else {
+        return vec![];
+    };
+    let args = match expr {
+        Expr::WindowFunction(w) => &w.params.args,
+        Expr::AggregateFunction(a) => &a.params.args,
+        Expr::ScalarFunction(s) => &s.args,
+        _ => return vec![],
+    };
+    (call.definition.params.iter().zip(args))
+        .filter_map(|(p, arg)| p.constant.then_some(arg))
+        .collect()
+}
+
 impl Call {
     fn specialize(&mut self, expr: &Expr) -> Result<()> {
         let args = match expr {
@@ -402,7 +458,7 @@ impl relation::Function for Call {
         args: &[ColumnarValue],
     ) -> Result<relation::Reply> {
         use crate::packet::{Input, Shape};
-        let Some(op) = &self.lease.0 else {
+        let Some(op) = self.lease.operation() else {
             return self.denied();
         };
         let inputs = layout
@@ -442,9 +498,82 @@ impl relation::Function for Call {
                 self.definition.clone(),
                 Some(table_descriptor(layout)),
                 bytes,
-                op,
+                &op,
             )
             .map_err(|e| DataFusionError::External(Box::new(e)))?;
         crate::packet::table(&result, layout, n)
+    }
+}
+
+#[cfg(test)]
+mod operation_cell_tests {
+    use super::*;
+    use crate::{Kind, Source, ValueType};
+
+    #[derive(Debug)]
+    struct Unused;
+    impl Executor for Unused {
+        fn execute(
+            &self,
+            _: Arc<Definition>,
+            _: Option<String>,
+            _: Vec<u8>,
+            _: &Operation,
+        ) -> std::result::Result<Vec<u8>, Failure> {
+            unreachable!("the test invokes no function")
+        }
+    }
+
+    /// The config of a run, with its operation.
+    fn run() -> (SessionConfig, Arc<Operation>) {
+        let mut config = SessionConfig::new();
+        config.set_extension(Arc::new(Policy(Arc::new(Unused))));
+        let operation = Operation::start(&config).unwrap();
+        config.set_extension(operation.clone());
+        (config, operation)
+    }
+
+    #[test]
+    fn a_call_reads_the_run_that_fills_its_cell() {
+        let definition = Arc::new(Definition {
+            name: "f".into(),
+            module: None,
+            kind: Kind::Scalar,
+            params: vec![],
+            output: ValueType::Int64,
+            origin: Source::Inline,
+            source: "return 1".into(),
+            table: None,
+            layouts: vec![],
+            order_required: None,
+        });
+        let cell = OperationCell::default();
+        let mut call = definition.call(false);
+        call.lease = Lease(Some(cell.clone()));
+        let denied = |call: &Call| {
+            let error = call.execute(vec![], 0, 1, None).unwrap_err().to_string();
+            error.contains("JavaScript execution is disabled for f")
+        };
+        let reads = |operation: &Arc<Operation>| {
+            (call.lease.operation()).is_some_and(|read| Arc::ptr_eq(&read, operation))
+        };
+
+        assert!(denied(&call));
+
+        let (first, operation) = run();
+        cell.fill(&first).unwrap();
+        assert!(reads(&operation));
+
+        // A later run replaces the operation of the run before.
+        let (second, later) = run();
+        cell.fill(&second).unwrap();
+        assert!(reads(&later) && !reads(&operation));
+
+        cell.clear();
+        assert!(denied(&call));
+
+        // A config that allows no JavaScript is an error and leaves the cell empty.
+        assert!(cell.fill(&SessionConfig::new()).is_err());
+        assert!(denied(&call));
     }
 }

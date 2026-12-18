@@ -169,6 +169,40 @@ async fn dropping_a_running_query_interrupts_the_guest() {
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
+    use std::{collections::BTreeMap, time::Duration};
+    let p = project(authorized()).await;
+    let sql = r#"DECLARE factor INT64 DEFAULT 2;
+        IMPORT MODULE avenger.controls.slider;
+        CREATE FUNCTION spin(x INT64) RETURNS INT64 LANGUAGE js AS 'while (x > 100n) {} return x';
+        FROM UNNEST([1,2,3]) AS x
+        |> EXTEND spin(x*factor) AS y
+        |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+            controls=>[slider(&factor, domain=>[1,500],step=>1)]) AS chart"#;
+    let live = p
+        .run_chart("live", sql)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let factor = |value: i64| -> BTreeMap<String, datafusion::common::ScalarValue> {
+        [("factor".to_owned(), value.into())].into()
+    };
+    let first = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let start = std::time::Instant::now();
+    let slow = factor(200);
+    let clauses = BTreeMap::new();
+    let spinning = live.run(&clauses, &slow, None);
+    assert!(tokio::time::timeout(Duration::from_millis(100), spinning)
+        .await
+        .is_err());
+    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(first, again);
+    assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
+}
+
 #[tokio::test]
 async fn ordered_windows_return_one_value_for_each_original_row() {
     let p = project(authorized()).await;

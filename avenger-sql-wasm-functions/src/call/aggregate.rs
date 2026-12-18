@@ -54,7 +54,7 @@ impl Groups {
         s.strip_prefix(self.header.as_slice()).ok_or_else(invalid)
     }
     fn save(&self, prepared: &Prepared<'_>) -> Result<Vec<Arc<Saved>>> {
-        let total = &self.call.binding()?.budget.state_bytes;
+        let total = &self.call.binding()?.budget.state_bytes.clone();
         let Output::States(states) = ({
             let b = self.call.binding()?;
             b.lease.execute(&b.budget, prepared)?
@@ -79,7 +79,7 @@ impl Groups {
     }
     fn initialize(&self, n: usize) -> Result<Vec<Arc<Saved>>> {
         self.save(&Prepared::new(
-            &self.call.binding()?.plan,
+            self.call.binding()?.plan,
             Request {
                 op: Op::Initialize,
                 groups: n,
@@ -236,7 +236,7 @@ impl Groups {
             ranges: &ranges,
         };
         let selection = Rows::Selected(&rows);
-        let plan = &self.call.binding()?.plan;
+        let plan = self.call.binding()?.plan;
         let prepared = Prepared::new(plan, request, selection);
         // Split only before invocation. Never retry a guest on output failure.
         if should_split(&prepared) {
@@ -290,7 +290,7 @@ impl Groups {
                 rows: 0,
             };
             let b = self.call.binding()?;
-            let checked = Prepared::new(&b.plan, request, Rows::Exact);
+            let checked = Prepared::new(b.plan, request, Rows::Exact);
             if batch.len() > 1 && should_split(&checked) {
                 let (a, b) = batch.split_at(batch.len() / 2);
                 results.push(self.finish(a)?);
