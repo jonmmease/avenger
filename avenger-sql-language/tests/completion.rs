@@ -1570,6 +1570,18 @@ fn component_state_completes_the_projected_row_columns() {
 }
 
 #[test]
+fn a_selector_source_completes_only_table_parameters() {
+    for text in [
+        "CREATE TABLE FUNCTION f(src ANY TABLE, k INT64, keep COLUMN OF sr$0",
+        "CREATE TABLE FUNCTION f(k INT64, cols COLUMNS<INT64> OF $0src, src ANY TABLE) AS (FROM src)",
+    ] {
+        let (items, _) = complete(text);
+        assert_eq!(labels(&items, CompletionKind::Table), ["src"]);
+        assert_eq!(items.items.len(), 1);
+    }
+}
+
+#[test]
 fn table_selector_reads_only_compatible_unused_fields() {
     let (items, _) = complete("CREATE TABLE FUNCTION f(src ANY TABLE, keep COLUMN OF src) AS (FROM src |> WHERE $0); FROM penguins |> CALL f(island)");
     let names = labels(&items, CompletionKind::Column);

@@ -294,6 +294,17 @@ impl Document {
         };
         let quote = quoted.map(|(_, closed)| closed);
         let before = token_before(&root, start);
+        // COLUMN[S] OF names an input table in this signature, including
+        // parameters that follow the selector.
+        if let Some(list) = before
+            .as_ref()
+            .filter(|token| token.kind() == SyntaxKind::OF_KW)
+            .and_then(|token| token.parent_ancestors().find_map(ast::SelectorType::cast))
+            .and_then(|selector| selector.syntax().ancestors().find_map(ast::ParamList::cast))
+        {
+            table_parameters(list, &mut items);
+            return finish(range, replace, items, quote);
+        }
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
 
         let mut model = self.model();
@@ -1214,14 +1225,8 @@ impl Document {
                 .parent_ancestors()
                 .find_map(ast::CreateFunctionStmt::cast)
         });
-        for parameter in (body.iter())
-            .flat_map(|create| create.param_list())
-            .flat_map(|list| list.parameters())
-        {
-            let table = matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_)));
-            if let (true, Some(name)) = (table, parameter.name().and_then(|name| name.text())) {
-                items.simple(name, CompletionKind::Table, None, rank::COLUMN);
-            }
+        if let Some(list) = body.and_then(|create| create.param_list()) {
+            table_parameters(list, items);
         }
     }
 
@@ -2042,6 +2047,16 @@ fn hosted_item_list(node: &SyntaxNode, library: &avenger_sql::library::Library) 
             .parent()
             .and_then(ast::ArrayExpr::cast)
             .is_some_and(|a| host_array_of(a.syntax(), library) == Some(HostArray::Controls))
+}
+
+fn table_parameters(list: ast::ParamList, items: &mut Items) {
+    for parameter in list.parameters() {
+        if matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_))) {
+            if let Some(name) = parameter.name().and_then(|n| n.text()) {
+                items.simple(name, CompletionKind::Table, None, rank::COLUMN);
+            }
+        }
+    }
 }
 
 /// Returns the plot-host array (`tools => [...]` or `controls => [...]` on a mark or `layer`)
