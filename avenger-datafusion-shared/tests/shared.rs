@@ -533,3 +533,31 @@ async fn reset_shared_states_preserves_early_stop_and_reexecutes_cleanly() -> Re
     assert_ne!(distinct_per_run[0], distinct_per_run[1]);
     Ok(())
 }
+
+#[test]
+fn a_repeated_producer_reads_its_argument_once_and_has_a_stable_id() -> Result<()> {
+    use avenger_datafusion_shared::TableArguments;
+    let input = LogicalPlanBuilder::empty(true).build()?;
+    let mut arguments = TableArguments::default();
+    let producer = shared(arguments.bind(input.clone()));
+    let pair = |plan: LogicalPlan| {
+        LogicalPlanBuilder::from(plan.clone())
+            .cross_join(plan)?
+            .build()
+    };
+    assert_eq!(
+        arguments.finish(pair(producer)?)?,
+        pair(shared(input.clone()))?
+    );
+
+    // A direct read alongside the producer is a second consumer of the argument.
+    let both = |arg: LogicalPlan| {
+        LogicalPlanBuilder::from(pair(shared(arg.clone()))?)
+            .cross_join(arg)?
+            .build()
+    };
+    let mut arguments = TableArguments::default();
+    let plan = both(arguments.bind(input.clone()))?;
+    assert_eq!(arguments.finish(plan)?, both(shared(input))?);
+    Ok(())
+}

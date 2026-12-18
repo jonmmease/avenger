@@ -179,36 +179,38 @@ impl TableArguments {
         if self.ids.is_empty() {
             return Ok(plan);
         }
-        let mut counts = HashMap::<u64, usize>::new();
+        // Count an enclosing shared producer once, even when its own output
+        // has several readers. Its argument still has a single consumer.
+        let mut seen = HashSet::new();
+        let mut readers = HashMap::new();
         plan.apply_with_subqueries(|plan| {
-            if let Some(node) = as_shared(plan)
-                && self.ids.contains(&node.id)
-            {
-                *counts.entry(node.id).or_default() += 1;
-                return Ok(TreeNodeRecursion::Jump);
+            if let Some(node) = as_shared(plan) {
+                if self.ids.contains(&node.id) {
+                    let (_, count) = readers
+                        .entry(node.id)
+                        .or_insert_with(|| (node.input.clone(), 0usize));
+                    *count += 1;
+                    return Ok(TreeNodeRecursion::Jump);
+                }
+                if !seen.insert(node.id) {
+                    return Ok(TreeNodeRecursion::Jump);
+                }
             }
             Ok(TreeNodeRecursion::Continue)
         })?;
-        let mut resolved = HashMap::new();
-        Ok(plan
-            .transform_down_with_subqueries(|plan| {
-                let Some(node) = as_shared(&plan).filter(|n| self.ids.contains(&n.id)) else {
-                    return Ok(Transformed::no(plan));
-                };
-                let input = resolved.entry(node.id).or_insert_with(|| {
-                    if counts[&node.id] > 1 {
-                        shared(node.input.clone())
-                    } else {
-                        node.input.clone()
-                    }
-                });
-                Ok(Transformed::new(
-                    input.clone(),
-                    true,
-                    TreeNodeRecursion::Jump,
-                ))
-            })?
-            .data)
+
+        // Rebuild enclosing producers with their final inputs. A provisional
+        // argument ID must not affect the identity of a cached plan.
+        let mut replacements = readers
+            .into_iter()
+            .map(|(id, (input, count))| (id, Some(if count > 1 { shared(input) } else { input })))
+            .collect();
+        Ok(walk_shared(
+            plan,
+            &mut |node| Ok(Transformed::no(node)),
+            &mut replacements,
+        )?
+        .data)
     }
 }
 
@@ -233,30 +235,31 @@ pub fn transform_down_shared<F>(
 where
     F: FnMut(LogicalPlan) -> Result<Transformed<LogicalPlan>>,
 {
-    fn walk<F>(
-        plan: LogicalPlan,
-        rewrite: &mut F,
-        made: &mut HashMap<u64, Option<LogicalPlan>>,
-    ) -> Result<Transformed<LogicalPlan>>
-    where
-        F: FnMut(LogicalPlan) -> Result<Transformed<LogicalPlan>>,
-    {
-        plan.transform_down_with_subqueries(|node| {
-            let Some(shared_node) = as_shared(&node) else {
-                return rewrite(node);
-            };
-            let id = shared_node.id;
-            if !made.contains_key(&id) {
-                let input = walk(shared_node.input.clone(), rewrite, made)?;
-                made.insert(id, input.transformed.then(|| shared(input.data)));
-            }
-            Ok(match &made[&id] {
-                Some(again) => Transformed::new(again.clone(), true, TreeNodeRecursion::Jump),
-                None => Transformed::new(node, false, TreeNodeRecursion::Jump),
-            })
+    walk_shared(plan, rewrite, &mut HashMap::new())
+}
+
+fn walk_shared<F>(
+    plan: LogicalPlan,
+    rewrite: &mut F,
+    made: &mut HashMap<u64, Option<LogicalPlan>>,
+) -> Result<Transformed<LogicalPlan>>
+where
+    F: FnMut(LogicalPlan) -> Result<Transformed<LogicalPlan>>,
+{
+    plan.transform_down_with_subqueries(|node| {
+        let Some(shared_node) = as_shared(&node) else {
+            return rewrite(node);
+        };
+        let id = shared_node.id;
+        if !made.contains_key(&id) {
+            let input = walk_shared(shared_node.input.clone(), rewrite, made)?;
+            made.insert(id, input.transformed.then(|| shared(input.data)));
+        }
+        Ok(match &made[&id] {
+            Some(again) => Transformed::new(again.clone(), true, TreeNodeRecursion::Jump),
+            None => Transformed::new(node, false, TreeNodeRecursion::Jump),
         })
-    }
-    walk(plan, rewrite, &mut HashMap::new())
+    })
 }
 
 impl PartialOrd for SharedNode {
@@ -447,13 +450,7 @@ fn kept_columns(plan: &LogicalPlan) -> Result<HashMap<u64, BTreeSet<usize>>> {
             };
             if let Some(mut columns) = columns_read(parent, child) {
                 if let Some(predicate) = predicate {
-                    // Calls and placeholders can acquire column dependencies when a
-                    // host binds its filters (for example after a brush moves).
-                    if !local_columns(predicate)
-                        || predicate.exists(|e| {
-                            Ok(matches!(e, Expr::ScalarFunction(_) | Expr::Placeholder(_)))
-                        })?
-                    {
+                    if !local_columns(predicate) {
                         continue;
                     }
                     let Some(extra) = predicate
@@ -490,14 +487,15 @@ fn kept_columns(plan: &LogicalPlan) -> Result<HashMap<u64, BTreeSet<usize>>> {
         .collect())
 }
 
-// A correlated subquery can read its outer columns without listing them as
-// ordinary column references. Uncorrelated subqueries need no outer fields.
-fn local_columns(expr: &Expr) -> bool {
+/// Whether `Expr::column_refs` accounts for every input column. A correlated
+/// subquery can read outer columns without listing them as ordinary references.
+pub fn local_columns(expr: &Expr) -> bool {
     !expr
         .exists(|e| {
             Ok(match e {
                 Expr::ScalarSubquery(s) => !s.outer_ref_columns.is_empty(),
                 Expr::InSubquery(s) => !s.subquery.outer_ref_columns.is_empty(),
+                Expr::SetComparison(s) => !s.subquery.outer_ref_columns.is_empty(),
                 Expr::Exists(s) => !s.subquery.outer_ref_columns.is_empty(),
                 Expr::OuterReferenceColumn(..) => true,
                 _ => false,

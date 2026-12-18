@@ -222,16 +222,19 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             plan = avenger_datafusion_if::choose(plan, &chosen)?;
         }
         // Graph jobs and nested IF branches already own admission and
-        // cancellation. Only the outer standalone plan needs a Direct wrapper.
-        if session
-            .config()
+        // cancellation. A denied JS call has no Operation. Let bind report
+        // that denial without waiting for a second slot inside a graph job.
+        let config = session.config();
+        if config
             .get_extension::<avenger_sql_wasm_functions::Budget>()
             .is_none()
             && (avenger_sql_wasm_functions::contains_wasm(&plan)?
-                || (session
-                    .config()
-                    .get_extension::<avenger_sql_js_functions::Operation>()
-                    .is_none()
+                || (config
+                    .get_extension::<avenger_sql_js_functions::Policy>()
+                    .is_some()
+                    && config
+                        .get_extension::<avenger_sql_js_functions::Operation>()
+                        .is_none()
                     && avenger_sql_js_functions::contains_js(&plan)?))
         {
             return guest_exec::plan(self, &plan, session).await;
