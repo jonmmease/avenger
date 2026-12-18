@@ -64,12 +64,19 @@ pub fn serve(connection: Connection) -> Result<(), String> {
     let (id, params) = connection.initialize_start().map_err(|e| error(&e))?;
     let init: InitializeParams = serde_json::from_value(params).map_err(|e| error(&e))?;
     let capabilities = &init.capabilities;
-    let utf8 = (capabilities.general.as_ref())
-        .and_then(|general| general.position_encodings.as_ref())
-        .is_some_and(|encodings| encodings.contains(&PositionEncodingKind::UTF8));
-    let encoding = match utf8 {
-        true => Encoding::Utf8,
-        false => Encoding::Utf16,
+    let encodings = capabilities
+        .general
+        .as_ref()
+        .and_then(|general| general.position_encodings.as_deref())
+        .unwrap_or_default();
+    let encoding = if encodings.contains(&PositionEncodingKind::UTF8) {
+        Encoding::Utf8
+    } else if encodings.contains(&PositionEncodingKind::UTF32)
+        && !encodings.contains(&PositionEncodingKind::UTF16)
+    {
+        Encoding::Utf32
+    } else {
+        Encoding::Utf16
     };
     let client_watches = (capabilities.workspace.as_ref())
         .and_then(|workspace| workspace.did_change_watched_files.as_ref())
@@ -93,6 +100,21 @@ pub fn serve(connection: Connection) -> Result<(), String> {
         .map_err(|e| error(&e))?;
     let mut server = Server::new(connection.sender.clone(), encoding, insert_replace);
     server.client_watches = client_watches;
+    server.per_signature_active = capabilities
+        .text_document
+        .as_ref()
+        .and_then(|t| t.signature_help.as_ref())
+        .and_then(|s| s.signature_information.as_ref())
+        .and_then(|s| s.active_parameter_support)
+        .unwrap_or(false);
+    server.label_offsets = capabilities
+        .text_document
+        .as_ref()
+        .and_then(|t| t.signature_help.as_ref())
+        .and_then(|s| s.signature_information.as_ref())
+        .and_then(|s| s.parameter_information.as_ref())
+        .and_then(|p| p.label_offset_support)
+        .unwrap_or(false);
     if client_watches {
         server.register_watcher();
     }
@@ -236,6 +258,8 @@ struct Server {
     insert_replace: bool,
     /// Whether the client watches the files for the server.
     client_watches: bool,
+    label_offsets: bool,
+    per_signature_active: bool,
     /// The runtime of the reads of projects on the main loop.
     runtime: tokio::runtime::Runtime,
     open: HashMap<PathBuf, OpenFile>,
@@ -259,6 +283,8 @@ impl Server {
             sender,
             encoding,
             insert_replace,
+            label_offsets: false,
+            per_signature_active: false,
             client_watches: false,
             runtime: tokio::runtime::Builder::new_current_thread()
                 .build()

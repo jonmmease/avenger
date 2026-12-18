@@ -65,6 +65,14 @@ async function check() {
       if (!completion?.items.some(item => item.label === "AIR_TIME")) throw Error("Lost schema");
       if (!(await project.language("diagnostics", probe)).length) throw Error("Lost changes");
 
+      const signatureSql = "CREATE FUNCTION f(x STRING DEFAULT '⚽🦀', y INT64 DEFAULT 1 OPTIONS(description='The number.')) AS (y); FROM one_row |> SELECT f(y => 2) AS value";
+      await project.setText(probe, signatureSql);
+      const help = await project.language("signatureHelp", probe, signatureSql.indexOf("=> 2") + 3);
+      const form = help.signatures[help.active_signature];
+      const param = form.parameters[form.active_parameter];
+      if (param.documentation !== "The number." || form.label.slice(param.start, param.end) !== "y: INT64 DEFAULT 1")
+        throw Error("Incorrect signature parameter");
+
       const selector = "IMPORT MODULE sources.*; CREATE TABLE FUNCTION pick(src ANY TABLE, field COLUMN OF src) AS (FROM src |> SELECT field); FROM flights |> CALL pick(DISTANCE)";
       await project.setText(probe, selector);
       const fields = await project.language("completions", probe, selector.indexOf("DISTANCE"));

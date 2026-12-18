@@ -148,8 +148,16 @@ pub struct Signature {
     pub label: String,
     pub documentation: Option<String>,
     /// The range of each parameter in `label`, in UTF-16 code units.
-    pub parameters: Vec<Range>,
+    pub parameters: Vec<Parameter>,
     pub active_parameter: Option<usize>,
+}
+
+/// One parameter in a signature label, in UTF-16 code units.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Parameter {
+    pub start: u32,
+    pub end: u32,
+    pub documentation: Option<String>,
 }
 
 /// An item of a file's outline.
@@ -449,7 +457,8 @@ impl SqlProject {
             signatures: (help.signatures.into_iter())
                 .map(|form| Signature {
                     parameters: (form.parameters.iter())
-                        .map(|parameter| Range {
+                        .map(|parameter| Parameter {
+                            documentation: parameter.documentation.clone(),
                             start: position(&form.label, parameter.range.start),
                             end: position(&form.label, parameter.range.end),
                         })

@@ -1219,7 +1219,7 @@ fn a_module_s_member_answers_by_its_qualified_name() {
     signature["position"] = position(2, member + "warm(".len() as u32);
     let help = client.request::<SignatureHelpRequest>(signature);
     let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
-    assert_eq!(label, "weather.warm(t FLOAT64)", "{help}");
+    assert_eq!(label, "weather.warm(t: FLOAT64) -> BOOL", "{help}");
 
     let mut references = at.clone();
     references["context"] = json!({"includeDeclaration": true});
@@ -1495,4 +1495,63 @@ fn reduce_type_error_points_to_the_state_expression() {
     let diagnostic = &client.diagnostics[&file][0];
     assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 0));
     assert_eq!(diagnostic.range.end, lsp_types::Position::new(1, 3));
+}
+
+#[test]
+fn signature_label_offsets_are_independent_of_document_encoding() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("calls.av.sql");
+    let text = "CREATE FUNCTION f(x STRING DEFAULT '⚽🦀', y INT64 DEFAULT 1 OPTIONS(description='The number.')) AS (y); FROM one_row |> SELECT f(y => 2) AS value";
+    std::fs::write(&path, text).unwrap();
+    let file = Url::from_file_path(path).unwrap();
+    for (encoding, offsets, per_form) in [
+        ("utf-8", true, false),
+        ("utf-16", false, false),
+        ("utf-32", true, true),
+    ] {
+        let caps = serde_json::from_value(json!({
+            "general": {"positionEncodings": [encoding]},
+            "textDocument": {"signatureHelp": {"signatureInformation": {
+                "activeParameterSupport": per_form,
+                "parameterInformation": {"labelOffsetSupport": offsets}
+            }}}
+        }))
+        .unwrap();
+        let mut client = Client::start(caps);
+        client.open(&file, text);
+        client.until("diagnostics", |c| c.diagnostics.contains_key(&file));
+        let prefix = &text[..text.find("=> 2").unwrap() + 3];
+        let column = match encoding {
+            "utf-8" => prefix.len(),
+            "utf-32" => prefix.chars().count(),
+            _ => prefix.encode_utf16().count(),
+        };
+        let help = client.request::<SignatureHelpRequest>(json!({
+            "textDocument": {"uri":file}, "position": position(0, column as u32)
+        }));
+        if per_form {
+            assert!(help.get("activeParameter").is_none(), "{help}");
+        } else {
+            assert_eq!(help["activeParameter"], 1, "{help}");
+        }
+        let form = &help["signatures"][0];
+        assert_eq!(form["activeParameter"], 1, "{help}");
+        let param = &form["parameters"][1];
+        assert_eq!(param["documentation"]["value"], "The number.");
+        let expected = "y: INT64 DEFAULT 1";
+        if offsets {
+            let label = form["label"].as_str().unwrap();
+            let start = label[..label.find(expected).unwrap()]
+                .encode_utf16()
+                .count();
+            assert_eq!(param["label"], json!([start, start + expected.len()]));
+        } else {
+            assert_eq!(param["label"], expected);
+        }
+    }
 }

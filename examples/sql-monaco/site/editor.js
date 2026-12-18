@@ -333,11 +333,16 @@ monaco.languages.registerSignatureHelpProvider("avenger-sql", {
       value: {
         signatures: found.signatures.map((form) => ({
           label: form.label,
+          // An unmatched argument should leave the whole signature unhighlighted.
+          activeParameter: form.active_parameter ?? -1,
           documentation: form.documentation ? { value: form.documentation } : undefined,
-          parameters: form.parameters.map((parameter) => ({ label: [parameter.start, parameter.end] })),
+          parameters: form.parameters.map((parameter) => ({
+            label: [parameter.start, parameter.end],
+            documentation: parameter.documentation ? { value: parameter.documentation } : undefined,
+          })),
         })),
         activeSignature: found.active_signature,
-        activeParameter: active?.active_parameter ?? 0,
+        activeParameter: active?.active_parameter ?? -1,
       },
       dispose() {},
     };
