@@ -1018,6 +1018,9 @@ impl Project {
         let context = AliasContext::at(Some(&dot));
         if in_type {
             completions.items.clear();
+            if !crate::completion::accepts_type(&dot) {
+                return completions;
+            }
         }
         let members: Vec<CompletionItem> = (self.exports(&names).iter())
             .filter(|e| e.is_type == in_type && (!in_type || context.accepts(self.export_type(e))))

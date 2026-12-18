@@ -44,30 +44,43 @@ impl Generics {
         self.names.is_empty()
     }
 
+    pub(super) fn test_parameter(
+        &self,
+        pass: &mut Pass<'_>,
+        test: &ast::TypeTestExpr,
+    ) -> Option<String> {
+        let Some(name) = test_name(test) else {
+            pass.error(
+                test.range(),
+                "A type test requires a type parameter on the left",
+            );
+            return None;
+        };
+        if !self
+            .names
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
+            pass.error(
+                test.range(),
+                format!("No type parameter {name} is declared here"),
+            );
+            return None;
+        }
+        Some(name.to_ascii_uppercase())
+    }
+
     pub(super) fn validate_tests(
         &self,
         pass: &mut Pass<'_>,
         root: &avenger_sql_syntax::SyntaxNode,
     ) -> Option<()> {
         for test in root.descendants().filter_map(ast::TypeTestExpr::cast) {
-            let Some(name) = test_name(&test) else {
-                pass.error(
-                    test.range(),
-                    "A type test requires a type parameter on the left",
-                );
-                return None;
-            };
-            if !self
-                .names
-                .iter()
-                .any(|(n, _)| n.eq_ignore_ascii_case(&name))
-            {
-                pass.error(
-                    test.range(),
-                    format!("No type parameter {name} is declared here"),
-                );
-                return None;
+            // Different calls can select different branches. Resolve their tests at the call.
+            if super::pipe_if::in_branch(test.syntax()) {
+                continue;
             }
+            self.test_parameter(pass, &test)?;
             pass.aliases
                 .resolve(&test.ty()?)
                 .map_err(|e| pass.error(e.range, e.message))
@@ -404,7 +417,7 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
     }
 }
 
-pub(super) fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
+fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
     let ast::Expr::PathExpr(p) = test.expr()? else {
         return None;
     };
@@ -413,4 +426,33 @@ pub(super) fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
         return None;
     }
     names.into_iter().next()
+}
+
+impl Pass<'_> {
+    pub(super) fn type_test(&mut self, test: &ast::TypeTestExpr) -> Option<Expr> {
+        let Some(name) = test_name(test) else {
+            self.error(
+                test.range(),
+                "A type test requires a type parameter on the left",
+            );
+            return None;
+        };
+        let Some(actual) = self.type_args.get(&name.to_ascii_uppercase()) else {
+            self.error(
+                test.range(),
+                format!("No type parameter {name} is bound here"),
+            );
+            return None;
+        };
+        let actual = actual.generalize();
+        let target = self
+            .aliases
+            .resolve(&test.ty()?)
+            .map_err(|e| self.error(e.range, e.message))
+            .ok()?;
+        let matched = same_type(&actual, &Ty::of_arrow(&target)?);
+        Some(datafusion::logical_expr::lit(
+            matched != test.not_kw().is_some(),
+        ))
+    }
 }
