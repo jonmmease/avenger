@@ -110,10 +110,7 @@ impl Pass<'_> {
             p.name()
                 .and_then(|n| n.text())
                 .is_some_and(|n| n.eq_ignore_ascii_case(&name))
-                && matches!(
-                    p.param_type(),
-                    Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
-                )
+                && matches!(p.param_type(), Some(ast::ParamType::AnyTable(_)))
         }) else {
             self.error(table.range(), format!("{name} must name a table parameter"));
             return None;
@@ -168,7 +165,7 @@ impl Pass<'_> {
     ) -> Option<ReturnTable> {
         let star = if let Some(star) = table.return_star() {
             let source = self.formal(params, star.name_ref()?)?;
-            if !matches!(params[source].ty, ParamTy::Table(_)) {
+            if !matches!(params[source].ty, ParamTy::Table) {
                 self.error(star.range(), "A return star requires a table parameter");
                 return None;
             }
@@ -245,13 +242,9 @@ impl Pass<'_> {
                 .columns
                 .iter()
                 .filter(|col| {
-                    !col.name.is_empty()
-                        && rows
-                            .columns
-                            .iter()
-                            .filter(|c| c.name.eq_ignore_ascii_case(&col.name))
-                            .count()
-                            == 1
+                    !col.selector_only()
+                        && !col.name.is_empty()
+                        && rows.columns.iter().filter(|c| c.named(&col.name)).count() == 1
                         && selector.ty.as_ref().is_none_or(|want| {
                             rows.ty(col)
                                 .as_ref()
@@ -269,18 +262,48 @@ impl Pass<'_> {
                 .collect();
             self.model.selector_scopes.push((expr.range(), choices));
         }
-        let mut fields = Vec::new();
+        // Nested calls can forward a selector. Resolving its caller spelling here
+        // would let a literal argument capture an unrelated input field.
+        let mut requested = Vec::new();
         for member in members {
             let at = member.range();
-            let Some(name) = identifier(&member) else {
+            if let Some((
+                Binding::Columns {
+                    source,
+                    many,
+                    fields,
+                },
+                expected,
+            )) = self.table_columns.read(&member)
+            {
+                if expected.is_some_and(|m| m != *many) || *many && !selector.many {
+                    self.error(at, "Incompatible column selector cardinality");
+                    return None;
+                }
+                for field in fields {
+                    requested.push((
+                        at,
+                        field.name.clone(),
+                        Some((self.bodies, *source, field.index)),
+                    ));
+                }
+            } else if let Some(name) = identifier(&member) {
+                requested.push((at, name, None));
+            } else {
                 self.error(at, "A selector requires an unqualified column name");
                 return None;
-            };
+            }
+        }
+        let mut fields = Vec::new();
+        for (at, name, origin) in requested {
             let mut matches = rows
                 .columns
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.name.eq_ignore_ascii_case(&name));
+                .filter(|(_, c)| match origin {
+                    Some(id) => c.has_input(id),
+                    None => c.named(&name),
+                });
             let Some((index, col)) = matches.next() else {
                 self.error(at, format!("Unknown input column {name}"));
                 return None;
@@ -483,7 +506,7 @@ impl Pass<'_> {
         let mut items = Vec::new();
         for field in fields {
             let origin = (self.bodies, *source, field.index);
-            let mut candidates = scope.columns.iter().filter(|c| c.origins.contains(&origin));
+            let mut candidates = scope.columns.iter().filter(|c| c.has_input(origin));
             let Some(col) = candidates.next() else {
                 self.error(
                     e.range(),
@@ -540,7 +563,7 @@ impl Pass<'_> {
             for f in fields {
                 let mut matches = cols
                     .iter()
-                    .filter(|c| c.origins.contains(&(self.bodies, *source, f.index)));
+                    .filter(|c| c.has_input((self.bodies, *source, f.index)));
                 let Some(first) = matches.next() else {
                     self.error(
                         alias.range(),
@@ -554,6 +577,19 @@ impl Pass<'_> {
                     self.error(
                         alias.range(),
                         format!("Selected column {} is ambiguous", f.name),
+                    );
+                    return None;
+                }
+                if using
+                    && cols.iter().any(|col| {
+                        col.selector_only()
+                            && col.name.eq_ignore_ascii_case(&first.name)
+                            && !col.has_input((self.bodies, *source, f.index))
+                    })
+                {
+                    self.error(
+                        alias.range(),
+                        "Join different table arguments with ON and a selector for each input",
                     );
                     return None;
                 }
@@ -587,7 +623,7 @@ impl Pass<'_> {
             let range = node.syntax().text_range();
             let role = match &param.ty {
                 ParamTy::OutputName(_) => continue,
-                ParamTy::Table(None) => guest::Input::Rows,
+                ParamTy::Table => guest::Input::Rows,
                 ParamTy::Selector(s) => {
                     let ty = s.ty.as_ref().and_then(external_type);
                     if ty.is_none() && (s.ty.is_some() || typed) {
@@ -663,7 +699,7 @@ impl Pass<'_> {
         for (i, p) in f.params.iter().enumerate() {
             match &p.ty {
                 ParamTy::OutputName(_) => continue,
-                ParamTy::Table(_) => roles.push(Role::Rows),
+                ParamTy::Table => roles.push(Role::Rows),
                 ParamTy::Value(t) => {
                     roles.push(Role::Scalar(external_type(t)?));
                     args.push(values.next()?.1);

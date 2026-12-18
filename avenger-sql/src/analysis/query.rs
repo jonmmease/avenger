@@ -258,6 +258,13 @@ impl Pass<'_> {
         if rows.plan.is_none() {
             return rows;
         }
+        if rows.columns.iter().any(Col::selector_only) {
+            self.error(
+                at,
+                "Select input fields with local aliases before building a value table",
+            );
+            return rows.fail();
+        }
         let columns = rows.columns.clone();
         let (value, fields) = match select_as.struct_kw() {
             Some(_) => {
@@ -1423,10 +1430,13 @@ impl Pass<'_> {
             self.error(using.range(), "USING needs at least one column");
             return left.fail();
         }
-        for (name, at, _) in names {
+        for (name, at, selected) in names {
             let side = |rows: &Rows| -> Vec<Col> {
                 (rows.columns.iter())
-                    .filter(|col| col.name.eq_ignore_ascii_case(&name))
+                    .filter(|col| {
+                        col.name.eq_ignore_ascii_case(&name)
+                            && (selected.is_some() || !col.selector_only())
+                    })
                     .cloned()
                     .collect()
             };
@@ -1660,7 +1670,11 @@ impl Pass<'_> {
                             };
                             if let Expr::Column(column) = source {
                                 if let Some(c) = rows.columns.iter().find(|c| c.column == *column) {
-                                    selected_origins.push((items.len(), c.origins.clone()));
+                                    let origins = c.projected_origins(
+                                        &name,
+                                        item.alias().is_some_and(|a| a.name().is_some()),
+                                    );
+                                    selected_origins.push((items.len(), origins));
                                 }
                             }
                             if extend
@@ -1862,7 +1876,7 @@ impl Pass<'_> {
                 let before = items.len();
                 items.retain(|item| match &selected {
                     Some(column) => item.col().column != *column,
-                    None => !item.name().eq_ignore_ascii_case(&name),
+                    None => !item.named(&name),
                 });
                 if items.len() == before {
                     self.error(
@@ -1882,8 +1896,7 @@ impl Pass<'_> {
                 };
                 let name = name_node.text()?;
                 let planned = item.expr().and_then(|expr| self.expr(&expr, scope));
-                let position =
-                    (items.iter()).position(|item| item.name().eq_ignore_ascii_case(&name));
+                let position = (items.iter()).position(|item| item.named(&name));
                 match (position, planned) {
                     (Some(position), Some(expr)) => {
                         let original = items[position].name().to_string();
@@ -1916,7 +1929,7 @@ impl Pass<'_> {
         clause: &str,
     ) -> Option<usize> {
         let found: Vec<usize> = (rows.columns.iter().enumerate())
-            .filter(|(_, col)| col.name.eq_ignore_ascii_case(name))
+            .filter(|(_, col)| col.named(name))
             .map(|(index, _)| index)
             .collect();
         match found.as_slice() {
@@ -1996,15 +2009,14 @@ impl Pass<'_> {
                 continue;
             };
             let found: Vec<Col> = (rows.columns.iter())
-                .filter(|col| col.name.eq_ignore_ascii_case(&name))
+                .filter(|col| col.named(&name))
                 .cloned()
                 .collect();
             match found.first() {
                 Some(col) => {
                     let info = Self::column_info(col, &rows.vars, rows.schema());
                     self.use_name(at, Definition::Column(info));
-                    rows.columns
-                        .retain(|col| !col.name.eq_ignore_ascii_case(&name));
+                    rows.columns.retain(|col| !col.named(&name));
                 }
                 None => {
                     self.error(at, format!("Column {name} in pipe DROP does not exist"));
@@ -2132,6 +2144,10 @@ impl Pass<'_> {
                         .checked_sub(1)
                         .and_then(|index| rows.columns.get(index))
                     {
+                        Some(col) if col.selector_only() => {
+                            self.error(at, "Use a column selector to order a table argument");
+                            None
+                        }
                         Some(col) => Some(Expr::Column(col.column.clone())),
                         None => {
                             self.error(
@@ -2231,6 +2247,7 @@ impl Pass<'_> {
         order: Option<(bool, bool)>,
         range: TextRange,
     ) -> usize {
+        let local_alias = alias.as_ref().is_some_and(|a| a.name().is_some());
         let (name, definition) = self.result_name(alias, expr.as_ref());
         let scope = Scope::of(rows, "GROUP BY");
         let planned = expr
@@ -2242,6 +2259,7 @@ impl Pass<'_> {
             }
         }
         groups.push(Output {
+            local_alias,
             expr: planned,
             name,
             definition,
@@ -2401,6 +2419,9 @@ impl Pass<'_> {
                                 .position(|g| g.expr.as_ref() == Some(&expr))
                                 .unwrap_or_else(|| {
                                     groups.push(Output {
+                                        local_alias: item
+                                            .alias()
+                                            .is_some_and(|a| a.name().is_some()),
                                         expr: Some(expr),
                                         name,
                                         definition,
@@ -2594,6 +2615,7 @@ impl Pass<'_> {
                         continue;
                     };
                     items.push(Output {
+                        local_alias: false,
                         expr: Some(expr),
                         name,
                         definition,
@@ -2617,6 +2639,7 @@ impl Pass<'_> {
                 );
             }
             items.push(Output {
+                local_alias: item.alias().is_some_and(|a| a.name().is_some()),
                 expr: planned,
                 name,
                 definition,
@@ -2698,7 +2721,7 @@ impl Pass<'_> {
                             None
                         }
                     })
-                    .map(|c| c.origins.clone())
+                    .map(|c| c.projected_origins(&output.name, output.local_alias))
                     .unwrap_or_default(),
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
@@ -3017,6 +3040,7 @@ impl Pass<'_> {
 
 /// A column of the output of a pipe `AGGREGATE`: a group expression or an item.
 struct Output {
+    local_alias: bool,
     expr: Option<Expr>,
     name: String,
     definition: Option<TextRange>,

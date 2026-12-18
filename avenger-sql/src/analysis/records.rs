@@ -524,14 +524,11 @@ impl Pass<'_> {
                     };
                 }
                 let columns = match names.as_slice() {
-                    [name] => {
-                        (scope.columns.iter()).find(|col| col.name.eq_ignore_ascii_case(name))
-                    }
+                    [name] => (scope.columns.iter()).find(|col| col.named(name)),
                     [var, name] => (scope.vars.iter())
                         .find(|range_var| range_var.name.eq_ignore_ascii_case(var))
                         .and_then(|range_var| {
-                            (range_var.columns.iter())
-                                .find(|col| col.name.eq_ignore_ascii_case(name))
+                            (range_var.columns.iter()).find(|col| col.named(name))
                         }),
                     _ => None,
                 };

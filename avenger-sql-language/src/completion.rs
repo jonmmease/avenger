@@ -378,11 +378,7 @@ impl Document {
                     for param in f.param_list().into_iter().flat_map(|p| p.parameters()) {
                         if matches!(
                             param.param_type(),
-                            Some(
-                                ast::ParamType::TableType(_)
-                                    | ast::ParamType::AnyTable(_)
-                                    | ast::ParamType::SelectorType(_)
-                            )
+                            Some(ast::ParamType::AnyTable(_) | ast::ParamType::SelectorType(_))
                         ) {
                             continue;
                         }
@@ -717,6 +713,22 @@ impl Document {
                             place.and_then(|p| p.expected.as_ref()),
                         ));
                         items.locals.insert(column.name.to_ascii_lowercase());
+                    }
+                }
+                if let Some(function) = before
+                    .parent()
+                    .and_then(|node| node.ancestors().find_map(ast::CreateFunctionStmt::cast))
+                {
+                    for param in function
+                        .param_list()
+                        .into_iter()
+                        .flat_map(|list| list.parameters())
+                    {
+                        if matches!(param.param_type(), Some(ast::ParamType::SelectorType(_))) {
+                            if let Some(name) = param.name().and_then(|n| n.text()) {
+                                items.simple(name, CompletionKind::Column, None, rank::COLUMN);
+                            }
+                        }
                     }
                 }
                 self.argument_values(&root, start, place, before, calls, &mut items);
@@ -1258,10 +1270,7 @@ impl Document {
             .flat_map(|create| create.param_list())
             .flat_map(|list| list.parameters())
         {
-            let table = matches!(
-                parameter.param_type(),
-                Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
-            );
+            let table = matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_)));
             if let (true, Some(name)) = (table, parameter.name().and_then(|name| name.text())) {
                 items.simple(name, CompletionKind::Table, None, rank::COLUMN);
             }
@@ -1279,10 +1288,7 @@ impl Document {
             let takes_input = (create.param_list().iter())
                 .flat_map(|list| list.parameters())
                 .any(|parameter| {
-                    matches!(
-                        parameter.param_type(),
-                        Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
-                    )
+                    matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_)))
                 });
             if create.function_kind() == ast::FunctionKind::Table && (takes_input || !pipe) {
                 items.extend_temporary(&create, FunctionRole::Table);
@@ -1949,10 +1955,7 @@ impl Document {
         let mut parameters: Vec<ast::Parameter> = header.params?.parameters().collect();
         // A pipe `CALL`'s input binds the first table parameter, which no argument then does.
         let table = (parameters.iter()).position(|parameter| {
-            matches!(
-                parameter.param_type(),
-                Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
-            )
+            matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_)))
         });
         if let Some(table) = table.filter(|_| call.kind() == SyntaxKind::PIPE_CALL) {
             parameters.remove(table);

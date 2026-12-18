@@ -30,11 +30,44 @@ use datafusion::{
     logical_expr::{utils::find_window_exprs, Expr, LogicalPlan, LogicalPlanBuilder, SortExpr},
 };
 
+/// Identity survives a rename. Only an explicit local alias makes the name
+/// available to ordinary SQL lookup inside a table function.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InputColumn {
+    pub id: (usize, usize, usize),
+    pub selector_only: bool,
+}
+
+impl Col {
+    pub fn selector_only(&self) -> bool {
+        self.origins.iter().any(|origin| origin.selector_only)
+    }
+
+    pub fn named(&self, name: &str) -> bool {
+        !self.selector_only() && self.name.eq_ignore_ascii_case(name)
+    }
+
+    /// Reselecting a field after a local alias restores the caller's spelling.
+    /// The alias grants access to that alias alone.
+    pub fn projected_origins(&self, name: &str, local_alias: bool) -> Vec<InputColumn> {
+        let mut origins = self.origins.clone();
+        for origin in &mut origins {
+            origin.selector_only =
+                !local_alias && (origin.selector_only || !self.name.eq_ignore_ascii_case(name));
+        }
+        origins
+    }
+
+    pub fn has_input(&self, id: (usize, usize, usize)) -> bool {
+        self.origins.iter().any(|origin| origin.id == id)
+    }
+}
+
 /// A column of the rows, visible or of a range variable.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Col {
     /// The table function depth, formal slot and visible input ordinal of each selected source.
-    pub origins: Vec<(usize, usize, usize)>,
+    pub origins: Vec<InputColumn>,
     /// The name as the query writes it, or the empty string for a column without a name.
     pub name: String,
     /// The column of the plan.
@@ -86,6 +119,13 @@ pub(crate) enum Item {
 }
 
 impl Item {
+    pub fn named(&self, name: &str) -> bool {
+        match self {
+            Item::Carry(col) => col.named(name),
+            Item::Compute { name: alias, .. } => alias.eq_ignore_ascii_case(name),
+        }
+    }
+
     /// The name of the item's column.
     pub(crate) fn name(&self) -> &str {
         match self {

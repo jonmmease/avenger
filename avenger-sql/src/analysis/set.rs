@@ -399,6 +399,17 @@ impl Pass<'_> {
         let named: Vec<(String, Option<TextRange>)> = match list {
             Some(list) => {
                 for (name, at) in list {
+                    if inputs.iter().any(|(rows, _, _)| {
+                        rows.columns
+                            .iter()
+                            .any(|c| c.selector_only() && c.name.eq_ignore_ascii_case(name))
+                    }) {
+                        self.error(
+                            *at,
+                            "Select and alias input columns before listing them in a set operation",
+                        );
+                        return None;
+                    }
                     let missing = match names {
                         Names::Full => !inputs.iter().any(|(input, _, _)| has(input, name)),
                         Names::Left => !has(rows, name),

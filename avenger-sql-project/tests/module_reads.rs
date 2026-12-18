@@ -47,10 +47,10 @@ async fn two_readers_share_a_generation_and_reload_updates_the_chain() {
 }
 
 #[tokio::test]
-async fn imported_functions_capture_columns_and_bind_tables_by_name() {
+async fn imported_functions_capture_columns_and_bind_selectors() {
     let root = tempfile::tempdir().unwrap();
     let sql = "IMPORT MODULE sample;
-        FROM sample.keep((FROM UNNEST([1,3]) AS n |> SELECT 0 AS extra, n AS K))
+        FROM sample.keep((FROM UNNEST([1,3]) AS n |> SELECT 0 AS extra, n AS K), K)
         |> WHERE sample.seen(k)";
     for (path, text) in [
         ("avenger.toml", "[project]\nname='test'\nformat=1"),
@@ -58,7 +58,7 @@ async fn imported_functions_capture_columns_and_bind_tables_by_name() {
             "modules/sample.av.sql",
             "MODULE sample;
          CREATE PUBLIC FUNCTION seen(e INT64) AS (EXISTS(FROM UNNEST([1,2]) AS id |> WHERE id=e));
-         CREATE PUBLIC TABLE FUNCTION keep(q TABLE<k INT64>) AS (FROM q);",
+         CREATE PUBLIC TABLE FUNCTION keep(q ANY TABLE, value COLUMN<INT64> OF q) AS (FROM q |> SELECT value AS k);",
         ),
         ("one.av.sql", sql),
     ] {

@@ -127,7 +127,7 @@ async fn temporary_functions_inline_their_bodies() {
     assert_eq!(values(&text), ["4", "6", "8"]);
     let text = table("CREATE TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); FROM tf(3) |> AGGREGATE SUM(v) AS s").await;
     assert_eq!(values(&text), ["6"]);
-    let text = table("CREATE TABLE FUNCTION tf2(src ANY TABLE, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, 2) |> AGGREGATE COUNT(*) AS n").await;
+    let text = table("CREATE TABLE FUNCTION tf2(src ANY TABLE, x COLUMN OF src, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, x, 2) |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["2"]);
     // A function is visible to the statements after its CREATE.
     assert_eq!(
@@ -2015,40 +2015,6 @@ async fn a_held_value_table_preserves_struct_fields() {
     assert_eq!(values(&text), ["7"]);
 }
 
-#[tokio::test]
-async fn table_parameters_bind_a_schema_by_name() {
-    let f = "CREATE TABLE FUNCTION f(k INT64, q TABLE<x FLOAT64, y STRING>, n INT64 DEFAULT 1) AS (FROM q);";
-    for call in [
-        "FROM t |> SELECT s AS y, x AS z, x AS X, s AS z |> CALL f(3)",
-        "FROM f(3, (FROM t |> SELECT s AS y, x AS X), n => 2)",
-        "FROM f(q => (FROM t |> SELECT s AS y, x AS X), k => 1)",
-    ] {
-        let sql = format!("{f} {call}");
-        let batches = pass::run(&sql).await.unwrap();
-        let schema = batches[0].schema();
-        assert_eq!(schema.fields().len(), 2);
-        assert_eq!(schema.field(0).name(), "x");
-        assert_eq!(
-            schema.field(0).data_type(),
-            &datafusion::arrow::datatypes::DataType::Float64
-        );
-        assert_eq!(schema.field(1).name(), "y");
-    }
-    for (query, reason) in [
-        ("x", "Required column y"),
-        ("x, s AS y, x AS X", "duplicate"),
-        ("s AS x, s AS y", "requires FLOAT64"),
-    ] {
-        let err = error(&format!("{f} FROM t |> SELECT {query} |> CALL f(3)"));
-        assert!(err.contains(reason), "{err}");
-    }
-    assert!(error(&format!(
-        "{} FROM t |> SELECT s AS y, x, s AS z |> CALL f(3)",
-        f.replace("FROM q", "FROM q |> SELECT z")
-    ))
-    .contains("z"));
-}
-
 #[test]
 fn an_empty_array_preserves_its_declared_type_after_inlining() {
     for (ty, other) in [("INT64", "['a']"), ("STRING", "[1]")] {
@@ -2156,11 +2122,11 @@ fn replace_fields_reports_the_bad_path_or_value() {
 
 #[tokio::test]
 async fn table_queries_bind_independently_of_a_pipe_input() {
-    let function = "CREATE TABLE FUNCTION add_rows(a TABLE<x INT64>, b TABLE<y INT64>)
+    let function = "CREATE TABLE FUNCTION add_rows(a ANY TABLE, b ANY TABLE, x COLUMN<INT64> OF a, y COLUMN<INT64> OF b)
         AS (FROM a CROSS JOIN b |> SELECT x + y AS total);";
     for call in [
-        "FROM add_rows((FROM one_row |> SELECT 1 AS x), (FROM one_row |> SELECT 2 AS y))",
-        "FROM one_row |> SELECT 1 AS x |> CALL add_rows(b => (FROM one_row |> SELECT 2 AS y))",
+        "FROM add_rows((FROM one_row |> SELECT 1 AS x), (FROM one_row |> SELECT 2 AS y), x, y)",
+        "FROM one_row |> SELECT 1 AS x |> CALL add_rows(b => (FROM one_row |> SELECT 2 AS y), x => x, y => y)",
     ] {
         let sql = format!("{function} {call}");
         assert_eq!(values(&table(&sql).await), ["3"]);

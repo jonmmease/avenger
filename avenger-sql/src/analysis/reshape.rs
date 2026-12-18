@@ -568,7 +568,7 @@ impl Pass<'_> {
             return None;
         };
         let found: Vec<&Col> = (rows.columns.iter())
-            .filter(|col| col.name.eq_ignore_ascii_case(name))
+            .filter(|col| col.named(name))
             .collect();
         match found.as_slice() {
             [col] => {

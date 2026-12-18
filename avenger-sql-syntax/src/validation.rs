@@ -646,12 +646,7 @@ impl Validator {
         let Some(owner) = owner else {
             return;
         };
-        let table = (parameter.param_type()).filter(|ty| {
-            matches!(
-                ty,
-                ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)
-            )
-        });
+        let table = (parameter.param_type()).filter(|ty| matches!(ty, ast::ParamType::AnyTable(_)));
         if let Some(column) = parameter.column_kw() {
             if owner.kind() != CREATE_COMPONENT_STMT || !parameter.reads_rows() {
                 self.error(

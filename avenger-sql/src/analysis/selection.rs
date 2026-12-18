@@ -228,11 +228,8 @@ impl Pass<'_> {
                     if schema.is_none() {
                         let mut args = Vec::new();
                         for (name, ty) in &keys {
-                            let columns: Vec<_> = scope
-                                .columns
-                                .iter()
-                                .filter(|c| c.name.eq_ignore_ascii_case(name))
-                                .collect();
+                            let columns: Vec<_> =
+                                scope.columns.iter().filter(|c| c.named(name)).collect();
                             match columns.as_slice() {
                                 [col]
                                     if scope.schema.and_then(|s| s.data_type(&col.column).ok())

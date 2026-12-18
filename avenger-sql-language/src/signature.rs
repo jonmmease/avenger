@@ -86,12 +86,8 @@ impl Document {
         if let (false, Some(header)) = (contextual, temporary_header(&root, &name, offset)) {
             if call.kind() == SyntaxKind::PIPE_CALL {
                 let table = header.params.as_ref().and_then(|list| {
-                    list.parameters().position(|p| {
-                        matches!(
-                            p.param_type(),
-                            Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
-                        )
-                    })
+                    list.parameters()
+                        .position(|p| matches!(p.param_type(), Some(ast::ParamType::AnyTable(_))))
                 });
                 if let (Some(slot), Some(index)) = (table, at.position.as_mut()) {
                     if *index >= slot {
