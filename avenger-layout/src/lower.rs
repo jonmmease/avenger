@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::geometry::{Direction, Side, Size};
+use crate::geometry::{Direction, Edges, Side, Size};
 use crate::measure::AnswerKey;
 use crate::node::{
     ContentKey, Distribute, Extent, Gap, GridSlot, Layout, Overflow, Placement, Rules, Sequence,
@@ -40,8 +40,8 @@ pub(crate) struct Node<Id> {
     pub max_content: Option<Size>,
     /// By [`Side::index`].
     pub overflow: [Overflow; 4],
-    /// By [`Side::index`].
-    pub padding: [f32; 4],
+    pub padding: Edges,
+    pub border: Edges,
     /// By [`Direction::index`].
     pub place: [Placement; 2],
     pub relative: Option<[crate::Offset; 2]>,
@@ -83,6 +83,7 @@ pub(crate) enum NodeKind {
     Leaf {
         aspect: Option<f32>,
         min_content_width: Option<f32>,
+        content_bounds: [Size; 2],
         natural_aspect: [bool; 2],
     },
     Flex(Box<FlexNode>),
@@ -341,6 +342,7 @@ impl<Id: Clone> Tree<Id> {
             Layout::Leaf(leaf) => NodeKind::Leaf {
                 aspect: leaf.aspect,
                 min_content_width: leaf.min_content_width,
+                content_bounds: leaf.content_bounds,
                 natural_aspect: leaf.natural_aspect,
             },
             Layout::Flex(flex) => NodeKind::Flex(Box::new(FlexNode {
@@ -404,6 +406,7 @@ impl<Id: Clone> Tree<Id> {
             max_content,
             overflow: common.overflow,
             padding: common.padding,
+            border: common.border,
             place: common.place,
             relative: common.relative,
             slabs: Default::default(),
@@ -573,7 +576,8 @@ fn slab_node<Id: Clone>(
         max: along_side(slab.max_length, f32::INFINITY),
         max_content: slab.max_content.map(|length| along_side(length, 0.0)),
         overflow: [Overflow::Propagate; 4],
-        padding: [0.0; 4],
+        padding: Edges::default(),
+        border: Edges::default(),
         place,
         relative: None,
         slabs: Default::default(),
@@ -640,7 +644,8 @@ fn stack_node<Id: Clone>(
         max: Size::new(f32::INFINITY, f32::INFINITY),
         max_content: None,
         overflow: [Overflow::Propagate; 4],
-        padding: [0.0; 4],
+        padding: Edges::default(),
+        border: Edges::default(),
         place: [Placement::default(); 2],
         relative: None,
         slabs: Default::default(),

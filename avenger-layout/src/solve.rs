@@ -31,7 +31,7 @@ use crate::explain::{
     AspectFit, ExplainedSizes, Explanation, GapExplanation, GapTerm, MatchGroup, MatchedParts,
     RaisedOverhang, RaisedWidth, Representation, TrackExplanation, TrackOwnerExplanation,
 };
-use crate::geometry::{Direction, Rect, Side, Size};
+use crate::geometry::{Direction, Edges, Rect, Side, Size};
 use crate::lower::{Arrangement, DirPlan, Extras, GridKind, NodeKind, Tree};
 use crate::measure::{Answer, AnswerKey, History, Holds, Intrinsic, Measure, Measurement};
 use crate::node::{
@@ -719,6 +719,21 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .map(|d| available[d].is_some() && !self.placements.is_some_and(|axes| axes[d].fits()));
         self.natural_widths.clear();
         self.measure_intrinsic(root)?;
+        // The first width pass precedes measurement of vertical guides. Revisit
+        // widths derived from height if those guides change the content limits.
+        let mut aspects = Vec::new();
+        if !self.given[0] {
+            for node in self.tree.members(root) {
+                if let NodeKind::Leaf {
+                    aspect: Some(ratio),
+                    natural_aspect: [true, _],
+                    ..
+                } = self.tree.nodes[node].kind
+                {
+                    aspects.push((node, f64::from(ratio), self.content_limits(node, V)));
+                }
+            }
+        }
         loop {
             solves += 1;
             if solves > 1 {
@@ -741,23 +756,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             // Width normally comes first. With only a height, use the allocated
             // heights to set preferred widths. Wrapped titles can change them again.
             let mut resized = false;
-            if self.given == [false, true] {
-                for node in self.tree.members(root) {
-                    if let NodeKind::Leaf {
-                        aspect: Some(ratio),
-                        natural_aspect: [true, _],
-                        ..
-                    } = self.tree.nodes[node].kind
-                    {
-                        let leaf = &self.tree.nodes[node];
-                        let min = f64::from(leaf.min.width);
-                        let max = f64::from(leaf.max.width);
-                        let width = (length(self.states[1].content[node]) * f64::from(ratio))
-                            .clamp(min, max);
-                        if (self.fit_content(node, H, min) - width).abs() > GROWTH {
-                            self.natural_widths.insert(node, width);
-                            resized = true;
-                        }
+            for &mut (node, ratio, ref mut previous) in &mut aspects {
+                let limits = self.content_limits(node, V);
+                resized |= *previous != limits;
+                *previous = limits;
+                if self.given[1] {
+                    let [min, max] = self.content_limits(node, H);
+                    let width = (length(self.states[1].content[node]) * ratio).clamp(min, max);
+                    if (self.fit_content(node, H, min) - width).abs() > GROWTH {
+                        self.natural_widths.insert(node, width);
+                        resized = true;
                     }
                 }
             }
@@ -908,7 +916,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .flatten()
             .or(min_content_width)
             .unwrap_or_default();
-        f64::from(width.min(self.tree.nodes[node].max.width))
+        f64::from(width).min(self.content_limits(node, H)[1])
     }
 
     /// A leaf's or slab's max-content size in `direction`: its measured answer, or else the
@@ -944,12 +952,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                     .map(|h| h * ratio)
                     .or(intrinsic)
             };
-            return width.map(|w| {
-                w.clamp(
-                    f64::from(leaf.min.height) * ratio,
-                    f64::from(leaf.max.height) * ratio,
-                )
-            });
+            let [min, max] = self.content_limits(node, V);
+            return width.map(|w| w.clamp(min * ratio, max * ratio));
         }
         intrinsic
     }
@@ -957,7 +961,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     /// A leaf's or slab's fit-content target in `direction`: its max-content size within its
     /// minimum `min` and its maximum, or `min` when it has none.
     fn fit_content(&self, node: usize, direction: Direction, min: f64) -> f64 {
-        let max = f64::from(self.tree.nodes[node].max.along(direction));
+        let max = self.content_limits(node, direction)[1];
         self.max_content_of(node, direction)
             .map_or(min, |size| size.min(max).max(min))
     }
@@ -982,13 +986,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             return None;
         }
         let width = length(self.states[0].content[node]);
-        let max = f64::from(self.tree.nodes[node].max.along(direction));
+        let max = self.content_limits(node, direction)[1];
         Some((width / f64::from(ratio)).min(max))
     }
 
     /// A leaf's or slab's minimum size in `direction`, raised by its measurement.
     fn measured_min(&self, node: usize, direction: Direction) -> f64 {
-        let declared = f64::from(self.tree.nodes[node].min.along(direction));
+        let declared = self.content_limits(node, direction)[0];
         let (answer, fitted) = match direction {
             Direction::Horizontal => (self.measurements.width[node], 0.0),
             Direction::Vertical => (
@@ -1058,26 +1062,36 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .sum()
     }
 
+    /// Reserve a whole number of device pixels, as for a guide's thickness.
+    fn border_width(&self, node: usize, side: Side) -> f64 {
+        let width = f64::from(self.tree.nodes[node].border.side(side));
+        self.snap.map_or(width, |snap| snap.up(width))
+    }
+
+    fn inset(&self, node: usize, side: Side) -> f64 {
+        f64::from(self.tree.nodes[node].padding.side(side)) + self.border_width(node, side)
+    }
+
     /// Sets what a leaf or an owner grid exports and contains, from its edge overflow, its
     /// slabs and the overhang of its other slabs, by its overflow policy. A root contains what
     /// it would propagate.
     fn finish_overflow(&mut self, direction: Direction, node: usize) {
         for (k, side) in direction.sides().into_iter().enumerate() {
-            let padding = f64::from(self.tree.nodes[node].padding[side.index()]);
+            let inset = self.inset(node, side);
             let slabs = self.slab_sum(direction, node, side);
             let base = self.slab_base(direction, node, k);
             let reach = (base + slabs).max(self.overhang_reach(direction, node, k));
             let policy = self.policy(node, side);
             let state = &mut self.states[direction.index()];
             match policy {
-                // Padding, then the slabs, then the children's overflow, inside the box.
-                Overflow::Contain => state.contain[node][k] = padding + reach,
-                // The padding inside the box, and the rest outside it.
+                // Border and padding, then the slabs, then the children's overflow, inside the box.
+                Overflow::Contain => state.contain[node][k] = inset + reach,
+                // The border and padding inside the box, and the rest outside it.
                 Overflow::Propagate => {
-                    state.contain[node][k] = padding;
-                    state.export[node][k] = reach - padding;
+                    state.contain[node][k] = inset;
+                    state.export[node][k] = reach - inset;
                 }
-                Overflow::Flush => state.contain[node][k] = padding,
+                Overflow::Flush => state.contain[node][k] = inset,
             }
         }
     }
@@ -1142,13 +1156,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     }
 
     /// How far from a node's content edge on side `k` its innermost slab starts: past its
-    /// children's overflow, and on a side that the node does not contain, past its padding too.
+    /// children's overflow, and on a side that the node does not contain, past its padding and border.
     fn slab_base(&self, direction: Direction, node: usize, k: usize) -> f64 {
         let side = direction.sides()[k];
         let edge = self.states[direction.index()].edge[node][k];
         match self.policy(node, side) {
             Overflow::Contain => edge,
-            _ => edge.max(f64::from(self.tree.nodes[node].padding[side.index()])),
+            _ => edge.max(self.inset(node, side)),
         }
     }
 
@@ -1522,19 +1536,35 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 tracks::max_content(&problem.tracks, &sizes, &gaps, &problem.items),
             )
         };
-        let content = content
-            .max(f64::from(tree.nodes[node].min.along(direction)))
-            .max(self.slab_length_min(direction, node));
-        let fit = fit
-            .min(f64::from(tree.nodes[node].max.along(direction)))
-            .max(content);
         self.set_box(direction, node, content, fit);
         self.states[direction.index()].owners[owner].sizes = Some(sizes);
     }
 
-    /// Sets a node's minimum and max-content boxes from its content's: the content with what
-    /// the node keeps inside on both sides.
+    /// Translate declared border-box limits into the space left for content.
+    /// A drawing surface can independently require a minimum or cap its size.
+    fn content_limits(&self, node: usize, direction: Direction) -> [f64; 2] {
+        let state = &self.states[direction.index()];
+        let entry = &self.tree.nodes[node];
+        let inside = state.contain[node].iter().sum::<f64>();
+        let mut min = (f64::from(entry.min.along(direction)) - inside).max(0.);
+        let mut max = f64::from(entry.max.along(direction)) - inside;
+        if let NodeKind::Leaf {
+            content_bounds: [low, high],
+            ..
+        } = entry.kind
+        {
+            min = min.max(f64::from(low.along(direction)));
+            max = max.min(f64::from(high.along(direction)));
+        }
+        [min, max.max(min)]
+    }
+
+    /// Include contained guides and decoration once. A measured minimum wins
+    /// when the requested maximum leaves too little space.
     fn set_box(&mut self, direction: Direction, node: usize, content: f64, fit: f64) {
+        let [min, max] = self.content_limits(node, direction);
+        let content = content.max(min).max(self.slab_length_min(direction, node));
+        let fit = fit.min(max).max(content);
         let state = &mut self.states[direction.index()];
         let contained = state.contain[node][0] + state.contain[node][1];
         state.box_min[node] = content + contained;
@@ -1656,7 +1686,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let flex = tree.flex(node).is_some();
         let item = tree.is_flex_item(node);
         let d = direction.index();
-        let min = self.placement_min(node, direction);
+        // A centered box can lose a pixel when its two edges round toward each other.
+        let mut min = self.placement_min(node, direction);
+        if let Some(snap) = self.snap
+            && direction
+                .sides()
+                .iter()
+                .any(|&side| tree.nodes[node].border.side(side) > 0.)
+        {
+            min = snap.up(min);
+        }
         let state = &mut self.states[d];
         let snap = |r| self.snap.map_or(r, |s| s.range(r));
         let range = if root && !flex { snap(slot) } else { slot };
@@ -1683,7 +1722,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             *end = end.max(*start + snap.up(min));
         }
         let [before, after] = state.contain[node];
-        let inset = |(start, end): (f64, f64)| (start + before, (end - after).max(start + before));
+        let inset = |(start, end): (f64, f64)| {
+            let low = (start + before).min(end);
+            (low, (end - after).max(low))
+        };
         state.content[node] = if flex {
             let inner = inset(outer);
             self.flex.get_mut(&node).unwrap().range = inner;
@@ -2473,7 +2515,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 continue;
             };
             grew |= self.take_overhang(node, &answer)?;
-            let declared = f64::from(tree.nodes[node].min.width);
+            let declared = self.content_limits(node, H)[0];
             let current = self.measurements.width[node]
                 .map_or(declared, |stored| declared.max(f64::from(stored.size)));
             if f64::from(answer.size) > current + GROWTH {
@@ -2696,6 +2738,14 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 cell: self.cell(index),
                 slot: rect(|state| &state.slot),
                 outer: self.outer(index),
+                boxed: rect(|state| &state.boxed),
+                border_widths: Edges::new(
+                    self.border_width(index, Side::Left) as f32,
+                    self.border_width(index, Side::Top) as f32,
+                    self.border_width(index, Side::Right) as f32,
+                    self.border_width(index, Side::Bottom) as f32,
+                ),
+                padding: self.padding_frame(index),
                 reference: self.references.get(&index).copied(),
                 content: rect(|state| &state.content),
             });
@@ -2708,6 +2758,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         );
         if !regions.iter().all(|region| {
             position::finite(region.slot)
+                && position::finite(region.boxed)
+                && position::finite(region.padding)
                 && position::finite(region.content)
                 && position::finite(region.outer)
         }) || !size.width.is_finite()
@@ -3011,9 +3063,17 @@ fn asked<Id>(tree: &Tree<Id>, node: usize) -> bool {
 
 /// The largest box a node fills its slot to in `direction`.
 fn box_max<Id>(tree: &Tree<Id>, state: &DirState, node: usize, direction: Direction) -> f64 {
-    f64::from(tree.nodes[node].max.along(direction))
-        + state.contain[node][0]
-        + state.contain[node][1]
+    let entry = &tree.nodes[node];
+    let max = f64::from(entry.max.along(direction));
+    if let NodeKind::Leaf {
+        content_bounds: [_, high],
+        ..
+    } = entry.kind
+    {
+        max.min(f64::from(high.along(direction)) + state.contain[node].iter().sum::<f64>())
+    } else {
+        max
+    }
 }
 
 /// A node's range in `slot`, at its position: its fit-content size `fit` within the slot, or

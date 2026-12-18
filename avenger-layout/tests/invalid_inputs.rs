@@ -40,6 +40,7 @@ fn non_finite_inputs_are_rejected() {
         let in_grid = |child: Layout<&'static str>| VConcat::new([child]);
         let cases: Vec<L> = vec![
             Leaf::new().min_size(Size::new(bad, 10.0)).into(),
+            leaf().border(Edges::new(0., 0., bad, 0.)).into(),
             leaf().slab(Side::Top, Slab::new().min_height(bad)).into(),
             Grid::new([Track::px(bad)], auto(1)).into(),
             Grid::new([Track::fr(bad)], auto(1)).into(),
@@ -123,6 +124,7 @@ fn out_of_range_values_are_rejected() {
         Grid::new([Track::fr(-1.0)], auto(1)).into(),
         HConcat::new([leaf().span(0)]).into(),
         leaf().padding(Edges::new(0.0, -1.0, 0.0, 0.0)).into(),
+        leaf().border(Edges::new(0., 0., 0., -1.)).into(),
         Wrap::new([leaf()]).max_columns(0).into(),
         Wrap::new([leaf()]).min_column(-1.0).into(),
     ];
@@ -157,6 +159,9 @@ fn out_of_range_values_are_rejected() {
 fn a_maximum_below_the_minimum_is_rejected() {
     let cases: Vec<L> = vec![
         leaf().max_width(5.0).into(),
+        leaf()
+            .content_bounds(Size::new(20., 10.), Size::new(10., 10.))
+            .into(),
         HConcat::new([leaf()])
             .min_width(50.0)
             .max_width(20.0)
@@ -252,6 +257,7 @@ fn a_sequence_in_its_parents_table_cannot_size_the_table() {
         ),
         (row().overflow(Side::Top, Overflow::Contain), "Contain"),
         (row().padding(Edges::all(4.0)), "padding"),
+        (row().border(Edges::all(4.)), "border"),
         (row().max_width(100.0), "a maximum"),
         (
             row().place(Direction::Horizontal, Placement::fit(Position::End)),

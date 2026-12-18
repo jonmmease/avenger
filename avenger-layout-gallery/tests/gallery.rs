@@ -25,7 +25,11 @@ const H: Direction = Direction::Horizontal;
 const V: Direction = Direction::Vertical;
 
 fn leaf(width: f32, height: f32) -> Leaf<Id> {
-    Leaf::new().min_size(Size::new(width, height))
+    // The dimensions in these fixtures describe the drawing surface.
+    Leaf::new().content_bounds(
+        Size::new(width, height),
+        Size::new(f32::INFINITY, f32::INFINITY),
+    )
 }
 
 fn auto(count: usize) -> Vec<Track> {
@@ -394,6 +398,25 @@ fn positioned_frames() {
     ] {
         render(name, &positioned_card(width));
     }
+}
+
+#[test]
+fn positioned_border() {
+    use avenger_layout::{Edges, Frame};
+    let card = leaf(0., 164.)
+        .id("Content")
+        .border(Edges::all(6.))
+        .padding(Edges::all(28.))
+        .slab(Side::Top, Slab::new().id("Facet header").min_height(36.))
+        .overlay(
+            Overlay::new(leaf(74., 24.).id("Badge"))
+                .frame(Frame::Padding)
+                .position(BoxPlacement::end(Px(0.)), BoxPlacement::start(Px(0.))),
+        );
+    render(
+        "positioned_border",
+        &solve(HConcat::new([card]), explained(Some(388.), None)),
+    );
 }
 
 #[test]

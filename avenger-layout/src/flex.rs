@@ -21,15 +21,14 @@ pub(super) struct Item {
 }
 
 impl Item {
-    pub fn new(sizing: FlexSizing, hard: f64, intrinsic: f64, fit: f64, padding: f64) -> Self {
+    pub fn new(sizing: FlexSizing, hard: f64, intrinsic: f64, fit: f64, insets: f64) -> Self {
         let fixed = sizing.length.map(f64::from);
         let cap = sizing.max.map_or(f64::INFINITY, f64::from);
         let min =
             fixed.unwrap_or_else(|| sizing.min.map_or(intrinsic.min(cap), f64::from).max(hard));
         let max = fixed.unwrap_or(cap.max(min));
-        // Match browser border-box sizing when the basis is smaller than
-        // padding. Only a deliberately fixed slot can cut into the padding.
-        let base = fixed.unwrap_or_else(|| sizing.basis.map_or(fit, f64::from).max(padding));
+        // Only a fixed slot can be smaller than the border and padding.
+        let base = fixed.unwrap_or_else(|| sizing.basis.map_or(fit, f64::from).max(insets));
         let grow = f64::from(sizing.grow.unwrap_or(0.0));
         let shrink = if fixed.is_some() {
             0.0
@@ -45,7 +44,7 @@ impl Item {
         }
         Self {
             base,
-            inner: (base - padding).max(0.0),
+            inner: (base - insets).max(0.0),
             min,
             max,
             grow,
