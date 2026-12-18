@@ -60,9 +60,7 @@ impl PlotProjection for CartesianProjection {
             if range.collapsed {
                 return None;
             }
-            if self.insets[i] > 0. {
-                position[i] = position[i].clamp(range.start, range.end);
-            }
+            position[i] = position[i].clamp(range.start, range.end);
         }
         Some(position)
     }

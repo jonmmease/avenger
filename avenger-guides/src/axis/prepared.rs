@@ -329,11 +329,11 @@ impl Axis {
         let style = &self.config.style;
         let marks = match part {
             AxisPart::Ticks => {
-                let drawn = self.drawn(length);
                 let range = self.scale.pixel_range(length);
                 if range.collapsed {
                     return None;
                 }
+                let drawn = self.drawn(length);
                 let mut marks =
                     vec![domain_mark(range.start as f32, range.end as f32, side, style).into()];
                 if drawn.ticks_visible {
