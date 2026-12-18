@@ -1526,6 +1526,12 @@ fn component_state_completes_the_projected_row_columns() {
 
 #[test]
 fn table_selector_reads_only_compatible_unused_fields() {
+    let (items, _) = complete("CREATE TABLE FUNCTION f(src ANY TABLE, keep COLUMN OF src) AS (FROM src |> WHERE $0); FROM penguins |> CALL f(island)");
+    let names = labels(&items, CompletionKind::Column);
+    assert!(
+        names.contains(&"keep") && !names.contains(&"island"),
+        "{names:?}"
+    );
     let (items,_) = complete("CREATE TABLE FUNCTION f(src ANY TABLE, features COLUMNS<FLOAT64> OF src) AS (FROM src); FROM penguins |> CALL f([body_mass_g, b$0])");
     assert_eq!(labels(&items, CompletionKind::Column), ["bill_length_mm"]);
 }

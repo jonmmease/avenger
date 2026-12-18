@@ -715,7 +715,7 @@ fn field_paths(column: &str, ty: &DataType) -> Vec<(String, DataType)> {
 }
 
 /// The type of a parameter of a function, as text: the GoogleSQL name of a type, or `ANY TYPE`,
-/// `ANY TABLE`, or `TABLE<...>`.
+/// `ANY TABLE`, a selector or an output name.
 fn param_type(ty: Option<ast::ParamType>) -> String {
     match ty {
         Some(ast::ParamType::Type(ty)) => type_name(&ty),
@@ -723,7 +723,6 @@ fn param_type(ty: Option<ast::ParamType>) -> String {
         Some(ast::ParamType::AnyTable(_)) => "ANY TABLE".to_string(),
         Some(ast::ParamType::SelectorType(t)) => collapse(&t.syntax().text().to_string()),
         Some(ast::ParamType::OutputNameType(_)) => "COLUMN NAME".to_string(),
-        Some(ast::ParamType::TableType(table)) => collapse(&table.syntax().text().to_string()),
         None => String::new(),
     }
 }

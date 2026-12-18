@@ -553,7 +553,7 @@ async fn the_pass_plans_googlesqls_forms() {
             "| a  | n  | r    | i  |\n| 0c | f0 | 0080 | 15 |",
         ),
         (
-            "CREATE TABLE FUNCTION top_n(src ANY TABLE, k INT64) AS (FROM src |> ORDER BY x DESC |> LIMIT k); FROM t |> CALL top_n(2) |> SELECT x",
+            "CREATE TABLE FUNCTION top_n(src ANY TABLE, x COLUMN OF src, k INT64) AS (FROM src |> ORDER BY x DESC |> LIMIT k); FROM t |> CALL top_n(x, 2) |> SELECT x",
             "| x |\n| 2 |\n| 3 |",
         ),
         (

@@ -1,4 +1,4 @@
-SCRIPT@0..2107
+SCRIPT@0..2112
   WHITESPACE@0..1 "\n"
   DECLARE_STMT@1..31
     DECLARE_KW@1..8 "DECLARE"
@@ -781,78 +781,75 @@ SCRIPT@0..2107
     PATH@1361..1367
       NAME_REF@1361..1367
         WORD@1361..1367 "recent"
-    PARAM_LIST@1367..1408
+    PARAM_LIST@1367..1410
       L_PAREN@1367..1368 "("
-      PARAMETER@1368..1398
-        NAME@1368..1373
-          WORD@1368..1373 "input"
-        WHITESPACE@1373..1374 " "
-        TABLE_TYPE@1374..1398
-          TABLE_KW@1374..1379 "TABLE"
-          LT@1379..1380 "<"
-          STRUCT_FIELD@1380..1388
-            NAME@1380..1383
-              WORD@1380..1383 "day"
-            WHITESPACE@1383..1384 " "
-            NAMED_TYPE@1384..1388
-              NAME_REF@1384..1388
-                WORD@1384..1388 "DATE"
-          COMMA@1388..1389 ","
-          WHITESPACE@1389..1390 " "
-          STRUCT_FIELD@1390..1397
-            NAME@1390..1391
-              WORD@1390..1391 "v"
-            WHITESPACE@1391..1392 " "
-            NAMED_TYPE@1392..1397
-              NAME_REF@1392..1397
-                WORD@1392..1397 "INT64"
-          GT@1397..1398 ">"
-      COMMA@1398..1399 ","
-      WHITESPACE@1399..1400 " "
-      PARAMETER@1400..1407
-        NAME@1400..1401
-          WORD@1400..1401 "n"
-        WHITESPACE@1401..1402 " "
-        NAMED_TYPE@1402..1407
-          NAME_REF@1402..1407
-            WORD@1402..1407 "INT64"
-      R_PAREN@1407..1408 ")"
-    WHITESPACE@1408..1413 "\n    "
-    RETURNS_CLAUSE@1413..1445
-      RETURNS_KW@1413..1420 "RETURNS"
-      WHITESPACE@1420..1421 " "
-      TABLE_TYPE@1421..1445
-        TABLE_KW@1421..1426 "TABLE"
-        LT@1426..1427 "<"
-        STRUCT_FIELD@1427..1435
-          NAME@1427..1430
-            WORD@1427..1430 "day"
-          WHITESPACE@1430..1431 " "
-          NAMED_TYPE@1431..1435
-            NAME_REF@1431..1435
-              WORD@1431..1435 "DATE"
-        COMMA@1435..1436 ","
-        WHITESPACE@1436..1437 " "
-        STRUCT_FIELD@1437..1444
-          NAME@1437..1438
-            WORD@1437..1438 "v"
-          WHITESPACE@1438..1439 " "
-          NAMED_TYPE@1439..1444
-            NAME_REF@1439..1444
-              WORD@1439..1444 "INT64"
-        GT@1444..1445 ">"
-    WHITESPACE@1445..1450 "\n    "
-    FUNCTION_BODY@1450..1495
-      AS_KW@1450..1452 "AS"
-      WHITESPACE@1452..1453 " "
-      QUERY@1453..1495
-        FROM_CLAUSE@1453..1463
-          FROM_KW@1453..1457 "FROM"
-          WHITESPACE@1457..1458 " "
-          TABLE_SOURCE@1458..1463
-            PATH@1458..1463
-              NAME_REF@1458..1463
-                WORD@1458..1463 "input"
+      PARAMETER@1368..1381
+        NAME@1368..1371
+          WORD@1368..1371 "src"
+        WHITESPACE@1371..1372 " "
+        ANY_TABLE@1372..1381
+          ANY_KW@1372..1375 "ANY"
+          WHITESPACE@1375..1376 " "
+          TABLE_KW@1376..1381 "TABLE"
+      COMMA@1381..1382 ","
+      WHITESPACE@1382..1383 " "
+      PARAMETER@1383..1400
+        NAME@1383..1386
+          WORD@1383..1386 "day"
+        WHITESPACE@1386..1387 " "
+        SELECTOR_TYPE@1387..1400
+          COLUMN_KW@1387..1393 "COLUMN"
+          WHITESPACE@1393..1394 " "
+          OF_KW@1394..1396 "OF"
+          WHITESPACE@1396..1397 " "
+          NAME_REF@1397..1400
+            WORD@1397..1400 "src"
+      COMMA@1400..1401 ","
+      WHITESPACE@1401..1402 " "
+      PARAMETER@1402..1409
+        NAME@1402..1403
+          WORD@1402..1403 "n"
+        WHITESPACE@1403..1404 " "
+        NAMED_TYPE@1404..1409
+          NAME_REF@1404..1409
+            WORD@1404..1409 "INT64"
+      R_PAREN@1409..1410 ")"
+    WHITESPACE@1410..1415 "\n    "
+    RETURNS_CLAUSE@1415..1447
+      RETURNS_KW@1415..1422 "RETURNS"
+      WHITESPACE@1422..1423 " "
+      TABLE_TYPE@1423..1447
+        TABLE_KW@1423..1428 "TABLE"
+        LT@1428..1429 "<"
+        STRUCT_FIELD@1429..1437
+          NAME@1429..1432
+            WORD@1429..1432 "day"
+          WHITESPACE@1432..1433 " "
+          NAMED_TYPE@1433..1437
+            NAME_REF@1433..1437
+              WORD@1433..1437 "DATE"
+        COMMA@1437..1438 ","
+        WHITESPACE@1438..1439 " "
+        STRUCT_FIELD@1439..1446
+          NAME@1439..1440
+            WORD@1439..1440 "v"
+          WHITESPACE@1440..1441 " "
+          NAMED_TYPE@1441..1446
+            NAME_REF@1441..1446
+              WORD@1441..1446 "INT64"
+        GT@1446..1447 ">"
+    WHITESPACE@1447..1452 "\n    "
+    FUNCTION_BODY@1452..1495
+      AS_KW@1452..1454 "AS"
+      WHITESPACE@1454..1455 " "
+      QUERY@1455..1495
+        FROM_CLAUSE@1455..1463
+          FROM_KW@1455..1459 "FROM"
+          WHITESPACE@1459..1460 " "
+          TABLE_SOURCE@1460..1463
+            PATH@1460..1463
+              NAME_REF@1460..1463
+                WORD@1460..1463 "src"
         WHITESPACE@1463..1464 " "
         PIPE_ORDER_BY@1464..1484
           PIPE@1464..1466 "|>"
@@ -1170,15 +1167,15 @@ SCRIPT@0..2107
       END_KW@2046..2049 "END"
   SEMICOLON@2049..2050 ";"
   WHITESPACE@2050..2051 "\n"
-  QUERY@2051..2105
-    FROM_CLAUSE@2051..2077
+  QUERY@2051..2110
+    FROM_CLAUSE@2051..2082
       FROM_KW@2051..2055 "FROM"
       WHITESPACE@2055..2056 " "
-      TVF_SOURCE@2056..2077
+      TVF_SOURCE@2056..2082
         PATH@2056..2062
           NAME_REF@2056..2062
             WORD@2056..2062 "recent"
-        ARG_LIST@2062..2077
+        ARG_LIST@2062..2082
           L_PAREN@2062..2063 "("
           TABLE_ARG@2063..2072
             TABLE_KW@2063..2068 "TABLE"
@@ -1188,39 +1185,46 @@ SCRIPT@0..2107
                 WORD@2069..2072 "big"
           COMMA@2072..2073 ","
           WHITESPACE@2073..2074 " "
-          ARG@2074..2076
-            LITERAL@2074..2076
-              INTEGER@2074..2076 "10"
-          R_PAREN@2076..2077 ")"
-    WHITESPACE@2077..2078 " "
-    PIPE_EXTEND@2078..2105
-      PIPE@2078..2080 "|>"
-      WHITESPACE@2080..2081 " "
-      EXTEND_KW@2081..2087 "EXTEND"
-      WHITESPACE@2087..2088 " "
-      SELECT_ITEM@2088..2105
-        CALL_EXPR@2088..2100
-          PATH@2088..2094
-            NAME_REF@2088..2094
-              WORD@2088..2094 "scaled"
-          ARG_LIST@2094..2100
-            L_PAREN@2094..2095 "("
-            ARG@2095..2096
-              PATH_EXPR@2095..2096
-                PATH@2095..2096
-                  NAME_REF@2095..2096
-                    WORD@2095..2096 "v"
-            COMMA@2096..2097 ","
-            WHITESPACE@2097..2098 " "
-            ARG@2098..2099
-              LITERAL@2098..2099
-                INTEGER@2098..2099 "2"
-            R_PAREN@2099..2100 ")"
-        WHITESPACE@2100..2101 " "
-        ALIAS@2101..2105
-          AS_KW@2101..2103 "AS"
-          WHITESPACE@2103..2104 " "
-          NAME@2104..2105
-            WORD@2104..2105 "w"
-  SEMICOLON@2105..2106 ";"
-  WHITESPACE@2106..2107 "\n"
+          ARG@2074..2077
+            PATH_EXPR@2074..2077
+              PATH@2074..2077
+                NAME_REF@2074..2077
+                  WORD@2074..2077 "day"
+          COMMA@2077..2078 ","
+          WHITESPACE@2078..2079 " "
+          ARG@2079..2081
+            LITERAL@2079..2081
+              INTEGER@2079..2081 "10"
+          R_PAREN@2081..2082 ")"
+    WHITESPACE@2082..2083 " "
+    PIPE_EXTEND@2083..2110
+      PIPE@2083..2085 "|>"
+      WHITESPACE@2085..2086 " "
+      EXTEND_KW@2086..2092 "EXTEND"
+      WHITESPACE@2092..2093 " "
+      SELECT_ITEM@2093..2110
+        CALL_EXPR@2093..2105
+          PATH@2093..2099
+            NAME_REF@2093..2099
+              WORD@2093..2099 "scaled"
+          ARG_LIST@2099..2105
+            L_PAREN@2099..2100 "("
+            ARG@2100..2101
+              PATH_EXPR@2100..2101
+                PATH@2100..2101
+                  NAME_REF@2100..2101
+                    WORD@2100..2101 "v"
+            COMMA@2101..2102 ","
+            WHITESPACE@2102..2103 " "
+            ARG@2103..2104
+              LITERAL@2103..2104
+                INTEGER@2103..2104 "2"
+            R_PAREN@2104..2105 ")"
+        WHITESPACE@2105..2106 " "
+        ALIAS@2106..2110
+          AS_KW@2106..2108 "AS"
+          WHITESPACE@2108..2109 " "
+          NAME@2109..2110
+            WORD@2109..2110 "w"
+  SEMICOLON@2110..2111 ";"
+  WHITESPACE@2111..2112 "\n"

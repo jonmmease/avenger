@@ -3014,6 +3014,7 @@ impl Pass<'_> {
 
     fn columns_info(rows: &Rows) -> Vec<Column> {
         (rows.columns.iter())
+            .filter(|col| !col.selector_only())
             .map(|col| Self::column_info(col, &rows.vars, rows.schema()))
             .collect()
     }
@@ -3039,6 +3040,7 @@ impl Pass<'_> {
                 name: var.name.clone(),
                 definition: var.definition,
                 columns: (var.columns.iter())
+                    .filter(|col| !col.selector_only())
                     .map(|col| Column {
                         qualifiers: vec![var.name.clone()],
                         ..Self::column_info(col, vars, schema)
@@ -3072,6 +3074,7 @@ impl Pass<'_> {
         });
         let outer = self.readable_outers().flat_map(|outer| {
             (outer.columns.iter())
+                .filter(|col| !col.selector_only())
                 .map(|col| Self::column_info(col, &outer.vars, outer.schema.as_ref()))
         });
         outer.chain(params).collect()

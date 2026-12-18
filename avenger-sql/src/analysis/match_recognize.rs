@@ -244,7 +244,7 @@ impl Pass<'_> {
         }
         let copies = copies.expect("the copies of a variable of MEASURES");
         let found: Vec<&Col> = (copies.columns.iter())
-            .filter(|col| col.name.eq_ignore_ascii_case(column))
+            .filter(|col| col.named(column))
             .collect();
         let col = match found.as_slice() {
             [col] => (*col).clone(),
@@ -572,10 +572,7 @@ impl Pass<'_> {
                     }
                     let label = items[0].name()?.text()?;
                     if label.eq_ignore_ascii_case("seq")
-                        || rows
-                            .columns
-                            .iter()
-                            .any(|c| c.name.eq_ignore_ascii_case(&label))
+                        || rows.columns.iter().any(|c| c.named(&label))
                     {
                         self.error(
                             measures.syntax().text_range(),

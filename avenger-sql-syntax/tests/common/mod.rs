@@ -259,9 +259,9 @@ CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
     AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 CREATE FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
     AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w) OPTIONS (description = 'change');
-CREATE TABLE FUNCTION recent(input TABLE<day DATE, v INT64>, n INT64)
+CREATE TABLE FUNCTION recent(src ANY TABLE, day COLUMN OF src, n INT64)
     RETURNS TABLE<day DATE, v INT64>
-    AS FROM input |> ORDER BY day DESC |> LIMIT n;
+    AS FROM src |> ORDER BY day DESC |> LIMIT n;
 CREATE TABLE FUNCTION any_rows(input ANY TABLE) AS (FROM input);
 -- A component, beyond GoogleSQL: a body of statements that ends with its view.
 CREATE COMPONENT counter(OUT clicks INT64, INOUT brush SELECTION, IN color STRING DEFAULT 'red')
@@ -273,7 +273,7 @@ BEGIN
     CREATE FUNCTION label(n INT64) AS (CAST(n AS STRING));
     FROM shown |> AGGREGATE mark_text(text => label(COUNT(*)), color => color);
 END;
-FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
+FROM recent(TABLE big, day, 10) |> EXTEND scaled(v, 2) AS w;
 ";
 
 /// A module that holds every statement of a module.
@@ -514,13 +514,18 @@ pub const TRAILING_COMMAS: &[&str] = &[
     "FROM t |> MATCH_RECOGNIZE (ORDER BY x, measures MEASURES pattern(x) AS p, COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE)",
     "SET (a, b,) = (1, 2)",
     "CREATE FUNCTION f(a INT64, b INT64,) AS (a)",
-    "CREATE TABLE FUNCTION f(t TABLE<a INT64, b STRING,>) AS (FROM t)",
+    "CREATE TABLE FUNCTION f(t ANY TABLE) RETURNS TABLE<a INT64, b STRING,> AS (FROM t)",
     "CREATE TABLE t (a INT64,) OPTIONS (a = 1,)",
 ];
 
 /// Scripts that GoogleSQL rejects: the text, a part of the first diagnostic's message, and the
 /// text that it covers.
 pub const REJECTED: &[(&str, &str, &str)] = &[
+    (
+        "CREATE TABLE FUNCTION f(t TABLE<a INT64, b BOOL>) AS (FROM t)",
+        "Use ANY TABLE",
+        "TABLE",
+    ),
     (
         "FROM t extra tokens",
         "expected `|>`, `;` or the end of the script",
@@ -1161,9 +1166,9 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "OUT b SELECTION",
     ),
     (
-        "CREATE COMPONENT c(t TABLE<a INT64>) BEGIN FROM t; END",
+        "CREATE COMPONENT c(t ANY TABLE) BEGIN FROM t; END",
         "a table parameter belongs to a TABLE FUNCTION",
-        "TABLE<a INT64>",
+        "ANY TABLE",
     ),
     (
         "CREATE FUNCTION f(OUT n INT64) AS (1)",
@@ -1201,11 +1206,6 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "FROM t; DECLARE x INT64",
         "comes before the other statements",
         "DECLARE x INT64",
-    ),
-    (
-        "CREATE FUNCTION f(t TABLE<a INT64>) AS (1)",
-        "belongs to a TABLE FUNCTION",
-        "TABLE<a INT64>",
     ),
     (
         "CREATE FUNCTION f(x INT64 NOT AGGREGATE) AS (x)",

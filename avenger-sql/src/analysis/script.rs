@@ -261,8 +261,8 @@ pub(crate) enum ParamTy {
     Value(Ty),
     /// `ANY TYPE`, which takes the type of its argument.
     Any,
-    /// `ANY TABLE` or `TABLE<...>`, a table of a table function.
-    Table(Option<Vec<(String, Ty)>>),
+    /// `ANY TABLE`, whose columns are bound through selectors.
+    Table,
     Selector(Selector),
     /// Required, optional with no name, or optional with a default name.
     OutputName(Option<Option<String>>),
@@ -2292,34 +2292,7 @@ impl Pass<'_> {
                     }
                 },
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
-                Some(ast::ParamType::AnyTable(_)) => ParamTy::Table(None),
-                Some(ast::ParamType::TableType(table)) => {
-                    let mut fields: Vec<(String, Ty)> = Vec::new();
-                    for field in table.struct_fields() {
-                        let Some(name) = field.name().and_then(|n| n.text()) else {
-                            self.error(
-                                field.syntax().text_range(),
-                                "A table parameter requires named columns",
-                            );
-                            return None;
-                        };
-                        if fields
-                            .iter()
-                            .any(|(known, _)| known.eq_ignore_ascii_case(&name))
-                        {
-                            self.error(
-                                field.syntax().text_range(),
-                                format!("Duplicate column {name} in table parameter {param_name}"),
-                            );
-                            return None;
-                        }
-                        let ty = types::arrow_type(&field.ty()?)
-                            .map_err(|e| self.error(e.range, e.message))
-                            .ok()?;
-                        fields.push((name, Ty::of_arrow(&ty)?));
-                    }
-                    ParamTy::Table(Some(fields))
-                }
+                Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
                 None => return None,
             };
             let default = match parameter.expr() {
@@ -2819,9 +2792,7 @@ impl Pass<'_> {
                 let ty = match &param.ty {
                     ParamTy::Value(ty) => Some(ty.arrow()),
                     ParamTy::Any => None,
-                    ParamTy::Table(_) | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
-                        return None
-                    }
+                    ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
                 };
                 Some(super::model::Column {
                     name: param.name.clone(),
@@ -2865,10 +2836,9 @@ impl Pass<'_> {
         let typed: Option<Vec<(String, DataType)>> = (function.params.iter())
             .map(|param| match &param.ty {
                 ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow())),
-                ParamTy::Any
-                | ParamTy::Table(_)
-                | ParamTy::Selector(_)
-                | ParamTy::OutputName(_) => None,
+                ParamTy::Any | ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
+                    None
+                }
             })
             .collect();
         if let Some(typed) = typed {
@@ -3613,7 +3583,7 @@ impl Pass<'_> {
             }
             ParamTy::Any => Some(value),
             // The validation pass reports the default of a table.
-            ParamTy::Table(_) | ParamTy::Selector(_) | ParamTy::OutputName(_) => None,
+            ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => None,
         }
     }
 
@@ -3636,7 +3606,7 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            ParamTy::Table(_) | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
+            ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
                 self.error(
                     at,
                     "Option values belongs to a parameter of a value, not of a table",
@@ -4098,7 +4068,7 @@ impl Pass<'_> {
                     }
                 }
                 ParamTy::Any => value,
-                ParamTy::Table(_) | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
+                ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
                     self.error(at, format!("{} takes no table", function.name));
                     return None;
                 }
@@ -4349,54 +4319,11 @@ impl Pass<'_> {
         self.call_table_function(function, &path, None, arguments, source.alias(), range)
     }
 
-    /// A typed table parameter exposes just the declared columns, in declaration
-    /// order. Matching is by name, even if the caller supplies duplicate extras.
-    fn table_argument(
-        &mut self,
-        rows: Rows,
-        fields: &[(String, Ty)],
-        param: &str,
-        at: TextRange,
-    ) -> Option<Rows> {
-        let mut declared = Vec::with_capacity(fields.len());
-        for (name, ty) in fields {
-            let mut candidates = rows
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.name.eq_ignore_ascii_case(name));
-            let Some((index, _)) = candidates.next() else {
-                self.error(
-                    at,
-                    format!("Required column {name} not found in table argument {param}"),
-                );
-                return None;
-            };
-            if candidates.next().is_some() {
-                self.error(
-                    at,
-                    format!("Table argument {param} has duplicate columns named {name}"),
-                );
-                return None;
-            }
-            declared.push((index, name, Some(ty), at));
-        }
-        self.table_projection(
-            rows,
-            declared,
-            &format!("table argument {param}"),
-            at,
-            false,
-        )
-    }
-
     fn table_projection<'f>(
         &mut self,
         rows: Rows,
         fields: impl IntoIterator<Item = (usize, &'f String, Option<&'f Ty>, TextRange)>,
-        label: &str,
         at: TextRange,
-        order: bool,
     ) -> Option<Rows> {
         let mut items = Vec::new();
         let mut metadata = Vec::new();
@@ -4405,21 +4332,21 @@ impl Pass<'_> {
             let Some(want) = want else {
                 let mut passthrough = col.clone();
                 passthrough.name = name.clone();
-                metadata.push((col.description.clone(), col.record));
+                metadata.push((col.description.clone(), col.record, col.origins.clone()));
                 items.push(super::rows::Item::Carry(passthrough));
                 continue;
             };
             let Some(found) = rows.ty(col).as_ref().and_then(Ty::of_arrow) else {
                 self.error(
                     range,
-                    format!("Column {name} of {label} has an unsupported type"),
+                    format!("Column {name} of RETURNS TABLE has an unsupported type"),
                 );
                 return None;
             };
             if coercion(&found, false, want).is_none() {
                 self.error(
                     range,
-                    format!("Column {name} of {label} requires {want}, found {found}"),
+                    format!("Column {name} of RETURNS TABLE requires {want}, found {found}"),
                 );
                 return None;
             }
@@ -4430,19 +4357,20 @@ impl Pass<'_> {
             ) else {
                 self.error(
                     range,
-                    format!("Cannot convert column {name} of {label} to {want}"),
+                    format!("Cannot convert column {name} of RETURNS TABLE to {want}"),
                 );
                 return None;
             };
-            metadata.push((col.description.clone(), col.record));
+            metadata.push((col.description.clone(), col.record, col.origins.clone()));
             items.push(super::rows::Item::Compute {
                 name: name.clone(),
                 expr,
                 definition: col.definition,
             });
         }
-        let mut rows = self.projected(rows, items, false, order, at);
-        for (column, (description, record)) in rows.columns.iter_mut().zip(metadata) {
+        let mut rows = self.projected(rows, items, false, true, at);
+        for (column, (description, record, origins)) in rows.columns.iter_mut().zip(metadata) {
+            column.origins = origins;
             column.description = description;
             column.record = record;
         }
@@ -4499,7 +4427,7 @@ impl Pass<'_> {
         let input = match input {
             Some(input) => {
                 let Some(index) =
-                    (function.params.iter()).position(|p| matches!(p.ty, ParamTy::Table(_)))
+                    (function.params.iter()).position(|p| matches!(p.ty, ParamTy::Table))
                 else {
                     self.error(
                         path.syntax().text_range(),
@@ -4577,7 +4505,7 @@ impl Pass<'_> {
             .enumerate()
             .collect::<Vec<_>>();
         // The relation may follow its selectors in both the declaration and the call.
-        arguments.sort_by_key(|(_, (_, p))| !matches!(p.ty, ParamTy::Table(_)));
+        arguments.sort_by_key(|(_, (_, p))| !matches!(p.ty, ParamTy::Table));
         for (slot, (arg, param)) in arguments {
             if matches!(param.ty, ParamTy::Selector(_) | ParamTy::OutputName(_)) {
                 let expr = match arg {
@@ -4641,7 +4569,7 @@ impl Pass<'_> {
             // Only the bound parameter decides whether (FROM ...) is a
             // scalar subquery or a relation, including named arguments.
             let value = match (value, &param.ty) {
-                (Value::Syntax(ast::Expr::SubqueryExpr(q)), ParamTy::Table(_)) => {
+                (Value::Syntax(ast::Expr::SubqueryExpr(q)), ParamTy::Table) => {
                     let Some(query) = q.paren_query().and_then(|p| p.query()) else {
                         return failed;
                     };
@@ -4671,7 +4599,7 @@ impl Pass<'_> {
                 (other, _) => other,
             };
             match (value, &param.ty) {
-                (Value::Table(rows), ParamTy::Table(fields)) => {
+                (Value::Table(rows), ParamTy::Table) => {
                     // The pipe operator checks its own input before dispatch.
                     if given {
                         if let Some(at) = self.reference(&rows) {
@@ -4679,18 +4607,12 @@ impl Pass<'_> {
                             return failed;
                         }
                     }
-                    let rows = if let Some(fields) = fields {
-                        let Some(rows) = self.table_argument(rows, fields, &param.name, at) else {
-                            return failed;
-                        };
-                        rows
-                    } else {
-                        rows
-                    };
+                    // A table argument binds visible columns only. In particular,
+                    // an UNNEST alias must not expose its struct fields by name.
                     tables.push(WithName {
                         name: param.name.clone(),
                         definition: at,
-                        rows,
+                        rows: rows.without_vars(),
                         recursion: None,
                     });
                 }
@@ -4831,7 +4753,10 @@ impl Pass<'_> {
                 table.rows.plan = table.rows.plan.take().map(|plan| arguments.bind(plan));
                 if let Some(source) = function.params.iter().position(|p| p.name == table.name) {
                     for (index, col) in table.rows.columns.iter_mut().enumerate() {
-                        col.origins.push((pass.bodies, source, index));
+                        col.origins.push(super::rows::InputColumn {
+                            id: (pass.bodies, source, index),
+                            access: super::rows::Access::Passthrough,
+                        });
                     }
                 }
                 pass.temp_tables.push(table);
@@ -4844,8 +4769,12 @@ impl Pass<'_> {
                     Err(err) => pass.datafusion_error(query.range(), err),
                 }
             }
-            for col in &mut rows.columns {
-                col.origins.retain(|id| id.0 != pass.bodies);
+            for col in rows
+                .columns
+                .iter_mut()
+                .chain(rows.vars.iter_mut().flat_map(|v| &mut v.columns))
+            {
+                col.origins.retain(|origin| origin.id.0 != pass.bodies);
             }
 
             let Some(fields) = &fields else {
@@ -4859,7 +4788,7 @@ impl Pass<'_> {
         })
     }
 
-    /// Unlike a table argument, a result must match in order and cannot discard fields.
+    /// Result columns must match the declaration in order.
     fn check_table_result(
         &mut self,
         rows: Rows,
@@ -4915,7 +4844,7 @@ impl Pass<'_> {
                 f.range,
             )
         });
-        let mut rows = self.table_projection(rows, projection, "RETURNS TABLE", at, true)?;
+        let mut rows = self.table_projection(rows, projection, at)?;
         for (field, col) in fields.iter().zip(&mut rows.columns) {
             if let ResultType::Forward(source, _) = &field.ty {
                 col.description = source.description.clone();

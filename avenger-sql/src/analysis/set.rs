@@ -317,16 +317,20 @@ impl Pass<'_> {
                 let description = first.filter(|first| {
                     descriptions.all(|other| other.as_deref() == Some(first.as_ref()))
                 });
-                Col {
-                    origins: layout.columns[0][position]
-                        .map(|i| inputs[0].0.columns[i].origins.clone())
-                        .unwrap_or_default(),
+                let mut output = Col {
+                    origins: Vec::new(),
                     name: String::new(),
                     column: Column::from_name(format!("$set{}", position + 1)),
                     definition: None,
                     description,
                     record: self.agreed_record(&records),
+                };
+                for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
+                    if let Some(index) = columns[position] {
+                        output.merge_origins(&rows.columns[index]);
+                    }
                 }
+                output
             })
             .collect();
         self.projected(
@@ -399,6 +403,17 @@ impl Pass<'_> {
         let named: Vec<(String, Option<TextRange>)> = match list {
             Some(list) => {
                 for (name, at) in list {
+                    if inputs.iter().any(|(rows, _, _)| {
+                        rows.columns
+                            .iter()
+                            .any(|c| c.selector_only() && c.name.eq_ignore_ascii_case(name))
+                    }) {
+                        self.error(
+                            *at,
+                            "Select and alias input columns before listing them in a set operation",
+                        );
+                        return None;
+                    }
                     let missing = match names {
                         Names::Full => !inputs.iter().any(|(input, _, _)| has(input, name)),
                         Names::Left => !has(rows, name),

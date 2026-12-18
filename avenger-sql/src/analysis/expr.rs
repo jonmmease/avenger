@@ -49,6 +49,7 @@ use crate::{
 
 pub(super) enum SubqueryKind {
     Scalar,
+    Array,
     Membership,
     Exists,
 }
@@ -615,7 +616,8 @@ impl Pass<'_> {
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
             ast::Expr::SubqueryExpr(subquery) => {
-                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope, true)?;
+                let (rows, read) =
+                    self.subquery_rows(subquery.paren_query()?, scope, SubqueryKind::Scalar)?;
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
@@ -661,7 +663,8 @@ impl Pass<'_> {
                 }
             }
             ast::Expr::ExistsExpr(exists) => {
-                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope, false)?;
+                let (rows, read) =
+                    self.subquery_rows(exists.paren_query()?, scope, SubqueryKind::Exists)?;
                 if let Some(read) = read {
                     return self.group_rows_exists(rows, read, range);
                 }
@@ -716,7 +719,8 @@ impl Pass<'_> {
                 Some(Expr::Exists(Exists::new(subquery, false)))
             }
             ast::Expr::ArraySubqueryExpr(array) => {
-                let (rows, read) = self.subquery_rows(array.paren_query()?, scope, false)?;
+                let (rows, read) =
+                    self.subquery_rows(array.paren_query()?, scope, SubqueryKind::Array)?;
                 if let Some(read) = read {
                     return self.group_rows_array(rows, read, range);
                 }
@@ -1268,7 +1272,7 @@ impl Pass<'_> {
         &mut self,
         paren: ast::ParenQuery,
         scope: Scope,
-        scalar: bool,
+        kind: SubqueryKind,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         if self.in_lambda() {
             let message = if scope.clause == "ARRAY_SORT ORDER BY" {
@@ -1287,11 +1291,22 @@ impl Pass<'_> {
         let rows = self.query(&query);
         self.subqueries -= 1;
         let outer = self.outers.pop().expect("the outer of the subquery");
+        if !matches!(kind, SubqueryKind::Exists) && rows.columns.iter().any(Col::passthrough) {
+            self.error(
+                paren.range(),
+                "Select a field with a column selector before using a table argument as a value",
+            );
+            return None;
+        }
         if !self.locals.is_empty() {
             use datafusion::common::tree_node::TreeNode;
             let plan = rows.plan.as_ref()?;
             let input = match plan {
-                LogicalPlan::Projection(p) if scalar && outer.group_rows.is_none() => &p.input,
+                LogicalPlan::Projection(p)
+                    if matches!(kind, SubqueryKind::Scalar) && outer.group_rows.is_none() =>
+                {
+                    &p.input
+                }
                 _ => plan,
             };
             if input
@@ -1834,6 +1849,17 @@ impl Pass<'_> {
                 ));
                 return None;
             }
+            if scope
+                .columns
+                .iter()
+                .any(|col| col.selector_only() && col.name.eq_ignore_ascii_case(&first))
+            {
+                self.error(
+                    refs[0].range(),
+                    "Use a COLUMN or COLUMNS selector to read a table argument",
+                );
+                return None;
+            }
             let path = names.clone();
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
@@ -1866,12 +1892,22 @@ impl Pass<'_> {
             .chain(outers.map(|outer| (outer.columns.as_slice(), outer.vars.as_slice())));
         let mut names = Vec::new();
         for (columns, vars) in levels {
-            names.extend(columns.iter().map(|col| col.name.clone()));
+            names.extend(
+                columns
+                    .iter()
+                    .filter(|col| !col.selector_only())
+                    .map(|col| col.name.clone()),
+            );
             for var in vars {
                 if with_vars {
                     names.push(var.name.clone());
                 }
-                names.extend(var.columns.iter().map(|col| col.name.clone()));
+                names.extend(
+                    var.columns
+                        .iter()
+                        .filter(|col| !col.selector_only())
+                        .map(|col| col.name.clone()),
+                );
             }
         }
         names.retain(|name| !name.is_empty());
@@ -1921,6 +1957,10 @@ impl Pass<'_> {
             let Some(name) = names.get(1) else {
                 // The value of a value table, or the row of the range variable as a struct of
                 // its columns.
+                if var.columns.iter().any(Col::selector_only) {
+                    self.error(range(0), "Use column selectors to read a table argument or a star to forward its columns");
+                    return Lookup::Failed;
+                }
                 if let Some(value) = &var.value {
                     return Lookup::Found(Expr::Column(value.clone()), 1);
                 }
@@ -1934,9 +1974,7 @@ impl Pass<'_> {
                     .collect();
                 return Lookup::Found(core::named_struct(args), 1);
             };
-            let found: Vec<&Col> = (var.columns.iter())
-                .filter(|col| col.name.eq_ignore_ascii_case(name))
-                .collect();
+            let found: Vec<&Col> = (var.columns.iter()).filter(|col| col.named(name)).collect();
             return match found.as_slice() {
                 [col] => {
                     let info = Self::column_info(col, scope.vars, scope.schema);
@@ -1944,6 +1982,13 @@ impl Pass<'_> {
                     Lookup::Found(Expr::Column(col.column.clone()), 2)
                 }
                 [] => {
+                    if var.columns.iter().any(Col::selector_only) {
+                        self.error(
+                            range(1),
+                            "Use a COLUMN or COLUMNS selector to read a table argument",
+                        );
+                        return Lookup::Failed;
+                    }
                     let mut message = format!("Name {name} not found inside {}", var.name);
                     if let Some(help) = self.struct_column_help(name) {
                         message.push_str(&help);
@@ -1957,7 +2002,7 @@ impl Pass<'_> {
                 }
             };
         }
-        let named = |col: &&Col| !col.name.is_empty() && col.name.eq_ignore_ascii_case(first);
+        let named = |col: &&Col| !col.name.is_empty() && col.named(first);
         let mut found: Vec<&Col> = scope.columns.iter().filter(named).collect();
         if found.is_empty() {
             // A field of a value table, which a name reads without its range variable.
@@ -2582,7 +2627,8 @@ impl Pass<'_> {
                 self.operator("$in_array", operands, range, scope)?
             }
             ast::InSet::InQuery(query) => {
-                let rows = self.subquery_rows(query.paren_query()?, scope, false);
+                let rows =
+                    self.subquery_rows(query.paren_query()?, scope, SubqueryKind::Membership);
                 let (value, value_range) = value?.pop()?;
                 let rows = match rows? {
                     (_, Some(_)) => {
@@ -3356,10 +3402,7 @@ impl Pass<'_> {
                     let message = self.function_not_found(&names.join("."));
                     if call.receiver().is_none()
                         && library.get(item).is_some_and(|f| f.chainable(None))
-                        && (scope
-                            .columns
-                            .iter()
-                            .any(|c| c.name.eq_ignore_ascii_case(prefix))
+                        && (scope.columns.iter().any(|c| c.named(prefix))
                             || scope
                                 .vars
                                 .iter()

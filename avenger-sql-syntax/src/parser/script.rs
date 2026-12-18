@@ -1200,7 +1200,7 @@ impl Parser<'_> {
                 let table = self.start();
                 self.expect_keyword("TABLE");
                 if self.expect(LT, "`<`") {
-                    self.table_columns(true);
+                    self.table_columns();
                 }
                 table.complete(self, TABLE_TYPE);
                 returns.complete(self, RETURNS_CLAUSE);
@@ -1317,7 +1317,7 @@ impl Parser<'_> {
         marker.complete(self, PARAMETER);
     }
 
-    /// `name type`, `name ANY TYPE`, `name TABLE<columns>`, or `name ANY TABLE`, `DEFAULT value`,
+    /// `name type`, `name ANY TYPE`, or `name ANY TABLE`, `DEFAULT value`,
     /// `COLUMN` or `NOT AGGREGATE`, and `OPTIONS (...)`. The validation pass checks them against the kind of
     /// the function.
     fn parameter(&mut self, table: bool) {
@@ -1413,11 +1413,17 @@ impl Parser<'_> {
             self.eat_keywords(&["ANY", "TABLE"]);
             any.complete(self, ANY_TABLE);
         } else if self.keyword_at(0, "TABLE") && self.nth(1) == LT {
-            let table = self.start();
+            self.error(
+                DiagnosticCode::Unsupported,
+                self.range(),
+                "Use ANY TABLE and COLUMN or COLUMNS selectors for table inputs",
+            );
+            // Consume the entire list so its commas cannot start more parameters.
+            let invalid = self.start();
             self.bump_keyword();
             self.bump();
-            self.table_columns(false);
-            table.complete(self, TABLE_TYPE);
+            self.table_columns();
+            invalid.complete(self, ERROR);
         } else {
             self.ty();
         }
@@ -1443,8 +1449,8 @@ impl Parser<'_> {
 
     /// The columns of `TABLE<...>`, after `<` and through `>`. The validation pass checks that
     /// each has a name.
-    fn table_columns(&mut self, result: bool) {
-        if result && self.at_ident() && self.nth(1) == DOT && self.nth(2) == STAR {
+    fn table_columns(&mut self) {
+        if self.at_ident() && self.nth(1) == DOT && self.nth(2) == STAR {
             let star = self.start();
             self.name_ref(NameRole::Parameter);
             self.bump();
@@ -1464,7 +1470,7 @@ impl Parser<'_> {
         loop {
             let named = self.at_ident() && !matches!(self.nth(1), COMMA | GT | L_PAREN | LT);
             let field = self.start();
-            if result && self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
+            if self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
                 self.column_alias();
             } else if named {
                 self.name(NameRole::Column);

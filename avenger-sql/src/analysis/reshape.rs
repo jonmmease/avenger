@@ -527,11 +527,12 @@ impl Pass<'_> {
                 }
             };
         }
-        let mut items: Vec<Item> = (others.iter().enumerate())
-            .map(|(i, col)| Item::Compute {
-                name: col.name.clone(),
-                expr: Expr::Column(Column::from_name(format!("$other{}", i + 1))),
-                definition: col.definition,
+        let mut items: Vec<Item> = others
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut col)| {
+                col.column = Column::from_name(format!("$other{}", i + 1));
+                Item::Carry(col)
             })
             .collect();
         items.extend(
@@ -568,7 +569,7 @@ impl Pass<'_> {
             return None;
         };
         let found: Vec<&Col> = (rows.columns.iter())
-            .filter(|col| col.name.eq_ignore_ascii_case(name))
+            .filter(|col| col.named(name))
             .collect();
         match found.as_slice() {
             [col] => {

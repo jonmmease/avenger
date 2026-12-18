@@ -254,7 +254,6 @@ ParamType =
   Type
 | AnyType
 | AnyTable
-| TableType
 | SelectorType
 | OutputNameType
 

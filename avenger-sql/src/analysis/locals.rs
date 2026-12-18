@@ -283,12 +283,9 @@ impl Pass<'_> {
             .filter(|local| {
                 local.depth == self.outers.len()
                     || !(self.outers.iter().skip(local.depth + 1).any(|s| {
-                        s.columns.iter().any(|c| c.name.eq_ignore_ascii_case(first))
+                        s.columns.iter().any(|c| c.named(first))
                             || s.vars.iter().any(|v| v.name.eq_ignore_ascii_case(first))
-                    }) || scope
-                        .columns
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case(first))
+                    }) || scope.columns.iter().any(|c| c.named(first))
                         || scope
                             .vars
                             .iter()
