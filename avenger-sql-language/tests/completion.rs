@@ -1205,6 +1205,20 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
         found.sort();
         (found, completions)
     };
+    let (_, options) =
+        components("FROM one_row |> SELECT tally('red', ID => 'first', $0) AS chart");
+    let names = labels(&options, CompletionKind::Parameter);
+    assert!(
+        names.contains(&"classes") && names.contains(&"orient") && !names.contains(&"id"),
+        "{names:?}"
+    );
+    let (_, options) =
+        components("FROM one_row |> AGGREGATE mark_symbol(tools => [crosshair(1., $0)]) AS chart");
+    let names = labels(&options, CompletionKind::Parameter);
+    assert!(
+        names.contains(&"classes") && names.contains(&"id") && !names.contains(&"orient"),
+        "{names:?}"
+    );
     // Outside `tools => [...]`, components complete and tools do not.
     let (found, _) = components("FROM penguins |> AGGREGATE $0 AS chart");
     assert_eq!(found, ["tally"]);

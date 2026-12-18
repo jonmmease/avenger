@@ -168,6 +168,7 @@ impl Element {
             Element::Scale => &["type", "channel", "kind", "marks"],
             Element::Facet => &["type"],
             Element::Widget => &["type"],
+            Element::Component | Element::Tool => &["type", "module"],
             _ => &[],
         }
     }

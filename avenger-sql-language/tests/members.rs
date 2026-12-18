@@ -599,7 +599,7 @@ fn the_component_of_a_module_takes_definition_hover_signature_help_completion_re
     let signature = &help.signatures[0];
     assert_eq!(
         signature.label,
-        "counter([&n_clicks: INT64][, color: STRING NOT AGGREGATE DEFAULT 'steelblue']) -> CHART"
+        "counter([&n_clicks: INT64][, color: STRING NOT AGGREGATE DEFAULT 'steelblue'][, id => STRING][, classes => ARRAY<STRING>][, orient => STRING]) -> CHART"
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
     assert!(signature.label[parameter.range.clone()].starts_with("color: STRING"));
@@ -652,7 +652,9 @@ fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters()
         .filter(|item| item.kind == CompletionKind::Parameter)
         .map(|item| item.label)
         .collect();
-    assert!(parameters.contains(&"color".to_string()), "{parameters:?}");
+    for name in ["color", "id", "classes", "orient"] {
+        assert!(parameters.iter().any(|s| s == name), "{parameters:?}");
+    }
 }
 
 #[test]

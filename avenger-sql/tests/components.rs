@@ -153,6 +153,21 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
     };
     let cases: Vec<(String, &str, &str)> = vec![
         (
+            counter("click_counter(&clicks, id => 'one', ID => 'two')"),
+            "The call gives `id` twice",
+            "ID => 'two'",
+        ),
+        (
+            counter("click_counter(&clicks, orient => 'top', Orient => 'left')"),
+            "The call gives `orient` twice",
+            "Orient => 'left'",
+        ),
+        (
+            counter("click_counter(&clicks, classes => [], CLASSES => NULL)"),
+            "The call gives `classes` twice",
+            "CLASSES => NULL",
+        ),
+        (
             counter("click_counter(clicks)"),
             "`clicks` is the target that component click_counter writes, and a call marks what it writes with `&`",
             "clicks",
@@ -273,9 +288,19 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "placement = 'plot'",
         ),
         (
-            "CREATE TOOL t() OPTIONS (orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT c() OPTIONS (orient = 'left', ORIENT = 'right') BEGIN FROM one_row |> SELECT text_box('test') AS chart; END".to_string(),
+            "The definition gives `orient` twice",
+            "ORIENT = 'right'",
+        ),
+        (
+            "CREATE TOOL t() OPTIONS (orient = 'bogus') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a tool draws over the plot, so it takes no `orient`",
-            "orient = 'top'",
+            "orient = 'bogus'",
+        ),
+        (
+            "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END; FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [t(orient => 'left')]) AS chart".to_string(),
+            "Tool t draws over the plot, so its call takes no `orient`",
+            "orient => 'left'",
         ),
         (
             "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT t() AS chart".to_string(),
@@ -746,6 +771,10 @@ BEGIN
 END;";
 
 fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
+    styled_evaluator(chart, "")
+}
+
+fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvaluator {
     use avenger_chart_eval::{ChartEvaluator, Registry};
     use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
@@ -754,7 +783,7 @@ fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
         ..Default::default()
     };
     let (sheet, _) = Sheet::load(
-        "@import 'std:base.css';",
+        &format!("@import 'std:base.css'; {css}"),
         None,
         SourceId(1),
         options,
@@ -1377,6 +1406,10 @@ async fn a_script_calls_the_public_component_of_a_module_that_it_imports() {
             .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
         let charts = charts_of(&batches);
         assert_eq!(charts.len(), 1, "{text}");
+        let resolved = charts[0].resolve();
+        let scope = &resolved.tree.layers[0].layer.scopes()[0];
+        assert_eq!(scope.module.as_deref(), Some("widgets"), "{text}");
+        assert_eq!(scope.type_name, "counter");
         assert!(
             tables(&charts[0])
                 .iter()
@@ -1956,6 +1989,9 @@ async fn the_public_components_of_a_module_share_its_private_component() {
         .filter(|name| !name.starts_with("root"))
         .collect();
     assert_eq!(ids, ["one.knob_1.thumb", "two.lo.thumb", "two.hi.thumb"]);
+    let scopes = resolved.tree.layers[0].layer.scopes();
+    assert_eq!(scopes[1].type_name, "knob");
+    assert_eq!(scopes[1].module.as_deref(), Some("sliders"));
     // The script calls no private component of the module.
     let text = "IMPORT MODULE sliders;\nFROM one_row |> SELECT sliders.knob(k => 1) AS chart";
     let analysis = pass::analysis_in(&catalog, text);
@@ -2298,6 +2334,16 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
     let built = chart(zero_arg).await;
     assert_eq!(built.resolve().tree.plots.len(), 1);
 
+    let resolved = built.resolve();
+    let scope = resolved
+        .tree
+        .layers
+        .iter()
+        .find_map(|l| l.layer.scopes().first())
+        .unwrap();
+    assert_eq!(scope.type_name, "crosshair");
+    assert_eq!(scope.module.as_deref(), Some("avenger.tools"));
+
     let bound = "DECLARE cx FLOAT64;
 DECLARE cy FLOAT64;
 IMPORT MODULE avenger.tools;
@@ -2352,7 +2398,10 @@ async fn create_tool_emits_tool_scope_and_create_component_emits_component_scope
 OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
-    |> AGGREGATE mark_rule(x => spot, id => 'rule') AS chart;
+    |> AGGREGATE layer(
+        mark_rule(x => spot, id => 'rule'),
+        mark_text(x => spot, text => 'Mean', id => 'caption')
+    ) AS chart;
 END;
 CREATE COMPONENT badge()
 BEGIN
@@ -2361,13 +2410,23 @@ BEGIN
 END;
 FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
 |> AGGREGATE mark_symbol(
+    title => 'Observations',
     x => a,
     y => b,
-    tools => [mean_rule(20.0, id => 'mean')],
-    controls => [badge(id => 'tag')],
+    tools => [mean_rule(20.0, id => 'mean', classes => ['Guide'])],
+    controls => [badge(id => 'tag', classes => ['Guide'], orient => 'top')],
 ) AS chart";
     let built = chart(text).await;
     let resolved = built.resolve();
+    let tool = resolved
+        .tree
+        .layers
+        .iter()
+        .find_map(|l| l.layer.scopes().iter().find(|s| s.id == "mean"))
+        .unwrap();
+    assert_eq!(tool.classes, ["Guide"]);
+    assert_eq!(tool.type_name, "mean_rule");
+    assert_eq!(tool.module, None);
     type ScopedLayer<'a> = (String, Vec<(&'a str, ScopeKind)>, bool);
     let scoped: Vec<ScopedLayer<'_>> = (resolved.tree.layers.iter())
         .filter(|layer| !layer.layer.scopes().is_empty())
@@ -2387,12 +2446,49 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
                 true,
             ),
             (
+                "mean.caption".to_string(),
+                vec![("mean", ScopeKind::Tool)],
+                true,
+            ),
+            (
                 "tag.label".to_string(),
                 vec![("tag", ScopeKind::Component)],
                 false,
             ),
         ]
     );
+    // The two marks share a focusable tool. An opacity rule on one mark
+    // leaves the title, top control and plot allocation unchanged.
+    let mut styled = styled_evaluator(
+        &built,
+        "tool.Guide[type=mean_rule] mark#rule { opacity: 0.25; }",
+    );
+    let mut baseline = evaluator(&built);
+    let tree = styled.style_tree();
+    assert_eq!(
+        tree.nodes()
+            .filter(|&id| tree.node(id).element == avenger_style::Element::Tool)
+            .count(),
+        1
+    );
+    let rule = tree
+        .nodes()
+        .find(|&node| tree.node(node).id.as_deref() == Some("rule"))
+        .unwrap();
+    for host in [
+        avenger_style::HostInputs::default(),
+        avenger_style::HostInputs::sized(420., 300.),
+    ] {
+        assert_eq!(
+            styled.styles(&host)[rule].number(avenger_style::Property::Opacity),
+            Some(0.25)
+        );
+        let actual = styled.evaluate(&host).unwrap();
+        let expected = baseline.evaluate(&host).unwrap();
+        assert_eq!(actual.plots[0].rect, expected.plots[0].rect);
+        assert_eq!(actual.plots[1].rect, expected.plots[1].rect);
+        assert!(actual.plots[1].rect[1] < actual.plots[0].rect[1]);
+    }
 }
 
 #[tokio::test]
@@ -3742,5 +3838,124 @@ fn a_chart_does_not_turn_into_a_binary_state_variable() {
                 .any(|e| e.0.contains("chart cannot be a private state type")),
             "{sql}: {errors:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_reexport_keeps_the_defining_module_for_same_named_components() {
+    let catalog = pass::catalog()
+        .with_module(&["team", "ui"], "MODULE Team.UI; CREATE PUBLIC COMPONENT Badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;")
+        .with_module(&["other"], "MODULE other; CREATE PUBLIC COMPONENT Badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;")
+        .with_module(&["cards"], "MODULE cards; IMPORT PUBLIC MODULE team.ui.Badge AS tag;");
+    let sql = "IMPORT MODULE cards AS c; IMPORT MODULE other.*;
+        FROM one_row |> SELECT layout(c.tag(id => 'one'), Badge(id => 'two')) AS chart";
+    let batches = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let charts = charts_of(&batches);
+    let eval = evaluator(&charts[0]);
+    let tree = eval.style_tree();
+    let scopes: Vec<_> = tree
+        .nodes()
+        .map(|node| tree.node(node))
+        .filter(|node| node.element == avenger_style::Element::Component)
+        .map(|node| (node.attribute_str("type"), node.attribute_str("module")))
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (Some("badge"), Some("team.ui")),
+            (Some("badge"), Some("other"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn classes_belong_to_the_named_occurrence_even_on_a_direct_return() {
+    use avenger_chart::proto::node::Node;
+    let result = chart("CREATE COMPONENT Badge(caption STRING NOT AGGREGATE)
+        BEGIN FROM one_row |> SELECT text_box(caption, id => 'caption') AS chart; END;
+        CREATE COMPONENT status()
+        BEGIN FROM one_row |> SELECT Badge('Ready', id => 'child', classes => ['Inner']) AS chart; END;
+        FROM one_row |> SELECT layout(
+          status(id => 'Build', classes => ['Primary', 'compact']),
+          Badge('Waiting', id => 'deploy', classes => NULL),
+          Badge('Idle', classes => []),
+          Badge('Typed', classes => ARRAY<STRING>[]),
+          Badge('Null', classes => CAST(NULL AS ARRAY<STRING>))
+        ) AS chart").await;
+    let Some(Node::Layout(row)) = &result.root().node else {
+        panic!()
+    };
+    let scopes = |i: usize| {
+        &row.children[i]
+            .node
+            .as_ref()
+            .unwrap()
+            .view()
+            .unwrap()
+            .scopes
+    };
+    assert_eq!(scopes(0).len(), 2);
+    assert_eq!(scopes(0)[0].id, "Build");
+    assert_eq!(scopes(0)[0].classes, ["Primary", "compact"]);
+    assert_eq!(scopes(0)[1].classes, ["Inner"]);
+    assert_eq!(scopes(0)[1].type_name, "badge");
+    assert_eq!(scopes(0)[1].module, None);
+    for i in 1..5 {
+        assert!(scopes(i)[0].classes.is_empty());
+    }
+    let Some(Node::Text(label)) = &row.children[0].node else {
+        panic!()
+    };
+    assert_eq!(label.id, "Build.child.caption");
+    assert!(label.classes.is_empty());
+}
+
+#[test]
+fn component_option_names_are_reserved_and_classes_are_tokens() {
+    for kind in ["COMPONENT", "TOOL"] {
+        let sql = format!("CREATE {kind} badge(ClAsSeS STRING) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'ok') AS chart; END;");
+        assert!(
+            pass::errors(&sql)
+                .iter()
+                .any(|(message, _)| message.contains("names an option")),
+            "{sql}"
+        );
+    }
+    for value in [
+        "['']",
+        "['two words']",
+        "['a', NULL]",
+        "[1]",
+        "ARRAY<INT64>[]",
+        "CAST(NULL AS STRING)",
+        "CAST(NULL AS ARRAY<INT64>)",
+        "'only'",
+    ] {
+        let sql = format!("CREATE COMPONENT badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END; FROM one_row |> SELECT badge(classes => {value}) AS chart");
+        assert!(
+            pass::errors(&sql)
+                .iter()
+                .any(|(message, at)| message.contains("`classes`") && at == value),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn bad_options_do_not_hide_other_call_errors() {
+    let errors = pass::errors(
+        "CREATE COMPONENT badge() BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;
+        FROM one_row |> SELECT layout(
+            badge(id => 'bad id'),
+            badge(id => 'bad id', classes => [1], unknown => 2)
+        ) AS chart",
+    );
+    assert_eq!(
+        errors.iter().filter(|(_, at)| at == "'bad id'").count(),
+        2,
+        "{errors:?}"
+    );
+    for range in ["[1]", "unknown => 2"] {
+        assert!(errors.iter().any(|(_, at)| at == range), "{errors:?}");
     }
 }

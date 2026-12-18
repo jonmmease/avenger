@@ -9,7 +9,7 @@
 //! a scalar subquery of one chart.
 
 use super::generic::{self, Evidence, Generics, Types};
-use crate::library::Ty;
+use crate::library::{standard::component_options, Ty};
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
 use datafusion::arrow::datatypes::DataType;
@@ -461,11 +461,72 @@ pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'
     names.iter().find(|known| known.eq_ignore_ascii_case(name))
 }
 
-/// The `id` that `call` writes, a string literal.
+// Recognize orient even on tools so we can diagnose it at the call.
+fn option_name(name: &str) -> Option<&'static str> {
+    component_options(false)
+        .iter()
+        .find(|o| name.eq_ignore_ascii_case(o.name))
+        .map(|o| o.name)
+}
+
+fn call_options(call: &ast::CallExpr) -> impl Iterator<Item = (&'static str, ast::NamedArg)> {
+    call.arg_list()
+        .into_iter()
+        .flat_map(|list| list.arguments())
+        .filter_map(|arg| {
+            let ast::Argument::NamedArg(arg) = arg else {
+                return None;
+            };
+            Some((option_name(&arg.name_ref()?.text()?)?, arg))
+        })
+}
+
+/// Reserve an explicit ID during discovery. A duplicate option needs its own
+/// instance so an earlier call with the same ID cannot hide the diagnostic.
 fn call_id(call: &ast::CallExpr) -> Option<String> {
-    super::selection::named(call.arg_list().as_ref(), "id")
-        .as_ref()
-        .and_then(super::expr::literal_string)
+    let mut ids = call_options(call).filter(|(name, _)| *name == "id");
+    let first = ids.next()?.1;
+    if ids.next().is_some() {
+        return None;
+    }
+    super::expr::literal_string(&first.expr()?).filter(|id| avenger_chart::valid_scope_id(id))
+}
+
+#[derive(Clone, Debug, Default)]
+struct CallOptions {
+    classes: Vec<String>,
+    orient: Option<String>,
+}
+
+fn class_names(expr: &datafusion::logical_expr::Expr) -> Option<Vec<String>> {
+    use datafusion::scalar::ScalarValue;
+    if !super::script::one_value(expr) {
+        return None;
+    }
+    let value = avenger_datafusion_transforms::table_function::constant(expr).ok()?;
+    // Check the declared element type even if the array has no values.
+    // observed_type distinguishes an untyped [] from ARRAY<INT64>[].
+    match crate::library::observed_type(expr, &value.data_type())? {
+        Ty::Null => return Some(Vec::new()),
+        Ty::Array(element) if matches!(*element, Ty::String | Ty::Null) => (),
+        _ => return None,
+    }
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    let names = match value {
+        ScalarValue::List(list) => list.value(0),
+        ScalarValue::LargeList(list) => list.value(0),
+        ScalarValue::FixedSizeList(list) => list.value(0),
+        _ => return None,
+    };
+    (0..names.len())
+        .map(|i| {
+            let value = ScalarValue::try_from_array(&names, i).ok()?;
+            let name = value.try_as_str()??;
+            avenger_chart::valid_class(name).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 /// The callables of `stmts` that no function of `stmts` or `library` shadows.
@@ -711,6 +772,8 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 /// that the body declares to the instance's own, and the temporary tables that the body creates.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
+    options: CallOptions,
+    args: Vec<Option<Argument>>,
     // The final view can add row types before deferred state is planned.
     pub(super) early_types: generic::TypeScope,
     /// Each variable name that the body reads, a target's or a declared variable's, with the
@@ -845,7 +908,7 @@ impl super::Pass<'_> {
                 super::script::Item::Function,
             );
         }
-        let mut orient: Option<(String, TextRange)> = None;
+        let mut orient = None;
         let mut inherit_scales = Vec::new();
         let mut seen_inherit = false;
         let mut focusable = false;
@@ -933,9 +996,21 @@ impl super::Pass<'_> {
                     continue;
                 }
                 if option.eq_ignore_ascii_case("orient") {
+                    if is_tool {
+                        self.report(entry.syntax().text_range(), "a tool draws over the plot, so it takes no `orient`")
+                            .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
+                        return;
+                    }
+                    if orient.is_some() {
+                        self.error(
+                            entry.syntax().text_range(),
+                            "The definition gives `orient` twice",
+                        );
+                        continue;
+                    }
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
                     match value.filter(|side| SIDES.contains(&side.as_str())) {
-                        Some(side) => orient = Some((side, entry.syntax().text_range())),
+                        Some(side) => orient = Some(side),
                         None => {
                             self.error(entry.syntax().text_range(), ORIENT_SIDES);
                             return;
@@ -952,11 +1027,6 @@ impl super::Pass<'_> {
                 }
             }
         }
-        if let Some((_, at)) = orient.as_ref().filter(|_| is_tool) {
-            self.report(*at, "a tool draws over the plot, so it takes no `orient`")
-                .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
-            return;
-        }
         if let Some((_, at)) = focus_ring.filter(|_| !focusable) {
             self.report(
                 at,
@@ -969,7 +1039,7 @@ impl super::Pass<'_> {
             return;
         }
         let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
-        let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
+        let orient = orient.unwrap_or_else(|| "bottom".to_string());
         let Some(body) = create.component_body() else {
             return;
         };
@@ -995,11 +1065,7 @@ impl super::Pass<'_> {
                 return;
             };
             let at = parameter.syntax().text_range();
-            // A call gives its `id` and its `orient` by these names.
-            if ["id", "orient"]
-                .iter()
-                .any(|option| param_name.eq_ignore_ascii_case(option))
-            {
+            if option_name(&param_name).is_some() {
                 self.report(
                     at,
                     format!(
@@ -1746,6 +1812,71 @@ impl super::Pass<'_> {
         }
     }
 
+    /// Validate built-ins before binding positional arguments or targets.
+    fn bind_options(&mut self, component: &Component, call: &ast::CallExpr) -> Option<CallOptions> {
+        let mut options = CallOptions::default();
+        let mut seen = Vec::new();
+        let mut complete = true;
+        let start = self.diagnostics.len();
+        for (name, arg) in call_options(call) {
+            if seen.contains(&name) {
+                self.error(arg.range(), format!("The call gives `{name}` twice"));
+                continue;
+            }
+            seen.push(name);
+            if name == "orient" && component.is_tool {
+                self.report(
+                    arg.range(),
+                    format!(
+                        "Tool {} draws over the plot, so its call takes no `orient`",
+                        component.name
+                    ),
+                )
+                .help("remove the `orient`");
+                continue;
+            }
+            let Some(expr) = arg.expr() else {
+                complete = false;
+                continue;
+            };
+            let at = expr.syntax().text_range();
+            match name {
+                "orient" => {
+                    options.orient = super::expr::literal_string(&expr)
+                        .filter(|side| SIDES.contains(&side.as_str()));
+                    if options.orient.is_none() {
+                        self.error(at, ORIENT_SIDES);
+                    }
+                }
+                "id" => {
+                    let noun = component.noun();
+                    let reason = match super::expr::literal_string(&expr) {
+                        None => "is a string literal",
+                        Some(id) if avenger_chart::valid_scope_id(&id) => continue,
+                        Some(id) if id.is_empty() => "is not empty",
+                        Some(id) if id.contains('.') => "has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot",
+                        Some(_) => "contains no whitespace",
+                    };
+                    self.error(at, format!("the `id` of a {noun}'s call {reason}"));
+                }
+                "classes" => {
+                    let empty = datafusion::common::DFSchema::empty();
+                    let scope = super::expr::Scope::constant(&empty, "component classes");
+                    let Some(value) = self.expr(&expr, scope) else {
+                        complete = false;
+                        continue;
+                    };
+                    match class_names(&value) {
+                        Some(classes) => options.classes = classes,
+                        None => self.error(at, "`classes` takes a constant array of nonempty strings without whitespace"),
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        (complete && self.diagnostics.len() == start).then_some(options)
+    }
+
     /// The arguments of `call` by the parameters of `component`, in order, each with its
     /// marker, or `None` for a parameter that the call leaves out, or `None` with an error.
     fn component_args(
@@ -1812,54 +1943,7 @@ impl super::Pass<'_> {
                     else {
                         return None;
                     };
-                    if name.eq_ignore_ascii_case("orient") {
-                        let side = super::expr::literal_string(&expr);
-                        if component.is_tool {
-                            self.report(
-                                arg.syntax().text_range(),
-                                format!(
-                                    "Tool {} draws over the plot, so its call takes no `orient`",
-                                    component.name
-                                ),
-                            )
-                            .help("remove the `orient`");
-                            ok = false;
-                        } else if !side.is_some_and(|side| SIDES.contains(&side.as_str())) {
-                            self.error(expr.syntax().text_range(), ORIENT_SIDES);
-                            ok = false;
-                        }
-                        continue;
-                    }
-                    if name.eq_ignore_ascii_case("id") {
-                        match super::expr::literal_string(&expr) {
-                            None => {
-                                self.error(
-                                    expr.syntax().text_range(),
-                                    format!(
-                                        "the `id` of a {}'s call is a string literal",
-                                        component.noun()
-                                    ),
-                                );
-                                ok = false;
-                            }
-                            // The names of an instance's marks, widgets, and variables are
-                            // qualified by its id and a dot.
-                            Some(id) if id.is_empty() || id.contains('.') => {
-                                self.error(
-                                    expr.syntax().text_range(),
-                                    if id.is_empty() {
-                                        format!("the `id` of a {}'s call is not empty", component.noun())
-                                    } else {
-                                        format!(
-                                            "the `id` of a {}'s call has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot",
-                                            component.noun()
-                                        )
-                                    },
-                                );
-                                ok = false;
-                            }
-                            Some(_) => {}
-                        }
+                    if option_name(&name).is_some() {
                         continue;
                     }
                     let at = slots
@@ -2015,7 +2099,10 @@ impl super::Pass<'_> {
             }
             self.child_errors(instance, parent, &component);
         }
-        let Some(args) = self.component_args(&component, &call) else {
+        let (Some(options), Some(args)) = (
+            self.bind_options(&component, &call),
+            self.component_args(&component, &call),
+        ) else {
             return Vec::new();
         };
         // Account for all target markers even if another argument cannot be typed.
@@ -2315,6 +2402,8 @@ impl super::Pass<'_> {
             return plans;
         }
         self.bindings[instance] = Some(Bindings {
+            options,
+            args,
             early_types: component.generics.scope(&component.types),
             names,
             tables: Vec::new(),
@@ -2756,14 +2845,11 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        let placement = guide.then(|| {
-            super::selection::named(call.arg_list().as_ref(), "orient")
-                .as_ref()
-                .and_then(super::expr::literal_string)
-                .unwrap_or_else(|| definition.orient.clone())
-        });
+        let bindings = self.bindings[instance].as_ref()?;
+        let options = bindings.options.clone();
+        let args = bindings.args.clone();
+        let placement = guide.then(|| options.orient.unwrap_or_else(|| definition.orient.clone()));
         self.instances[instance].statement = Some(self.statement);
-        let args = self.component_args(&definition, call)?;
         if !panel_columns.is_empty() {
             for (param, arg) in definition.params.iter().zip(&args) {
                 if param.selection || param.mode == Mode::In {
@@ -2800,18 +2886,34 @@ impl super::Pass<'_> {
             self.scalar_view(&definition, instance, bound, range)
         };
         self.in_guide = saved_guide;
+        // Read the declaration itself. An import key, alias or re-export
+        // does not identify the defining module.
+        let module = definition
+            .body
+            .syntax()
+            .ancestors()
+            .find_map(ast::Module::cast)
+            .and_then(|module| module.module_stmt()?.path()?.names())
+            .map(|path| path.join(".").to_ascii_lowercase());
+        use avenger_chart::proto::{Scope, ScopeKind};
+        let kind = if definition.is_tool {
+            ScopeKind::Tool
+        } else {
+            ScopeKind::Component
+        };
         Some(crate::library::subquery::component(
             value?,
-            &local,
-            if definition.is_tool {
-                avenger_chart::proto::ScopeKind::Tool
-            } else {
-                avenger_chart::proto::ScopeKind::Component
+            Scope {
+                id: local,
+                kind: kind as i32,
+                type_name: definition.name.to_ascii_lowercase(),
+                module,
+                classes: options.classes,
+                panel_columns,
             },
             placement.as_deref(),
             &definition.inherit_scales,
             focus(&definition),
-            &panel_columns,
         ))
     }
 

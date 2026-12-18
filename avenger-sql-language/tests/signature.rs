@@ -276,6 +276,23 @@ fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument()
     assert!(at("tally($0)").unwrap().starts_with("&n"));
     assert!(at("tally(&cl$0)").unwrap().starts_with("&n"));
     assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
+    assert_eq!(
+        at("tally(&clicks, 'red', CLASSES => $0)").as_deref(),
+        Some("classes => ARRAY<STRING>")
+    );
+    assert!(at("tally(&clicks, 'red', $0)").is_none());
+}
+
+#[test]
+fn tool_signatures_offer_classes_without_a_guide_side() {
+    let help = help(
+        "CREATE TOOL dot() BEGIN FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart; END;
+        FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [dot(classes => $0)]) AS chart",
+    )
+    .unwrap();
+    let signature = &help.signatures[help.active_signature];
+    assert_eq!(active(signature), Some("classes => ARRAY<STRING>"));
+    assert!(!signature.label.contains("orient"));
 }
 
 #[test]

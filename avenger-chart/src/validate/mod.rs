@@ -639,18 +639,28 @@ fn overlay_roles(roles: &[String], path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks the enclosing scopes of a layer at `path`: each id is not empty and holds no whitespace
-/// or dot, and each kind is a known [`proto::ScopeKind`].
+/// A local instance ID is a single token. Dots separate nested instances.
+pub fn valid_scope_id(id: &str) -> bool {
+    valid_class(id) && !id.contains('.')
+}
+
+/// Check the identity and class tokens of each layer or view scope.
 fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     for (index, scope) in scopes.iter().enumerate() {
-        if scope.id.is_empty()
-            || scope.id.chars().any(char::is_whitespace)
-            || scope.id.contains('.')
-        {
+        if !valid_scope_id(&scope.id) {
             return Err(fail(
                 format!("{path}.scopes[{index}].id"),
                 "a scope id is not empty and holds no whitespace and no dot",
             ));
+        }
+        if scope.module.as_deref().is_some_and(|m| m.trim().is_empty()) {
+            return Err(fail(
+                format!("{path}.scopes[{index}].module"),
+                "a defining module needs a name",
+            ));
+        }
+        if !scope.classes.is_empty() {
+            classes(&scope.classes, &format!("{path}.scopes[{index}]"))?;
         }
         if proto::ScopeKind::try_from(scope.kind).is_err() {
             return Err(fail(
@@ -662,11 +672,16 @@ fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     Ok(())
 }
 
+/// A CSS class on a chart is a single nonempty token.
+pub fn valid_class(class: &str) -> bool {
+    !class.is_empty() && !class.chars().any(char::is_whitespace)
+}
+
 /// Checks the class names of a node, which stylesheets select: each is not empty and holds no
 /// whitespace.
 fn classes(classes: &[String], path: &str) -> Result<()> {
     for (index, class) in classes.iter().enumerate() {
-        if class.is_empty() || class.chars().any(char::is_whitespace) {
+        if !valid_class(class) {
             return Err(fail(
                 format!("{path}.classes[{index}]"),
                 "a class is not empty and holds no whitespace",

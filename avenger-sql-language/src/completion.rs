@@ -2203,6 +2203,10 @@ pub(crate) fn sql_parameters(
     let slots = names
         .iter()
         .map(|(name, role)| Slot::declared(name, *role, false))
+        .chain(header.call_options.iter().map(|option| Slot {
+            positional: false,
+            ..Slot::declared(option.name, Role::Value, true)
+        }))
         .collect::<Vec<_>>();
     let available = available_names(&slots, list, end);
     (header.params.iter())
@@ -2222,6 +2226,21 @@ pub(crate) fn sql_parameters(
                 documentation: crate::hover::parameter_doc(&parameter),
             })
         })
+        .chain(
+            header
+                .call_options
+                .iter()
+                .filter(|o| available.contains(o.name))
+                .map(|o| CompletionItem {
+                    filter: None,
+                    sort: sort(rank::ARGUMENT, o.name),
+                    insert: format!("{} => ", o.name),
+                    label: o.name.into(),
+                    kind: CompletionKind::Parameter,
+                    detail: Some(format!("{} => {}", o.name, o.ty)),
+                    documentation: Some(o.doc.into()),
+                }),
+        )
         .collect()
 }
 

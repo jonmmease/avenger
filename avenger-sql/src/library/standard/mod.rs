@@ -449,6 +449,28 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
     Some(function)
 }
 
+/// A named-only call option shared by SQL analysis and the editor.
+#[derive(Debug)]
+pub struct ComponentOption {
+    pub name: &'static str,
+    pub ty: &'static str,
+    pub doc: &'static str,
+}
+
+/// Components have a guide side. Tools draw directly on their host plot.
+pub fn component_options(is_tool: bool) -> &'static [ComponentOption] {
+    const OPTIONS: &[ComponentOption] = &[
+        ComponentOption { name: "id", ty: "STRING", doc: "Local instance ID. Give a nonempty string literal without whitespace or dots." },
+        ComponentOption { name: "classes", ty: "ARRAY<STRING>", doc: "CSS classes on this instance. Give a constant list of nonempty names without whitespace." },
+        ComponentOption { name: "orient", ty: "STRING", doc: "Side of the host plot in controls. Use 'bottom', 'top', 'left' or 'right'." },
+    ];
+    if is_tool {
+        &OPTIONS[..2]
+    } else {
+        OPTIONS
+    }
+}
+
 /// The reference entry of the public component or tool that `create` declares, under `name`.
 fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<Function> {
     let name = name.to_string();
@@ -525,6 +547,11 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
             true => format!("[{comma}{arg}]"),
             false => format!("{comma}{arg}"),
         });
+    }
+    for option in component_options(create.is_tool()) {
+        let comma = if args.is_empty() { "" } else { ", " };
+        args.push(format!("[{comma}{} => {}]", option.name, option.ty));
+        function = function.param(option.name, option.doc);
     }
     let declaration = format!("({}) -> CHART", args.concat());
     let mut signature = Signature::parse(&declaration).ok()?;

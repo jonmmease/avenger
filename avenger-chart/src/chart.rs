@@ -330,22 +330,23 @@ impl Chart {
     }
 
     /// A repeated component is identified by its scope and the enclosing facet keys.
-    pub fn with_panel_scope(
-        mut self,
-        id: &str,
-        kind: proto::ScopeKind,
-        columns: &[String],
-    ) -> Self {
+    pub fn with_panel_scope(self, id: &str, kind: proto::ScopeKind, columns: &[String]) -> Self {
+        self.with_instance_scope(&proto::Scope {
+            panel_columns: columns.to_vec(),
+            id: id.to_string(),
+            kind: kind as i32,
+            ..Default::default()
+        })
+    }
+
+    /// Apply one component or tool occurrence to the view and its layers.
+    pub fn with_instance_scope(mut self, scope: &proto::Scope) -> Self {
         use proto::node::Node;
+        let id = &scope.id;
         let qualify = |existing: &mut String| {
             if !existing.is_empty() {
                 *existing = format!("{id}.{existing}");
             }
-        };
-        let scope = proto::Scope {
-            panel_columns: columns.to_vec(),
-            id: id.to_string(),
-            kind: kind as i32,
         };
         // Plot-only concats and wraps keep their per-plot focus rings. A mixed
         // view needs one box so its labels and padding also belong to the stop.
