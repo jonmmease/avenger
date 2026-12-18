@@ -206,20 +206,24 @@ async function report(name) {
   if (name === "layout") {
     // Choose Europe in Grid, then keep it selected through a column and back.
     const chart = page.locator("avenger-chart").first();
-    const selection = () => chart.evaluate(el => Array.from(el.state({
-      selections: true, variables: false, views: false, modes: false,
-    })));
+    const selection = (variables = false) => chart.evaluate((el, variables) => Array.from(el.state({
+      selections: !variables, variables, views: false, modes: false,
+    })), variables);
     const initial = await selection();
-    await chart.locator("canvas").click({ position: { x: 42, y: 37 } });
-    await page.waitForFunction(() => changes && draws);
+    const unset = await selection(true);
+    await chart.locator("canvas").click({ position: { x: 20, y: 51 } });
+    await page.waitForFunction(() => changes && draws && posts === replies);
     const selected = await selection();
     assert.notDeepEqual(selected, initial);
+    const variables = await selection(true);
+    assert.notDeepEqual(variables, unset);
     const before = await page.evaluate(() => posts);
     for (const width of [480, 1100]) {
       await page.setViewportSize({ width, height: 1200 });
       await page.waitForFunction(narrow =>
         (document.querySelector("avenger-chart canvas").width < 600) === narrow, width < 600);
       assert.deepEqual(await selection(), selected);
+      assert.deepEqual(await selection(true), variables);
       assert.equal(await page.evaluate(() => posts), before);
     }
   }

@@ -190,6 +190,7 @@ impl ChartAppState {
         // Slider changes have already been applied. Rewriting the displayed
         // position here would replace a restored NULL with a concrete value.
         let written = if let (true, Some(name)) = (settled && slider, widget.variable()) {
+            self.controls.drag_start = None;
             Some(vec![name.to_owned()])
         } else {
             self.evaluator.write_widget(&widget, &value)

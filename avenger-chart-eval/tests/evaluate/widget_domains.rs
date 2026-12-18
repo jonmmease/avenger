@@ -41,8 +41,7 @@ fn series_dates() -> WidgetSummaryDomainBuilder {
     summary_of(&series(), "date")
 }
 
-/// A plot of the symbols of `table` by `x` and `y`, colored by `color`, which declares `widgets`,
-/// in a chart with the selection `filter`.
+/// A plot of the symbols of `table` by `x` and `y`, colored by `color`, which declares `widgets`.
 fn chart_of(
     table: RecordBatch,
     [x, y]: [&str; 2],
@@ -75,6 +74,49 @@ fn widgets_of(chart: &Chart) -> (ChartEvaluator, Vec<EvaluatedWidget>, Vec<EvalW
     let mut evaluator = evaluator(chart);
     let evaluated = evaluator.evaluate(&host([480.0, 360.0])).unwrap();
     (evaluator, evaluated.widgets, evaluated.warnings)
+}
+
+/// A null struct can have non-null children. Neither endpoint contributes
+/// to the domain, including when the host reloads a new summary.
+#[test]
+fn an_unedited_range_refits_without_reading_hidden_endpoints() {
+    use arrow::{array::Float64Array, buffer::NullBuffer};
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions};
+    let hidden = StructArray::new(
+        vec![
+            Field::new("low", DataType::Float64, true),
+            Field::new("high", DataType::Float64, true),
+        ]
+        .into(),
+        vec![
+            Arc::new(Float64Array::from(vec![-100.])),
+            Arc::new(Float64Array::from(vec![500.])),
+        ],
+        Some(NullBuffer::new_null(1)),
+    );
+    let chart = |low: f64| {
+        let domain = WidgetDomain::summary(WidgetSummaryDomain::new(vec![low, 100.]));
+        let widget = Widget::range_slider(RangeSliderWidget::new("price", domain));
+        Chart::builder(WidgetNode::new(widget))
+            .variables([Variable::new(
+                "price",
+                Value::scalar(Arc::new(hidden.clone())),
+            )])
+            .build()
+            .unwrap()
+    };
+    let mut eval = evaluator(&chart(10.));
+    assert!(eval.set_variable("price", Arc::new(hidden.clone())));
+    for low in [10., 25.] {
+        let prepared = PreparedChart::new(chart(low), &engine(), &Registry::new()).unwrap();
+        eval.install(prepared, &UpdateOptions::new()).unwrap();
+        let result = eval.evaluate(&host([480., 360.])).unwrap();
+        assert_eq!(
+            eval.widget_value(&result.widgets[0]),
+            WidgetValue::Range([low, 100.])
+        );
+        assert!(eval.variables()["price"].is_null(0));
+    }
 }
 
 /// The domain of the color scale of the last evaluation of `evaluator`.
@@ -691,7 +733,7 @@ fn a_range_slider_of_a_variable_over_timestamps_sets_timestamps() {
 // ---------------------------------------------------------------------------------------------
 // Images
 
-/// A slider over dates above its plot, with the date of its clause in its readout, and a range
+/// A slider over dates above its plot, with its date in the readout, and a range
 /// slider over the same dates, whose readout shows both ends in the default format.
 #[test]
 fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {

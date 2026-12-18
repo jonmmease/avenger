@@ -706,6 +706,73 @@ async fn a_new_chart_keeps_the_value_of_a_variable_that_it_still_declares() {
     assert_eq!(shown(&app, "level"), WidgetValue::Number(20.0));
 }
 
+/// A drag may return to the displayed endpoint before cancellation. Restoring
+/// that number would turn a previously inactive filter on.
+#[tokio::test(flavor = "multi_thread")]
+async fn canceling_the_first_drag_restores_the_typed_null() {
+    use avenger_chart_app::Reports;
+    for range in [false, true] {
+        let domain = WidgetDomain::explicit(vec![0.0, 100.0]);
+        let (widget, ty) = if range {
+            (
+                Widget::range_slider(RangeSliderWidget::new("value", domain)),
+                ends(0.0, 100.0).data_type().clone(),
+            )
+        } else {
+            (
+                Widget::slider(SliderWidget::new("value", domain)),
+                DataType::Float64,
+            )
+        };
+        let initial = Value::scalar(arrow::array::new_null_array(&ty, 1));
+        let chart = Chart::builder(WidgetNode::new(widget))
+            .variables([Variable::new("value", initial)])
+            .build()
+            .unwrap();
+        for reports in [Reports::Every, Reports::Settled] {
+            let (mut app, _, changes) = app_reporting(chart.clone(), reports).await;
+            for lost_focus in [false, true] {
+                let [x, _, w, _] = app.state().widgets()[0].rect;
+                let from = rect_center(&scene(&app, false), "thumb").unwrap();
+                send(
+                    &mut app,
+                    [
+                        moved(from),
+                        mouse(ElementState::Pressed),
+                        moved([x + w * 0.4, from[1]]),
+                    ],
+                )
+                .await;
+                assert!(!variable(&app, "value").is_null(0));
+                if lost_focus {
+                    send(
+                        &mut app,
+                        [
+                            WindowEvent::WindowFocused(false),
+                            WindowEvent::WindowFocused(true),
+                        ],
+                    )
+                    .await;
+                } else {
+                    send(
+                        &mut app,
+                        [
+                            moved(from),
+                            keypress(NamedKey::Escape),
+                            mouse(ElementState::Released),
+                        ],
+                    )
+                    .await;
+                }
+                assert!(variable(&app, "value").is_null(0));
+                assert!(last(&changes).variable("value").unwrap().is_null(0));
+                assert!(last(&changes).settled);
+                changes.lock().unwrap().clear();
+            }
+        }
+    }
+}
+
 /// The first values that a widget draws without a value: a null of each kind, a value past the
 /// domain of a slider, which the slider's extent holds, and a value that is no item of a radio
 /// group, which draws no chosen item. A null stays until the reader moves its widget.
@@ -736,40 +803,6 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
     assert_eq!(shown(&app, "trend"), WidgetValue::Checked(false));
     let names = ["level", "span", "origin", "origins", "trend"];
     assert!(names.iter().all(|name| variable(&app, name).is_null(0)));
-    // The initial display is numeric, but Escape must restore the stored null.
-    for name in ["level", "span"] {
-        let [x, y, w, h] = app.state().widgets()[widget_of(&app, name)].rect;
-        let from = rect_center(&scene(&app, false), "thumb").unwrap();
-        let center = marks(&scene(&app, false))
-            .into_iter()
-            .find_map(|(mark, origin)| match mark {
-                SceneMark::Rect(mark) if mark.name == "thumb" => {
-                    let top = origin[1] + mark.y.as_vec(1, None)[0];
-                    (top >= y && top < y + h)
-                        .then(|| top + mark.height.as_ref().unwrap().as_vec(1, None)[0] / 2.0)
-                }
-                _ => None,
-            })
-            .unwrap();
-        send(
-            &mut app,
-            [
-                moved([from[0], center]),
-                mouse(ElementState::Pressed),
-                moved([x + w * 0.4, center]),
-            ],
-        )
-        .await;
-        assert!(!variable(&app, name).is_null(0));
-        send(
-            &mut app,
-            [keypress(NamedKey::Escape), mouse(ElementState::Released)],
-        )
-        .await;
-        assert!(variable(&app, name).is_null(0));
-        assert!(last(&changes).variable(name).unwrap().is_null(0));
-        assert!(last(&changes).settled);
-    }
     // A click on the check box sets its variable, and the others stay null.
     let at = text_at(&scene(&app, false), "trend").expect("the label of the check box");
     send(&mut app, click(at)).await;
