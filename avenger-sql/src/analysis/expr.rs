@@ -3229,22 +3229,7 @@ impl Pass<'_> {
     ) -> Option<Expr> {
         let fields = b.braced_fields()?;
         if let Some(named) = b.named_type() {
-            let data = self
-                .aliases
-                .resolve(&ast::Type::NamedType(named.clone()))
-                .map_err(|e| self.error(e.range, e.message))
-                .ok()?;
-            let target = Ty::of_arrow(&data)?;
-            if !matches!(target, Ty::Struct(_)) {
-                self.error(
-                    named.range(),
-                    format!(
-                        "NEW requires a struct alias, but {} is {target}",
-                        named.syntax()
-                    ),
-                );
-                return None;
-            }
+            let target = self.body_type(&ast::Type::NamedType(named))?;
             self.braced(&fields, Some(&target), scope)
         } else if let Some(ty) = expected {
             self.braced(&fields, Some(ty), scope)

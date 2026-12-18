@@ -103,7 +103,7 @@ impl Pass<'_> {
         list: &ast::ParamList,
         parameter: &ast::Parameter,
         selector: &ast::SelectorType,
-        generics: &Generics,
+        generics: &mut Generics,
     ) -> Option<ParamTy> {
         let table = selector.name_ref()?;
         let name = table.text()?;
@@ -160,7 +160,7 @@ impl Pass<'_> {
         &mut self,
         params: &[Param],
         table: ast::TableType,
-        generics: &Generics,
+        generics: &mut Generics,
     ) -> Option<ReturnTable> {
         let star = if let Some(star) = table.return_star() {
             let source = self.formal(params, star.name_ref()?)?;

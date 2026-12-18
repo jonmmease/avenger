@@ -448,3 +448,111 @@ fn erased_types_are_checked_as_sql_but_do_not_cross_the_external_boundary() {
         .iter()
         .any(|e| e.0.contains("not a type")));
 }
+
+#[tokio::test]
+async fn alias_signatures_supply_structural_evidence_and_body_uses_read_it() {
+    let catalog = pass::catalog().with_module(
+        &["geo"],
+        "MODULE geo;
+        CREATE PUBLIC TYPE Vec<X = FLOAT64> AS STRUCT<x X, y X>;",
+    );
+    let sql = "IMPORT MODULE geo;
+        CREATE FUNCTION flip<T>(v geo.Vec<T>) RETURNS geo.Vec<T> AS (
+            NEW geo.Vec<T> {y:v.x, x:v.y});
+        CREATE FUNCTION is_vec<T,U>(v T, n U) AS (T IS geo.Vec<U>);
+        CREATE TABLE FUNCTION xs<T>(src ANY TABLE, p COLUMN<geo.Vec<T>> OF src)
+            RETURNS TABLE<val T> AS (FROM src |> SELECT COLUMN(p).x AS val);
+        FROM one_row |> SELECT flip(NEW geo.Vec<INT64>{x:2,y:4}) AS a,
+          flip(STRUCT(1 AS x, 2.5 AS y)) AS b, NEW geo.Vec{x:1,y:2} AS c
+        |> SELECT a, b, is_vec(a,1) AS yes, is_vec(c,1) AS nope";
+    let rows = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let text = arrow::util::pretty::pretty_format_batches(&rows)
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("x: 4")
+            && text.contains("2.5")
+            && text.contains("true")
+            && text.contains("false"),
+        "{text}"
+    );
+    let query = format!(
+        "{} |> CALL xs(a)",
+        sql.split("|> SELECT a,").next().unwrap()
+    );
+    let rows = pass::run_in(&pass::session(), &catalog, &query)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].column(0).data_type(),
+        &arrow::datatypes::DataType::Int64
+    );
+}
+
+#[test]
+fn discarded_applications_are_checked_without_contributing_evidence() {
+    let header = "CREATE TYPE Unused<A> AS INT64;
+        CREATE TYPE Items<B> AS ARRAY<B>;
+        CREATE TYPE Erased<X> AS Unused<Items<X>>;";
+    for (body, expected) in [
+        (
+            "CREATE FUNCTION f<T>(x Unused<T>) AS (x);",
+            "must occur in an input",
+        ),
+        (
+            "CREATE FUNCTION f<T>(v T, n Unused<Items<T>>) AS (v); FROM one_row |> SELECT f([1],2)",
+            "cannot hold arrays",
+        ),
+        (
+            "CREATE FUNCTION f<T>(v T, n Erased<T>) AS (v); FROM one_row |> SELECT f([1],2)",
+            "cannot hold arrays",
+        ),
+        (
+            "CREATE FUNCTION f<T>(v T) RETURNS Items<T> AS ([v]); FROM one_row |> SELECT f([1])",
+            "cannot hold arrays",
+        ),
+        (
+            "CREATE FUNCTION f<T>(v T) AS (NEW Items<T>{x:v});",
+            "NEW requires",
+        ),
+        ("CREATE FUNCTION f<T>(v T) AS (NEW T{x:v});", "NEW requires"),
+        (
+            "CREATE FUNCTION f<T>(v T) AS (NEW Items<T,T>{x:v});",
+            "expects 1",
+        ),
+    ] {
+        let errors = pass::errors(&format!("{header} {body}"));
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "{body} {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn private_alias_arguments_must_be_available_before_the_view() {
+    let sql = "CREATE TYPE Cell<X> AS STRUCT<v X>;
+        CREATE COMPONENT label<T>(v T NOT AGGREGATE) BEGIN
+          DECLARE p Cell<T> DEFAULT NEW Cell<T>{v:v};
+          FROM one_row |> AGGREGATE mark_text(text=>CAST(p.v AS STRING)) AS chart;
+        END;
+        FROM one_row |> SELECT label(1) AS chart";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let late = sql
+        .replace("v T NOT AGGREGATE", "v T")
+        .replace(
+            "FROM one_row |> AGGREGATE mark_text",
+            "FROM GROUP ROWS |> AGGREGATE mark_text",
+        )
+        .replace(
+            "FROM one_row |> SELECT label(1)",
+            "FROM t |> AGGREGATE label(x)",
+        );
+    let errors = pass::errors(&late);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("only known in the view")),
+        "{errors:?}"
+    );
+}
