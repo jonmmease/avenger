@@ -4931,23 +4931,30 @@ impl Pass<'_> {
         }
         let schema = scope.schema?;
         if let Some(op) = library::array::Op::named(fname) {
-            if let Some(i) = args.iter().position(|(name, _)| name.is_some()) {
-                self.error(
-                    ranges[i],
-                    format!("{fname} takes positional arguments only"),
-                );
-                return None;
-            }
+            let labels = args.iter().map(|(n, _)| n.as_deref()).collect::<Vec<_>>();
             let syntax: Vec<_> = list
                 .iter()
                 .flat_map(|l| l.arguments())
                 .filter_map(|a| match a {
                     ast::Argument::Arg(a) => a.expr(),
+                    ast::Argument::NamedArg(a) => a.expr(),
                     _ => None,
                 })
                 .collect();
-            if syntax.len() == args.len() {
-                self.array_arguments(op, &syntax, &mut args, arg_scope)?;
+            // Domain checks use declaration order. Preserve source order for
+            // diagnostics and for recording the winning form.
+            if let Some(binding) = function.forms.iter().find_map(|f| {
+                library::binding::bind(&f.signature.slots(fname), &labels, false).ok()
+            }) {
+                let order = binding.arguments.into_iter().flatten().collect::<Vec<_>>();
+                if syntax.len() == args.len() && order.len() == args.len() {
+                    let syntax = order.iter().map(|&i| syntax[i].clone()).collect::<Vec<_>>();
+                    let mut ordered = order.iter().map(|&i| args[i].clone()).collect::<Vec<_>>();
+                    self.array_arguments(op, &syntax, &mut ordered, arg_scope)?;
+                    for (i, arg) in order.into_iter().zip(ordered) {
+                        args[i] = arg;
+                    }
+                }
             }
         }
         if concat_arrays || fname == "ARRAY_CONCAT" {

@@ -111,3 +111,121 @@ mod tests {
         }
     }
 }
+/// Argument positions are in source order, including an implicit receiver.
+/// A slot may receive several positions when it is repeated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub slots: Vec<usize>,
+    pub arguments: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    AfterNamed(usize),
+    Unknown(usize),
+    PositionalOnly(usize),
+    Duplicate(usize, usize),
+    Extra(usize),
+    Missing(usize),
+}
+
+impl Failure {
+    pub fn argument(self) -> Option<usize> {
+        match self {
+            Self::AfterNamed(i)
+            | Self::Unknown(i)
+            | Self::PositionalOnly(i)
+            | Self::Duplicate(i, _)
+            | Self::Extra(i) => Some(i),
+            Self::Missing(_) => None,
+        }
+    }
+    pub fn message(self, name: &str, slots: &[Slot], labels: &[Option<&str>]) -> String {
+        match self {
+            Self::AfterNamed(_) => "A positional argument cannot follow a named argument".into(),
+            Self::Unknown(i) => format!(
+                "{name} has no parameter named `{}`",
+                labels[i].unwrap_or_default()
+            ),
+            Self::PositionalOnly(i) => format!(
+                "{name} takes `{}` as a positional argument only",
+                labels[i].unwrap_or_default()
+            ),
+            Self::Duplicate(_, slot) => {
+                format!("Argument {} of {name} was supplied twice", slots[slot].name)
+            }
+            Self::Missing(slot) => format!(
+                "No matching signature for function {name}: the argument {} is missing",
+                slots[slot].name
+            ),
+            Self::Extra(_) => {
+                let n = slots.iter().filter(|s| s.positional).count();
+                let others = slots
+                    .iter()
+                    .filter(|s| !s.positional)
+                    .take(4)
+                    .map(|s| format!("`{} => ...`", s.name))
+                    .collect::<Vec<_>>();
+                let count = match n {
+                    0 => "no positional argument".into(),
+                    1 => "1 positional argument".into(),
+                    n => format!("{n} positional arguments"),
+                };
+                if others.is_empty() {
+                    format!("{name} takes {count}")
+                } else {
+                    format!(
+                        "{name} takes {count}, and its other parameters by name, as {}",
+                        others.join(", ")
+                    )
+                }
+            }
+        }
+    }
+}
+
+pub fn bind(slots: &[Slot], labels: &[Option<&str>], star: bool) -> Result<Binding, Failure> {
+    let mut result = Binding {
+        slots: Vec::with_capacity(labels.len()),
+        arguments: vec![Vec::new(); slots.len()],
+    };
+    let mut named = false;
+    let mut positions = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.positional)
+        .peekable();
+    for (i, label) in labels.iter().enumerate() {
+        let index = if let Some(label) = label {
+            named = true;
+            let index = slots
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(label))
+                .ok_or(Failure::Unknown(i))?;
+            if !slots[index].named {
+                return Err(Failure::PositionalOnly(i));
+            }
+            index
+        } else {
+            if named {
+                return Err(Failure::AfterNamed(i));
+            }
+            let &(index, slot) = positions.peek().ok_or(Failure::Extra(i))?;
+            if !slot.repeated {
+                positions.next();
+            }
+            index
+        };
+        if !slots[index].repeated && !result.arguments[index].is_empty() {
+            return Err(Failure::Duplicate(i, index));
+        }
+        result.slots.push(index);
+        result.arguments[index].push(i);
+    }
+    for (i, s) in slots.iter().enumerate() {
+        if s.required && result.arguments[i].is_empty() && !(star && i == 0 && !s.repeated) {
+            return Err(Failure::Missing(i));
+        }
+    }
+    Ok(result)
+}
