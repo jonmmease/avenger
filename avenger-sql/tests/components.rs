@@ -2964,12 +2964,12 @@ async fn state_rows_in_tools_follow_the_host_filter_and_keep_the_host_scales() {
     let input = "FROM penguins |> WHERE body_mass_g > 4000";
     let alone = chart(&format!("{input} |> AGGREGATE layer({host}) AS chart")).await;
     let text = format!(
-        "CREATE TOOL snap(v FLOAT64) BEGIN
-        DECLARE nearest FLOAT64;
+        "CREATE TOOL snap<T>(v T, initial T NOT AGGREGATE) BEGIN
+        DECLARE nearest T DEFAULT initial;
         SET nearest = (FROM GROUP ROWS |> ORDER BY ABS(v-4200) |> LIMIT 1 |> SELECT v);
         FROM one_row |> AGGREGATE mark_rule(x=>nearest, id=>'rule') AS chart;
         END;
-        {input} |> AGGREGATE layer({host}, tools=>[snap(body_mass_g,id=>'snap')]) AS chart"
+        {input} |> AGGREGATE layer({host}, tools=>[snap(body_mass_g,4200.0,id=>'snap')]) AS chart"
     );
     let joined = chart(&text).await;
     assert_eq!(domains(&joined), domains(&alone));
@@ -3148,20 +3148,20 @@ fn state_rows_can_follow_a_parent_assignment_in_a_child_aggregate() {
 
 #[test]
 fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
-    let text = "CREATE COMPONENT choices(v INT64) BEGIN
-        DECLARE items ARRAY<INT64>;
+    let text = "CREATE COMPONENT choices<T>(v T, initial T NOT AGGREGATE) BEGIN
+        DECLARE items ARRAY<T> DEFAULT ARRAY<T>[];
         SET items=ARRAY(FROM GROUP ROWS |> SELECT DISTINCT v);
         CREATE EVENT STREAM clicks AS (
             FROM avenger.events |> WHERE type='click' AND mark_id='opt'
             |> SELECT keys.opt.v AS clicked
         );
-        CREATE TABLE latest (clicked INT64) AS (FROM NEW_EVENTS(clicks) |> SELECT clicked);
+        CREATE TABLE latest (clicked T) AS (FROM NEW_EVENTS(clicks) |> SELECT clicked);
         FROM UNNEST(items) AS v |> AGGREGATE layer(
             mark_text(id=>'opt',keys=>['v'],text=>CAST(v AS STRING)),
             mark_text(text=>CAST((FROM latest |> LIMIT 1 |> SELECT clicked) AS STRING))
         ) AS chart;
     END;
-    FROM t |> AGGREGATE choices(x) AS chart";
+    FROM t |> AGGREGATE choices(x,0) AS chart";
     assert_eq!(pass::errors(text), []);
 }
 
@@ -3633,5 +3633,112 @@ fn hosted_items_reject_layout_only_options_at_the_argument() {
     for child in ["item(layout())", "mark_symbol(x => x)", "42", "x"] {
         let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [item({child}, top => 4)]) AS chart");
         assert!(!pass::errors(&sql).is_empty(), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn each_instance_binds_its_state_before_a_previous_read() {
+    use datafusion::arrow::datatypes::DataType;
+    let sql = "CREATE COMPONENT picker<T>(initial T NOT AGGREGATE) BEGIN
+        DECLARE selected T DEFAULT initial;
+        DECLARE recent ARRAY<T> DEFAULT ARRAY<T>[];
+        CREATE TABLE snapshot (v T) AS (FROM avenger.previous.history |> SELECT v);
+        CREATE TABLE history (v T) OPTIONS (every = 'frame') AS (FROM one_row |> SELECT selected AS v);
+        FROM snapshot |> AGGREGATE mark_text(text=>CAST(v AS STRING)) AS chart;
+    END;
+    FROM one_row |> SELECT hconcat(picker(7, id=>'num'),picker('hi', id=>'text')) AS chart";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut fields = 0;
+    for s in &analysis.statements {
+        let (name, ty) = match &s.plan {
+            StatementPlan::Table { name, schema, .. } => (name, schema.field(0).data_type()),
+            StatementPlan::Variable { name, plan, .. } => {
+                (name, plan.schema().field(0).data_type())
+            }
+            _ => continue,
+        };
+        let ty = if name.ends_with(".recent") {
+            let DataType::List(element) = ty else {
+                panic!("{ty:?}")
+            };
+            element.data_type()
+        } else {
+            ty
+        };
+        let expected = if name.starts_with("num.") {
+            DataType::Int64
+        } else {
+            DataType::Utf8View
+        };
+        assert_eq!(ty, &expected, "{name}");
+        fields += 1;
+    }
+    assert_eq!(fields, 8);
+    chart(sql).await;
+}
+
+#[test]
+fn private_declarations_cannot_infer_types_from_rows() {
+    for decl in [
+        "DECLARE selected T;",
+        "CREATE TABLE history (v STRUCT<item T>);",
+        "CREATE TABLE history (v T) AS (FROM GROUP ROWS |> SELECT v);",
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT picker<T>(v T) BEGIN {decl}
+            FROM GROUP ROWS |> AGGREGATE mark_text(text=>CAST(v AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE picker(x) AS chart"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.0.contains("only known in the view")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn previous_rows_can_be_read_only_by_the_final_view() {
+    let text = "CREATE COMPONENT picker<T>(initial T NOT AGGREGATE) BEGIN
+        CREATE TABLE history (v T) AS (FROM one_row |> SELECT initial AS v);
+        FROM avenger.previous.history |> AGGREGATE mark_text(text=>CAST(v AS STRING)) AS chart;
+    END;
+    FROM one_row |> SELECT picker(7) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
+fn a_chart_does_not_turn_into_a_binary_state_variable() {
+    for (out, statement) in [
+        ("OUT saved T, ", ""),
+        ("", "DECLARE copy DEFAULT initial;"),
+        (
+            "",
+            "CREATE TABLE saved AS (FROM one_row |> SELECT initial AS c);",
+        ),
+    ] {
+        let sql = format!(
+            "CREATE FUNCTION null_of<T>(x T) RETURNS T AS (NULL);
+        CREATE COMPONENT holder<T>({out}initial T NOT AGGREGATE) BEGIN
+            {statement}
+            FROM one_row |> AGGREGATE mark_text(text=>'ok') AS chart;
+        END;
+        FROM one_row |> SELECT holder(initial => null_of(text_box('hi'))) AS chart"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.0.contains("chart cannot be a private state type")),
+            "{sql}: {errors:?}"
+        );
     }
 }

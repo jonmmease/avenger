@@ -1338,6 +1338,16 @@ pub(crate) fn column_list(
     aliases: &crate::aliases::Resolver,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<ColumnDef> {
+    column_list_with(list, diagnostics, |ty| aliases.resolve(ty))
+}
+
+pub(crate) fn column_list_with(
+    list: &ast::ColumnList,
+    diagnostics: &mut Vec<Diagnostic>,
+    resolve: impl Fn(
+        &ast::Type,
+    ) -> Result<datafusion::arrow::datatypes::DataType, crate::types::TypeError>,
+) -> Vec<ColumnDef> {
     let mut columns: Vec<ColumnDef> = Vec::new();
     for column in list.column_defs() {
         let (Some(name), Some(ty)) = (column.name(), column.ty()) else {
@@ -1346,7 +1356,7 @@ pub(crate) fn column_list(
         let Some(text) = name.text() else {
             continue;
         };
-        let ty = match aliases.resolve(&ty) {
+        let ty = match resolve(&ty) {
             Ok(ty) => ty,
             Err(error) => {
                 diagnostics.push(Diagnostic::new(error.range, error.message));
