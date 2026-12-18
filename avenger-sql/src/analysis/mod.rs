@@ -2325,6 +2325,7 @@ impl<'a> Round<'a> {
 #[derive(Clone)]
 pub(crate) struct Pass<'a> {
     table_columns: script::table::Columns,
+    type_args: generic::Types,
     static_args: Vec<(String, pipe_if::Origin)>,
     conditional_bodies: bool,
     /// Number of independent diagnostics before a formal postponed a schema.
@@ -2572,6 +2573,7 @@ impl<'a> Pass<'a> {
         root.text().to_string().hash(&mut hasher);
         let mut pass = Pass {
             table_columns: Default::default(),
+            type_args: generic::Types::new(),
             static_args: Vec::new(),
             conditional_bodies: pipe_if::has_conditional_body(root),
             deferred: None,

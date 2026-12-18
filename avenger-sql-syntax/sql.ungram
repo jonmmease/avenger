@@ -879,6 +879,7 @@ Expr =
 | PrefixExpr
 | BinExpr
 | IsExpr
+| TypeTestExpr
 | IsDistinctExpr
 | BetweenExpr
 | InExpr
@@ -952,6 +953,9 @@ BinExpr =
 /// `x IS [NOT] {NULL | TRUE | FALSE | UNKNOWN}`
 IsExpr =
   Expr 'is' 'not'? ('null' | 'true' | 'false' | 'unknown')
+
+/// A test of a type parameter in a pipe IF condition.
+TypeTestExpr = Expr 'is' 'not'? Type
 
 /// `x IS [NOT] DISTINCT FROM y`
 IsDistinctExpr =

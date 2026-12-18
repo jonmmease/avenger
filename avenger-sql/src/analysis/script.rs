@@ -340,6 +340,7 @@ struct ResultField {
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
     generics: Generics,
+    types: generic::Types,
     /// The name as its `CREATE` writes it.
     pub name: String,
     pub kind: Kind,
@@ -2276,6 +2277,7 @@ impl Pass<'_> {
             ast::FunctionKind::Table => Kind::Table,
         };
         let generics = Generics::declare(self, create.generic_list())?;
+        generics.validate_tests(self, create.syntax())?;
         if !generics.is_empty()
             && (create.js_language().is_some() || create.wasm_language().is_some())
         {
@@ -2480,6 +2482,7 @@ impl Pass<'_> {
         }
         let function = TempFunction {
             generics,
+            types: generic::Types::new(),
             name,
             kind,
             params,
@@ -3520,6 +3523,7 @@ impl Pass<'_> {
         records: Vec<(String, usize)>,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let old_types = std::mem::replace(&mut self.type_args, function.types.clone());
         let saved_columns = std::mem::take(&mut self.table_columns);
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -3539,6 +3543,7 @@ impl Pass<'_> {
         self.outers = saved_outers;
         self.params = saved_params;
         self.table_columns = saved_columns;
+        self.type_args = old_types;
         self.with_names = saved_with;
         self.param_records = saved_records;
         result
@@ -3923,17 +3928,6 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            (Kind::Aggregate, Some(over)) if self.reads_group_rows(&function) => {
-                self.report(
-                    over.syntax().text_range(),
-                    format!(
-                        "Function {} reads GROUP ROWS, so a call takes no OVER",
-                        function.name
-                    ),
-                )
-                .help("GROUP ROWS is the rows of the group of a call in the items of a pipe AGGREGATE, and a window is not a group");
-                return None;
-            }
             (Kind::Scalar, Some(over)) => {
                 self.error(
                     over.syntax().text_range(),
@@ -3954,18 +3948,6 @@ impl Pass<'_> {
                     function.name, scope.clause
                 ),
             );
-            return None;
-        }
-        // The frame of a window function's call is the body's to choose.
-        if let Some(frame) = (over.as_ref())
-            .and_then(|over| over.window_spec())
-            .and_then(|spec| spec.frame())
-        {
-            self.report(
-                frame.syntax().text_range(),
-                format!("Window function {} takes no frame", function.name),
-            )
-            .help("the OVER of a call of a window function gives its PARTITION BY and ORDER BY, and its body chooses the frames");
             return None;
         }
         let arg_scope = match function.kind {
@@ -4058,8 +4040,34 @@ impl Pass<'_> {
             if let Some(t) = &mut function.returns {
                 *t = generic::concrete(self, t, &types, range)?;
             }
+            function.types = types;
+        }
+        if let (Kind::Aggregate, Some(over)) = (function.kind, over.as_ref()) {
+            if self.reads_group_rows(&function) {
+                self.report(
+                    over.syntax().text_range(),
+                    format!(
+                        "Function {} reads GROUP ROWS, so a call takes no OVER",
+                        function.name
+                    ),
+                )
+                .help("GROUP ROWS is the rows of the group of a call in the items of a pipe AGGREGATE, and a window is not a group");
+                return None;
+            }
         }
 
+        // The frame of a window function's call is the body's to choose.
+        if let Some(frame) = (over.as_ref())
+            .and_then(|over| over.window_spec())
+            .and_then(|spec| spec.frame())
+        {
+            self.report(
+                frame.syntax().text_range(),
+                format!("Window function {} takes no frame", function.name),
+            )
+            .help("the OVER of a call of a window function gives its PARTITION BY and ORDER BY, and its body chooses the frames");
+            return None;
+        }
         // The record of each argument, and of each parameter that the call leaves out with a `NULL`
         // default.
         let mut records = Vec::new();
@@ -4792,6 +4800,7 @@ impl Pass<'_> {
                 };
                 bindings.push((param.name.clone(), value));
             }
+            local.types = types;
             specialized = local;
             &specialized
         };
@@ -5819,6 +5828,7 @@ impl Pass<'_> {
     /// its enclosing queries, the window of its call, its rows of a group, the clauses of a
     /// `MATCH_RECOGNIZE`, the script's variables, and the order of the categories of a `lump`.
     fn apart<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
+        let types = std::mem::take(&mut self.type_args);
         let params = std::mem::take(&mut self.params);
         let origins = std::mem::take(&mut self.static_args);
         let deferred = self.deferred.take();
@@ -5832,6 +5842,7 @@ impl Pass<'_> {
         let result = plan(self);
         self.params = params;
         self.static_args = origins;
+        self.type_args = types;
         self.deferred = deferred;
         self.param_records = param_records;
         self.outers = outers;

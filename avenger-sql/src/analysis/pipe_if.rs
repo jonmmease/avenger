@@ -19,6 +19,13 @@ use datafusion::{
 
 /// Offer a local fix for the condition that triggered the diagnostic.
 fn case_edits(op: &ast::PipeIf) -> Option<Vec<TextEdit>> {
+    if op
+        .syntax()
+        .descendants()
+        .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
+    {
+        return None;
+    }
     let mut edits = vec![TextEdit::new(op.if_kw()?.text_range(), "CASE WHEN")];
     op.condition()?;
     op.then_kw()?;
@@ -149,6 +156,7 @@ impl Pass<'_> {
                             | BinaryOp::Div
                     )
                 ),
+                ast::Expr::TypeTestExpr(_) => true,
                 ast::Expr::IsExpr(i) => i.null_kw().is_some(),
                 ast::Expr::CastExpr(c) => {
                     c.format_clause().is_none()
@@ -157,6 +165,14 @@ impl Pass<'_> {
                             .is_some_and(|ty| supported(&ty))
                 }
                 ast::Expr::PathExpr(path) => {
+                    if path
+                        .syntax()
+                        .parent()
+                        .is_some_and(|n| ast::TypeTestExpr::can_cast(n.kind()))
+                    {
+                        continue;
+                    }
+
                     if path
                         .syntax()
                         .parent()
@@ -202,6 +218,31 @@ impl Pass<'_> {
             }
         }
         result
+    }
+
+    pub(super) fn type_test(&mut self, test: &ast::TypeTestExpr) -> Option<Expr> {
+        let Some(name) = super::generic::test_name(test) else {
+            self.error(
+                test.range(),
+                "A type test requires a type parameter on the left",
+            );
+            return None;
+        };
+        let Some(actual) = self.type_args.get(&name.to_ascii_uppercase()) else {
+            self.error(
+                test.range(),
+                format!("No type parameter {name} is bound here"),
+            );
+            return None;
+        };
+        let actual = actual.generalize();
+        let target = crate::types::arrow_type(&test.ty()?)
+            .map_err(|e| self.error(e.range, e.message))
+            .ok()?;
+        let matched = super::generic::same_type(&actual, &crate::library::Ty::of_arrow(&target)?);
+        Some(datafusion::logical_expr::lit(
+            matched != test.not_kw().is_some(),
+        ))
     }
 
     fn choice(&mut self, op: &ast::PipeIf) -> Option<Option<ast::Subpipeline>> {
