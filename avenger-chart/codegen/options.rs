@@ -66,9 +66,8 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
     ),
 ];
 
-/// The messages of the widget functions, each with its structural fields: the kind of a widget,
-/// and the target and the domain of a kind, which a widget function sets from its target, its
-/// column, and its domain. Their other fields are options of the widget functions.
+/// The widget functions set the kind, target and domain. The enclosing
+/// `item()` supplies placement. The remaining fields are widget options.
 pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
     (
         "Widget",
@@ -80,6 +79,7 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
             "checkbox",
             "text_input",
             "mode",
+            "item",
         ],
     ),
     ("SliderWidget", &["target", "domain"]),
