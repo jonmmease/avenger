@@ -2,6 +2,7 @@
 //! are local to a runtime. Every checkout removes its store from the LRU.
 #![cfg(not(target_arch = "wasm32"))]
 mod store;
+mod typed;
 mod values;
 use avenger_sql_wasm_functions::{
     error,

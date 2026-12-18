@@ -286,3 +286,78 @@ async fn grouped_sum_merges_interleaved_partials_and_initializes_empty_input() -
     assert!(empty[0].column(0).is_null(0));
     Ok(())
 }
+
+const LISTS: &[u8] =
+    include_bytes!("../../avenger-sql-wasm-functions-interface/tests/fixtures/lists.wasm");
+
+/// The scalar function of the export `entry` of the lists fixture, over one column of `ty`.
+fn reverses(entry: &str, ty: ValueType) -> Arc<Definition> {
+    let m = inspect(LISTS).unwrap();
+    Arc::new(Definition {
+        name: "reverse".into(),
+        module: None,
+        path: "lists.wasm".into(),
+        kind: Kind::Scalar,
+        params: vec![Parameter {
+            name: "x".into(),
+            ty: ty.clone(),
+            allowed: None,
+            constant: false,
+        }],
+        output: ty,
+        table: None,
+        order_required: None,
+        instance: Instance::Reuse,
+        entry_point: entry.into(),
+        digest: m.interface().digest,
+        functions: Definition::signatures(m.interface(), Kind::Scalar, entry).unwrap(),
+        artifact: Some(Arc::new(m)),
+    })
+}
+
+#[test]
+fn list_columns_pass_through_typed_calls() -> Result<()> {
+    use datafusion::arrow::array::{BinaryArray, BooleanArray, Int64Array, StringViewArray};
+    let owner = Owner::new(Arc::new(Runtime::new()?));
+    let big = (0..=255).collect::<Vec<u8>>();
+    let cases: Vec<(&str, ValueType, ArrayRef, ArrayRef)> = vec![
+        (
+            "reverse-maybe-rows",
+            ValueType::Bytes,
+            Arc::new(BinaryArray::from(vec![Some(&big[..]), None, Some(&[][..])])),
+            Arc::new(BinaryArray::from(vec![Some(&[][..]), None, Some(&big[..])])),
+        ),
+        (
+            "reverse-maybe-f64s",
+            ValueType::Float64,
+            Arc::new(Float64Array::from(vec![Some(1.5), None, Some(-2.)])),
+            Arc::new(Float64Array::from(vec![Some(-2.), None, Some(1.5)])),
+        ),
+        (
+            "reverse-maybe-s64s",
+            ValueType::Int64,
+            Arc::new(Int64Array::from(vec![Some(i64::MIN), None, None])),
+            Arc::new(Int64Array::from(vec![None, None, Some(i64::MIN)])),
+        ),
+        (
+            "reverse-maybe-bools",
+            ValueType::Boolean,
+            Arc::new(BooleanArray::from(vec![Some(true), Some(false), None])),
+            Arc::new(BooleanArray::from(vec![None, Some(false), Some(true)])),
+        ),
+        (
+            "reverse-maybe-texts",
+            ValueType::String,
+            Arc::new(StringViewArray::from(vec![Some("é水"), None, Some("")])),
+            Arc::new(StringViewArray::from(vec![Some(""), None, Some("é水")])),
+        ),
+    ];
+    for (entry, ty, input, expected) in cases {
+        let out = run(&owner, &reverses(entry, ty), input)?;
+        assert_eq!(&out, &expected, "{entry}");
+    }
+    let failing = reverses("fail", ValueType::Float64);
+    let error = run(&owner, &failing, Arc::new(Float64Array::from(vec![1., 2.]))).unwrap_err();
+    assert!(error.to_string().contains("failed with 2 rows"), "{error}");
+    Ok(())
+}

@@ -136,6 +136,21 @@ impl Guest {
             .instance
             .get_func(&mut *store, index)
             .ok_or_else(|| error("invalid component function"))?;
+        let function = call.plan.function(call.request.op)?;
+        // Wasmtime copies a typed list at once, and a list of `Val` one element at a time.
+        if crate::typed::eligible(function) {
+            let columns = (call.lower::<crate::typed::Item>()?.into_iter())
+                .map(crate::typed::Item::column)
+                .collect::<Result<Vec<_>>>()?;
+            lease.check(budget)?;
+            let out = crate::typed::call(&f, &mut *store, columns)
+                .map_err(|e| error(format!("{path}: {e:#}")))?;
+            lease.check(budget)?;
+            return match out {
+                Ok(column) => call.lift(crate::typed::Seen::Column(&column)),
+                Err(message) => Err(guest_error(&message)),
+            };
+        }
         let params = call
             .lower::<Arg>()?
             .into_iter()
