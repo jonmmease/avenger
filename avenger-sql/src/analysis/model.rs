@@ -247,6 +247,14 @@ pub struct NameUse {
 /// What a name refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Definition {
+    /// Structural aliases retain their source identity only for editor operations.
+    TypeAlias {
+        name: String,
+        definition: Option<TextRange>,
+        item: Option<ModuleItem>,
+        ty: Option<DataType>,
+        description: Option<String>,
+    },
     /// A type parameter in a SQL declaration. Its spelling includes any bound.
     TypeParameter {
         declaration: String,
@@ -354,7 +362,8 @@ impl Definition {
     pub fn range(&self) -> Option<TextRange> {
         match self {
             Definition::TypeParameter { definition, .. } => Some(*definition),
-            Definition::RangeVariable { definition, .. }
+            Definition::TypeAlias { definition, .. }
+            | Definition::RangeVariable { definition, .. }
             | Definition::Query { definition, .. }
             | Definition::Variable { definition, .. }
             | Definition::Selection { definition, .. }

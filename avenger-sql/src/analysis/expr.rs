@@ -3040,7 +3040,7 @@ impl Pass<'_> {
             );
             return None;
         }
-        let target = match types::arrow_type(&target) {
+        let target = match self.aliases.resolve(&target) {
             Ok(target) => target,
             Err(error) => {
                 self.error(error.range, error.message);
@@ -3150,7 +3150,7 @@ impl Pass<'_> {
         let range = array.syntax().text_range();
         let elements: Vec<Option<Expr>> = array.exprs().map(|e| self.expr(&e, scope)).collect();
         let declared = match array.ty() {
-            Some(ty) => match types::arrow_type(&ty) {
+            Some(ty) => match self.aliases.resolve(&ty) {
                 Ok(ty) => Some(Ty::of_arrow(&ty)?),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -3231,7 +3231,7 @@ impl Pass<'_> {
                     name = declared_name.clone();
                 }
                 let ty = ty.as_ref()?;
-                let ty = match types::arrow_type(ty) {
+                let ty = match self.aliases.resolve(ty) {
                     Ok(ty) => Ty::of_arrow(&ty)?,
                     Err(error) => {
                         self.error(error.range, error.message);

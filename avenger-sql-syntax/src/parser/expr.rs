@@ -1339,24 +1339,24 @@ impl Parser<'_> {
     pub(super) fn ty(&mut self) {
         self.record(Expected::Type);
         let marker = self.start();
-        let kind = if self.eat_keyword("ARRAY") {
+        let kind = if self.nth(1) != DOT && self.eat_keyword("ARRAY") {
             self.expect(LT, "`<`");
             self.ty();
             self.expect(GT, "`>`");
             ARRAY_TYPE
-        } else if self.eat_keyword("STRUCT") {
+        } else if self.nth(1) != DOT && self.eat_keyword("STRUCT") {
             if self.expect(LT, "`<`") {
                 self.struct_fields();
             }
             STRUCT_TYPE
-        } else if self.keyword_at(0, "RANGE") {
+        } else if self.nth(1) != DOT && self.keyword_at(0, "RANGE") {
             // avenger-sql has no RANGE type, which the analysis reports, so it isn't expected.
             self.bump_keyword();
             self.expect(LT, "`<`");
             self.ty();
             self.expect(GT, "`>`");
             RANGE_TYPE
-        } else if self.eat_keyword("INTERVAL") {
+        } else if self.nth(1) != DOT && self.eat_keyword("INTERVAL") {
             NAMED_TYPE
         } else if self.keyword_at(0, "FUNCTION") && self.nth(1) == LT {
             // GoogleSQL's types of functions, as `FUNCTION<INT64 -> INT64>`.
@@ -1383,24 +1383,11 @@ impl Parser<'_> {
             }
             error.complete(self, ERROR);
             NAMED_TYPE
-        } else if self.nth(1) == DOT && self.current() == WORD {
-            // A named type of GoogleSQL's, such as a protocol buffer's or an enum's.
-            let range = self.range();
-            self.error(
-                DiagnosticCode::Unsupported,
-                range,
-                "avenger-sql has no protocol buffer or enum types",
-            );
-            let error = self.start();
-            while self.current() == WORD && self.nth(1) == DOT {
-                self.bump();
-                self.bump();
-            }
-            self.bump();
-            error.complete(self, ERROR);
-            NAMED_TYPE
         } else {
             self.name_ref(NameRole::Type);
+            while self.eat(DOT) {
+                self.name_ref(NameRole::Type);
+            }
             if self.current() == L_PAREN {
                 let params = self.start();
                 self.paren_list(Self::type_parameter, false);
@@ -1433,7 +1420,7 @@ impl Parser<'_> {
             return;
         }
         loop {
-            let named = self.at_ident() && !matches!(self.nth(1), COMMA | GT | L_PAREN | LT);
+            let named = self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT);
             let marker = self.start();
             if named {
                 self.name(NameRole::Field);

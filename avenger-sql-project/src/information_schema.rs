@@ -495,10 +495,16 @@ impl Rows {
             .collect();
         let data_type = match kind {
             FunctionKind::Table => None,
-            _ => member_type(members, MemberKind::Function, &name).or_else(|| {
-                let returns = create.returns_clause()?.ty()?;
-                Some(type_name(&returns))
-            }),
+            _ => create
+                .returns_clause()
+                .and_then(|r| r.ty())
+                .filter(has_alias)
+                .map(|t| type_name(&t))
+                .or_else(|| member_type(members, MemberKind::Function, &name))
+                .or_else(|| {
+                    let returns = create.returns_clause()?.ty()?;
+                    Some(type_name(&returns))
+                }),
         };
         let routine_type = match kind {
             FunctionKind::Scalar => "FUNCTION",
@@ -725,6 +731,15 @@ fn param_type(ty: Option<ast::ParamType>) -> String {
         Some(ast::ParamType::OutputNameType(_)) => "COLUMN NAME".to_string(),
         None => String::new(),
     }
+}
+
+/// A signature referring to a user type needs its written spelling, including
+/// when the name is nested inside a struct or array.
+fn has_alias(ty: &ast::Type) -> bool {
+    ty.syntax()
+        .descendants()
+        .filter_map(ast::NamedType::cast)
+        .any(|n| arrow_type(&ast::Type::NamedType(n)).is_err())
 }
 
 /// The GoogleSQL name of the type `ty`, or its text when it names no type.

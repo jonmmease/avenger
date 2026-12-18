@@ -236,6 +236,17 @@ impl Validator {
                     }
                 }
             }
+            CREATE_TYPE_STMT => {
+                let statement = cast::<ast::CreateTypeStmt>(node);
+                self.create(&statement, &[TYPE_KW]);
+                if !self.in_module && statement.or_replace() != statement.if_not_exists() {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        statement.range(),
+                        "CREATE TYPE takes neither OR REPLACE nor IF NOT EXISTS",
+                    );
+                }
+            }
             CREATE_CONSTANT_STMT => {
                 let statement = cast::<ast::CreateConstantStmt>(node);
                 self.create(&statement, &[CONSTANT_KW]);
@@ -308,7 +319,9 @@ impl Validator {
             }
             if matches!(
                 statement,
-                ast::Stmt::ImportStylesheetStmt(_) | ast::Stmt::ImportStmt(_)
+                ast::Stmt::ImportStylesheetStmt(_)
+                    | ast::Stmt::ImportStmt(_)
+                    | ast::Stmt::CreateTypeStmt(_)
             ) {
                 continue;
             }

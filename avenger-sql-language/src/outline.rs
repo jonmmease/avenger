@@ -25,6 +25,7 @@ pub struct Symbol {
 /// What an item of the outline is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
+    Type,
     /// A variable of a `DECLARE`.
     Variable,
     /// A table defined in a script or module.
@@ -167,6 +168,17 @@ impl Document {
                         children: (create.query())
                             .map(|query| self.operator_symbols(&unwrapped(query)))
                             .unwrap_or_default(),
+                    });
+                }
+                ast::Stmt::CreateTypeStmt(create) => {
+                    let Some(path) = create.path() else { continue };
+                    symbols.push(Symbol {
+                        name: path_name(&path),
+                        kind: SymbolKind::Type,
+                        detail: create.ty().map(|ty| collapse(&ty.syntax().to_string())),
+                        range,
+                        name_range: path.range(),
+                        children: Vec::new(),
                     });
                 }
                 ast::Stmt::CreateSchemaStmt(create) => {

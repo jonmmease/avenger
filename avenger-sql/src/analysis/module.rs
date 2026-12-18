@@ -11,6 +11,7 @@ use super::{
     Diagnostic, Options, Pass,
 };
 use crate::{catalog::Catalog, library::Library};
+use avenger_sql_syntax::ast::CreateStmt;
 
 /// The key under which the pass plans the module, which no import takes, since an import's key
 /// starts with `#`.
@@ -53,6 +54,7 @@ pub struct Member {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberKind {
+    Type,
     Function,
     Component,
     Constant,
@@ -103,7 +105,10 @@ fn analyze(
     };
     // A module that imports this one, by the path of its `MODULE` statement, imports itself.
     let path = (module.module_stmt().and_then(|stmt| stmt.path())).and_then(|path| path.names());
-    pass.importing.extend(path);
+    if let Some(path) = path {
+        pass.aliases.register_module(&path, root);
+        pass.importing.push(path);
+    }
     pass.in_module(|pass| pass.module_body(&module, &context));
     let functions = (pass.functions.iter())
         .filter(|function| function.module.as_deref() == Some(key))
@@ -138,7 +143,25 @@ fn analyze(
             description: component.description.clone(),
             ty: None,
         });
-    let members = functions.chain(components).chain(constants).collect();
+    let aliases = module.stmts().filter_map(|stmt| {
+        let ast::Stmt::CreateTypeStmt(decl) = stmt else {
+            return None;
+        };
+        let binding = crate::aliases::Binding { decl, module: None };
+        Some(Member {
+            name: binding.name()?,
+            kind: MemberKind::Type,
+            public: binding.decl.scope_kind() == Some(ast::Scope::Public),
+            description: binding.description(),
+            ty: pass.aliases.declaration(&binding.decl).ok(),
+        })
+    });
+    let members = functions
+        .chain(components)
+        .chain(constants)
+        .chain(aliases)
+        .collect();
+    pass.finish_aliases(root);
     super::generic::record_names(&mut pass.model, root);
 
     ModuleAnalysis {

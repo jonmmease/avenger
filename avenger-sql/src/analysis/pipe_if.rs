@@ -161,7 +161,7 @@ impl Pass<'_> {
                 ast::Expr::CastExpr(c) => {
                     c.format_clause().is_none()
                         && c.ty()
-                            .and_then(|t| crate::types::arrow_type(&t).ok())
+                            .and_then(|t| self.aliases.resolve(&t).ok())
                             .is_some_and(|ty| supported(&ty))
                 }
                 ast::Expr::PathExpr(path) => {
@@ -236,7 +236,9 @@ impl Pass<'_> {
             return None;
         };
         let actual = actual.generalize();
-        let target = crate::types::arrow_type(&test.ty()?)
+        let target = self
+            .aliases
+            .resolve(&test.ty()?)
             .map_err(|e| self.error(e.range, e.message))
             .ok()?;
         let matched = super::generic::same_type(&actual, &crate::library::Ty::of_arrow(&target)?);

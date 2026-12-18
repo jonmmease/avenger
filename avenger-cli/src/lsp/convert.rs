@@ -271,6 +271,7 @@ pub fn symbol_kind(kind: SymbolKind) -> LspSymbolKind {
     match kind {
         SymbolKind::Variable => LspSymbolKind::VARIABLE,
         SymbolKind::Table | SymbolKind::View => LspSymbolKind::CLASS,
+        SymbolKind::Type => LspSymbolKind::TYPE_PARAMETER,
         SymbolKind::Schema | SymbolKind::Module => LspSymbolKind::NAMESPACE,
         SymbolKind::Function => LspSymbolKind::FUNCTION,
         SymbolKind::Component => LspSymbolKind::INTERFACE,

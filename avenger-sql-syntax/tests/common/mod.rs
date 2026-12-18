@@ -809,11 +809,6 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "FUNCTION",
     ),
     (
-        "CREATE FUNCTION f(x a.b) AS (1)",
-        "no protocol buffer or enum types",
-        "a",
-    ),
-    (
         "CREATE FUNCTION f(x INT64) DETERMINISTIC AS (1)",
         "take no attributes",
         "DETERMINISTIC",

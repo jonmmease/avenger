@@ -102,19 +102,7 @@ fn anonymous(name: &str) -> bool {
 fn compatible_names(a: &str, b: &str) -> bool {
     anonymous(a) || anonymous(b) || a.eq_ignore_ascii_case(b)
 }
-fn equivalent(a: &Ty, b: &Ty) -> bool {
-    match (a, b) {
-        (Ty::Struct(a), Ty::Struct(b)) => {
-            a.len() == b.len()
-                && a.iter().zip(b).all(|((n, t), (m, u))| {
-                    (n.eq_ignore_ascii_case(m) || (anonymous(n) && anonymous(m)))
-                        && equivalent(t, u)
-                })
-        }
-        (Ty::Array(a), Ty::Array(b)) => equivalent(a, b),
-        _ => a == b,
-    }
-}
+use super::form::same_type as equivalent;
 
 /// Choose a common type by specificity. A literal may adapt to a typed peer.
 /// The order of equally convertible arguments does not choose the result.

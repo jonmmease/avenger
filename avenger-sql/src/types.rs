@@ -37,7 +37,7 @@ pub struct TypeError {
 }
 
 impl TypeError {
-    fn new(range: TextRange, message: impl Into<String>) -> Self {
+    pub(crate) fn new(range: TextRange, message: impl Into<String>) -> Self {
         Self {
             range,
             message: message.into(),
@@ -65,8 +65,15 @@ pub fn datetime() -> DataType {
 
 /// The Arrow type of the type `ty`, or the error at its text.
 pub fn arrow_type(ty: &ast::Type) -> Result<DataType, TypeError> {
+    resolve(ty, &mut |named| named_type(named))
+}
+
+pub(crate) fn resolve(
+    ty: &ast::Type,
+    lookup: &mut dyn FnMut(&ast::NamedType) -> Result<DataType, TypeError>,
+) -> Result<DataType, TypeError> {
     match ty {
-        ast::Type::NamedType(named) => named_type(named),
+        ast::Type::NamedType(named) => lookup(named),
         ast::Type::ArrayType(array) => {
             let Some(element) = array.ty() else {
                 return Err(TypeError::new(
@@ -80,7 +87,13 @@ pub fn arrow_type(ty: &ast::Type) -> Result<DataType, TypeError> {
                     "an array can't hold arrays, as in GoogleSQL",
                 ));
             }
-            let element = arrow_type(&element)?;
+            let element = resolve(&element, lookup)?;
+            if matches!(element, DataType::List(_)) {
+                return Err(TypeError::new(
+                    array.range(),
+                    "an array can't hold arrays, as in GoogleSQL",
+                ));
+            }
             Ok(DataType::List(Arc::new(Field::new("item", element, true))))
         }
         ast::Type::StructType(structure) => {
@@ -95,7 +108,7 @@ pub fn arrow_type(ty: &ast::Type) -> Result<DataType, TypeError> {
                     let Some(ty) = field.ty() else {
                         return Err(TypeError::new(field.range(), "a field needs a type"));
                     };
-                    Ok(Field::new(name, arrow_type(&ty)?, true))
+                    Ok(Field::new(name, resolve(&ty, lookup)?, true))
                 })
                 .collect::<Result<Fields, _>>()?;
             Ok(DataType::Struct(fields))
@@ -107,7 +120,7 @@ pub fn arrow_type(ty: &ast::Type) -> Result<DataType, TypeError> {
     }
 }
 
-fn named_type(named: &ast::NamedType) -> Result<DataType, TypeError> {
+pub(crate) fn named_type(named: &ast::NamedType) -> Result<DataType, TypeError> {
     if let Some(params) = named.type_params() {
         return Err(TypeError::new(
             params.range(),

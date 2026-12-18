@@ -9,7 +9,9 @@ use std::{
 use avenger_sql::{
     analysis::Options,
     catalog::{imported_modules, references, FilesTable, SessionCatalog},
-    data::{file_reads, file_table, file_urls, uri_kind, Files, ScriptTables, UriKind},
+    data::{
+        file_reads_with_modules, file_table, file_urls, uri_kind, Files, ScriptTables, UriKind,
+    },
     project::ProjectCatalog,
 };
 use avenger_sql_syntax::TextRange;
@@ -208,9 +210,11 @@ impl LoadedProject {
             .modules
             .iter()
             .filter(|(_, text)| {
-                file_reads(&avenger_sql_syntax::parse_module(text).syntax())
-                    .iter()
-                    .any(|r| reads(&r.files))
+                file_reads_with_modules(&avenger_sql_syntax::parse_module(text).syntax(), |names| {
+                    module_text(&self.files, &self.modules, names)
+                })
+                .iter()
+                .any(|r| reads(&r.files))
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -456,9 +460,12 @@ impl LoadedProject {
                 let reads = entry.reads.get_or_insert_with(Vec::new);
                 for (files, table) in &entry.files {
                     if !reads.contains(files)
-                        && (file_reads(&avenger_sql_syntax::parse(text).syntax())
-                            .iter()
-                            .any(|r| r.files == *files)
+                        && (file_reads_with_modules(
+                            &avenger_sql_syntax::parse(text).syntax(),
+                            |names| module_text(&self.files, &self.modules, names),
+                        )
+                        .iter()
+                        .any(|r| r.files == *files)
                             || table.as_ref().is_ok_and(|provider| {
                                 queries.iter().any(|query| {
                                     avenger_sql::data::ModuleTables::reads(query, provider)
@@ -633,10 +640,10 @@ impl LoadedProject {
         }
         let modules = imported_modules(&references, &module);
         let mut trees = Vec::new();
-        let mut reads = file_reads(root);
+        let mut reads = file_reads_with_modules(root, module);
         for (_, text) in &modules {
             let tree = avenger_sql_syntax::parse_module(text).syntax();
-            reads.extend(file_reads(&tree));
+            reads.extend(file_reads_with_modules(&tree, module));
             trees.push(tree);
         }
 
@@ -743,7 +750,11 @@ impl LoadedProject {
         // Discover schemas for the editor and metadata without scanning any CTAS.
         let previous = std::mem::take(&mut self.module_files);
         for text in self.modules.values() {
-            for read in file_reads(&avenger_sql_syntax::parse_module(text).syntax()) {
+            for read in
+                file_reads_with_modules(&avenger_sql_syntax::parse_module(text).syntax(), |names| {
+                    module_text(&self.files, &self.modules, names)
+                })
+            {
                 if self.module_files.iter().any(|(f, _)| f == &read.files) {
                     continue;
                 }

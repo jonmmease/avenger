@@ -13,6 +13,11 @@ use avenger_sql_syntax::{
 
 use crate::{first_line, node_at, Document, Offset};
 
+/// A short declaration can expand to many repeated copies of a child type.
+pub(crate) fn alias_expansion(ty: &datafusion::arrow::datatypes::DataType) -> String {
+    first_line(&googlesql_name(ty), 1024)
+}
+
 /// What an editor shows over a range of the text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hover {
@@ -98,6 +103,18 @@ impl Document {
                     "```googlesql\n{}\n```\n\nA field of a struct.",
                     typed(name, ty.as_ref().map(googlesql_name))
                 )
+            }
+            Definition::TypeAlias {
+                ty, description, ..
+            } => {
+                let expansion = ty
+                    .as_ref()
+                    .map(alias_expansion)
+                    .unwrap_or_else(|| "?".into());
+                let written = self.slice(name.range);
+                let mut text = format!("```googlesql\nTYPE {written} AS {expansion}\n```");
+                describe(&mut text, description.as_deref());
+                text
             }
             Definition::TypeParameter { declaration, .. } => format!(
                 "```googlesql\n{declaration}\n```\n\nA type parameter inferred at each call."

@@ -272,6 +272,8 @@ pub(crate) enum ParamTy {
 #[derive(Clone, Debug)]
 pub(crate) struct Param {
     pub name: String,
+    /// Retain the declared spelling for diagnostics on concrete aliases.
+    alias: Option<String>,
     pub ty: ParamTy,
     pub not_aggregate: bool,
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
@@ -697,7 +699,7 @@ impl Pass<'_> {
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
             .collect();
         let mut declared = match declare.ty() {
-            Some(ty) => match types::arrow_type(&ty) {
+            Some(ty) => match self.aliases.resolve(&ty) {
                 Ok(ty) => Some(ty),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -1780,7 +1782,7 @@ impl Pass<'_> {
                         if let Some(list) = create.column_list() {
                             // Types were checked at the declaration. Only now do
                             // we know this table has to retain its rows.
-                            let mut columns = column_list(&list, &mut Vec::new());
+                            let mut columns = column_list(&list, &self.aliases, &mut Vec::new());
                             self.check_held_columns(&list, &mut columns);
                         } else {
                             let at = create
@@ -1853,7 +1855,8 @@ impl Pass<'_> {
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
-        let columns = (create.column_list()).map(|list| column_list(&list, &mut self.diagnostics));
+        let columns = (create.column_list())
+            .map(|list| column_list(&list, &self.aliases, &mut self.diagnostics));
         let rows = match (create.query(), columns) {
             (Some(query), columns) => {
                 let rows = self.query(&query);
@@ -1972,7 +1975,7 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let mut columns = column_list(&list, &mut self.diagnostics);
+        let mut columns = column_list(&list, &self.aliases, &mut self.diagnostics);
         self.check_held_columns(&list, &mut columns);
         let Some(query) = create.query() else {
             self.error(
@@ -2094,7 +2097,7 @@ impl Pass<'_> {
                     &mut Vec::new(),
                 );
                 let declared = (declare.ty())
-                    .and_then(|ty| types::arrow_type(&ty).ok())
+                    .and_then(|ty| self.aliases.resolve(&ty).ok())
                     .filter(|ty| !Ty::of_arrow(ty).is_some_and(|t| t.has_general()));
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
@@ -2148,7 +2151,7 @@ impl Pass<'_> {
                     self.waiting_tables.push(name);
                     return;
                 };
-                let columns = column_list(&list, &mut self.diagnostics);
+                let columns = column_list(&list, &self.aliases, &mut self.diagnostics);
                 if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
                     self.temp_tables.push(WithName {
                         name,
@@ -2361,8 +2364,17 @@ impl Pass<'_> {
                     return None;
                 }
             }
+            let alias = match (&ty, parameter.param_type()) {
+                (ParamTy::Value(value), Some(ast::ParamType::Type(t)))
+                    if !generic::symbolic(value) && crate::types::arrow_type(&t).is_err() =>
+                {
+                    Some(t.syntax().to_string())
+                }
+                _ => None,
+            };
             params.push(Param {
                 name: param_name,
+                alias,
                 ty,
                 not_aggregate: parameter.aggregate_kw().is_some(),
                 default_syntax: parameter.expr(),
@@ -2447,7 +2459,7 @@ impl Pass<'_> {
         let scope = module.map(|m| m.path.clone());
         let imported = (self.imports.iter()).find(|import| {
             import.scope == scope
-                && matches!(&import.binds, Binds::Item { name: bound, .. } if bound.eq_ignore_ascii_case(&name))
+                && matches!(&import.binds, Binds::Item { name: bound, item } if bound.eq_ignore_ascii_case(&name) && !self.aliases.type_only(&import.names,item))
         });
         if let Some(range) = imported.map(|import| import.range) {
             self.import_conflict(range, &name.to_ascii_lowercase(), Item::Function);
@@ -2512,37 +2524,40 @@ impl Pass<'_> {
         create: &ast::CreateFunctionStmt,
     ) -> Option<External> {
         use avenger_sql_js_functions::{Definition, Parameter, ValueType};
-        fn invalid_field(ty: ast::Type) -> Option<TextRange> {
+        // Check expanded shapes also for selectors and RETURNS TABLE fields.
+        fn invalid_field(ty: &DataType) -> bool {
             match ty {
-                ast::Type::ArrayType(a) => invalid_field(a.ty()?),
-                ast::Type::StructType(s) => {
+                DataType::List(f) => invalid_field(f.data_type()),
+                DataType::Struct(fields) => {
                     let mut names = std::collections::HashSet::new();
-                    for field in s.struct_fields() {
-                        let name = field.name().and_then(|n| n.text()).unwrap_or_default();
-                        if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
-                            return Some(field.syntax().text_range());
-                        }
-                        if let Some(range) = invalid_field(field.ty()?) {
-                            return Some(range);
-                        }
-                    }
-                    None
+                    fields.iter().any(|f| {
+                        f.name().is_empty()
+                            || !names.insert(f.name().to_ascii_lowercase())
+                            || invalid_field(f.data_type())
+                    })
                 }
-                _ => None,
+                _ => false,
             }
         }
         let declared = create
             .param_list()?
             .parameters()
-            .filter_map(|p| match p.param_type()? {
-                ast::ParamType::Type(ty) => Some(ty),
-                _ => None,
-            })
-            .chain(create.returns_clause().and_then(|r| r.ty()));
-        for ty in declared {
-            if let Some(range) = invalid_field(ty) {
+            .filter_map(|p| p.param_type())
+            .flat_map(|t| t.syntax().descendants())
+            .chain(
+                create
+                    .returns_clause()
+                    .into_iter()
+                    .flat_map(|r| r.syntax().descendants()),
+            );
+        for ty in declared.filter_map(ast::Type::cast) {
+            if self
+                .aliases
+                .resolve(&ty)
+                .is_ok_and(|data| invalid_field(&data))
+            {
                 self.error(
-                    range,
+                    ty.range(),
                     "External function structs require unique named fields",
                 );
                 return None;
@@ -4124,8 +4139,8 @@ impl Pass<'_> {
                         self.error(
                             at,
                             format!(
-                                "No matching signature for function {}: unable to coerce type {found} to expected type {want}",
-                                function.name
+                                "No matching signature for function {}: unable to coerce type {found} to expected type {}",
+                                function.name, param.alias.clone().unwrap_or_else(||want.to_string())
                             ),
                         );
                         return None;
@@ -5143,6 +5158,9 @@ impl Pass<'_> {
                 return;
             }
         };
+        if let Err(e) = self.aliases.check_import(import) {
+            self.error(e.range, e.message);
+        }
         let scope_import = ScopeImport {
             schema: if wildcard {
                 names[split..].to_vec()
@@ -5190,7 +5208,7 @@ impl Pass<'_> {
                     component.module == scope_import.scope
                         && component.name.eq_ignore_ascii_case(name)
                 });
-                if own {
+                if own && !self.aliases.type_only(&scope_import.names, item) {
                     self.import_conflict(path_range, name, Item::Function);
                 }
                 Some(item.clone())
@@ -5534,6 +5552,7 @@ impl Pass<'_> {
                     }
                     constants.push((name, index));
                 }
+                ast::Stmt::CreateTypeStmt(alias) => self.check_alias(alias),
                 ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
                 ast::Stmt::CreateTableStmt(_)
                 | ast::Stmt::CreateViewStmt(_)
@@ -5553,6 +5572,11 @@ impl Pass<'_> {
             for (alias, import, names) in &aliases {
                 if !constant.eq_ignore_ascii_case(alias) {
                     continue;
+                }
+                if let Some((last, prefix)) = names.split_last() {
+                    if self.aliases.type_only(prefix, std::slice::from_ref(last)) {
+                        continue;
+                    }
                 }
                 if matches!(self.import_target(names), Target::Item(_)) {
                     self.import_conflict(name_range(&stmts[*import]), alias, Item::Constant);
@@ -6001,6 +6025,7 @@ fn private_item(parse: &avenger_sql_syntax::Parse, name: &str) -> bool {
     };
     module.stmts().any(|stmt| match stmt {
         ast::Stmt::CreateFunctionStmt(create) => private(create.name_path(), create.scope_kind()),
+        ast::Stmt::CreateTypeStmt(create) => private(create.name_path(), create.scope_kind()),
         ast::Stmt::CreateConstantStmt(create) => private(create.name_path(), create.scope_kind()),
         ast::Stmt::CreateComponentStmt(create) => private(create.path(), create.scope_kind()),
         _ => false,

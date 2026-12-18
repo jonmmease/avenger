@@ -797,8 +797,8 @@ impl super::Pass<'_> {
             import.scope == module
                 && matches!(
                     &import.binds,
-                    super::script::Binds::Item { name: bound, .. }
-                        if bound.eq_ignore_ascii_case(&name)
+                    super::script::Binds::Item { name: bound, item }
+                        if bound.eq_ignore_ascii_case(&name) && !self.aliases.type_only(&import.names,item)
                 )
         });
         if let Some(range) = imported.map(|import| import.range) {
