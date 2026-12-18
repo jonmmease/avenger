@@ -925,7 +925,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         if direction == H
             && let NodeKind::Leaf {
                 aspect: Some(ratio),
-                natural_aspect: [true, _],
+                natural_aspect: [true, derive_height],
                 ..
             } = leaf.kind
         {
@@ -935,7 +935,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             // A fixed or capped height can limit the preferred width before
             // the first height pass. The parent can still stretch the leaf.
             let ratio = f64::from(ratio);
-            return intrinsic.map(|w| {
+            // With a preferred height and a free width, start from that
+            // height even when the host supplies neither dimension.
+            let width = if derive_height {
+                intrinsic
+            } else {
+                self.max_content_of(node, V)
+                    .map(|h| h * ratio)
+                    .or(intrinsic)
+            };
+            return width.map(|w| {
                 w.clamp(
                     f64::from(leaf.min.height) * ratio,
                     f64::from(leaf.max.height) * ratio,

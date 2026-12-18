@@ -390,6 +390,7 @@ fn a_positioned_plot_derives_only_the_axis_without_a_preference() {
         .overlay(Overlay::new(plot(1).natural_aspect_for(Horizontal, 2.)).position(fill(), fit))
         .overlay(Overlay::new(plot(2).natural_aspect_for(Vertical, 2.)).position(fit, fill()))
         .overlay(Overlay::new(plot(3).aspect(2.)).position(fit, fit))
+        .overlay(Overlay::new(plot(4).natural_aspect_for(Horizontal, 2.)).position(fit, fit))
         .into();
     let measured = page
         .measure(&SolveOptions::sized(300., 200.), &mut ())
@@ -403,6 +404,7 @@ fn a_positioned_plot_derives_only_the_axis_without_a_preference() {
         assert_eq!(size(1), [width, 30.]);
         assert_eq!(size(2), [80., height]);
         assert_eq!(size(3), [80., 40.]);
+        assert_eq!(size(4), [60., 30.]);
     }
 }
 

@@ -900,6 +900,8 @@ fn a_canvas_preference_wins_over_the_view_box_when_one_side_is_free() {
         )
     };
     for (plot, width, height, want) in [
+        (plot().preferred_height(50.), None, None, [120., 50.]),
+        (plot().preferred_width(120.), None, None, [120., 50.]),
         (
             plot().preferred_height(180.),
             Some(600.),
