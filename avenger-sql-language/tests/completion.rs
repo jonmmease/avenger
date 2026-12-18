@@ -964,17 +964,13 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         CompletionKind::Function(FunctionRole::Constructor),
     );
     assert!(constructors.contains(&"pin"), "{constructors:?}");
-    // The target of a widget completes the script's selections and its variables.
-    let (completions, _) = complete(
-        "DECLARE f SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE \
-         slider($0) AS chart",
-    );
-    for name in ["f", "bins"] {
-        assert!(
-            item(&completions, name).is_some(),
-            "{name}: {:?}",
-            completions.items
-        );
+    // Widgets edit variables. SET and component calls still accept selections.
+    for target in ["$0", "&$0"] {
+        let (completions, _) = complete(&format!(
+            "DECLARE f SELECTION; DECLARE bins INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE slider({target}) AS chart"
+        ));
+        assert!(item(&completions, "bins").is_some());
+        assert!(item(&completions, "f").is_none(), "{target}");
     }
 }
 

@@ -153,7 +153,7 @@ impl Document {
                 );
                 describe(&mut markdown, description.as_deref());
                 markdown.push_str(&format!(
-                    "\n\nTools, widgets and SQL `SET` statements write this selection. Use `WHERE {name}` to keep matching rows."
+                    "\n\nTools and SQL `SET` statements write this selection. Use `WHERE {name}` to keep matching rows."
                 ));
                 markdown
             }
