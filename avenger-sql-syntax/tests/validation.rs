@@ -380,3 +380,22 @@ fn array_sort_element_alias() {
         1
     );
 }
+
+#[test]
+fn table_selectors_are_distinct_from_component_modes() {
+    use avenger_sql_syntax::{format, Role};
+    for parameter in [
+        "out COLUMN OF src",
+        "out COLUMNS OF src",
+        "in COLUMN<FLOAT64> OF src",
+        "out COLUMN NAME",
+        "fields COLUMNS<ARRAY<FLOAT64>> OF src DEFAULT []",
+    ] {
+        let sql=format!("CREATE TABLE FUNCTION f(src ANY TABLE, {parameter}) RETURNS TABLE<src.*, x FLOAT64> AS (FROM src);");
+        let parsed = parse(&sql);
+        assert!(parsed.ok(), "{sql} {:?}", parsed.diagnostics());
+        let formatted = format::format(&sql, Role::Script);
+        assert!(parse(&formatted).ok(), "{formatted}");
+        assert_eq!(formatted, format::format(&formatted, Role::Script));
+    }
+}

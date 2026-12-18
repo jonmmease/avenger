@@ -255,6 +255,16 @@ ParamType =
 | AnyType
 | AnyTable
 | TableType
+| SelectorType
+| OutputNameType
+
+/// A column or an ordered group of columns from a table parameter.
+SelectorType =
+  ('column' | 'columns') ('<' Type '>')? 'of' NameRef
+
+/// A caller-provided output name.
+OutputNameType =
+  'column' 'name'
 
 /// `ANY TYPE`
 AnyType =
@@ -267,7 +277,13 @@ AnyTable =
 // The columns of a table each take a name: a check of the validation pass.
 /// `TABLE<name type, ...>`
 TableType =
-  'table' '<' (StructField (',' StructField)* ','?)? '>'
+  'table' '<' (ReturnStar ','?)? (StructField (',' StructField)* ','?)? '>'
+
+ReturnStar =
+  NameRef '.' '*' ('except' NameList)?
+
+ColumnAlias =
+  'column' '(' NameRef ')'
 
 /// `RETURNS type`, or `RETURNS TABLE<...>` of a table function.
 ReturnsClause =
@@ -338,7 +354,7 @@ StructType =
 
 /// `[name] type`
 StructField =
-  Name? Type
+  (Name | ColumnAlias)? Type
 
 /// `RANGE<type>`
 RangeType =

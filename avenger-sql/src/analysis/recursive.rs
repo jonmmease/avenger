@@ -48,7 +48,7 @@ const ORDER_BY: &str =
     "A subquery containing a recursive reference must not contain an ORDER BY clause";
 pub(super) const SAMPLE: &str =
     "A subquery containing a recursive reference must not use the TABLESAMPLE operator";
-const CALL: &str = "A query containing a recursive reference must not be used as an argument to a table-valued function";
+pub(super) const CALL: &str = "A query containing a recursive reference must not be used as an argument to a table-valued function";
 pub(super) const LEFT_JOIN: &str =
     "A query containing a recursive reference must not be used as the right operand of a LEFT JOIN";
 pub(super) const RIGHT_JOIN: &str =
@@ -747,10 +747,18 @@ pub(super) fn table_reads(pass: &Pass, node: &SyntaxNode, path: &[String]) -> Ve
         .filter(|(names, _)| same_path(names, path))
         .map(|(_, scope)| scope)
         .collect();
-    (node.descendants().filter_map(ast::TableSource::cast))
-        .filter(|source| pass.selected(node, source.syntax()))
-        .filter_map(|source| {
-            let read = source.path()?;
+    node.descendants()
+        .filter_map(|n| {
+            let read = if let Some(source) = ast::TableSource::cast(n.clone()) {
+                source.path()?
+            } else if let Some(arg) = ast::TableArg::cast(n.clone()) {
+                arg.path()?
+            } else {
+                ast::NamedTableArg::cast(n)?.path()?
+            };
+            if !pass.selected(node, read.syntax()) {
+                return None;
+            }
             same_path(&read.names()?, path).then(|| read.range())
         })
         .filter(|read| !hidden.iter().any(|scope| scope.contains_range(*read)))
