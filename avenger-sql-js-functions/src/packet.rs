@@ -335,6 +335,67 @@ impl Reader<'_> {
     }
 }
 
+/// A table reply starts with a checked directory and a padded u32 map.
+/// Each following field is a normal one-column packet with the same M.
+pub(super) fn table(
+    bytes: &[u8],
+    layout: &relation::Layout,
+    rows: usize,
+) -> Result<relation::Reply> {
+    use datafusion::arrow::array::UInt32Array;
+    let n = word(bytes, 2)?;
+    let count = layout.outputs.len();
+    if bytes.len() > MAX_BYTES
+        || n > relation::MAX_ROWS
+        || word(bytes, 0)? != REPLY as usize + 5
+        || word(bytes, 1)? != usize::from(layout.gather)
+        || word(bytes, 3)? != count
+        || word(bytes, 4)? != bytes.len()
+        || word(bytes, 5)? != 0
+    {
+        return Err(invalid());
+    }
+    let aligned = |end: usize| -> Result<usize> {
+        let next = end.next_multiple_of(8);
+        if bytes
+            .get(end..next)
+            .ok_or_else(invalid)?
+            .iter()
+            .any(|b| *b != 0)
+        {
+            return Err(invalid());
+        }
+        Ok(next)
+    };
+    let mut cursor = aligned(24 + 4 * count)?;
+    let indices = if layout.gather {
+        let end = cursor + 4 * n;
+        let values = bytes
+            .get(cursor..end)
+            .ok_or_else(invalid)?
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        cursor = aligned(end)?;
+        Some(UInt32Array::from(values))
+    } else {
+        None
+    };
+    let mut columns = vec![];
+    for (i, (_, ty)) in layout.outputs.iter().enumerate() {
+        let length = word(bytes, 6 + i)?;
+        let end = cursor.checked_add(length).ok_or_else(invalid)?;
+        columns.push(result(bytes.get(cursor..end).ok_or_else(invalid)?, ty, n)?);
+        cursor = end;
+    }
+    if cursor != bytes.len() {
+        return Err(invalid());
+    }
+    let reply = relation::Reply { indices, columns };
+    reply.validate(layout, rows)?;
+    Ok(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -56,13 +56,14 @@ impl WorkerGraph {
 
     /// Check identities and signatures before importing any published module.
     #[wasm_bindgen(js_name=checkBindings)]
-    pub fn check_bindings(js: &str, wasm: &str) -> Result<(), JsError> {
+    pub fn check_bindings(js: &str, wasm: &str) -> Result<String, JsError> {
         let bad = || JsError::new("Invalid function definitions");
         if js.len() > MAX_JS_DESCRIPTORS || wasm.len() > MAX_WASM_DESCRIPTORS {
             return Err(bad());
         }
         let javascript: std::collections::BTreeMap<String, avenger_sql_js_functions::Definition> =
             serde_json::from_str(js).map_err(|_| bad())?;
+        let mut readers = std::collections::BTreeMap::new();
         for (id, def) in javascript {
             if !matches!(def.source, avenger_sql_js_functions::Body::Published { .. })
                 || id != def.id()
@@ -70,6 +71,12 @@ impl WorkerGraph {
                 return Err(bad());
             }
             def.validate().map_err(|_| bad())?;
+            if def.table.is_some() {
+                if def.layouts.is_empty() {
+                    return Err(bad());
+                }
+                readers.insert(id, def.descriptor());
+            }
         }
         let components: std::collections::BTreeMap<String, avenger_sql_wasm_functions::Definition> =
             serde_json::from_str(wasm).map_err(|_| bad())?;
@@ -79,7 +86,7 @@ impl WorkerGraph {
                 return Err(bad());
             }
         }
-        Ok(())
+        serde_json::to_string(&readers).map_err(|_| bad())
     }
 
     #[wasm_bindgen(js_name=functionIds)]

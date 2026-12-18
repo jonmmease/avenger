@@ -99,6 +99,7 @@ try {
     join(repo, "avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm"),
     join(project, "demo.wasm"),
   );
+  await copyFile(join(repo, "examples/wasm-umap/functions/table.wasm"), join(project, "table.wasm"));
   const source = [
     "```{avenger-sql}",
     "IMPORT MODULE avenger.controls.*;",
@@ -107,7 +108,11 @@ try {
     "OPTIONS(entry_point='avenger:demo/functions#square') AS FILE 'demo.wasm';",
     "CREATE AGGREGATE FUNCTION total(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'demo.wasm';",
     "CREATE FUNCTION increment(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';",
-    "FROM UNNEST([2.0, 3.0]) AS x",
+    "CREATE TABLE FUNCTION series(k INT64) RETURNS TABLE<n INT64> LANGUAGE wasm",
+    "OPTIONS(entry_point='avenger:neighbors/operations#series') AS FILE 'table.wasm';",
+    "CREATE TABLE FUNCTION lift_values(src ANY TABLE, a COLUMN<INT64> OF src)",
+    "RETURNS TABLE<x FLOAT64> LANGUAGE js AS 'const offset=2; export default (src,a) => ({columns:{x:a.toArray().map(i=>Number(i)+offset)}})';",
+    "FROM series(IF(enabled,2,1)) |> CALL lift_values(n)",
     "|> AGGREGATE total(square(IF(enabled, x, 1.0))) AS y",
     "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y,y=>increment(y))) AS chart",
     "```",
@@ -116,8 +121,8 @@ try {
   const { config, name, html: report } = await render("mixed", source);
   html = report;
   const binding = config.graphBindings[name];
-  assert.equal(Object.keys(binding.wasm.functions).length, 2);
-  assert.equal(Object.keys(binding.wasm.components).length, 1);
+  assert.equal(Object.keys(binding.wasm.functions).length, 3);
+  assert.equal(Object.keys(binding.wasm.components).length, 2);
   const component = Object.values(binding.wasm.components)[0];
   const cores = Object.values(component.cores);
   assert.deepEqual(cores.map((core) => core.memories), [1]);

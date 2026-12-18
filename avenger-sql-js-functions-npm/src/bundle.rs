@@ -272,6 +272,8 @@ async fn verified_imports_and_notices() -> Result<()> {
             constant: false,
             allowed: None,
         }],
+        table: None,
+        layouts: vec![],
         order_required: None,
         origin: Source::Pending(roots.into_iter().collect()),
         source: r#"/*! entry */ return libraries["@s/a"].default*x + libraries["b"].bar;"#.into(),
@@ -305,6 +307,8 @@ pub(super) async fn smoke(graph: Arc<Resolved>) -> Result<()> {
             constant: false,
             allowed: None,
         }],
+        table: None,
+        layouts: vec![],
         order_required: None,
         origin: Source::Pending(graph.pins.specifiers.keys().cloned().collect()),
         source: r#"

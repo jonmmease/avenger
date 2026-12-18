@@ -41,6 +41,7 @@ impl Executor for Browser {
     fn execute(
         &self,
         def: Arc<Definition>,
+        reader: Option<String>,
         input: Vec<u8>,
         operation: &Operation,
     ) -> Result<Vec<u8>, Failure> {
@@ -55,14 +56,18 @@ impl Executor for Browser {
             .with(|modules| modules.borrow().get(&self.0)?.get(&id).cloned())
             .ok_or_else(|| def.failure("resolution", "unapproved or expired JavaScript module"))?;
         let failed = || def.failure("execution", "invalid JavaScript reply");
-        // Function.call1 is a wasm-bindgen catch import. The callback receives
+        // Function.call1 or call2 is a wasm-bindgen catch import. The callback receives
         // an independent Uint8Array even if the Wasm memory grows during a call.
         let bytes = Uint8Array::from(input.as_slice());
-        let reply = callback
-            .call1(&JsValue::UNDEFINED, &bytes)
-            .map_err(|_| def.failure("execution", "JavaScript function threw"))?
-            .dyn_into::<Array>()
-            .map_err(|_| failed())?;
+        let reply = match reader {
+            Some(reader) => {
+                callback.call2(&JsValue::UNDEFINED, &bytes, &JsValue::from_str(&reader))
+            }
+            None => callback.call1(&JsValue::UNDEFINED, &bytes),
+        }
+        .map_err(|_| def.failure("execution", "JavaScript function threw"))?
+        .dyn_into::<Array>()
+        .map_err(|_| failed())?;
         let get = |index: u32| js_sys::Reflect::get_u32(&reply, index).map_err(|_| failed());
         match get(0)?.as_f64() {
             Some(0.0) if reply.length() == 2 => {
@@ -131,6 +136,8 @@ mod tests {
                 allowed: None,
             }],
             source: "return x+1n".into(),
+            table: None,
+            layouts: vec![],
             order_required: None,
         });
         let (owner, policy) =
@@ -144,7 +151,7 @@ mod tests {
                 .flat_map(u32::to_le_bytes)
                 .collect::<Vec<_>>();
             bytes.extend(x.to_le_bytes());
-            policy.0.execute(def.clone(), bytes, &op)
+            policy.0.execute(def.clone(), None, bytes, &op)
         };
         assert_eq!(&invoke(1).unwrap()[64..], &2i64.to_le_bytes());
         assert_eq!(invoke(0).unwrap_err().phase, "execution");

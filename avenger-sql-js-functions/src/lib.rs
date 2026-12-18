@@ -23,6 +23,7 @@ pub const PROJECT_LIMIT: usize = 4 * 1024 * 1024;
 pub const EXPORTS: [&str; 4] = ["initialState", "update", "merge", "finalize"];
 
 mod columnar;
+use avenger_sql_external_functions::table as relation;
 use avenger_sql_external_functions::{codec, decimal, nested, time};
 pub use avenger_sql_external_functions::{Kind, Parameter, ValueType};
 
@@ -81,6 +82,11 @@ pub struct Definition {
     pub output: ValueType,
     pub origin: Source,
     pub source: Body,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<relation::Signature>,
+    /// Concrete readers used by one publication. Excluded from the source identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<relation::Layout>,
     pub order_required: Option<bool>,
 }
 
@@ -95,6 +101,24 @@ impl fmt::Debug for Definition {
 
 impl Definition {
     pub fn validate(&self) -> Result<()> {
+        if let Some(sig) = &self.table {
+            if self.kind != Kind::Table
+                || !self.params.is_empty()
+                || self.output != ValueType::Struct(sig.outputs.clone())
+                || self.order_required.is_some()
+                || sig.inputs.iter().any(|(name, _)| !binding_name(name))
+            {
+                return exec_err!("Invalid JavaScript table signature");
+            }
+            sig.validate(false)?;
+            for layout in &self.layouts {
+                sig.check(layout)?;
+            }
+            return Ok(());
+        }
+        if self.kind == Kind::Table || !self.layouts.is_empty() {
+            return exec_err!("Missing JavaScript table signature");
+        }
         let mut left = 1024;
         self.output.validate(1, &mut left)?;
         for p in &self.params {
@@ -139,6 +163,14 @@ impl Definition {
 
     /// Only the checked signature is captured by the bridge. No source or package data.
     pub fn descriptor(&self) -> String {
+        if self.table.is_some() {
+            let signatures = self
+                .layouts
+                .iter()
+                .map(table_descriptor)
+                .collect::<Vec<_>>();
+            return serde_json::to_string(&signatures).expect("table descriptors");
+        }
         serde_json::to_string(&(
             self.kind,
             self.params
@@ -153,6 +185,9 @@ impl Definition {
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update(b"avenger-js-arrow");
+        if let Some(sig) = &self.table {
+            hash.update(serde_json::to_vec(sig).expect("table signature"));
+        }
         // Struct fields have a fixed order. Include only the digest of the source.
         let descriptor = serde_json::to_vec(&(
             &self.module,
@@ -184,12 +219,19 @@ impl Definition {
         if matches!(self.origin, Source::File(_) | Source::Bundle) || self.kind == Kind::Aggregate {
             return Some((source.clone(), 0));
         }
-        let args = self
-            .params
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
+        let args = if let Some(sig) = &self.table {
+            sig.inputs
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            self.params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let prefix = format!("export default function({args}){{\n");
         Some((format!("{prefix}{source}\n}}"), prefix.len()))
     }
@@ -394,6 +436,18 @@ impl PartitionEvaluator for Call {
     }
 }
 
+fn table_descriptor(layout: &relation::Layout) -> String {
+    let flat = layout.values().collect::<Vec<_>>();
+    serde_json::to_string(&(
+        Kind::Table,
+        flat,
+        &layout.outputs,
+        &layout.inputs,
+        layout.gather,
+    ))
+    .expect("JavaScript table signature")
+}
+
 #[cfg(test)]
 mod signature_tests {
     use super::*;
@@ -410,6 +464,8 @@ mod signature_tests {
             ]),
             origin: Source::Inline,
             source: "return null".into(),
+            table: None,
+            layouts: vec![],
             order_required: None,
         };
         let before = def.id();

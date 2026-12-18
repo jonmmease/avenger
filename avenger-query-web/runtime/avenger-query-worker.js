@@ -139,7 +139,10 @@ async function openPublished({ bytes, javascript, wasm, id, sequence }, signal) 
   }
   const describe = entries => JSON.stringify(Object.fromEntries(
     (entries ?? []).map(({ id, definition }) => [id, definition])));
-  library.WorkerGraph.checkBindings(describe(javascript?.entries), describe(wasm?.functions));
+  const tables = JSON.parse(library.WorkerGraph.checkBindings(describe(javascript?.entries), describe(wasm?.functions)));
+  for (const {id, signature} of javascript?.entries ?? []) {
+    if (Object.hasOwn(tables,id) && signature !== tables[id]) throw Error("wrong table signature");
+  }
   const bindings = wasm ? await loadWasm(wasm, signal) : ["{}", new Map()];
   signal?.throwIfAborted();
   const functions = new Map();
@@ -152,8 +155,13 @@ async function openPublished({ bytes, javascript, wasm, id, sequence }, signal) 
     ]);
     signal?.throwIfAborted();
     for (const [i, { id, signature, definition }] of entries.entries()) {
-      const invoke = bind(signature);
-      functions.set(id, input => invoke(modules[i], input));
+      if (definition.kind === "Table") {
+        const readers = new Map(JSON.parse(signature).map(key => [key, bind(key)]));
+        functions.set(id, (input, key) => readers.get(key)(modules[i], input));
+      } else {
+        const invoke = bind(signature);
+        functions.set(id, input => invoke(modules[i], input));
+      }
       definitions[id] = definition;
     }
   }

@@ -822,3 +822,90 @@ async fn window_constants_keep_lists_separate_from_rows() {
     let invalid = sql.replace("add_js([x,x])", "add_js([x,x], [2,4])");
     assert!(p.run_chart("test", &invalid).await.is_err());
 }
+
+#[tokio::test]
+async fn table_columns_and_gathered_rows() {
+    use arrow::{array::AsArray, datatypes::Int64Type};
+    let sql = r#"CREATE TABLE FUNCTION gather_values(src ANY TABLE, features COLUMNS<INT64> OF src, factor INT64, total COLUMN NAME DEFAULT NULL)
+        RETURNS TABLE<src.*, COLUMN(total) INT64> LANGUAGE js AS r"""
+        if (!Object.isFrozen(src) || !Object.isFrozen(features)) throw Error('mutable arguments');
+        const sourceRows = [src.rows - 1, 0, 0];
+        return {sourceRows,columns: { total: sourceRows.map(i => features.reduce((a,c) => a + c.get(i), 0n) * factor) }};
+        """;
+        FROM UNNEST([1,2]) AS n |> EXTEND n+1 AS b |> ORDER BY n
+        |> CALL gather_values([n,b],2,total=>score)"#;
+    let p = project(authorized()).await;
+    for (fields, expected) in [
+        ("[n,b]", vec![10, 6, 6]),
+        ("[n]", vec![4, 2, 2]),
+        ("[]", vec![0, 0, 0]),
+    ] {
+        let result = p
+            .run_chart("tables", &sql.replace("[n,b]", fields))
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            result[0]
+                .column(2)
+                .as_primitive::<Int64Type>()
+                .values()
+                .as_ref(),
+            expected
+        );
+    }
+    for bad in ["1.5", "-1", "src.rows", "1n"] {
+        let bad_sql = sql
+            .replace("src.rows - 1", bad)
+            .replace("[n,b]", "[]")
+            .replace(",total=>score", "");
+        assert!(p
+            .run_chart("tables", &bad_sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn table_generator_obeys_policy_and_checks_all_return_fields() {
+    let sql="CREATE TABLE FUNCTION series_js(k INT64) RETURNS TABLE<n INT64> LANGUAGE js AS 'return {columns:{n:[k,k]}}'; FROM series_js(3)";
+    let p = project(authorized()).await;
+    assert_eq!(
+        p.run_chart("series", sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap()[0]
+            .num_rows(),
+        2
+    );
+    for reply in [
+        "Promise.resolve(1)",
+        "{columns:{n:[,k]}}",
+        "{columns:{n:[k],extra:[]}}",
+        "{columns:{n:[k]},sourceRows:[0]}",
+    ] {
+        let bad = sql.replace("{columns:{n:[k,k]}}", reply);
+        assert!(p
+            .run_chart("series", &bad)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .is_err());
+    }
+    let denied = project(SessionContext::new()).await;
+    assert!(denied
+        .run_chart("series", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .is_err());
+}

@@ -2545,11 +2545,7 @@ impl Pass<'_> {
             create.js_language()?.syntax().text_range()
         };
         let table = if function.kind == Kind::Table {
-            if !wasm {
-                self.error(at, "Expected LANGUAGE wasm for an external table function");
-                return None;
-            }
-            Some(self.table_signature(function, create, at, wasm)?)
+            Some(self.table_signature(function, create, at, true)?)
         } else {
             None
         };
@@ -2751,8 +2747,10 @@ impl Pass<'_> {
                 Kind::Window => avenger_sql_js_functions::Kind::Window,
                 Kind::Scalar => avenger_sql_js_functions::Kind::Scalar,
                 Kind::Aggregate => avenger_sql_js_functions::Kind::Aggregate,
-                Kind::Table => return None,
+                Kind::Table => avenger_sql_js_functions::Kind::Table,
             },
+            table,
+            layouts: vec![],
             order_required: match function.order_by {
                 Need::Allowed => None,
                 Need::Required => Some(true),

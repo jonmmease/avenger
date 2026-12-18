@@ -1,4 +1,4 @@
-use avenger_sql_js_functions::{Definition, Kind, EXPORTS};
+use avenger_sql_js_functions::{Body, Definition, Kind, Source, EXPORTS};
 use oxc_allocator::Allocator;
 use oxc_ast::{ast::*, AstKind};
 use oxc_parser::Parser;
@@ -17,7 +17,8 @@ pub fn check(def: &Definition) -> Result<Vec<String>, Problem> {
     inspect(def).map(|(_, unused)| unused)
 }
 
-/// Generate a virtual ESM entry from a checked inline declaration.
+/// Return the checked module for execution or publication. For pending
+/// libraries this is the virtual ESM entry for the bundler.
 pub fn entry(def: &Definition) -> Result<String, Problem> {
     inspect(def).map(|(entry, _)| entry)
 }
@@ -27,10 +28,27 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
         offset: 0,
         message: e.to_string(),
     })?;
-    let (source, prefix) = def.module_source().ok_or_else(|| Problem {
-        offset: 0,
-        message: "Missing JavaScript source".into(),
-    })?;
+    // An inline table implementation can declare its own default export.
+    // Look at syntax so that strings and comments never switch modes.
+    let module = match (&def.source, &def.origin) {
+        (Body::Text(text), Source::Inline | Source::Pending(_)) if def.kind == Kind::Table => {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, text, SourceType::mjs()).parse();
+            parsed
+                .program
+                .body
+                .iter()
+                .any(Statement::is_module_declaration)
+                .then(|| (text.clone(), 0))
+        }
+        _ => None,
+    };
+    let (source, prefix) = module
+        .or_else(|| def.module_source())
+        .ok_or_else(|| Problem {
+            offset: 0,
+            message: "Missing JavaScript source".into(),
+        })?;
     let problem = |at: usize, msg: &str| Problem {
         offset: at.saturating_sub(prefix).min(def.source.byte_len()),
         message: msg.into(),
