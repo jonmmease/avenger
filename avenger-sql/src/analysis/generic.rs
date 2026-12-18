@@ -66,8 +66,11 @@ impl TypeScope {
         let (ty, checks) = aliases.pattern(syntax, &names)?;
         let at = syntax.range();
         let lookup = |key: &str| self.0.get(key).and_then(Option::as_ref);
+        // A discarded argument is checked in full but is not a child of
+        // the resulting type. Bound this work separately from the result.
+        let mut discarded = MAX_TYPE_NODES;
         for check in checks {
-            instantiate(&check, &lookup, left, depth, at)?;
+            instantiate(&check, &lookup, &mut discarded, 0, at)?;
         }
         let ty = instantiate(&ty, &lookup, left, depth, at)?;
         check_constructor(syntax, &names, &ty)?;
@@ -123,6 +126,18 @@ fn instantiate<'a>(
 }
 
 fn check_constructor(syntax: &ast::Type, names: &[&String], ty: &Ty) -> Result<(), TypeError> {
+    // In ARRAY<T>[...] the syntax node represents just the element.
+    if matches!(ty, Ty::Array(_))
+        && syntax
+            .syntax()
+            .parent()
+            .is_some_and(|p| ast::ArrayExpr::can_cast(p.kind()))
+    {
+        return Err(TypeError::new(
+            syntax.range(),
+            "An array cannot hold arrays",
+        ));
+    }
     let ast::Type::NamedType(n) = syntax else {
         return Ok(());
     };
@@ -143,6 +158,7 @@ fn check_constructor(syntax: &ast::Type, names: &[&String], ty: &Ty) -> Result<(
         ));
     }
     match ty {
+        // An identity alias may produce a struct when the call binds T.
         Ty::Var(_) => Ok(()),
         Ty::Struct(fields) => {
             let mut seen = std::collections::HashSet::new();
@@ -369,14 +385,36 @@ impl Generics {
             return crate::library::form::coercion(ty, false, pattern).is_some();
         }
         let mut vars = BTreeMap::new();
-        Observation::fixed(ty.clone()).collect(pattern, &mut vars)
-            && vars.iter().all(|(name, values)| {
-                infer(values)
-                    .and_then(|ty| {
-                        bounded(values, ty, self.bounds.get(name).map_or(&[], Vec::as_slice))
-                    })
-                    .is_some()
-            })
+        if !Observation::fixed(ty.clone()).collect(pattern, &mut vars) {
+            return false;
+        }
+        let mut types = Types::new();
+        for (name, values) in vars {
+            let allowed = self.bounds.get(&name).map_or(&[][..], Vec::as_slice);
+            let Some(t) = infer(&values).and_then(|ty| bounded(&values, ty, allowed)) else {
+                return false;
+            };
+            types.insert(name, t);
+        }
+        self.check_arguments(&types, TextRange::default()).is_ok()
+    }
+
+    // A selector or early component argument can bind only some of the
+    // variables. Recheck discarded arguments as their inputs become known.
+    fn check_arguments(&self, types: &Types, at: TextRange) -> Result<(), TypeError> {
+        let mut left = MAX_TYPE_NODES;
+        for check in &self.checks {
+            if !has_unbound(check, types) {
+                let ty = instantiate(check, &|name| types.get(name), &mut left, 0, at)?;
+                if !known(&ty) {
+                    return Err(TypeError::new(
+                        at,
+                        format!("Cannot instantiate {check} as {ty}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn needed<'a>(&self, inputs: impl Iterator<Item = &'a Ty> + Clone) -> Self {
@@ -493,11 +531,9 @@ impl Generics {
             }
             types.insert(name.clone(), ty);
         }
-        for check in &self.checks {
-            if !has_unbound(check, &types) {
-                concrete(pass, check, &types, at)?;
-            }
-        }
+        self.check_arguments(&types, at)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
         Some(types)
     }
 }

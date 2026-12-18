@@ -457,6 +457,8 @@ async fn alias_signatures_supply_structural_evidence_and_body_uses_read_it() {
         CREATE PUBLIC TYPE Vec<X = FLOAT64> AS STRUCT<x X, y X>;",
     );
     let sql = "IMPORT MODULE geo;
+        CREATE TYPE Id<X> AS X;
+        CREATE FUNCTION copy_x<T>(v T) AS (NEW Id<T>{x:v.x});
         CREATE FUNCTION flip<T>(v geo.Vec<T>) RETURNS geo.Vec<T> AS (
             NEW geo.Vec<T> {y:v.x, x:v.y});
         CREATE FUNCTION is_vec<T,U>(v T, n U) AS (T IS geo.Vec<U>);
@@ -466,7 +468,7 @@ async fn alias_signatures_supply_structural_evidence_and_body_uses_read_it() {
             ELSE (|> SELECT NEW geo.Vec<T,T>{x:NULL} AS val));
         FROM one_row |> SELECT flip(NEW geo.Vec<INT64>{x:2,y:4}) AS a,
           flip(STRUCT(1 AS x, 2.5 AS y)) AS b, NEW geo.Vec{x:1,y:2} AS c
-        |> SELECT a, b, is_vec(a,1) AS yes, is_vec(c,1) AS nope";
+        |> SELECT a, b, is_vec(a,1) AS yes, is_vec(c,1) AS nope, copy_x(STRUCT(3 AS x)) AS d";
     let rows = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
     let text = arrow::util::pretty::pretty_format_batches(&rows)
         .unwrap()
@@ -517,6 +519,10 @@ fn discarded_applications_are_checked_without_contributing_evidence() {
             "CREATE FUNCTION f<T>(v T) AS (NEW Items<T>{x:v});",
             "NEW requires",
         ),
+        (
+            "CREATE FUNCTION f<T>(v T) AS (ARRAY<Items<T>>[]);",
+            "cannot hold arrays",
+        ),
         ("CREATE FUNCTION f<T>(v T) AS (NEW T{x:v});", "NEW requires"),
         (
             "CREATE FUNCTION f<T>(v T) AS (NEW Items<T,T>{x:v});",
@@ -529,6 +535,22 @@ fn discarded_applications_are_checked_without_contributing_evidence() {
             "{body} {errors:?}"
         );
     }
+    let sql = format!(
+        "{header}
+        CREATE TABLE FUNCTION tf<T>(src ANY TABLE, p COLUMN<T> OF src,
+            u Erased<T> DEFAULT 1) AS (FROM src);
+        FROM one_row |> SELECT [1] AS xs, 1 AS n |> CALL tf(n)"
+    );
+    let a = pass::analysis(&sql);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let (_, fields) = a.model.selector_scopes.last().unwrap();
+    assert_eq!(
+        fields
+            .iter()
+            .map(|(col, _)| col.name.as_str())
+            .collect::<Vec<_>>(),
+        ["n"]
+    );
 }
 
 #[test]
