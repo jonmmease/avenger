@@ -380,8 +380,46 @@ its overflow policy.
 `SolveOptions::padding` reserves an outer margin within the requested canvas.
 These policies allocate rectangles. Your renderer controls clipping.
 
-For an inset or annotation that should not affect surrounding sizes, use an
-`Overlay`. Its rectangle is specified as fractions of its host's content.
+## Position a subtree
+
+An `Overlay` follows a solved host without taking a grid cell, a flex item,
+or space in the host's minimum size. This badge stays eight pixels from the
+top right of the host's content as the host resizes.
+
+```rust
+use avenger_layout::{Axis, Layout, Leaf, Offset::Px, Overlay, Rect, Size, SolveOptions};
+
+let badge = Leaf::new().id(1).min_size(Size::new(60., 20.));
+let page: Layout = Leaf::new()
+    .overlay(Overlay::new(badge).axes(Axis::end(Px(8.)), Axis::start(Px(8.))))
+    .into();
+let solution = page.solve(&SolveOptions::sized(300., 200.)).unwrap();
+assert_eq!(solution.region(&1).unwrap().outer, Rect::new(232., 8., 60., 20.));
+```
+
+`Overlay::new(child)` fills the content rectangle by default. Use
+`.rect(left, top, right, bottom)` for fractional corner coordinates or
+`.axes(horizontal, vertical)` for independent sizing and alignment.
+
+- An `Axis` fits its content by default. Set `placement` to
+  `Placement::stretch(Position::Start)` to fill the space between insets.
+  Use `size`, `min` and `max` to constrain the box, including padding and guides.
+- A single inset pins that edge. With both edges set or both omitted,
+  `placement.position` aligns the box. `Offset::Fraction` uses the original
+  frame length. Signed offsets can move a box beyond the frame.
+- Use `.frame(Frame::Padding)` to include the host's padding,
+  `Frame::Outer` to include its guides, or `Frame::Root` for the enclosing
+  root allocation. The padding frame expands the content by the declared
+  padding within the box. It can overlap contained guides. Use the content
+  frame to keep the inset inside those guides.
+- Use `.anchor(id)` to follow another node in the same
+  flow. A pure `.map_frame(...)` can fit the frame to a projection on each solve.
+- The positioned root's `Region::reference` records the frame before insets.
+  `Region::outer` gives the placed bounds including guides.
+
+Use `.relative(x, y)` to move an in-flow subtree after allocation. Its slot
+and its siblings stay in place. Fractions use the parent's content size,
+or the root's slot size for a root.
 
 ## Share guides across panels
 
@@ -593,6 +631,10 @@ configured gaps. In a justified row, the lighter space beside a gap comes
 from justification. A green bar marks an item larger than its basis and
 an orange bar marks a smaller one. The bar runs along the main axis.
 Teal stripes show where a child extends beyond its fixed slot.
+
+Green dashes mark a positioned subtree's reference frame. Dark dashes mark
+its outer box. Compare the [content and padding frames](../avenger-layout-gallery/tests/baselines/positioned_frames.png)
+or follow a nested badge as its host [wraps](../avenger-layout-gallery/tests/baselines/positioned_nested_narrow.png).
 
 Compare the same seven cards at [430 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_wide.png)
 and [320 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_narrow.png).
