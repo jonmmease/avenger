@@ -103,6 +103,7 @@ impl Pass<'_> {
         list: &ast::ParamList,
         parameter: &ast::Parameter,
         selector: &ast::SelectorType,
+        generics: &Generics,
     ) -> Option<ParamTy> {
         let table = selector.name_ref()?;
         let name = table.text()?;
@@ -117,10 +118,7 @@ impl Pass<'_> {
         };
         let many = selector.columns_kw().is_some();
         let ty = if let Some(ty) = selector.ty() {
-            let data = types::arrow_type(&ty)
-                .map_err(|e| self.error(e.range, e.message))
-                .ok()?;
-            Some(Ty::of_arrow(&data)?)
+            Some(generics.pattern(self, &ty)?)
         } else {
             None
         };
@@ -162,6 +160,7 @@ impl Pass<'_> {
         &mut self,
         params: &[Param],
         table: ast::TableType,
+        generics: &Generics,
     ) -> Option<ReturnTable> {
         let star = if let Some(star) = table.return_star() {
             let source = self.formal(params, star.name_ref()?)?;
@@ -215,10 +214,7 @@ impl Pass<'_> {
                 }
                 FieldName::Fixed(name)
             };
-            let data = types::arrow_type(&field.ty()?)
-                .map_err(|e| self.error(e.range, e.message))
-                .ok()?;
-            fields.push((name, Ty::of_arrow(&data)?, field.range()));
+            fields.push((name, generics.pattern(self, &field.ty()?)?, field.range()));
         }
         Some(ReturnTable { star, fields })
     }
@@ -227,6 +223,7 @@ impl Pass<'_> {
         &mut self,
         selector: &Selector,
         rows: &Rows,
+        evidence: &mut Evidence,
         arg: Option<&ast::Expr>,
     ) -> Option<Binding> {
         let members = match arg {
@@ -249,7 +246,10 @@ impl Pass<'_> {
                             rows.ty(col)
                                 .as_ref()
                                 .and_then(Ty::of_arrow)
-                                .is_some_and(|found| coercion(&found, false, want).is_some())
+                                .is_some_and(|found| {
+                                    generic::symbolic(want)
+                                        || coercion(&found, false, want).is_some()
+                                })
                         })
                 })
                 .map(|c| {
@@ -285,17 +285,18 @@ impl Pass<'_> {
                         at,
                         field.name.clone(),
                         Some((self.bodies, *source, field.index)),
+                        field.ty.clone(),
                     ));
                 }
             } else if let Some(name) = identifier(&member) {
-                requested.push((at, name, None));
+                requested.push((at, name, None, None));
             } else {
                 self.error(at, "A selector requires an unqualified column name");
                 return None;
             }
         }
         let mut fields = Vec::new();
-        for (at, name, origin) in requested {
+        for (at, name, origin, forwarded) in requested {
             let mut matches = rows
                 .columns
                 .iter()
@@ -315,17 +316,19 @@ impl Pass<'_> {
             let info = Self::column_info(col, &rows.vars, rows.schema());
             self.use_name(at, Definition::Column(info));
             if let Some(want) = &selector.ty {
-                let Some(found) = rows.ty(col).as_ref().and_then(Ty::of_arrow) else {
+                let Some(found) = forwarded.clone().or_else(|| rows.sql_type(col)) else {
                     self.error(at, format!("Unsupported selector type for column {name}"));
                     return None;
                 };
-                if coercion(&found, false, want).is_none() {
+                if generic::symbolic(want) {
+                    evidence.observe(self, want, &found, None, true, at)?;
+                } else if coercion(&found, false, want).is_none() {
                     self.error(at, format!("Column {name} requires {want}, found {found}"));
                     return None;
                 }
             }
             fields.push(Selected {
-                ty: selector.ty.clone(),
+                ty: selector.ty.clone().or(forwarded),
                 index,
                 name: col.name.clone(),
             });
@@ -335,6 +338,52 @@ impl Pass<'_> {
             many: selector.many,
             fields,
         })
+    }
+
+    pub(super) fn specialize_table(
+        &mut self,
+        function: &mut TempFunction,
+        columns: &mut Columns,
+        tables: &[WithName],
+        types: &generic::Types,
+        at: TextRange,
+    ) -> Option<()> {
+        // Even an omitted COLUMNS selector must have a legal type after binding.
+        for param in &function.params {
+            if let ParamTy::Selector(Selector { ty: Some(t), .. }) = &param.ty {
+                generic::concrete(self, t, types, at)?;
+            }
+        }
+        if let Some(result) = &mut function.table_result {
+            for (_, t, _) in &mut result.fields {
+                *t = generic::concrete(self, t, types, at)?;
+            }
+        }
+        for (_, _, binding) in &mut columns.0 {
+            let Binding::Columns { source, fields, .. } = binding else {
+                continue;
+            };
+            let table = tables
+                .iter()
+                .find(|t| t.name == function.params[*source].name)?;
+            for field in fields {
+                let Some(pattern) = &field.ty else { continue };
+                if !generic::symbolic(pattern) {
+                    continue;
+                }
+                let target = generic::concrete(self, pattern, types, at)?;
+                let found = table.rows.sql_type(&table.rows.columns[field.index])?;
+                if coercion(&found, false, &target).is_none() {
+                    self.error(
+                        at,
+                        format!("Column {} requires {target}, found {found}", field.name),
+                    );
+                    return None;
+                }
+                field.ty = Some(target);
+            }
+        }
+        Some(())
     }
 
     pub(super) fn expand_result(
@@ -367,7 +416,11 @@ impl Pass<'_> {
                 }
                 fields.push(ResultField {
                     name: col.name.clone(),
-                    ty: ResultType::Forward(col.clone(), rows.ty(col)?),
+                    ty: ResultType::Forward(
+                        Box::new(col.clone()),
+                        rows.ty(col)?,
+                        rows.sql_type(col),
+                    ),
                     range: *range,
                 });
             }
@@ -759,7 +812,7 @@ impl Pass<'_> {
         let mut cols = vec![];
         for field in fields {
             let (projection, mut col) = match field.ty {
-                ResultType::Forward(c, _) => (Output::Forward(c.column.clone()), c),
+                ResultType::Forward(c, ..) => (Output::Forward(c.column.clone()), *c),
                 ResultType::Declared(_, i) => (
                     Output::Added(i),
                     Col {

@@ -216,6 +216,10 @@ impl Rows {
     }
 
     /// The type of the column `col`, when the rows have a plan.
+    pub(super) fn sql_type(&self, col: &Col) -> Option<crate::library::Ty> {
+        crate::library::Ty::of_field(self.schema()?.field_from_column(&col.column).ok()?)
+    }
+
     pub(crate) fn ty(&self, col: &Col) -> Option<DataType> {
         let schema = self.schema()?;
         let field = schema.field_from_column(&col.column).ok()?;

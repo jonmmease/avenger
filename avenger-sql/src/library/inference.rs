@@ -55,7 +55,7 @@ impl Input {
     }
 
     pub fn cost(&self, target: &Ty) -> Option<u32> {
-        if self.fixed {
+        if self.fixed && self.ty != Ty::Null {
             return equivalent(&self.ty, target).then_some(0);
         }
         match (&self.ty, target) {
@@ -91,7 +91,7 @@ impl Input {
                     f.fixed = self.fixed;
                     compatible_names(n, m) && f.collect(p, vars)
                 }),
-            _ => self.cost(pattern).is_some(),
+            _ => coercion(&self.ty, self.literal, pattern).is_some(),
         }
     }
 }
