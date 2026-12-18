@@ -3040,10 +3040,7 @@ fn generic_items(token: &SyntaxToken, items: &mut Items, document: &Document) {
     match slot.map(|n| n.kind()) {
         Some(SyntaxKind::PARAM_LIST | SyntaxKind::RETURNS_CLAUSE) => (),
         Some(SyntaxKind::IS_EXPR | SyntaxKind::IS_DISTINCT_EXPR)
-            if in_body(token) && editing_is =>
-        {
-            ()
-        }
+            if in_body(token) && editing_is => {}
         Some(
             SyntaxKind::DECLARE_STMT
             | SyntaxKind::COLUMN_DEF
