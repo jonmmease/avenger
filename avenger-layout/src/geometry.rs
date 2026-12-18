@@ -65,6 +65,12 @@ impl Rect {
         )
     }
 
+    /// Whether the rectangles share an area of positive width and height.
+    pub fn overlaps(self, other: Self) -> bool {
+        let shared = self.intersection(other);
+        shared.width > 0. && shared.height > 0.
+    }
+
     /// Whether `point` lies inside the rectangle or on its edge.
     pub fn contains(&self, point: [f32; 2]) -> bool {
         point[0] >= self.x

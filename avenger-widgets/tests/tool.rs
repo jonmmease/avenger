@@ -397,6 +397,18 @@ fn viewport_clip_limits_widget_hits_without_moving_the_control() {
 }
 
 #[test]
+fn tab_skips_a_control_outside_the_viewport() {
+    pollster::block_on(async {
+        let mut state = placed();
+        state.clip = Some(Rect::new(0., 45., 100., 40.));
+        let mut f = fixture_with(state, &[]).await.unwrap();
+        f.send(tap(TAB)).await;
+        assert!(f.events("a").is_empty());
+        assert_eq!(f.events("b"), ["focus"]);
+    });
+}
+
+#[test]
 fn a_press_on_a_probe_reaches_only_the_probe() {
     pollster::block_on(async {
         let mut f = fixture().await;
