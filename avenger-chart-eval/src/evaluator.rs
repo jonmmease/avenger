@@ -597,7 +597,7 @@ impl ChartEvaluator {
                 styles,
                 natural: &prepared.natural,
                 identities: &self.identities,
-            });
+            })?;
         }
         let prepared = self.prepared.as_ref().expect("the chart is prepared");
 
@@ -2395,7 +2395,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         styles,
         natural: &natural,
         identities,
-    });
+    })?;
     Ok(Prepared {
         grids,
         positions,

@@ -1425,6 +1425,54 @@ fn flex_shrinks_plot_preferences_and_wraps_at_their_natural_widths() {
 }
 
 #[test]
+fn shared_inset_scales_keep_equal_widths_with_different_size_preferences() {
+    let plot = || {
+        let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight"));
+        Plot::cartesian(
+            CartesianPlot::new([layer])
+                .options(Cartesian::builder().inset_x(7.))
+                .no_guides(),
+        )
+    };
+    let chart = Chart::builder(
+        Concat::new(Direction::Column)
+            .resolve(Resolve::builder().x(Sharing::Shared))
+            .children([
+                plot().max_width(80.),
+                plot().preferred_width(200.).classes(["second"]),
+            ]),
+    )
+    .build()
+    .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with(
+            "chart {padding:0}
+            @container (width > 500px) { .second > plot-area { min-width: 90px } }",
+        ),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let error = eval.evaluate(&host([600., 180.])).err().unwrap();
+    assert!(error.to_string().contains("common width"), "{error}");
+    for (width, want) in [(360., 80.), (12., 12.), (360., 80.)] {
+        let out = eval.evaluate(&host([width, 180.])).unwrap();
+        for plot in &out.plots {
+            assert_eq!(plot.rect[2], want);
+            assert_eq!(plot.input_bounds().is_none(), want == 12.);
+            let range = plot
+                .coords
+                .scale(0)
+                .unwrap()
+                .numeric_interval_range()
+                .unwrap();
+            assert_eq!(range, if want == 12. { (6., 6.) } else { (7., 73.) });
+        }
+    }
+}
+
+#[test]
 fn positioned_rail_uses_its_own_scale_insets_in_flex_and_grid() {
     use avenger_chart::proto::{Layout, LayoutItem};
     let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight"));

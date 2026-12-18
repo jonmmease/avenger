@@ -30,7 +30,7 @@ use std::{
 };
 
 use avenger_chart::{
-    proto::{self, node::Node, track, PartRuleKind},
+    proto::{self, node::Node, track, Channel, PartRuleKind},
     resolve::Resolved,
     table::{widgets_alone, Place, Tables},
     Chart,
@@ -312,6 +312,7 @@ pub(crate) struct Lowered {
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
 #[derive(Default)]
 struct Ids {
+    bounds: Vec<[Bounds; 2]>,
     order: HashMap<SlabId, usize>,
     layer: usize,
     next_layer: usize,
@@ -429,9 +430,82 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
     content
 }
 
+/// The limits on one dimension of the drawing area after the cascade.
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: f32,
+    max: f32,
+}
+
+impl Bounds {
+    fn of(style: &ComputedStyle, size: Property, min: Property, max: Property) -> Self {
+        if let Some(length) = style.number(size) {
+            return Self {
+                min: length,
+                max: length,
+            };
+        }
+        let min = style.number(min).unwrap_or_default();
+        let max = style.number(max).unwrap_or(f32::INFINITY).max(min);
+        Self { min, max }
+    }
+}
+
+/// Matched tracks have the same span, but a plot can still be smaller than its
+/// track. Apply the intersection of the limits to every user of a shared range.
+fn plot_bounds(lowering: &Lowering) -> Result<Vec<[Bounds; 2]>, crate::EvalError> {
+    use Property::*;
+    let resolved = lowering.resolved;
+    let mut bounds: Vec<_> = (0..resolved.tree.plots.len())
+        .map(|plot| {
+            let style = lowering.plot_area_style(plot);
+            [
+                Bounds::of(style, Width, MinWidth, MaxWidth),
+                Bounds::of(style, Height, MinHeight, MaxHeight),
+            ]
+        })
+        .collect();
+    for group in &resolved.scales {
+        let axis = match group.channel {
+            Channel::X => 0,
+            Channel::Y => 1,
+            _ => continue,
+        };
+        let plots = group
+            .members
+            .iter()
+            .map(|m| resolved.tree.layers[m.layer].plot);
+        let Some(shared) = plots
+            .clone()
+            .map(|p| bounds[p][axis])
+            .reduce(|a, b| Bounds {
+                min: a.min.max(b.min),
+                max: a.max.min(b.max),
+            })
+        else {
+            continue;
+        };
+        if shared.min > shared.max {
+            return Err(crate::EvalError::InvalidLayout(format!(
+                "{}: plots sharing `{}` need a common {} but the minimum {} exceeds the maximum {}",
+                group.owner,
+                group.channel.field_name(),
+                ["width", "height"][axis],
+                shared.min,
+                shared.max
+            )));
+        }
+        for plot in plots {
+            bounds[plot][axis] = shared;
+        }
+    }
+    Ok(bounds)
+}
+
 /// The layout of a chart.
-pub(crate) fn lower(lowering: &Lowering) -> Lowered {
+pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
     let mut ids = Ids {
+        bounds: plot_bounds(lowering)?,
         content: content_tracks(lowering.chart, lowering.resolved),
         ..Ids::default()
     };
@@ -451,7 +525,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         })
         .collect();
     items.sort_unstable_by_key(|(id, _, _)| *id);
-    Lowered {
+    Ok(Lowered {
         order: ids.order,
         layers: ids.next_layer,
         warnings: ids.warnings,
@@ -462,7 +536,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         strips: ids.strips,
         contents: ids.contents,
         stacked: ids.stacked,
-    }
+    })
 }
 
 /// The node at the path `path` of a plot, a concat, a wrap, or an empty cell, such as
@@ -1732,25 +1806,15 @@ impl Lowering<'_> {
         ids.order.insert(id, ids.layer);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_area_style(plot);
-        // The cascade can combine bounds from different rules. Fixed dimensions
-        // take precedence, then the minimum wins over a smaller maximum.
-        let min_width = style.number(Property::MinWidth).unwrap_or_default();
-        let min_height = style.number(Property::MinHeight).unwrap_or_default();
+        let [width, height] = ids.bounds[plot];
         let mut leaf = Leaf::new()
             .id(id)
-            .min_width(min_width)
-            .min_height(min_height);
-        if let Some(width) = style.number(Property::Width) {
-            leaf = leaf.min_width(width).max_width(width);
-        } else if let Some(max_width) = style.number(Property::MaxWidth) {
-            leaf = leaf
-                .max_width(max_width.max(min_width))
-                .place(Direction::Horizontal, Placement::stretch(plot_align(style)));
-        }
-        if let Some(height) = style.number(Property::Height) {
-            leaf = leaf.min_height(height).max_height(height);
-        } else if let Some(max_height) = style.number(Property::MaxHeight) {
-            leaf = leaf.max_height(max_height.max(min_height));
+            .min_width(width.min)
+            .max_width(width.max)
+            .min_height(height.min)
+            .max_height(height.max);
+        if width.max.is_finite() && style.number(Property::Width).is_none() {
+            leaf = leaf.place(Direction::Horizontal, Placement::stretch(plot_align(style)));
         }
         // A polar plot keeps the aspect of its sector. With aspect-ratio: auto,
         // a geo plot fits its projection and a canvas uses its view box to size

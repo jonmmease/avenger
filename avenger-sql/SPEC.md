@@ -964,7 +964,9 @@ FROM one_row
   grids use the same positions as the marks. Grid lines and marks that span
   an unspecified dimension still cross the whole plot. Band and point padding
   apply inside the inset interval. Set `coord` on a mark in a layer. Plots sharing
-  a position scale must agree on its inset.
+  a position scale must agree on its inset. They use a common width for a
+  shared `x` or a common height for a shared `y`. The largest minimum and
+  smallest maximum must leave at least one size that fits every plot.
 - In an inset margin, pointer inversion uses the nearest endpoint. The event's
   raw `px` and `py` stay unchanged. If the two margins meet or overlap, the
   chart warns and suspends drawing marks and pointer input there until the
