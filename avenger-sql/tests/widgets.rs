@@ -1034,6 +1034,37 @@ const CARS: &str = "FROM penguins
 |> SELECT CAST(body_mass_g AS INT64) AS horsepower, island AS origin, species AS name";
 
 #[tokio::test]
+async fn a_fitted_range_can_start_null_and_write_both_concrete_endpoints() {
+    use avenger_chart_eval::WidgetValue;
+    for initial in ["", " DEFAULT NULL"] {
+        let chart = chart(&format!(
+            "DECLARE prices STRUCT<low INT64, high INT64>{initial};
+             FROM UNNEST([10, 100]) AS price
+             |> AGGREGATE range_slider(&prices, price) AS chart"
+        ))
+        .await;
+        let value = chart.value(chart.variables()[0].initial.as_ref().unwrap());
+        assert!(value.is_null(0));
+        let widgets = drawn(&chart);
+        let widget = &widgets[0];
+        assert_eq!(
+            widget.spec.variable_value(value),
+            WidgetValue::Range([10.0, 100.0])
+        );
+        for start in [30.0, 10.0] {
+            let range = WidgetValue::Range([start, 100.0]);
+            let stored = widget.scalar_for(&range).unwrap();
+            assert!(!stored.is_null(0));
+            assert_eq!(widget.spec.variable_value(&stored), range);
+            assert_eq!(
+                array_value_to_string(&stored, 0).unwrap(),
+                format!("{{low: {start}, high: 100}}")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_slider_sets_its_variable_over_an_explicit_domain() {
     let chart = chart(&format!(
         "DECLARE bins INT64 DEFAULT 20;
@@ -1482,20 +1513,6 @@ FROM penguins |> AGGREGATE slider(&more, domain => [5, 50], id => 'a') AS chart"
                 .to_string(),
             "The widget ID `a` is already declared in this scope",
             "'a'",
-            1,
-        ),
-        // A variable without a `DEFAULT` is `NULL`, which only a radio group shows.
-        (
-            format!("DECLARE bins INT64;\n{slider}"),
-            "`bins` has no `DEFAULT`, so it starts as `NULL`, which is no value of slider: \
-             give its `DECLARE` the first value of the widget with `DEFAULT`",
-            "bins",
-            1,
-        ),
-        (
-            "DECLARE shown BOOL;\nFROM penguins |> AGGREGATE checkbox(&shown) AS chart".to_string(),
-            "`shown` has no `DEFAULT`, so it starts as `NULL`, which is no value of checkbox",
-            "shown",
             1,
         ),
     ];

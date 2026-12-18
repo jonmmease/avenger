@@ -1447,7 +1447,10 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
             );
         };
         // The numbers of the held value: one of a slider, and the two of a range slider's struct.
-        let held: Vec<Option<f64>> = match held.map(|held| (held, held.as_struct_opt())) {
+        let held: Vec<Option<f64>> = match held
+            .filter(|value| !value.is_null(0))
+            .map(|held| (held, held.as_struct_opt()))
+        {
             Some((_, Some(ends))) => (ends.columns().iter())
                 .flat_map(|end| slider_numbers(end, &data_type))
                 .collect(),

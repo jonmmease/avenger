@@ -800,6 +800,40 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
     assert_eq!(shown(&app, "trend"), WidgetValue::Checked(false));
     let names = ["level", "span", "origin", "origins", "trend"];
     assert!(names.iter().all(|name| variable(&app, name).is_null(0)));
+    // The initial display is numeric, but Escape must restore the stored null.
+    for name in ["level", "span"] {
+        let [x, y, w, h] = app.state().widgets()[widget_of(&app, name)].rect;
+        let from = rect_center(&scene(&app, false), "thumb").unwrap();
+        let center = marks(&scene(&app, false))
+            .into_iter()
+            .find_map(|(mark, origin)| match mark {
+                SceneMark::Rect(mark) if mark.name == "thumb" => {
+                    let top = origin[1] + mark.y.as_vec(1, None)[0];
+                    (top >= y && top < y + h)
+                        .then(|| top + mark.height.as_ref().unwrap().as_vec(1, None)[0] / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap();
+        send(
+            &mut app,
+            [
+                moved([from[0], center]),
+                mouse(ElementState::Pressed),
+                moved([x + w * 0.4, center]),
+            ],
+        )
+        .await;
+        assert!(!variable(&app, name).is_null(0));
+        send(
+            &mut app,
+            [keypress(NamedKey::Escape), mouse(ElementState::Released)],
+        )
+        .await;
+        assert!(variable(&app, name).is_null(0));
+        assert!(last(&changes).variable(name).unwrap().is_null(0));
+        assert!(last(&changes).settled);
+    }
     // A click on the check box sets its variable, and the others stay null.
     let at = text_at(&scene(&app, false), "trend").expect("the label of the check box");
     send(&mut app, click(at)).await;

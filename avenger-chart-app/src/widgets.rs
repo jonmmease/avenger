@@ -15,6 +15,7 @@ use crate::{
 pub(crate) struct WidgetControls {
     pub(crate) widgets: Vec<EvaluatedWidget>,
     list: WidgetList<ChartAppState>,
+    drag_start: Option<(String, arrow::array::ArrayRef)>,
     editors: crate::updates::Editors,
     pub(crate) pending: Option<crate::updates::Editors>,
 }
@@ -121,7 +122,7 @@ fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
 /// The control of the widget `index` of the app, which reads its value from the widget's clause,
 /// its variable, or the chart's modes, and writes its clause, its variable, or the modes.
 fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
-    Control::new(
+    let control = Control::new(
         widget,
         move |state: &ChartAppState| state.widget_value(index),
         move |state: &mut ChartAppState, value| {
@@ -130,7 +131,34 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
                 .unwrap_or_else(Rebuild::none)
         },
         move |state: &mut ChartAppState, value| state.write_widget(index, value, true),
-    )
+    );
+    let Some(name) = widget.variable() else {
+        return control;
+    };
+    let name = name.to_owned();
+    let save = move |state: &mut ChartAppState| {
+        state.controls.drag_start = state
+            .evaluator
+            .variables()
+            .get(&name)
+            .map(|v| (name.clone(), v.clone()));
+    };
+    let restore = move |state: &mut ChartAppState| {
+        if let Some((name, start)) = state.controls.drag_start.take() {
+            if state.controls.widgets[index].variable() == Some(&name)
+                && state.evaluator.set_variable(&name, start)
+            {
+                state.touch_variable(&name);
+                state.report(ChartChange::default());
+            }
+        }
+        Rebuild::none()
+    };
+    match control {
+        Control::Slider(slider) => Control::Slider(slider.drag_restore(save, restore)),
+        Control::Range(slider) => Control::Range(slider.drag_restore(save, restore)),
+        other => other,
+    }
 }
 
 impl ChartAppState {
@@ -162,8 +190,14 @@ impl ChartAppState {
             state.modes().into_iter().map(str::to_string).collect()
         };
         let before = on(self);
-        let written = self.evaluator.write_widget(&widget, &value);
         let slider = matches!(value, WidgetValue::Number(_) | WidgetValue::Range(_));
+        // Slider changes have already been applied. Rewriting the displayed
+        // position here would replace a restored NULL with a concrete value.
+        let written = if let (true, Some(name)) = (settled && slider, widget.variable()) {
+            Some(Written::Variables(vec![name.to_owned()]))
+        } else {
+            self.evaluator.write_widget(&widget, &value)
+        };
         let modes = match &written {
             Some(Written::Selection(name)) => {
                 self.touch(name);

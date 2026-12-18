@@ -1181,8 +1181,8 @@ impl Pass<'_> {
 
     /// The errors of the variables that the widgets of the script set, and those variables. A
     /// widget is the one writer of its variable after the `DEFAULT`, so a `SET` of the variable
-    /// is an error, wherever it stands, and so is a second widget of another id. A variable
-    /// without a `DEFAULT` is `NULL`, which only a radio group shows, as no chosen item. The
+    /// is an error, wherever it stands, and so is a second widget of another id. A typed variable
+    /// may start as NULL except for a text input, which requires a string. The
     /// checks run after the pass, so a widget in one statement or one Quarto cell checks the
     /// `SET`s and the widgets of every other.
     pub(super) fn check_variables(
@@ -1237,7 +1237,7 @@ impl Pass<'_> {
                     self.error(at, message);
                     continue;
                 }
-            } else if !variable.default && widget.kind != WidgetKind::Radio {
+            } else if !variable.default && widget.kind == WidgetKind::TextInput {
                 let fname = avenger_chart::functions::widgets()
                     .iter()
                     .find(|function| function.kind == widget.kind)
