@@ -91,6 +91,7 @@ pub(crate) struct Component {
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     reads_rows: bool,
+    nested_rows: bool,
     pub(super) state_rows: bool,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
@@ -116,6 +117,15 @@ impl super::script::ScopeItem for Component {
 }
 
 impl Component {
+    fn conditional_types(&self) -> bool {
+        !self.generics.is_empty()
+            && self
+                .body
+                .syntax()
+                .descendants()
+                .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
+    }
+
     /// The view of the body: its last statement, a query.
     pub fn view(&self) -> Option<ast::Query> {
         split_view(&self.body).1
@@ -615,7 +625,11 @@ impl Collected {
         self.chain.push(key);
         self.calls(
             Some(index),
-            calls_in(view.syntax(), &inner, &self.active),
+            calls_in(
+                view.syntax(),
+                &inner,
+                &self.active.scoped(&self.instances, Some(index)),
+            ),
             scope,
         );
         self.chain.pop();
@@ -637,9 +651,10 @@ pub(super) fn instances(
         active: active.clone(),
         ..Default::default()
     };
+    let root = active.scoped(&[], None);
     let calls = |stmt: &ast::Stmt| match stmt {
         ast::Stmt::CreateComponentStmt(_) => Vec::new(),
-        _ => calls_in(stmt.syntax(), callables, active),
+        _ => calls_in(stmt.syntax(), callables, &root),
     };
     // The ids of the script's calls, of all of its statements, which no generated id takes.
     let explicit: Vec<String> = (stmts.iter().flat_map(calls))
@@ -703,7 +718,7 @@ pub(super) fn written_ids(
         .map(|(index, _)| index)
         .collect();
     let mut found: Vec<(String, usize, super::events::Part)> =
-        (super::events::written_ids(stmts, library, active).into_iter())
+        (super::events::written_ids(stmts, library, &active.scoped(&[], None)).into_iter())
             .filter(|(_, at, _)| !matches!(stmts[*at], ast::Stmt::CreateComponentStmt(_)))
             .map(|(id, at, part)| (id, script[at], part))
             .collect();
@@ -723,8 +738,13 @@ pub(super) fn written_ids(
         let wrapped = vec![ast::Stmt::Query(view)];
         let qualifier = &instances[*instance].id;
         found.extend(
-            (super::events::written_ids(&wrapped, library, active).into_iter())
-                .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
+            (super::events::written_ids(
+                &wrapped,
+                library,
+                &active.scoped(instances, Some(*instance)),
+            )
+            .into_iter())
+            .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
         );
     }
     found
@@ -734,7 +754,7 @@ impl super::Pass<'_> {
     /// Records the component or tool that `create` defines. A form that avenger-sql does not run
     /// yet is an error at its place.
     pub(super) fn component(&mut self, create: &ast::CreateComponentStmt) {
-        use super::script::{Found, ParamTy};
+        use super::script::ParamTy;
         use crate::library::Ty;
         let Some(name_path) = create.path() else {
             return;
@@ -1062,31 +1082,10 @@ impl super::Pass<'_> {
         // A call names a component or tool of the scope, or this one, unless a function of the
         // scope has the name, which a call calls first. The view calls components, whose instances
         // are its private parts, and the statements before it call none.
-        let is_component = |pass: &Self, call: &ast::CallExpr| {
-            let Some(path) = call.path().and_then(|path| path.names()) else {
-                return false;
-            };
-            if !matches!(pass.in_scope(&pass.functions, &path), Found::Missing) {
-                return false;
-            }
-            matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name))
-                || !matches!(pass.in_scope(&pass.components, &path), Found::Missing)
-        };
-        let (statements, view) = split_view(&body);
-        let early = (statements.iter())
-            .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
-            .find(|call| self.selected(body.syntax(), call.syntax()) && is_component(self, call));
-        if let Some(call) = early {
-            self.report(
-                call.syntax().text_range(),
-                format!(
-                    "the view of {noun} {name}, the last query of its body, calls components, \
-                     and its other statements call none"
-                ),
-            )
-            .help("call the component in the view, where its instance draws as a part of this one");
+        if generics.validate_tests(self, create.syntax()).is_none() {
             return;
         }
+        let (statements, view) = split_view(&body);
         if let Some((call, chain)) = view
             .as_ref()
             .and_then(|view| self.component_cycle(&name, view.syntax()))
@@ -1129,62 +1128,6 @@ impl super::Pass<'_> {
                 return;
             }
         }
-        // A nested aggregate owns its own GROUP ROWS.
-        let view_rows = view
-            .as_ref()
-            .and_then(|view| super::inputs::source(self, view.syntax()));
-        let mut state_rows = None;
-        for stmt in &statements {
-            let Some(source) = super::inputs::source(self, stmt.syntax()) else {
-                continue;
-            };
-            let selection = match stmt {
-                ast::Stmt::SetStmt(set) => {
-                    set.name_ref().and_then(|n| n.text()).is_some_and(|name| {
-                        params
-                            .iter()
-                            .any(|p| p.selection && p.name.eq_ignore_ascii_case(&name))
-                    })
-                }
-                _ => false,
-            };
-            if selection || !super::inputs::eligible(stmt) {
-                self.report(source.text_range(), super::inputs::INVALID)
-                    .help(super::inputs::HELP);
-                return;
-            }
-            state_rows = Some(source);
-        }
-        let input = state_rows.as_ref().or(view_rows.as_ref());
-        // COLUMN can identify a selection field without reading any rows.
-        let row = params
-            .iter()
-            .find(|p| p.row && (input.is_some() || !p.column));
-        match (row, input) {
-            (Some(param), None) => {
-                let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
-                self.report(
-                    at,
-                    format!(
-                        "{title} {name} takes the row parameter `{}`, so read it with `FROM GROUP ROWS` in the body or view",
-                        param.name
-                    ),
-                )
-                .help("start a query with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
-                return;
-            }
-            (None, Some(source)) => {
-                self.report(
-                    source.text_range(),
-                    format!(
-                        "{title} {name} takes no row parameter, so it has no rows of the call to read"
-                    ),
-                )
-                .help("add a parameter without `NOT AGGREGATE`, a column of the rows of the call, or read a table of the script");
-                return;
-            }
-            _ => {}
-        }
         let defined = (statements.iter()).find_map(|stmt| match stmt {
             ast::Stmt::CreateTableStmt(create)
                 if create.column_list().is_none()
@@ -1213,11 +1156,12 @@ impl super::Pass<'_> {
             ));
             return;
         }
-        self.components.push(Component {
+        let mut component = Component {
             generics,
             types: Types::new(),
-            reads_rows: view_rows.is_some(),
-            state_rows: state_rows.is_some(),
+            reads_rows: false,
+            nested_rows: false,
+            state_rows: false,
             name,
             is_tool,
             orient,
@@ -1234,7 +1178,153 @@ impl super::Pass<'_> {
                 "a component",
                 &mut Vec::new(),
             ),
+        };
+        if !component.conditional_types() && self.component_inputs(&mut component, true).is_none() {
+            return;
+        }
+        self.components.push(component);
+    }
+
+    fn component_inputs(&mut self, component: &mut Component, complete: bool) -> Option<()> {
+        let (statements, view) = split_view(&component.body);
+        let name = &component.name;
+        let params = &component.params;
+        let title = component.title();
+        let definition = component.definition;
+        use super::script::Found;
+        let body = &component.body;
+        let noun = component.noun();
+        let is_component = |pass: &Self, call: &ast::CallExpr| {
+            let Some(path) = call.path().and_then(|path| path.names()) else {
+                return false;
+            };
+            if !matches!(pass.in_scope(&pass.functions, &path), Found::Missing) {
+                return false;
+            }
+            matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(name))
+                || !matches!(pass.in_scope(&pass.components, &path), Found::Missing)
+        };
+        let early = (statements.iter())
+            .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
+            .find(|call| self.selected(body.syntax(), call.syntax()) && is_component(self, call));
+        if let Some(call) = early {
+            self.report(
+                call.syntax().text_range(),
+                format!(
+                    "the view of {noun} {name}, the last query of its body, calls components, \
+                     and its other statements call none"
+                ),
+            )
+            .help("call the component in the view, where its instance draws as a part of this one");
+            return None;
+        }
+        // A nested aggregate owns its own GROUP ROWS.
+        let view_rows = view
+            .as_ref()
+            .and_then(|view| super::inputs::source(self, view.syntax()));
+        let mut state_rows = None;
+        for stmt in &statements {
+            let Some(source) = super::inputs::source(self, stmt.syntax()) else {
+                continue;
+            };
+            let selection = match stmt {
+                ast::Stmt::SetStmt(set) => {
+                    set.name_ref().and_then(|n| n.text()).is_some_and(|name| {
+                        params
+                            .iter()
+                            .any(|p| p.selection && p.name.eq_ignore_ascii_case(&name))
+                    })
+                }
+                _ => false,
+            };
+            if selection || !super::inputs::eligible(stmt) {
+                self.report(source.text_range(), super::inputs::INVALID)
+                    .help(super::inputs::HELP);
+                return None;
+            }
+            state_rows = Some(source);
+        }
+        component.state_rows = state_rows.is_some();
+        if !complete {
+            return Some(());
+        }
+        component.reads_rows = view_rows.is_some();
+        component.nested_rows = component.conditional_types()
+            && view_rows
+                .as_ref()
+                .is_some_and(|source| source.ancestors().any(|n| ast::PipeIf::can_cast(n.kind())));
+        let input = state_rows.as_ref().or(view_rows.as_ref());
+        // COLUMN can identify a selection field without reading any rows.
+        let row = params
+            .iter()
+            .find(|p| p.row && (input.is_some() || !p.column));
+        match (row, input) {
+            (Some(param), None) => {
+                let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
+                self.report(
+                    at,
+                    format!(
+                        "{title} {name} takes the row parameter `{}`, so read it with `FROM GROUP ROWS` in the body or view",
+                        param.name
+                    ),
+                )
+                .help("start a query with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
+                return None;
+            }
+            (None, Some(source)) => {
+                self.report(
+                    source.text_range(),
+                    format!(
+                        "{title} {name} takes no row parameter, so it has no rows of the call to read"
+                    ),
+                )
+                .help("add a parameter without `NOT AGGREGATE`, a column of the rows of the call, or read a table of the script");
+                return None;
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn specialized_inputs(
+        &mut self,
+        component: &mut Component,
+        complete: bool,
+        at: TextRange,
+    ) -> Option<()> {
+        if !component.conditional_types() {
+            return Some(());
+        }
+        let (statements, _) = split_view(&component.body);
+        for stmt in &statements {
+            for test in stmt
+                .syntax()
+                .descendants()
+                .filter_map(ast::TypeTestExpr::cast)
+            {
+                let name = generic::test_name(&test)?.to_ascii_uppercase();
+                if !component.types.contains_key(&name) {
+                    self.error(at,format!("Type {name} is only known in the view. State requires an early argument"));
+                    return None;
+                }
+            }
+        }
+        let saved = std::mem::replace(&mut self.type_args, component.types.clone());
+        if let Some(module) = &component.module {
+            self.module_context.push(module.clone());
+        }
+        let params = std::mem::take(&mut self.params);
+        let origins = std::mem::take(&mut self.static_args);
+        let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
+            pass.component_inputs(component, complete)
         });
+        self.params = params;
+        self.static_args = origins;
+        if component.module.is_some() {
+            self.module_context.pop();
+        }
+        self.type_args = saved;
+        result
     }
 
     /// The result of `plan`, which plans a statement of the body or the view of `instance`: for
@@ -1247,7 +1337,14 @@ impl super::Pass<'_> {
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let locals = std::mem::take(&mut self.locals);
+        let types = self.instances[instance]
+            .definition
+            .as_ref()
+            .map(|d| d.types.clone())
+            .unwrap_or_default();
+        let saved = std::mem::replace(&mut self.type_args, types);
         let value = self.in_component_module(instance, plan);
+        self.type_args = saved;
         self.locals = locals;
         value
     }
@@ -1827,6 +1924,19 @@ impl super::Pass<'_> {
             return Vec::new();
         };
         if let Some(parent) = self.instances[instance].parent {
+            let mut cursor = Some(parent);
+            while let Some(i) = cursor {
+                if self.instances[i].definition.as_ref().is_some_and(|d| {
+                    d.module == component.module && d.name.eq_ignore_ascii_case(&component.name)
+                }) {
+                    self.error(
+                        range,
+                        format!("{} {} calls itself", component.title(), component.name),
+                    );
+                    return Vec::new();
+                }
+                cursor = self.instances[i].parent;
+            }
             self.child_errors(instance, parent, &component);
         }
         let Some(args) = self.component_args(&component, &call) else {
@@ -1872,6 +1982,13 @@ impl super::Pass<'_> {
             };
             if self
                 .specialize_head(&mut component, &args, &mut params, range)
+                .is_none()
+            {
+                return Vec::new();
+            }
+            let complete = !component.params.iter().any(|p| p.row);
+            if self
+                .specialized_inputs(&mut component, complete, range)
                 .is_none()
             {
                 return Vec::new();
@@ -2161,8 +2278,11 @@ impl super::Pass<'_> {
         let Some(view) = outer.view() else {
             return;
         };
-        let marks =
-            super::events::written_ids(&[ast::Stmt::Query(view)], self.library, &self.active);
+        let marks = super::events::written_ids(
+            &[ast::Stmt::Query(view)],
+            self.library,
+            &self.active.scoped(&self.instances, Some(parent)),
+        );
         if (marks.iter()).any(|(id, _, _)| id.eq_ignore_ascii_case(&local)) {
             self.report(
                 range,
@@ -2580,7 +2700,9 @@ impl super::Pass<'_> {
                 }
             }
         }
-        self.check_self_filter(&definition, &args, call);
+        if !definition.conditional_types() || !definition.params.iter().any(|p| p.row) {
+            self.check_self_filter(&definition, &args, call);
+        }
         let bound = self.bindings[instance].as_ref()?.params.clone();
         if definition.module.is_none() {
             self.planned_bodies.push(definition.definition);
@@ -2864,10 +2986,32 @@ impl super::Pass<'_> {
                     )?;
                 }
             }
-            self.instances[instance].definition.as_mut()?.types = types;
+            let mut specialized = definition.clone();
+            specialized.types = types;
+            self.specialized_inputs(&mut specialized, true, range)?;
+            if specialized.conditional_types() {
+                self.check_self_filter(&specialized, args, &self.instances[instance].call.clone());
+            }
+            self.instances[instance].definition = Some(specialized);
         }
-        self.bindings[instance].as_mut()?.fields = fields;
-        if self.projects_input(instance) {
+        let current = self.instances[instance].definition.clone();
+        let definition = current.as_ref().unwrap_or(definition);
+        let binding = self.bindings[instance].as_mut()?;
+        binding.fields = fields;
+        if !definition.generics.is_empty() {
+            binding.params.clone_from(&bound);
+        }
+        // A nested query in a selected arm cannot consume the top-level
+        // group frame. Give it a private projection of this call's rows.
+        if definition.nested_rows && self.group_rows.last()?.has_keys() {
+            self.report(
+                range,
+                "A conditional subquery over GROUP ROWS requires an ungrouped component call",
+            )
+            .help("Start the view with FROM GROUP ROWS to read each group separately");
+            return None;
+        }
+        if definition.nested_rows || self.projects_input(instance) {
             self.project_input(instance, columns, &records, range)?;
             if !definition.is_tool {
                 self.group_rows.last_mut()?.field_only_calls.push(range);

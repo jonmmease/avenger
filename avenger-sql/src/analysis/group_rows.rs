@@ -190,6 +190,12 @@ pub(super) fn dropping_operator(at: &SyntaxNode, name: &str) -> Option<&'static 
     })
 }
 
+impl Frame {
+    pub(super) fn has_keys(&self) -> bool {
+        !self.keys.is_empty()
+    }
+}
+
 impl Pass<'_> {
     /// Begins the frame of the items of an aggregate over `input` by the group expressions
     /// `keys`.

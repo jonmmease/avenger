@@ -274,3 +274,78 @@ async fn static_if_uses_the_selected_bound() {
         .iter()
         .any(|e| e.0.contains("Inferred T")));
 }
+
+#[test]
+fn private_state_cannot_wait_for_a_row_type() {
+    let sql="CREATE COMPONENT label<T>(v T) BEGIN
+        DECLARE n INT64;
+        SET n=(FROM one_row |> IF T IS INT64 THEN (|> WHERE EXISTS(FROM GROUP ROWS)) |> AGGREGATE COUNT(*));
+        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+    END;
+    FROM t |> AGGREGATE label(x) AS chart";
+    let errors = pass::errors(sql);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("only known in the view")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn conditional_recursion_only_fails_for_the_active_instance() {
+    let decl = "CREATE COMPONENT label<T>(v T NOT AGGREGATE) BEGIN
+        FROM one_row |> IF T IS STRING THEN (|> SELECT label(v) AS chart)
+        ELSE (|> AGGREGATE mark_text(text=>CAST(v AS STRING)) AS chart);
+    END;";
+    let sql = format!("{decl} FROM one_row |> SELECT label(5) AS chart");
+    assert!(pass::errors(&sql).is_empty(), "{:?}", pass::errors(&sql));
+    let errors = pass::errors(&sql.replace("label(5)", "label('abc')"));
+    assert!(
+        errors.iter().any(|e| e.0.contains("calls itself")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn conditional_view_reads_only_its_instances_rows() {
+    let module = "MODULE labels;
+CREATE PUBLIC COMPONENT label<T>(v T COLUMN) BEGIN
+  FROM one_row |> IF T IS INT64 THEN (
+    |> SELECT (FROM GROUP ROWS |> AGGREGATE COUNT(*)) AS n
+    |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart
+  ) ELSE (|> AGGREGATE mark_text(text => 'none') AS chart);
+END;";
+    let catalog = pass::catalog().with_module(&["labels"], module);
+    let sql = "IMPORT MODULE labels; FROM t |> AGGREGATE labels.label(x) AS chart";
+    for query in [sql.to_string(), sql.replace("label(x)", "label(s)")] {
+        let output = pass::run_in(&pass::session(), &catalog, &query)
+            .await
+            .unwrap();
+        assert_eq!(output[0].num_rows(), 1);
+    }
+}
+
+#[test]
+fn each_parent_discovers_its_own_child() {
+    let declarations = "DECLARE n INT64 DEFAULT 1;
+DECLARE s STRING DEFAULT 'hi';
+CREATE COMPONENT numeric_child(v INT64 NOT AGGREGATE) BEGIN
+    FROM UNNEST([CAST(v AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
+END;
+CREATE COMPONENT string_child(v STRING NOT AGGREGATE) BEGIN
+    FROM UNNEST([v]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
+END;
+CREATE COMPONENT wrapper<T>(v T NOT AGGREGATE) BEGIN
+    FROM one_row |> IF T IS INT64 THEN (|> SELECT numeric_child(v) AS chart)
+        ELSE (|> SELECT string_child(v) AS chart);
+END;";
+    let num = "wrapper(n, id => 'num')";
+    let text = "wrapper(s, id => 'str')";
+    for (a, b) in [(text, num), (num, text)] {
+        let errors = pass::errors(&format!(
+            "{declarations} FROM one_row |> SELECT vconcat({a}, {b}) AS chart"
+        ));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}

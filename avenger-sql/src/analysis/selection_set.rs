@@ -84,7 +84,7 @@ impl Ids {
             .collect();
         ids.reserved
             .extend(instances.iter().map(|i| i.id.to_ascii_lowercase()));
-        ids.scope(stmts, &selections, None, "", active);
+        ids.scope(stmts, &selections, None, "", &active.scoped(&[], None));
         for (index, instance) in instances.iter().enumerate() {
             let Some(body) = &instance.body else { continue };
             let Some(create) = body
@@ -107,7 +107,7 @@ impl Ids {
                 &targets,
                 Some(index),
                 &format!("{}.", instance.id),
-                active,
+                &active.scoped(instances, Some(index)),
             );
         }
         ids
