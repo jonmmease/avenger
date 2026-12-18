@@ -507,12 +507,12 @@ async fn a_selector_can_be_compared_to_another_selector() {
 
 #[test]
 fn a_child_can_use_a_type_bound_by_its_parents_view() {
-    let sql = "CREATE COMPONENT child(label STRING NOT AGGREGATE) BEGIN
-        FROM one_row |> AGGREGATE mark_text(text=>label) AS chart;
+    let sql = "CREATE COMPONENT child(matches BOOL NOT AGGREGATE) BEGIN
+        FROM one_row |> AGGREGATE mark_text(text=>IF(matches, 'same','different')) AS chart;
     END;
     CREATE COMPONENT parent<T,U>(v T, initial U NOT AGGREGATE) BEGIN
         FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
-        |> SELECT child(IF(T IS U, 'same','different')) AS chart;
+        |> SELECT child(T IS U) AS chart;
     END;
     FROM t |> AGGREGATE parent(x,1) AS chart";
     for state in [
