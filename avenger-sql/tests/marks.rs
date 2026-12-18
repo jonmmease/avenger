@@ -791,7 +791,8 @@ async fn a_canvas_selects_by_keys_only() {
 async fn layer_can_replace_a_flexible_width_and_a_fixed_height() {
     let result = chart(
         "FROM t |> AGGREGATE layer(
-         mark_symbol(x => a, min_width => 60, preferred_width => 160, height => 40),
+         mark_symbol(x => a, min_width => 60, preferred_width => 160, max_width => 180, height => 40),
+         mark_symbol(x => a, max_width => 200),
          width => 240, preferred_height => 80) AS chart",
     )
     .await;
@@ -799,8 +800,13 @@ async fn layer_can_replace_a_flexible_width_and_a_fixed_height() {
         panic!()
     };
     assert_eq!(
-        (plot.width, plot.min_width, plot.preferred_width),
-        (Some(240.), None, None)
+        (
+            plot.width,
+            plot.min_width,
+            plot.preferred_width,
+            plot.max_width
+        ),
+        (Some(240.), None, None, None)
     );
     assert_eq!((plot.height, plot.preferred_height), (None, Some(80.)));
 }

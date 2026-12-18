@@ -976,9 +976,9 @@ FROM one_row
   a canvas's natural size. Without a preference, those sizes still take
   priority over the stylesheet's intrinsic size. Use a fixed `width` or
   `height` without a minimum or preference on that axis. On a `layer`, a fixed
-  length replaces the marks' minimum and preference on that axis. A minimum
-  or preference on the layer replaces the marks' fixed length. Other bounds
-  still combine and must agree.
+  length replaces the marks' minimum, preference and maximum on that axis.
+  A minimum or preference on the layer replaces the marks' fixed length.
+  Otherwise the bounds from different marks must agree.
 - In CSS, target `plot-area` for the drawing surface. The preferred sizes map
   to `contain-intrinsic-width` and `contain-intrinsic-height`. In a `layout`,
   `item` sizes the entire child including its guides. For example,

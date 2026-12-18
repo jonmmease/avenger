@@ -380,8 +380,8 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
                 }
                 inherit_size!($min);
                 inherit_size!($preferred);
+                inherit_size!($max);
             }
-            inherit_size!($max);
         };
     }
     inherit_axis!(width, min_width, preferred_width, max_width);
