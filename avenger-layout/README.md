@@ -192,15 +192,23 @@ or `Warning` need to handle the new variants.
 
 ## Control sizes and spacing
 
-`min_size` and `max_size` bound a node's content. For a container, that content
-includes its tracks and gaps. Borders, padding and contained guides add to those bounds.
+`min_size`, `max_size` and the per-axis limits bound the placed border box
+(`Region::boxed`). They include used border widths, padding and contained guides.
+A parent's slot can be larger. Exported guides extend the outer rectangle.
 Nodes stretch to their slots by default, subject to their maximum sizes.
 `Placement::fit(position)` uses the node's max-content size within the available
 space and size bounds, or its minimum if no max-content size is provided.
 
 Max-content is the size content would take without a space constraint, such as
 the width of unwrapped text. Declare it with `Leaf::max_content`, or return it from
-`Measure::max_content`.
+`Measure::max_content`. Intrinsic sizes, measurement callbacks and leaf aspect
+ratios describe content. The solver adds the space inside the border once.
+
+To reserve a drawing area, use `Leaf::content_bounds(min, max)`. For example,
+`.content_bounds(Size::new(400., 0.), Size::new(400., f32::INFINITY))`
+keeps a plot 400 units wide. A contained 30-unit axis makes the box 430 units
+wide. An exported axis leaves the box at 400 and extends the outer width to 430.
+A hard drawing minimum takes precedence over a smaller box limit and can overflow.
 
 Use `HConcat::track` for a column and `VConcat::track` for a row. `tracks` sets the
 default for all their tracks. These indices count tracks, including spans, rather
@@ -398,8 +406,9 @@ the solver rounds each border width up to a whole device pixel.
 
 For example, a 200-unit box with a 4-unit border and 16 units of padding
 on each side has 160 units for content. A 30-unit guide exported on the left
-extends the outer width to 230. The minimum and maximum sizes on the node
-apply to its content.
+extends the outer width to 230. Containing the guide instead leaves 130 units
+for content. With no guide, `max_width(160.)` caps a shrinkable card at 160
+units and leaves 120 for content.
 
 | Region field | Left edge | Width |
 | --- | ---: | ---: |
@@ -467,8 +476,9 @@ assert_eq!(solution.region(&1).unwrap().outer, Rect::new(150., 0., 150., 100.));
 
 - Signed offsets can move a box beyond the frame. When insets cross,
   the available length is zero at the start inset.
-- The requested size, minimum and maximum include borders, padding and guides.
-  A minimum can make the box larger than the available space.
+- The requested size, minimum and maximum include borders, padding and
+  contained guides. Insets pin the child's border edge. Exported guides can
+  extend past that edge. A minimum can make the box larger than the available space.
   With two insets or neither, `placement.position` aligns the box.
 - Use `.frame(Frame::Padding)` to include the host's padding,
   `Frame::Outer` to include its guides, or `Frame::Root` for the enclosing

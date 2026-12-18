@@ -159,6 +159,9 @@ fn out_of_range_values_are_rejected() {
 fn a_maximum_below_the_minimum_is_rejected() {
     let cases: Vec<L> = vec![
         leaf().max_width(5.0).into(),
+        leaf()
+            .content_bounds(Size::new(20., 10.), Size::new(10., 10.))
+            .into(),
         HConcat::new([leaf()])
             .min_width(50.0)
             .max_width(20.0)

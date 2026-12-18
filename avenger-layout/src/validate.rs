@@ -283,8 +283,10 @@ pub(crate) fn validate<Id: Eq + Hash>(
             NodeKind::Leaf {
                 aspect,
                 min_content_width,
+                content_bounds: [min, max],
                 ..
             } => {
+                check_size(path, *min, *max)?;
                 if let Some(width) = min_content_width {
                     non_negative(path, "min-content width", *width)?;
                 }

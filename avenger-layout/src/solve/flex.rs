@@ -55,8 +55,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
         if self.tree.flex(node).is_none() {
             return state.box_min[node];
         }
-        f64::from(self.tree.nodes[node].min.along(direction))
-            .max(self.slab_length_min(direction, node))
+        self.content_limits(node, direction)[0].max(self.slab_length_min(direction, node))
             + state.contain[node].iter().sum::<f64>()
     }
 
@@ -128,16 +127,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             };
             (minimum, preferred)
         };
-        let n = &self.tree.nodes[node];
-        let min = minimum
-            .max(f64::from(n.min.along(dir)))
-            .max(self.slab_length_min(dir, node));
-        self.set_box(
-            dir,
-            node,
-            min,
-            preferred.min(f64::from(n.max.along(dir))).max(min),
-        );
+        self.set_box(dir, node, minimum, preferred);
     }
 
     pub(super) fn allocate_flex(

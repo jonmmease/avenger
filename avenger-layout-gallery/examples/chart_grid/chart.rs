@@ -202,7 +202,9 @@ impl Chart {
     /// The page: two matched columns, with the third plot spanning both.
     fn layout(&self) -> Layout<ChartId> {
         let plot = |index: usize| {
-            let mut plot = Leaf::new().min_size(MIN_PLOT).id(ChartId::Plot(index));
+            let mut plot = Leaf::new()
+                .content_bounds(MIN_PLOT, Size::new(f32::INFINITY, f32::INFINITY))
+                .id(ChartId::Plot(index));
             for part in PARTS {
                 plot = plot
                     .slab(Side::Left, Slab::new().id(ChartId::YAxis(index, part)))

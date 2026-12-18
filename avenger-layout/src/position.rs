@@ -41,7 +41,7 @@ pub struct BoxPlacement {
     pub start: Option<Offset>,
     pub end: Option<Offset>,
     pub placement: Placement,
-    /// An explicit box length overrides fit/stretch. All lengths include borders, padding and guides.
+    /// An explicit box length overrides fit/stretch. Lengths include borders, padding and contained guides.
     pub size: Option<f32>,
     pub min: Option<f32>,
     pub max: Option<f32>,

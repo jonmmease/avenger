@@ -25,7 +25,11 @@ const H: Direction = Direction::Horizontal;
 const V: Direction = Direction::Vertical;
 
 fn leaf(width: f32, height: f32) -> Leaf<Id> {
-    Leaf::new().min_size(Size::new(width, height))
+    // The dimensions in these fixtures describe the drawing surface.
+    Leaf::new().content_bounds(
+        Size::new(width, height),
+        Size::new(f32::INFINITY, f32::INFINITY),
+    )
 }
 
 fn auto(count: usize) -> Vec<Track> {

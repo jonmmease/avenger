@@ -124,3 +124,78 @@ fn a_flex_row_shrinks_by_base_size_and_recovers_on_resize() {
         }
     }
 }
+
+#[test]
+fn declared_width_counts_only_the_guides_inside_the_border() {
+    use avenger_layout::{Overflow, Side, Slab};
+    for (guide, outer, content) in [
+        (None, 200., 160.),
+        (Some(Overflow::Propagate), 230., 160.),
+        (Some(Overflow::Contain), 200., 130.),
+    ] {
+        let mut card = Leaf::new()
+            .id(1)
+            .min_width(200.)
+            .max_width(200.)
+            .border(Edges::all(4.))
+            .padding(Edges::all(16.));
+        if let Some(policy) = guide {
+            card = card
+                .slab(Side::Left, Slab::new().min_width(30.))
+                .overflow(Side::Left, policy);
+        }
+        let layout: Layout = HConcat::new([card]).into();
+        let natural = layout.solve(&SolveOptions::default()).unwrap();
+        let fixed = layout
+            .solve(&SolveOptions::sized(
+                natural.size().width,
+                natural.size().height,
+            ))
+            .unwrap();
+        for solution in [&natural, &fixed] {
+            let card = solution.region(&1).unwrap();
+            assert_eq!(
+                (card.outer.width, card.boxed.width, card.content.width),
+                (outer, 200., content)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fixed_plot_area_keeps_its_width_with_an_axis_inside_or_outside() {
+    use avenger_layout::{Overflow, Side, Slab};
+    for (policy, boxed) in [(Overflow::Contain, 430.), (Overflow::Propagate, 400.)] {
+        let plot = Leaf::new()
+            .id(1)
+            .content_bounds(Size::new(400., 0.), Size::new(400., f32::INFINITY))
+            .slab(Side::Left, Slab::new().min_width(30.))
+            .overflow(Side::Left, policy);
+        let layout: Layout = HConcat::new([plot]).into();
+        for options in [SolveOptions::default(), SolveOptions::sized(600., 200.)] {
+            let solution = layout.solve(&options).unwrap();
+            let r = solution.region(&1).unwrap();
+            assert_eq!(
+                (r.outer.width, r.boxed.width, r.content.width),
+                (430., boxed, 400.)
+            );
+        }
+    }
+}
+
+#[test]
+fn natural_width_uses_the_height_left_below_a_contained_title() {
+    use avenger_layout::{Side, Slab};
+    let layout: Layout = Leaf::new()
+        .id(1)
+        .max_content(Size::new(400., 200.))
+        .natural_aspect(2.)
+        .max_height(160.)
+        .padding(Edges::all(5.))
+        .slab(Side::Top, Slab::new().min_height(20.))
+        .into();
+    let solution = layout.solve(&SolveOptions::default()).unwrap();
+    let r = solution.region(&1).unwrap();
+    assert_eq!((r.boxed.width, r.boxed.height), (270., 160.));
+    assert_eq!((r.content.width, r.content.height), (260., 130.));
+}

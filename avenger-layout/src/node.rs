@@ -477,6 +477,7 @@ pub struct Leaf<Id = usize> {
     pub(crate) max_content: Option<Size>,
     pub(crate) aspect: Option<f32>,
     pub(crate) min_content_width: Option<f32>,
+    pub(crate) content_bounds: [Size; 2],
     /// Axes that derive their natural size from the ratio. With neither
     /// axis selected, an aspect ratio constrains the final rectangle.
     pub(crate) natural_aspect: [bool; 2],
@@ -498,6 +499,7 @@ impl<Id> Leaf<Id> {
             max_content: None,
             aspect: None,
             min_content_width: None,
+            content_bounds: [Size::ZERO, UNBOUNDED],
             natural_aspect: [false; 2],
         }
     }
@@ -515,6 +517,14 @@ impl<Id> Leaf<Id> {
     /// [`Measure::max_content`](crate::Measure::max_content) instead.
     pub fn max_content(mut self, size: Size) -> Self {
         self.max_content = Some(size);
+        self
+    }
+
+    /// Bound a drawing surface independently of its border box. For example,
+    /// a fixed plot width still needs space for any axes inside the box.
+    /// Use `f32::INFINITY` for an unbounded maximum.
+    pub fn content_bounds(mut self, min: Size, max: Size) -> Self {
+        self.content_bounds = [min, max];
         self
     }
 
@@ -549,7 +559,7 @@ impl<Id> Leaf<Id> {
         self
     }
 
-    common_methods!("leaf's content", common);
+    common_methods!("leaf's border box", common);
 }
 
 /// A leaf attached to one side of a node, outside its content, such as an axis, facet labels, or a
@@ -862,10 +872,10 @@ macro_rules! rule_methods {
 /// A grid's children are separate cells: an [`HConcat`] or [`VConcat`] in a grid cell starts its own
 /// table.
 ///
-/// A grid's minimum and maximum size bound its content, its tracks and gaps, as a leaf's bound
-/// its content, so borders, padding and contained slabs add to them. A minimum that is larger than the
-/// tracks need grows them as a larger canvas would, and a grid larger than its maximum keeps its
-/// maximum and is placed in its slot by its placement.
+/// A grid's minimum and maximum sizes bound its border box. Its tracks and gaps use
+/// the space left after borders, padding and contained slabs. Extra space from a
+/// minimum grows the tracks as a larger canvas would. Placement aligns a grid
+/// that reaches its maximum inside a larger slot.
 #[derive(Clone, Debug)]
 pub struct Grid<Id = usize> {
     pub(crate) common: Common<Id>,
@@ -951,7 +961,7 @@ impl<Id> Grid<Id> {
         self
     }
 
-    common_methods!("grid's content, its tracks and gaps", common);
+    common_methods!("grid's border box", common);
 }
 
 /// The settings that [`HConcat`] and [`VConcat`] share.
@@ -1005,8 +1015,8 @@ macro_rules! sequence {
         #[doc = concat!("  sequence in the table declares for it, and a ", $along, " that no sequence declares is")]
         ///   `Fr(1)`. Two sequences that declare different sizes for one track fail validation.
         ///
-        /// Its minimum and maximum size bound its content, its tracks and gaps, as a [`Grid`]'s
-        /// do. In a sequence that joins its parent's table, a minimum spreads over the tracks
+        /// Its size limits bound its border box, as a [`Grid`]'s do.
+        /// In a sequence that joins its parent's table, a minimum spreads over the tracks
         /// that it spans, as a spanning child's does. Only the outermost sequence of a table
         /// can take a maximum, a border, padding, a placement, `distribute` or a contained side.
         #[derive(Clone, Debug)]
@@ -1059,7 +1069,7 @@ macro_rules! sequence {
 
             rule_methods!(sequence.rules);
 
-            common_methods!("sequence's content, its tracks and gaps", sequence.common);
+            common_methods!("sequence's border box", sequence.common);
         }
 
         impl<Id> From<$name<Id>> for Layout<Id> {
@@ -1154,7 +1164,7 @@ impl<Id> Wrap<Id> {
 
     rule_methods!(rules);
 
-    common_methods!("wrap's content, its tracks and gaps", common);
+    common_methods!("wrap's border box", common);
 }
 
 impl<Id> From<Wrap<Id>> for Layout<Id> {
@@ -1218,7 +1228,7 @@ impl<Id> Flow<Id> {
         self
     }
 
-    common_methods!("flow's content, its tracks and gaps", common);
+    common_methods!("flow's border box", common);
 }
 
 impl<Id> From<Flow<Id>> for Layout<Id> {
@@ -1326,7 +1336,7 @@ impl<Id> Flex<Id> {
         self
     }
 
-    common_methods!("flex container's content", common);
+    common_methods!("flex container's border box", common);
 }
 
 impl<Id> From<Flex<Id>> for Layout<Id> {

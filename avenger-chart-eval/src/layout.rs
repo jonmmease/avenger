@@ -1688,12 +1688,12 @@ impl Lowering<'_> {
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_area_style(plot);
         let [width, height] = ids.bounds[plot];
-        let mut leaf = Leaf::new()
-            .id(id)
-            .min_width(width.min)
-            .max_width(width.max)
-            .min_height(height.min)
-            .max_height(height.max);
+        // Plot-area lengths describe the drawing surface. The solver
+        // measures any axes that also need space inside the plot box.
+        let mut leaf = Leaf::new().id(id).content_bounds(
+            Size::new(width.min, height.min),
+            Size::new(width.max, height.max),
+        );
         if width.max.is_finite() && style.number(Property::Width).is_none() {
             leaf = leaf.place(Direction::Horizontal, Placement::stretch(plot_align(style)));
         }

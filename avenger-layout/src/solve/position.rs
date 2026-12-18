@@ -54,8 +54,8 @@ pub(super) fn finite(rect: Rect) -> bool {
 }
 
 impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
-    /// Guides outside the allocated box. Flush guides reserve no space
-    /// in flow but still count when we pin the visible edge of a panel.
+    /// Guides outside the border contribute to the outer frame and overflow.
+    /// They do not move a pinned border edge.
     fn outside(&self, node: usize, dir: Direction) -> [f64; 2] {
         let state = &self.states[dir.index()];
         let entry = &self.tree.nodes[node];
@@ -219,10 +219,8 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
         minimum: f64,
     ) -> (f64, f64) {
         let state = &self.states[dir.index()];
-        let [before, after] = self.outside(root, dir);
-        let extra = before + after;
-        let mut min = (minimum + extra).max(f64::from(placement.min.unwrap_or_default()));
-        let mut max = (box_max(self.tree, state, root, dir) + extra)
+        let mut min = minimum.max(f64::from(placement.min.unwrap_or_default()));
+        let mut max = box_max(self.tree, state, root, dir)
             .min(placement.max.map_or(f64::INFINITY, f64::from));
         // Enforce pixel bounds before alignment. Expanding from the start
         // afterward would move a pinned end edge by a device pixel.
@@ -230,8 +228,8 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             min = snap.up(min);
             max = snap.down(max);
         }
-        let (delta, size) = placement.allocate(span, state.box_fit[root] + extra, min, max);
-        (delta + before, delta + size - after)
+        let (delta, size) = placement.allocate(span, state.box_fit[root], min, max);
+        (delta, delta + size)
     }
 
     /// Keep relative moves out of intrinsic and track calculations. Translate each

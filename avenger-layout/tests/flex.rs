@@ -369,7 +369,12 @@ fn snapping_preserves_hard_floors_after_collecting_lines() {
 
 #[test]
 fn wrapping_uses_the_same_snapped_borders_as_placement() {
-    let card = |id| Leaf::new().id(id).min_width(60.).border(Edges::all(1.25));
+    let card = |id| {
+        Leaf::new()
+            .id(id)
+            .content_bounds(Size::new(60., 0.), Size::new(f32::INFINITY, f32::INFINITY))
+            .border(Edges::all(1.25))
+    };
     let row: Layout = Flex::wrap(FlexWrap::Greedy)
         .child(card(0))
         .child(card(1))
@@ -381,6 +386,13 @@ fn wrapping_uses_the_same_snapped_borders_as_placement() {
     let measured = row.measure(&options, &mut ()).unwrap();
     for (width, expected) in [(126.5, 1), (126.3, 2), (126.5, 1)] {
         let result = measured.resize(Size::new(width, 80.)).unwrap();
+        let fresh = row
+            .solve(&SolveOptions {
+                width: Some(width),
+                ..options
+            })
+            .unwrap();
+        assert_eq!(result.region(&0), fresh.region(&0));
         assert_eq!(lines(&result), expected);
         let r = result.region(&0).unwrap();
         assert_eq!(r.padding, r.content);
@@ -601,14 +613,17 @@ fn nested_grids_flex_and_overlay_solve_in_dependency_order() {
 #[test]
 fn flex_children_contain_their_own_guides_across_outer_sharing_rules() {
     let panel = |id, width| {
-        Leaf::new().min_width(25.).id(id).slab(
-            Side::Left,
-            Slab::new()
-                .id(id + 2)
-                .tag("axis")
-                .content_key("y")
-                .min_width(width),
-        )
+        Leaf::new()
+            .content_bounds(Size::new(25., 0.), Size::new(f32::INFINITY, f32::INFINITY))
+            .id(id)
+            .slab(
+                Side::Left,
+                Slab::new()
+                    .id(id + 2)
+                    .tag("axis")
+                    .content_key("y")
+                    .min_width(width),
+            )
     };
     let row = Flex::row().child(panel(0, 10.)).child(panel(1, 20.));
     let layout: Layout = Grid::new([Track::auto()], [Track::auto()])
@@ -735,7 +750,7 @@ fn many_single_item_lines_and_empty_rows() {
 
 #[test]
 fn bare_flex_items_use_the_basis_at_natural_size() {
-    for (border, max, width) in [(4., 200., 200.), (4., 120., 160.), (0., 120., 152.)] {
+    for (border, max, width) in [(4., 200., 200.), (4., 120., 120.), (0., 120., 120.)] {
         let card = Leaf::new()
             .id(0)
             .max_width(max)
@@ -784,7 +799,7 @@ fn snapped_content_and_grid_children_stay_inside_the_border() {
 fn border_and_padding_count_once_in_auto_and_definite_sizes() {
     let card = Leaf::new()
         .id(0)
-        .min_size(Size::new(160., 160.))
+        .max_content(Size::new(160., 160.))
         .border(Edges::all(4.))
         .padding(Edges::all(16.));
     let grid: Layout = Grid::new([Track::auto()], [Track::auto()])
@@ -826,7 +841,7 @@ fn a_placed_outer_box_excludes_unused_slot_space_and_includes_padding() {
     for border in [0., 2.] {
         let leaf = Leaf::new()
             .id(0)
-            .max_width(60.)
+            .max_width(70.)
             .border(Edges::all(border))
             .padding(Edges::all(5. - border))
             .place(Direction::Horizontal, Placement::stretch(Position::Center));
@@ -842,4 +857,36 @@ fn a_placed_outer_box_excludes_unused_slot_space_and_includes_padding() {
         assert_eq!(r.padding.x, 65. + border);
         assert_eq!(r.content, Rect::new(70., 5., 60., 30.));
     }
+}
+
+#[test]
+fn a_box_limit_leaves_room_for_used_borders_before_distributing_content() {
+    for (width, expected) in [(160., 120.), (20., 0.)] {
+        let card = Leaf::new()
+            .id(0)
+            .border(Edges::all(4.))
+            .padding(Edges::all(16.))
+            .max_content(Size::new(160., 20.))
+            .max_width(width);
+        let page: Layout = Flex::row().child(card).into();
+        let result = page.solve(&SolveOptions::default()).unwrap();
+        let r = result.region(&0).unwrap();
+        assert_eq!(r.boxed.width, expected + 40.);
+        assert_eq!(r.content.width, expected);
+    }
+    let card = Leaf::new()
+        .id(0)
+        .min_width(200.)
+        .max_width(200.)
+        .border(Edges::all(1.25));
+    let page: Layout = Flex::row().child(card).into();
+    let result = page
+        .solve(&SolveOptions {
+            pixel_ratio: Some(1.25),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = result.region(&0).unwrap();
+    assert_eq!(r.boxed.width, 200.);
+    assert!((r.content.width - 196.8).abs() < 0.001);
 }

@@ -83,6 +83,7 @@ pub(crate) enum NodeKind {
     Leaf {
         aspect: Option<f32>,
         min_content_width: Option<f32>,
+        content_bounds: [Size; 2],
         natural_aspect: [bool; 2],
     },
     Flex(Box<FlexNode>),
@@ -341,6 +342,7 @@ impl<Id: Clone> Tree<Id> {
             Layout::Leaf(leaf) => NodeKind::Leaf {
                 aspect: leaf.aspect,
                 min_content_width: leaf.min_content_width,
+                content_bounds: leaf.content_bounds,
                 natural_aspect: leaf.natural_aspect,
             },
             Layout::Flex(flex) => NodeKind::Flex(Box::new(FlexNode {

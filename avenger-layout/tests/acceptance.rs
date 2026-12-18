@@ -16,7 +16,11 @@ const H: Direction = Direction::Horizontal;
 const V: Direction = Direction::Vertical;
 
 fn leaf(width: f32, height: f32) -> Leaf<Id> {
-    Leaf::new().min_size(Size::new(width, height))
+    // The dimensions in these fixtures describe the drawing surface.
+    Leaf::new().content_bounds(
+        Size::new(width, height),
+        Size::new(f32::INFINITY, f32::INFINITY),
+    )
 }
 
 fn auto(count: usize) -> Vec<Track> {
@@ -574,8 +578,9 @@ fn an_aspect_leaf_is_as_tall_as_its_width_gives_under_a_free_height() {
     assert_eq!(natural.size(), Size::new(200.0, 120.0));
     // A maximum height stops the map, which then fits its width to its aspect.
     let capped = at(map().max_height(150.0).into(), &width_only(600.0));
-    assert_eq!(capped.size(), Size::new(600.0, 170.0));
-    assert_eq!(length(content(&capped, "map")), [300.0, 150.0]);
+    // The 20-unit title leaves 130 units of drawing height.
+    assert_eq!(capped.size(), Size::new(600.0, 150.0));
+    assert_eq!(length(content(&capped, "map")), [260.0, 130.0]);
 
     // In a column, each map is as tall as the width of the column gives.
     let column = VConcat::new([map(), titled("second", "second title")]);
@@ -3801,7 +3806,7 @@ fn canvas_padding_is_reserved_around_the_root() {
 #[test]
 fn a_root_larger_than_its_canvas_keeps_its_minimum() {
     let root = Leaf::new()
-        .min_size(Size::new(100.0, 50.0))
+        .min_size(Size::new(140.0, 90.0))
         .padding(Edges::all(20.0))
         .id("root");
     let solution = L::from(root)
