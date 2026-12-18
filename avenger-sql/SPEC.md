@@ -1560,3 +1560,5 @@ FROM UNNEST([DATE '2026-01-01']) AS d |> SELECT d AS stamp |> CALL daily_counts(
 ```
 
 Combine type tests with `OR` or `AND` and other constant conditions. Row values cannot participate in the condition. Ordinary predicates such as `IS NULL` keep their meaning.
+
+In generic components and tools, a type test in a private state statement can use only types fixed by the early arguments. The view can also test types inferred from row arguments. Each instance discovers only the children of its selected branches. For a grouped call, start the view with `FROM GROUP ROWS` and put the type test after it. A conditional subquery over `GROUP ROWS` requires an ungrouped call.

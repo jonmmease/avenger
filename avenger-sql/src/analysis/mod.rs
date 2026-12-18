@@ -428,6 +428,7 @@ fn scheduled_tables(
         if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) {
             continue;
         }
+        let active = active.scoped(instances, entry.instance());
         for source in stmt
             .syntax()
             .descendants()
@@ -2267,7 +2268,11 @@ impl<'a> Round<'a> {
         if strict {
             pass.shapes = (entries.iter())
                 .map(|entry| match entry.statement() {
-                    Some(stmt) => events::shapes(std::slice::from_ref(stmt), active).remove(0),
+                    Some(stmt) => events::shapes(
+                        std::slice::from_ref(stmt),
+                        &active.scoped(&pass.instances, entry.instance()),
+                    )
+                    .remove(0),
                     None => events::Shape::default(),
                 })
                 .collect();
@@ -2332,7 +2337,7 @@ pub(crate) struct Pass<'a> {
     deferred: Option<usize>,
     inline_depth: usize,
     guard_errors: Vec<(usize, TextRange)>,
-    active_arms: Vec<ast::Subpipeline>,
+    active_arms: Vec<pipe_if::Reached>,
     active: pipe_if::Active,
     inputs: inputs::Inputs,
     planned: Vec<Statement>,
@@ -2837,7 +2842,10 @@ impl Pass<'_> {
                     pass.instance = None;
                     return;
                 }
-                pass.named = events::named_parts(stmt.syntax(), &pass.active);
+                pass.named = events::named_parts(
+                    stmt.syntax(),
+                    &pass.active.scoped(&pass.instances, pass.instance),
+                );
                 let (prefix, at) = pass.instance_errors(*instance);
                 // The body reads the values of the instance's parameters.
                 let params = (pass.bindings[*instance].as_ref())
@@ -2853,7 +2861,10 @@ impl Pass<'_> {
                 (stmt.syntax().text_range(), planned)
             }
             component::Entry::Script(stmt) => {
-                pass.named = events::named_parts(stmt.syntax(), &pass.active);
+                pass.named = events::named_parts(
+                    stmt.syntax(),
+                    &pass.active.scoped(&pass.instances, pass.instance),
+                );
                 let planned = pass.script_statement(stmt, data);
                 (stmt.syntax().text_range(), planned)
             }
