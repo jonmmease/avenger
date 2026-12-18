@@ -154,6 +154,9 @@ enum Place {
 }
 
 fn local_node(node: &mut proto::Node, place: Place) {
+    if let Some(item) = node.guide.as_mut().and_then(|g| g.item.as_mut()) {
+        distinct(&mut item.classes);
+    }
     match node.node.as_mut().expect("a valid node has a kind") {
         Node::Plot(plot) => local_plot(plot, place),
         Node::Text(t) => distinct(&mut t.classes),
@@ -369,6 +372,9 @@ fn encoding(encoding: &mut proto::Encoding) {
 fn widgets(widgets: &mut [proto::Widget]) {
     for widget in widgets {
         distinct(&mut widget.classes);
+        if let Some(item) = &mut widget.item {
+            distinct(&mut item.classes);
+        }
     }
 }
 
@@ -522,6 +528,9 @@ fn distinct(classes: &mut Vec<String>) {
 }
 
 fn local_plot(plot: &mut proto::Plot, place: Place) {
+    if let Some(item) = plot.guide.as_mut().and_then(|g| g.item.as_mut()) {
+        distinct(&mut item.classes);
+    }
     // The implicit order consumes all widgets, then single plots, then views.
     if plot.control_order.is_sorted() {
         plot.control_order.clear();

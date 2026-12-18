@@ -84,6 +84,9 @@ impl Checker<'_> {
 
     /// Checks the widget `declared` at `path`.
     pub(super) fn widget(&self, declared: &proto::Widget, path: &str) -> Result<()> {
+        if let Some(item) = &declared.item {
+            item.check_hosted().map_err(|e| fail(path, e))?;
+        }
         classes(&declared.classes, path)?;
         title(declared.title.as_ref(), &format!("{path}.title"), false)?;
         positive(declared.width, &format!("{path}.width"))?;

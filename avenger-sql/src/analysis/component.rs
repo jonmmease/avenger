@@ -326,7 +326,24 @@ pub(super) fn in_host_array(
     param: &str,
     library: &crate::library::Library,
 ) -> bool {
-    let Some(array) = call.syntax().parent().and_then(ast::ArrayExpr::cast) else {
+    // A single item() is transparent only around its direct child.
+    let mut parent = call.syntax().parent();
+    if param == crate::library::avenger::CONTROLS {
+        if let Some(wrapper) = parent
+            .clone()
+            .and_then(ast::Arg::cast)
+            .and_then(|arg| arg.syntax().parent()?.parent())
+            .and_then(ast::CallExpr::cast)
+            .filter(|c| {
+                c.path()
+                    .and_then(|p| p.names())
+                    .is_some_and(|n| n.len() == 1 && n[0].eq_ignore_ascii_case("item"))
+            })
+        {
+            parent = wrapper.syntax().parent();
+        }
+    }
+    let Some(array) = parent.and_then(ast::ArrayExpr::cast) else {
         return false;
     };
     let Some(named) = array.syntax().parent().and_then(ast::NamedArg::cast) else {

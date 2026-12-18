@@ -3577,3 +3577,68 @@ async fn a_concat_can_stand_alone_but_cannot_be_a_control() {
         "{msg}"
     );
 }
+
+#[tokio::test]
+async fn item_places_each_kind_of_hosted_control_once() {
+    let sql = "IMPORT MODULE avenger.controls.checkbox;
+        DECLARE b BOOL DEFAULT FALSE;
+        CREATE COMPONENT badge() OPTIONS (orient = 'top')
+        BEGIN FROM one_row |> SELECT text_box('hello') AS chart; END;
+        CREATE COMPONENT points()
+        BEGIN FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart; END;
+        FROM t |> AGGREGATE mark_symbol(x => x, controls => [
+          item(layout(item(text_box(COUNT(*)), flex_grow => 1), position => 'relative'), position => 'absolute', right => '10%'),
+          item(checkbox(&b, id => 'check'), left => 0, classes => ['switch']),
+          item(badge(id => 'label'), top => 'auto'),
+          item(points(id => 'dots'), width => 120, height => 40),
+          item(text_box('last'), bottom => -4)
+        ]) AS chart";
+    let result = chart(sql).await;
+    let resolved = result.resolve();
+    let plot = resolved.tree.plots[0].plot;
+    let view = |i: usize| plot.guide_views[i].guide.as_ref().unwrap();
+    assert_eq!(view(0).item.as_ref().unwrap().right, "10%");
+    assert_eq!(view(1).orient(), avenger_chart::proto::Side::Top);
+    assert_eq!(view(1).item.as_ref().unwrap().top, "auto");
+    assert_eq!(view(2).item.as_ref().unwrap().bottom, "-4px");
+    assert_eq!(plot.widgets[0].item.as_ref().unwrap().classes, ["switch"]);
+    assert_eq!(
+        plot.guides[0]
+            .guide
+            .as_ref()
+            .unwrap()
+            .item
+            .as_ref()
+            .unwrap()
+            .width,
+        Some(120.)
+    );
+    assert_eq!(resolved.tree.plots[0].controls.len(), 5);
+}
+
+#[test]
+fn hosted_items_reject_layout_only_options_at_the_argument() {
+    for option in [
+        "flex_grow => 0",
+        "flex_shrink => 1",
+        "flex_basis => 'auto'",
+        "row => 1",
+        "column => 1",
+        "row_span => 1",
+        "column_span => 1",
+        "reserve => FALSE",
+    ] {
+        let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [item(text_box(1), {option})]) AS chart");
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, at)| msg.contains("controls") && at == option),
+            "{option} {errors:?}"
+        );
+    }
+    for child in ["item(layout())", "mark_symbol(x => x)", "42"] {
+        let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [item({child}, top => 4)]) AS chart");
+        assert!(!pass::errors(&sql).is_empty(), "{sql}");
+    }
+}

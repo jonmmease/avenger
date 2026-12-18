@@ -21,7 +21,7 @@ pub(crate) use chart::ChartValue;
 pub use chart::CHART;
 pub use combine::{combine, Combine};
 pub use composition::{aggregate_name, CompositionInstance};
-pub use item::{is_layout_item, item, ITEM_OPTIONS};
+pub use item::{control_children, is_layout_item, item, ITEM_OPTIONS};
 pub use mark::MarkInstance;
 pub use variable::variable_value;
 pub use widget::WidgetInstance;

@@ -27,6 +27,21 @@ mod aggregate;
 pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
+
+/// The item options that only make sense inside a flex or grid layout.
+pub fn layout_only_option(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "flex_grow"
+            | "flex_shrink"
+            | "flex_basis"
+            | "row"
+            | "column"
+            | "row_span"
+            | "column_span"
+            | "reserve"
+    )
+}
 pub(crate) mod bitwise;
 pub(crate) mod bucket;
 mod bytes;

@@ -152,6 +152,12 @@ impl Checker<'_> {
                 .partition(&empty.partition, &format!("{path}.empty")),
             Some(Node::Widget(leaf)) => {
                 let widget = leaf.widget.as_ref().expect(REQUIRED);
+                if widget.item.is_some() && !matches!(site, Site::Root) {
+                    return Err(fail(
+                        path,
+                        "a widget leaf takes placement on its layout item",
+                    ));
+                }
                 self.widget(widget, &format!("{path}.widget.widget"))
             }
             None => Err(fail(
@@ -1366,6 +1372,21 @@ impl proto::Layout {
 }
 
 impl proto::LayoutItem {
+    pub(crate) fn check_hosted(&self) -> std::result::Result<(), &'static str> {
+        if self.flex_grow.is_some()
+            || self.flex_shrink.is_some()
+            || self.basis.is_some()
+            || self.row.is_some()
+            || self.column.is_some()
+            || self.row_span.is_some()
+            || self.column_span.is_some()
+            || self.reserve
+        {
+            return Err("flex, grid and reserve options require a child of a layout");
+        }
+        self.check()
+    }
+
     pub fn check(&self) -> std::result::Result<(), &'static str> {
         if self.row.is_some() != self.column.is_some() {
             return Err("item row and column must be supplied together");
@@ -1414,6 +1435,9 @@ impl proto::LayoutItem {
 }
 
 pub(crate) fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
+    if let Some(item) = &guide.item {
+        item.check_hosted().map_err(|e| fail(path, e))?;
+    }
     for (i, &channel) in guide.inherit_scales.iter().enumerate() {
         if !crate::resolve::inheritable_channels().any(|c| c as i32 == channel)
             || guide.inherit_scales[..i].contains(&channel)

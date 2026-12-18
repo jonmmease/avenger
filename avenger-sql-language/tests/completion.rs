@@ -1236,6 +1236,18 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     assert!(item(&completions, "radio").is_some());
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
+    assert!(item(&completions, "item").is_some());
+    let (_, wrapped) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item($0)]) AS chart",
+    );
+    for name in ["layout", "text_box", "slider", "tally"] {
+        assert!(item(&wrapped, name).is_some(), "{name}");
+    }
+    assert!(item(&wrapped, "mark_symbol").is_none());
+    assert!(item(&wrapped, "item").is_none());
+    let (_, options) = components("FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item(layout(), $0)]) AS chart");
+    assert!(item(&options, "position").is_some());
+    assert!(item(&options, "flex_grow").is_none());
     assert!(item(&completions, "mark_symbol").is_none());
     let (_, inside) = components("FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [layout($0)]) AS chart");
     assert!(item(&inside, "mark_symbol").is_some());

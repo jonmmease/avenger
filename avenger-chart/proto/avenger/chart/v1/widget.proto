@@ -8,6 +8,7 @@ package avenger.chart.v1;
 
 import "avenger/chart/v1/annotation.proto";
 import "avenger/chart/v1/element.proto";
+import "avenger/chart/v1/item.proto";
 import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/value.proto";
@@ -69,6 +70,8 @@ message Widget {
   // width of its cell, and a widget in the guide area of a plot takes the preferred width of its
   // content.
   optional double width = 5;
+  // Optional placement when hosted on a plot. Widget leaves use Node.item.
+  LayoutItem item = 6;
   // The kind of the widget, with its options.
   //
   // On a selection, the sliders, whose domains are intervals, write a `ValueRange`, and the radio

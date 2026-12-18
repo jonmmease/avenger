@@ -49,7 +49,7 @@ use prost_types::{
     DescriptorProto, EnumDescriptorProto, FieldDescriptorProto, FileDescriptorSet,
 };
 
-const PROTOS: [&str; 28] = [
+const PROTOS: [&str; 29] = [
     "annotation",
     "attribution",
     "axis",
@@ -58,6 +58,7 @@ const PROTOS: [&str; 28] = [
     "change",
     "channel",
     "chart",
+    "item",
     "element",
     "encoding",
     "facet",

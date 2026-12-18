@@ -67,8 +67,11 @@ fn item_type(types: &[DataType]) -> Result<DataType> {
 }
 
 pub fn is_layout_item(spec: &Composition, ty: &DataType) -> bool {
-    spec.kind.is_layout()
-        && matches!(ty, DataType::Struct(fields)
+    spec.kind.is_layout() && is_item(ty)
+}
+
+fn is_item(ty: &DataType) -> bool {
+    matches!(ty, DataType::Struct(fields)
         if fields.len()==1+ITEM_OPTIONS.len() && is_chart_field(&fields[0]) &&
         fields.iter().skip(1).map(|f|f.name().as_str()).eq(ITEM_OPTIONS))
 }
@@ -291,9 +294,24 @@ pub(super) fn children(
     column: &ArrayRef,
     keys: Option<&ArrayRef>,
 ) -> Result<Vec<Child>> {
+    decode_children(spec.name, spec.kind.is_layout(), column, keys)
+}
+
+/// Decode component views and hosted items with the same null masking and
+/// placement checks as layout children.
+pub fn control_children(column: &ArrayRef) -> Result<Vec<Child>> {
+    decode_children("controls", true, column, None)
+}
+
+fn decode_children(
+    name: &str,
+    allow_items: bool,
+    column: &ArrayRef,
+    keys: Option<&ArrayRef>,
+) -> Result<Vec<Child>> {
     let items = match column.data_type() {
-        ty if is_layout_item(spec, ty) => Some(column.as_struct()),
-        DataType::Struct(_) => return exec_err!("{}() received an invalid child", spec.name),
+        ty if allow_items && is_item(ty) => Some(column.as_struct()),
+        DataType::Struct(_) => return exec_err!("{name}() received an invalid child"),
         _ => None,
     };
     // Arrow permits arbitrary child buffers underneath null struct rows.
@@ -311,7 +329,7 @@ pub(super) fn children(
         vec![None; values.len()]
     } else {
         charts_from_arrow(values.as_ref(), Decode::Auto)
-            .map_err(|error| exec_datafusion_err!("{}(): {error}", spec.name))?
+            .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?
     };
     charts
         .into_iter()

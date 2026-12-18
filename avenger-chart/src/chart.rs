@@ -257,6 +257,22 @@ impl Chart {
             .as_mut()
     }
 
+    /// Apply occurrence options before the layer builder collects the control.
+    pub fn with_control_item(mut self, item: proto::LayoutItem) -> Result<Self, ChartError> {
+        use proto::node::Node;
+        item.check_hosted()
+            .map_err(|e| ChartError::invalid("root", e))?;
+        let root = self.message.root.as_mut().expect("valid chart");
+        let target = match root.node.as_mut() {
+            Some(Node::Widget(leaf)) => leaf.widget.as_mut().map(|w| &mut w.item),
+            Some(Node::Plot(plot)) => plot.guide.as_mut().map(|g| &mut g.item),
+            _ => root.guide.as_mut().map(|g| &mut g.item),
+        }
+        .ok_or_else(|| ChartError::invalid("root", "item() needs a hosted control"))?;
+        *target = Some(item);
+        Ok(self)
+    }
+
     /// Place a plot, layout or text box beside its host plot.
     pub fn as_guide(self, orient: proto::Side) -> Result<Self, ChartError> {
         self.as_control(orient, &[])
@@ -271,6 +287,7 @@ impl Chart {
     ) -> Result<Self, ChartError> {
         use proto::node::Node;
         let placement = proto::Guide {
+            item: None,
             orient: orient as i32,
             inherit_scales: inherit_scales.iter().map(|&c| c as i32).collect(),
         };
