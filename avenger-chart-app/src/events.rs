@@ -453,7 +453,7 @@ fn targets<'a>(
         _ => drawn.or(under),
     };
     // A decorative child belongs to its layout, even when an earlier
-    // overlay has advanced the paint order between parent and child.
+    // positioned item has advanced the paint order between parent and child.
     let button = layout_at(state, at).filter(|b| {
         plot.is_none_or(|i| {
             let p = &state.plots[i];
@@ -463,9 +463,9 @@ fn targets<'a>(
     (plot, button)
 }
 
-/// A tool uses the full plot as the projection origin, even if an overlay clips
-/// its left edge. Only the visible part can start a gesture. Captured drags
-/// keep their original owner when they cross a foreground control.
+/// A tool uses the full plot as the projection origin. Only the visible part
+/// can start a gesture. Captured drags keep their original owner when they
+/// cross a positioned control.
 pub(crate) fn tool_hit(
     state: &ChartAppState,
     owner: &Identity,

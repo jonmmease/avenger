@@ -654,12 +654,15 @@ impl ChartEvaluator {
             measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
         }
         let canvas = measured.solution().size();
-        let solution = measured.solution().clone();
-        self.raised = (reused && self.raised) || measurer.raised;
         layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
-
-        let stopped = solution.explanation().stopped_at_limit;
-        self.measured = Some(measured);
+        let solution = layout::Placed::new(
+            measured.solution(),
+            &prepared.lowered,
+            &mut measurer,
+            &mut self.state.floors,
+        )?;
+        self.raised = (reused && self.raised) || measurer.raised;
+        let stopped = solution.stopped_at_limit();
 
         let mut warnings = self.warnings.clone();
         warnings.extend(styles.warnings().iter().cloned().map(EvalWarning::Style));
@@ -1127,6 +1130,7 @@ impl ChartEvaluator {
                 marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, None));
             }
         }
+        self.measured = Some(measured);
         self.rects = rects;
         Ok(EvaluatedChart {
             scene: SceneGraph {

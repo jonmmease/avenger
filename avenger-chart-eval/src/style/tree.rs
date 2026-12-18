@@ -54,7 +54,7 @@ pub(crate) struct NodeNodes {
 /// The nodes of the style tree that stand for the parts of a chart.
 #[derive(Clone, Debug)]
 pub(crate) struct StyleNodes {
-    /// The direct child of each independent layout, keyed by its full path.
+    /// Direct layout items and standalone boxes that can paint a background, by path.
     pub(crate) items: HashMap<String, NodeId>,
     /// The root `chart`.
     pub(crate) chart: NodeId,
@@ -547,7 +547,6 @@ fn composition(
                 nodes,
                 facets,
                 items,
-                overlay_bases,
             );
         }
         for (index, guide) in plot.guides.iter().enumerate() {
@@ -572,8 +571,7 @@ fn composition(
                 Some(Node::Widget(_)) => tree.add(plot_node, Element::Widget),
                 _ => {
                     composition(
-                        tree, plot_node, child, &slot,
-                        placement, resolved, kinds, nodes, facets, items,
+                        tree, plot_node, child, &slot, resolved, kinds, nodes, facets, items,
                     );
                     nodes[&child_path].plot
                 }
@@ -582,17 +580,10 @@ fn composition(
                 inline::item(tree, id, item);
             }
             items.insert(child_path, id);
-        } else if matches!(kind, Node::Overlay(_)) && matches!(child.node, Some(Node::Widget(_))) {
-            let id = tree.add(plot_node, Element::Widget);
-            items.insert(crate::guides::node_path(child, &slot), id);
-            if index == 0 {
-                overlay_bases.insert(plot_node, id);
-            }
         } else if !matches!(child.node, Some(Node::Empty(_) | Node::Widget(_))) {
             let chart = tree.add(plot_node, Element::Chart);
             composition(
-                tree, chart, child, &slot,
-                placement, resolved, kinds, nodes, facets, items,
+                tree, chart, child, &slot, resolved, kinds, nodes, facets, items,
             );
         }
     }

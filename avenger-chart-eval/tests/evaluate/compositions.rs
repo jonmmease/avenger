@@ -1498,6 +1498,59 @@ fn positioned_rail_uses_its_own_scale_insets_in_flex_and_grid() {
 }
 
 #[test]
+fn an_absolute_child_inside_a_hosted_layout_takes_no_guide_space() {
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side};
+    let chart = |badge| {
+        let plot = || {
+            Plot::cartesian(
+                CartesianPlot::new([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight"),
+                )])
+                .no_guides(),
+            )
+        };
+        let mut children = vec![NodeBuilder::from(plot().width(100.).height(20.))];
+        if badge {
+            children.push(
+                NodeBuilder::from(Layout::builder().interactive(true).id("badge")).item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .right("2px")
+                        .top("3px")
+                        .width(14.)
+                        .height(30.)
+                        .flex_grow(1.),
+                ),
+            );
+        }
+        let view = Chart::builder(Layout::builder().children(children))
+            .build()
+            .unwrap()
+            .with_scope("player", ScopeKind::Component)
+            .as_guide(Side::Bottom)
+            .unwrap();
+        Chart::builder(plot().overlay([view])).build().unwrap()
+    };
+    let mut plain = evaluator(&chart(false));
+    let mut decorated = evaluator(&chart(true));
+    for width in [360., 180., 360.] {
+        let size = host([width, 200.]);
+        let expected = plain.evaluate(&size).unwrap();
+        let out = decorated.evaluate(&size).unwrap();
+        assert_eq!(out.plots[0].rect, expected.plots[0].rect);
+        assert_eq!(out.plots[1].rect, expected.plots[1].rect);
+        let [x, y, w, _] = out.plots[1].rect;
+        let badge = out
+            .boxes
+            .iter()
+            .find(|b| b.target.as_ref().and_then(|t| t.given_id()) == Some("player.badge"))
+            .unwrap();
+        assert_eq!(badge.rect, [x + w - 16., y + 3., 14., 30.]);
+    }
+}
+
+#[test]
 fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
     use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side};
     let base = Plot::cartesian(

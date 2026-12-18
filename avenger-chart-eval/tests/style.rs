@@ -233,8 +233,8 @@ fn a_nested_band_axis_has_a_level_for_each_level() {
 }
 
 #[test]
-fn layout_items_and_overlay_children_have_their_own_selectors() {
-    use avenger_chart::proto::{Anchored, Layout, TextBox};
+fn positioned_layout_items_have_their_own_selectors() {
+    use avenger_chart::proto::{Layout, TextBox};
     let plot = Plot::cartesian([CartesianLayer::symbol(
         penguins(),
         SymbolMark::builder().x("flipper").y("mass"),
@@ -242,7 +242,7 @@ fn layout_items_and_overlay_children_have_their_own_selectors() {
     let panel =
         Layout::builder().children([NodeBuilder::from(TextBox::new("Length")), plot.into()]);
     let chart = Chart::builder(
-        Anchored::builder().children([NodeBuilder::from(panel), TextBox::new("badge").into()]),
+        Layout::builder().children([NodeBuilder::from(panel), TextBox::new("badge").into()]),
     )
     .build()
     .unwrap();
@@ -250,17 +250,16 @@ fn layout_items_and_overlay_children_have_their_own_selectors() {
         chart,
         cascade(
             "
-        overlay > chart > layout { gap: 7px; }
+        layout > layout { gap: 7px; }
         layout > text-box { font-size: 18px; }
-        overlay > chart > text-box { font-size: 14px; }
+        chart > layout > text-box { position: absolute; font-size: 14px; }
         plot { font-size: 24px; }
     ",
         ),
     );
     let tree = eval.style_tree();
-    let overlay = part(tree, tree.root(), Element::Overlay);
-    let layout = part(tree, part(tree, overlay, Element::Chart), Element::Layout);
-    assert_eq!(attribute(tree, layout, "overlay-root"), "true");
+    let outer = part(tree, tree.root(), Element::Layout);
+    let layout = part(tree, outer, Element::Layout);
     assert_eq!(elements(tree, layout), [Element::TextBox, Element::Plot]);
     let labels = nodes_of(tree, Element::TextBox);
     let plot = part(tree, layout, Element::Plot);
@@ -268,6 +267,10 @@ fn layout_items_and_overlay_children_have_their_own_selectors() {
     assert_eq!(styles[layout].number(Property::ColumnGap), Some(7.));
     assert_eq!(styles[labels[0]].number(Property::FontSize), Some(18.));
     assert_eq!(styles[labels[1]].number(Property::FontSize), Some(14.));
+    assert_eq!(
+        styles[labels[1]].keyword(Property::Position),
+        Some("absolute")
+    );
     assert_eq!(styles[plot].number(Property::FontSize), Some(24.));
 }
 

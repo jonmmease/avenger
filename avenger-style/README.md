@@ -23,15 +23,14 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 
 | Element | Node | Attributes |
 |---|---|---|
-| `chart` | The root and the wrapper around each child chart of a concat, wrap, facet or overlay | |
+| `chart` | The root and the wrapper around each child chart of a concat, wrap or facet | |
 | `title` | The title of a chart, a guide, or a widget | |
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
-| `plot` | A canvas, Cartesian, polar or geographic plot | `type`, `projection`, `discrete`, `role`, `guide`, `overlay-root` |
-| `layout` | A flex or grid container from `layout()` or `layout_agg()`, including an empty box | `role`, `guide`, `overlay-root` |
-| `text-box` | A block of text from `text_box()` | `role`, `guide`, `overlay-root` |
-| `hconcat`, `vconcat`, `wrap` | A row, column or wrap of charts | `role`, `overlay-root` |
-| `facet-row`, `facet-column`, `facet-wrap` | A composition grouped by a facet key | `role`, `overlay-root` |
-| `overlay` | A base chart with anchored foreground content | |
+| `plot` | A canvas, Cartesian, polar or geographic plot | `type`, `projection`, `discrete`, `role`, `guide` |
+| `layout` | A flex or grid container from `layout()` or `layout_agg()`, including an empty box | `role`, `guide` |
+| `text-box` | A block of text from `text_box()` | `role`, `guide` |
+| `hconcat`, `vconcat`, `wrap` | A row, column or wrap of charts | `role` |
+| `facet-row`, `facet-column`, `facet-wrap` | A composition grouped by a facet key | `role` |
 | `plot-area` | The drawing rectangle of a canvas, Cartesian, polar or geographic plot, including a guide plot | |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
 | `component` | The instance of a component in a plot or composition, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
@@ -46,7 +45,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `level` | A level of the axis of a nested band scale. The `label` of a level shows or hides the level's labels, which draw in the font and the text box of the axis's `label`. | |
 | `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule, and the labels of the items of a widget | |
 | `swatch`, `ramp` | The symbols of a legend and the color ramp of a colorbar | |
-| `widget` | A widget that writes a selection, sets a variable, or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type`, `overlay-root` |
+| `widget` | A widget that writes a selection, sets a variable, or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type` |
 | `rail`, `thumb`, `readout` | The parts of a slider or a range slider: the line that its thumbs run along, its thumbs, and the readout of its value | |
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |
@@ -60,7 +59,6 @@ The attributes have these values:
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
 | `[role]` | The role of a plot or a composition, as the chart's `role` option sets it |
 | `plot[guide]`, `layout[guide]`, `text-box[guide]` | The side of a hosted control, one of `top`, `right`, `bottom` or `left`. The attribute belongs to the root of the control. |
-| `[overlay-root]` | `true` on the base of a top-level overlay. For nested overlays, follow the base of each overlay until you reach its content. |
 | `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `canvas_rect`, `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
 | `mark[store]` | The name of the selection whose box or lasso the mark draws |
 | `mark[role]` | The role of the mark's layer, as the chart's `role` option sets it |
@@ -73,7 +71,7 @@ The attributes have these values:
 | `kind` | The kind of the scale: `categorical`, `ordinal`, `sequential`, or `diverging` |
 | `scale[marks]` | The types of the marks that use the scale, separated by spaces, in the two forms of `mark[type]` |
 
-A selector names the element that the SQL function creates. Use hyphens in place of underscores and omit the aggregate suffix. For example, `facet_column()` creates a `facet-column`, and both `hconcat()` and `hconcat_agg()` create an `hconcat`. A `layer()` merges marks in a coordinate plot. The separate `overlay()` composition keeps its children as charts.
+A selector names the element that the SQL function creates. Use hyphens in place of underscores and omit the aggregate suffix. For example, `facet_column()` creates a `facet-column`, and both `hconcat()` and `hconcat_agg()` create an `hconcat`. A `layer()` merges marks in a coordinate plot. Use an absolutely positioned layout item to place a view over another.
 
 Here is a faceted chart with a label beside a plot in each panel. The `facet` element represents the header. A hidden header leaves the `facet-row` container in place.
 
@@ -100,7 +98,7 @@ chart
 facet-row { row-gap: 12px; }
 facet-row > facet > label { font-weight: bold; }
 layout > text-box { color: navy; }
-overlay > chart > text-box { padding: 4px; }
+layout > text-box.badge { position: absolute; top: 4px; right: 4px; }
 ```
 
 When migrating older stylesheets, replace `plot[type=layout]` with `layout`, `plot[type=text_box]` with `text-box`, and the other composition type selectors with the element names above. A bare `plot` matches coordinate plots only. Use `:is(hconcat, vconcat, wrap)` to group several elements.
@@ -128,7 +126,7 @@ layout.tools > plot { flex: 1 1 120px; min-width: 90px; }
 layout.tools > plot > plot-area { background: white; }
 ```
 
-A `layout` or `text-box` can have a background and border on its own, in a composition or as an overlay. The SQL options `background`, `border_color`, `border_width` and `border_radius` on `layout`, `layout_agg` and `text_box` set the corresponding CSS properties. An explicit border color also sets `border-style: solid`. A stylesheet can supply omitted properties or override inline values with `!important`. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
+A `layout` or `text-box` can have a background and border on its own, in a composition or as a positioned item. The SQL options `background`, `border_color`, `border_width` and `border_radius` on `layout`, `layout_agg` and `text_box` set the corresponding CSS properties. An explicit border color also sets `border-style: solid`. A stylesheet can supply omitted properties or override inline values with `!important`. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
 
 A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Set `flex-wrap: wrap` to break a row across lines. Use `flex: 0 0 100px` for a 100-pixel basis without growth or shrinkage. Minimum and maximum sizes still apply. A hidden child keeps its place only when its chart reserves a slot.
 
@@ -232,24 +230,24 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 <!-- properties -->
 | Property | Values | Initial | Inherited | Elements |
 |---|---|---|---|---|
-| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget`, `plot`, `empty` |
-| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget`, `plot`, `empty` |
-| `position` | `static \| relative \| absolute` | `static` | no | `plot`, `widget`, `empty` |
-| `top` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `right` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `bottom` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `left` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `anchor-name` | `<dashed-ident> \| none` | `none` | no | `plot`, `plot-area`, `widget` |
-| `position-anchor` | `<dashed-ident> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `position-area` | `none \| center` | `none` | no | `plot`, `widget`, `empty` |
+| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `mark`, `widget`, `empty` |
+| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `mark`, `widget`, `empty` |
+| `position` | `static \| relative \| absolute` | `static` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `top` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `right` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `bottom` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `left` | `<length> \| <percentage> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `anchor-name` | `<dashed-ident> \| none` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget` |
+| `position-anchor` | `<dashed-ident> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `position-area` | `none \| center` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
 | `contain-intrinsic-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
 | `contain-intrinsic-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
 | `aspect-ratio` | `<ratio> \| auto \| none` | `auto` | no | `plot-area` |
 | `step` | `<length [0,∞]> \| none` | `none` | no | `scale` |
-| `padding-top` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `legend`, `attribution`, `widget` |
-| `padding-right` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `legend`, `attribution`, `widget` |
-| `padding-bottom` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `legend`, `attribution`, `widget` |
-| `padding-left` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `legend`, `attribution`, `widget` |
+| `padding-top` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `legend`, `attribution`, `widget` |
+| `padding-right` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `legend`, `attribution`, `widget` |
+| `padding-bottom` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `legend`, `attribution`, `widget` |
+| `padding-left` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `legend`, `attribution`, `widget` |
 | `columns` | `<integer [1,∞]> \| auto \| none` | `auto` | no | `hconcat`, `legend` |
 | `max-columns` | `<integer [1,∞]> \| none` | `none` | no | `wrap`, `facet-wrap` |
 | `min-column-width` | `<length [0,∞]> \| auto` | `auto` | no | `wrap`, `facet-wrap` |
@@ -258,23 +256,23 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `flex-wrap` | `nowrap \| wrap` | `nowrap` | no | `layout` |
 | `grid-template-columns` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `layout` |
 | `grid-template-rows` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `layout` |
-| `grid-column-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `grid-column-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `grid-row-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `grid-row-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
+| `grid-column-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `grid-column-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `grid-row-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `grid-row-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
 | `justify-items` | `start \| center \| end \| stretch` | `stretch` | no | `layout` |
-| `justify-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
+| `justify-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
 | `align-items` | `start \| center \| end \| stretch` | `stretch` | no | `layout` |
 | `justify-content` | `normal \| start \| center \| end \| space-between \| space-around \| space-evenly \| stretch` | `normal` | no | `layout` |
-| `align-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `flex-grow` | `<number [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `flex-shrink` | `<number [0,∞]>` | `1` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `flex-basis` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `widget`, `empty` |
-| `min-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `plot-area`, `widget`, `empty` |
-| `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `plot-area`, `widget`, `empty` |
+| `align-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `flex-grow` | `<number [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `flex-shrink` | `<number [0,∞]>` | `1` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `flex-basis` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `widget`, `empty` |
+| `min-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget`, `empty` |
+| `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget`, `empty` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
-| `color` | `<color>` | `black` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
+| `color` | `<color>` | `black` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
 | `accent-color` | `auto \| <color>` | `auto` | yes | `widget` |
 | `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere`, `rail`, `thumb`, `readout` |
 | `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere`, `thumb` |
@@ -304,13 +302,13 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `object-fit` | `contain \| fill` | `contain` | no | `mark` |
 | `image-rendering` | `auto \| smooth \| pixelated` | `auto` | no | `mark` |
 | `pattern` | `none \| <pattern>` | `none` | no | `mark`, `swatch` |
-| `font-size` | `<length [0,∞]>` | `1rem` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-weight` | `normal \| bold \| <number [1,1000]>` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-family` | `<family-name>#` | `sans-serif` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-style` | `normal \| italic` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `label`, `widget`, `readout` |
-| `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
-| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `plot-area`, `mark`, `title`, `subtitle`, `label`, `widget`, `empty` |
-| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `plot-area`, `widget`, `empty` |
+| `font-size` | `<length [0,∞]>` | `1rem` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
+| `font-weight` | `normal \| bold \| <number [1,1000]>` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
+| `font-family` | `<family-name>#` | `sans-serif` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
+| `font-style` | `normal \| italic` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `label`, `widget`, `readout` |
+| `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
+| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `mark`, `title`, `subtitle`, `label`, `widget`, `empty` |
+| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget`, `empty` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
 | `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution`, `text-box` |
 | `vertical-align` | `top \| middle \| bottom \| alphabetic \| auto` | `auto` | no | `label` |
@@ -329,17 +327,17 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `separator` | `<string>` | `" · "` | no | `attribution` |
 | `separator-space` | `<length [0,∞]>` | `4` | no | `attribution` |
 | `line-gap` | `<length [0,∞]>` | `2` | no | `attribution` |
-| `background` | `<color>` | `transparent` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
-| `border-width` | `<length [0,∞]>` | `1` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
-| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
-| `border-color` | `<color>` | `currentColor` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
-| `border-radius` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `background` | `<color>` | `transparent` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-width` | `<length [0,∞]>` | `1` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-color` | `<color>` | `currentColor` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
+| `border-radius` | `<length [0,∞]>` | `0` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `plot-area`, `legend`, `attribution`, `widget`, `empty` |
 | `outline-width` | `<length [0,∞]>` | `2` | no | `widget`, `component`, `tool` |
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
-| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
-| `forced-color-adjust` | `auto \| none` | `auto` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `overlay`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty`, `plot-area` |
+| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
+| `forced-color-adjust` | `auto \| none` | `auto` | yes | `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty`, `plot-area` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
 | `unknown` | `auto \| <output>` | `auto` | no | `scale` |

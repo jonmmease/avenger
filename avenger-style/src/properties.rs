@@ -227,14 +227,14 @@ macro_rules! properties {
 
 properties! {
     // Size and composition.
-    Width = "width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget, Plot, Empty];
-    Height = "height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget, Plot, Empty];
+    Width = "width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Widget, Empty);
+    Height = "height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Widget, Empty);
     Position = "position", false, Syntax::Keywords(&["static", "relative", "absolute"]), "static", ITEMS;
     Top = "top", false, EDGE, "auto", ITEMS;
     Right = "right", false, EDGE, "auto", ITEMS;
     Bottom = "bottom", false, EDGE, "auto", ITEMS;
     Left = "left", false, EDGE, "auto", ITEMS;
-    AnchorName = "anchor-name", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["none"])]), "none", &[Plot, PlotArea, Widget];
+    AnchorName = "anchor-name", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["none"])]), "none", with_views!(PlotArea, Widget);
     PositionAnchor = "position-anchor", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["auto"])]), "auto", ITEMS;
     PositionArea = "position-area", false, Syntax::Keywords(&["none", "center"]), "none", ITEMS;
     ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT_AREA;

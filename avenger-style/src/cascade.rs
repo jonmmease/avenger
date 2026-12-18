@@ -647,7 +647,10 @@ impl Computer<'_> {
             // only paint an outer box when they are items of a layout.
             let outer = standalone
                 && match property {
-                    Property::Width | Property::Height | Property::MaxHeight | Property::MaxWidth => true,
+                    Property::Width
+                    | Property::Height
+                    | Property::MaxHeight
+                    | Property::MaxWidth => true,
                     Property::Background
                     | Property::BorderColor
                     | Property::BorderWidth

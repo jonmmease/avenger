@@ -600,17 +600,19 @@ fn leaf_rect(evaluated: &EvaluatedChart, key: &str) -> [f32; 4] {
 }
 
 #[test]
-fn hiding_a_widget_base_also_hides_its_foreground() {
-    use avenger_chart::proto::{Anchored, TextBox};
+fn hiding_a_layout_hides_its_widget_and_positioned_label() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
     let base = NodeBuilder::from(WidgetNode::new(weight_slider()));
-    let chart = Chart::builder(Anchored::builder().children([base, TextBox::new("Badge").into()]))
+    let badge =
+        NodeBuilder::from(TextBox::new("Badge")).item(LayoutItem::builder().position("absolute"));
+    let chart = Chart::builder(Layout::builder().children([base, badge]))
         .number_format_syntax("d3")
         .selections(filter())
         .build()
         .unwrap();
     let mut eval = ChartEvaluator::new(
         chart,
-        cascade_with("@container (width < 400px) { widget { display:none } }"),
+        cascade_with("@container (width < 400px) { layout { display:none } }"),
         engine(),
         Registry::new(),
     )

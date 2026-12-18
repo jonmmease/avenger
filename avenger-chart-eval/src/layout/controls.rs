@@ -70,6 +70,96 @@ impl Measurer<'_> {
     }
 }
 
+/// A control is measured in its own coordinate space. Keep its solution so
+/// local guides can still resolve their representatives, and translate the
+/// boxes once at lookup for drawing, focus and input.
+pub(crate) struct Placed<'a> {
+    host: &'a Solution<SlabId>,
+    controls: Vec<(Rect, Solution<SlabId>)>,
+    owners: HashMap<SlabId, usize>,
+}
+
+pub(crate) struct PlacedRegion<'a> {
+    pub id: Option<SlabId>,
+    pub path: (Option<usize>, &'a [avenger_layout::PathStep]),
+    pub content: Rect,
+    pub outer: Rect,
+}
+
+impl<'a> Placed<'a> {
+    pub fn new(
+        host: &'a Solution<SlabId>,
+        lowered: &Lowered,
+        measurer: &mut Measurer,
+        floors: &mut Floors,
+    ) -> Result<Self, LayoutError> {
+        let mut placed = Self {
+            host,
+            controls: Vec::new(),
+            owners: HashMap::new(),
+        };
+        for (i, control) in lowered.controls.iter().enumerate() {
+            let Some(slot) = host.region(&SlabId::Control(i)) else {
+                continue;
+            };
+            let (measured, frame) = control.place(i, slot.content, measurer)?;
+            grow_floors(floors, lowered, &measured);
+            let solution = measured.into_solution();
+            let owner = placed.controls.len();
+            placed.owners.extend(
+                solution
+                    .regions()
+                    .filter_map(|r| r.id.map(|id| (id, owner))),
+            );
+            placed.controls.push((frame, solution));
+        }
+        if let Some(error) = measurer.error.take() {
+            return Err(error);
+        }
+        Ok(placed)
+    }
+
+    pub fn stopped_at_limit(&self) -> bool {
+        self.host.explanation().stopped_at_limit
+            || self
+                .controls
+                .iter()
+                .any(|(_, s)| s.explanation().stopped_at_limit)
+    }
+
+    pub fn region(&self, id: &SlabId) -> Option<PlacedRegion<'_>> {
+        self.lookup(id, false)
+    }
+
+    pub fn representative(&self, id: &SlabId) -> Option<PlacedRegion<'_>> {
+        self.lookup(id, true)
+    }
+
+    fn lookup(&self, id: &SlabId, representative: bool) -> Option<PlacedRegion<'_>> {
+        let owner = self.owners.get(id).copied();
+        let (origin, solution) = match owner {
+            Some(i) => (self.controls[i].0, &self.controls[i].1),
+            None => (Rect::default(), self.host),
+        };
+        let r = if representative {
+            solution.representative(id)
+        } else {
+            solution.region(id)
+        }?;
+        let translate = |r: Rect| Rect {
+            x: r.x + origin.x,
+            y: r.y + origin.y,
+            ..r
+        };
+        Some(PlacedRegion {
+            id: r.id,
+            path: (owner, &r.path),
+            content: translate(r.content),
+            outer: translate(r.outer),
+        })
+    }
+}
+
 enum Sizing<'a> {
     Intrinsic,
     Layout(&'a proto::Layout, String),
@@ -114,10 +204,7 @@ impl Lowering<'_> {
                     ControlRef::Plot(index) => {
                         let index = *index;
                         let guide_ref = &self.resolved.tree.plots[index];
-                        if self
-                            .nodes
-                            .hidden(self.styles, self.nodes.plot(&guide_ref.path).plot)
-                        {
+                        if self.plot_style(&guide_ref.path).is_hidden() {
                             continue;
                         }
                         let guide = guide_ref.plot;
@@ -140,7 +227,7 @@ impl Lowering<'_> {
                         let side = guide_side(placement);
                         let path = node_path(view, slot);
                         let component = self.nodes.nodes[&path].component;
-                        if self.nodes.hidden(self.styles, self.nodes.nodes[&path].plot) {
+                        if self.plot_style(&path).is_hidden() {
                             continue;
                         }
                         let sizing = match view.node.as_ref() {
@@ -245,12 +332,12 @@ impl Lowering<'_> {
             let slot = format!("{path}.children[{i}]");
             let key = node_path(child, &slot);
             let id = self.nodes.items[&key];
-            if self.nodes.hidden(self.styles, id)
-                && !child.item.as_ref().is_some_and(|item| item.reserve)
+            let item = &self.styles[id];
+            if position::absolute(item)
+                || (item.is_hidden() && !child.item.as_ref().is_some_and(|item| item.reserve))
             {
                 continue;
             }
-            let item = &self.styles[id];
             let node = ids.nodes.get(&key);
             let region = node.and_then(|id| solution.region(id));
             let size = |r: Rect| if vertical { r.height } else { r.width };

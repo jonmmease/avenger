@@ -26,6 +26,7 @@
 
 mod controls;
 use controls::Control;
+pub(crate) use controls::Placed;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
@@ -40,8 +41,8 @@ use avenger_chart::{
 use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
 use avenger_layout::{
     Direction, Distribute, Edges, Gap, HConcat, Layout, Leaf, Measure, Measured, Measurement,
-    Placement, Position, Rect, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
-    VConcat, Wrap,
+    Placement, Position, Rect, Side, Size, Slab, SlabStack, SolveOptions, Tag, Track, VConcat,
+    Wrap,
 };
 mod position;
 use avenger_layout::{Flex, FlexItem, FlexWrap, Grid, GridSlot};
@@ -495,7 +496,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
         content: content_tracks(lowering.chart, lowering.resolved),
         ..Ids::default()
     };
-    let layout = lowering.node(lowering.chart.root(), "root", true, &mut ids);
+    let layout = lowering.node(lowering.chart.root(), "root", true, None, &mut ids);
     if let Some(error) = ids.error {
         return Err(error.into());
     }
@@ -791,7 +792,10 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
     let mut item = FlexItem::new(position::relative(child, style))
         .grow(style_number(style, Property::FlexGrow))
         .shrink(style_number(style, Property::FlexShrink));
-    if let Some(v) = style.number(Property::FlexBasis).or_else(|| style.number(basis)) {
+    if let Some(v) = style
+        .number(Property::FlexBasis)
+        .or_else(|| style.number(basis))
+    {
         item = item.basis(v);
     }
     if let Some(v) = style.number(min) {
@@ -874,10 +878,10 @@ impl Lowering<'_> {
         node: &proto::Node,
         slot: &str,
         table_root: bool,
+        item: Option<&ComputedStyle>,
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
-        let item = self.nodes.items.get(&path).map(|&i| &self.styles[i]);
         let parent = ids.layer;
         if item.is_some_and(|style| style.keyword(Property::Position) == Some("relative")) {
             ids.next_layer += 1;
@@ -986,7 +990,7 @@ impl Lowering<'_> {
                         let content = if item.is_hidden() {
                             Leaf::new().into()
                         } else {
-                            self.node(child, &slot, true, ids)
+                            self.node(child, &slot, true, Some(item), ids)
                         };
                         let slot =
                             GridSlot::new(cell.column, cell.row).span(cell.columns, cell.rows);
@@ -1021,7 +1025,7 @@ impl Lowering<'_> {
                         }
                         Leaf::new().into()
                     } else {
-                        self.node(child, &slot, true, ids)
+                        self.node(child, &slot, true, Some(item), ids)
                     };
                     in_flow = true;
                     flex = flex.item(flex_item(content, item, column));
@@ -1252,7 +1256,13 @@ impl Lowering<'_> {
         let panel = widgets_alone(&concat.children);
         let children: Vec<Layout<SlabId>> = (concat.children.iter().enumerate())
             .map(|(index, child)| {
-                self.node(child, &format!("{path}.children[{index}]"), panel, ids)
+                self.node(
+                    child,
+                    &format!("{path}.children[{index}]"),
+                    panel,
+                    None,
+                    ids,
+                )
             })
             .collect();
         // The widget leaves of a concat with plots stand apart from the guides of the plots.
@@ -1368,7 +1378,9 @@ impl Lowering<'_> {
     fn wrap(&self, wrap: &proto::Wrap, path: &str, ids: &mut Ids) -> Layout<SlabId> {
         let id = ids.node(path);
         let children: Vec<Layout<SlabId>> = (wrap.children.iter().enumerate())
-            .map(|(index, child)| self.node(child, &format!("{path}.children[{index}]"), true, ids))
+            .map(|(index, child)| {
+                self.node(child, &format!("{path}.children[{index}]"), true, None, ids)
+            })
             .collect();
         // The rows of a wrap of widget leaves alone take the heights of their contents, from the
         // top of the wrap.
@@ -2120,7 +2132,7 @@ fn past_offset(slot: [f32; 4], side: GuideSide, offset: f32) -> [f32; 4] {
 pub(crate) fn draw(
     guides: &Guides,
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
+    solution: &Placed<'_>,
 ) -> Vec<(SlabId, SceneMark)> {
     let mut drawn = HashSet::new();
     let mut marks = Vec::new();
@@ -2130,7 +2142,7 @@ pub(crate) fn draw(
         else {
             continue;
         };
-        if !drawn.insert(region.path.clone()) {
+        if !drawn.insert(region.path) {
             continue;
         }
         let rect = region.content;
@@ -2219,7 +2231,7 @@ pub(crate) fn draw(
 pub(crate) fn widget_slots(
     widgets: &[PreparedWidget],
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
+    solution: &Placed<'_>,
 ) -> Vec<(usize, [f32; 4])> {
     (lowered.slabs.iter())
         .filter_map(|id| {

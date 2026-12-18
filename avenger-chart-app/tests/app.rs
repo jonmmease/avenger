@@ -2147,8 +2147,8 @@ async fn a_pan_tracks_the_full_drag_past_an_inset_margin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn clipping_a_foreground_preserves_the_projection_origin_of_its_brush() {
-    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayReference};
+async fn offsetting_an_absolute_plot_preserves_the_projection_origin_of_its_brush() {
+    use avenger_chart::proto::{Layout, LayoutItem};
     let mut expected = None;
     for dx in [0., -20.] {
         let plot = || {
@@ -2166,18 +2166,21 @@ async fn clipping_a_foreground_preserves_the_projection_origin_of_its_brush() {
             .id("front")
             .tools([Select::interval("brush", IntervalSelect::builder())]);
         let chart = Chart::builder(
-            Anchored::builder()
-                .anchor(OverlayAnchor::TopLeft)
-                .relative_to(OverlayReference::Plot)
-                .dx(dx)
-                .children([plot(), front]),
+            Layout::builder().children([
+                NodeBuilder::from(plot()),
+                NodeBuilder::from(front).item(
+                    LayoutItem::builder()
+                        .position("absolute")
+                        .top("0")
+                        .left(format!("{dx}px")),
+                ),
+            ]),
         )
         .selections([Selection::new("brush", SelectionResolution::Union)])
         .build()
         .unwrap();
         let (mut app, _, _) = app(chart).await;
-        // A foreground accepts a new press only on one of its marks.
-        // Drag from the same visible symbol with and without left clipping.
+        // Drag from the same visible symbol before and after the offset.
         let front = &app.state().plots()[1];
         let [x, y, _, _] = front.rect;
         let table = cars().slice(1, 1);

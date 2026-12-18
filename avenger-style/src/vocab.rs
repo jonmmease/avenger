@@ -45,7 +45,6 @@ elements! {
     FacetRow = "facet-row",
     FacetColumn = "facet-column",
     FacetWrap = "facet-wrap",
-    Overlay = "overlay",
     Empty = "empty",
     Mark = "mark",
     Component = "component",
@@ -77,7 +76,7 @@ elements! {
 macro_rules! with_views {
     ($($other:ident),* $(,)?) => {
         &[Plot, Layout, TextBox, HConcat, VConcat, Wrap, FacetRow, FacetColumn,
-          FacetWrap, Overlay, $($other,)*]
+          FacetWrap, $($other,)*]
     };
 }
 
@@ -132,7 +131,6 @@ impl Element {
             FacetRow | FacetColumn | FacetWrap => {
                 &[Title, Chart, Component, Widget, Axis, Legend, Scale, Facet]
             }
-            Overlay => &[Chart, Component, Widget, Axis, Legend, Scale],
             Component | Tool => &[Component, Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
@@ -156,26 +154,20 @@ impl Element {
     /// The names of the attributes that nodes of the element have.
     pub fn attributes(self) -> &'static [&'static str] {
         match self {
-            Element::Plot => &[
-                "type",
-                "projection",
-                "discrete",
-                "role",
-                "guide",
-            ],
-            Element::Layout | Element::TextBox => &["role", "guide", "overlay-root"],
+            Element::Plot => &["type", "projection", "discrete", "role", "guide"],
+            Element::Layout | Element::TextBox => &["role", "guide"],
             Element::HConcat
             | Element::VConcat
             | Element::Wrap
             | Element::FacetRow
             | Element::FacetColumn
-            | Element::FacetWrap => &["role", "overlay-root"],
+            | Element::FacetWrap => &["role"],
             Element::Mark => &["type", "store", "role", "roles"],
             Element::Axis => &["channel", "scale", "kind"],
             Element::Legend => &["type", "channel", "scale", "kind"],
             Element::Scale => &["type", "channel", "kind", "marks"],
             Element::Facet => &["type"],
-            Element::Widget => &["type", "overlay-root"],
+            Element::Widget => &["type"],
             _ => &[],
         }
     }
