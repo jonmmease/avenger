@@ -1,0 +1,26 @@
+---
+title: Script update rate
+---
+
+Resize the window to change the drawing area. The meter stays 8 CSS pixels
+from the top-right corner of the fitted canvas, even when the canvas has gutters.
+It counts scheduled script updates. A still image shows the initial label.
+
+```{avenger-sql}
+IMPORT MODULE avenger.controls.fps;
+
+FROM one_row
+|> AGGREGATE mark_canvas_rect(
+     coord => canvas(view_box => [240, 120]),
+     fill => '#7bc5bb', interactive => FALSE
+   ) AS game
+|> SELECT layout(
+     item(game, classes => ['field']),
+     item(fps(), position => 'absolute', position_anchor => '--field',
+          top => 8, right => 8),
+     display => 'grid'
+   ) AS chart
+```
+
+The project stylesheet names the drawing area with
+`plot.field > plot-area { anchor-name: --field; }`.

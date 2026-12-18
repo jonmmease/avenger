@@ -145,7 +145,6 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         super::structure::POSITIONAL.clone(),
         subquery::STRUCT_EQUAL.clone(),
         subquery::STRUCT_SAME.clone(),
-        subquery::CHART.clone(),
         subquery::COMPONENT.clone(),
     ]
     .into_iter()

@@ -1266,6 +1266,8 @@ impl proto::LayoutItem {
         let flexible = [
             self.flex_grow,
             self.flex_shrink,
+            self.width,
+            self.height,
             basis,
             self.min_width,
             self.max_width,

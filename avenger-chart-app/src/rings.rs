@@ -23,11 +23,13 @@ use crate::{focus::KeyboardFocus, state::ChartAppState, CHART_SCENE, RING_SCENE}
 /// keys that the widgets take.
 pub(crate) struct Rings;
 
+type Ring = ([f32; 4], FocusRing, Option<avenger_layout::Rect>);
+
 /// The rings that the scene draws: the rectangle of each plot with its ring, and the last
 /// scene size drawn (`None` before the scene has been initialized).
 #[derive(Default)]
 pub(crate) struct Drawn {
-    rings: Vec<([f32; 4], FocusRing)>,
+    rings: Vec<Ring>,
     size: Option<[f32; 2]>,
 }
 
@@ -66,7 +68,10 @@ impl Tool<ChartAppState> for Rings {
             return Ok(());
         }
         let [width, height] = size;
-        let marks = rings.iter().map(|(rect, ring)| mark(*rect, ring)).collect();
+        let marks = rings
+            .iter()
+            .map(|(rect, ring, clip)| mark(*rect, ring, *clip))
+            .collect();
         let scene = SceneGraph {
             marks,
             width,
@@ -98,7 +103,7 @@ impl ToolHandler<ChartAppState, Drawn> for Moves {
 
 /// The rings of `state`: around each plot that holds a layer with a ring of the instance that has
 /// visible focus.
-fn rings(state: &ChartAppState) -> Vec<([f32; 4], FocusRing)> {
+fn rings(state: &ChartAppState) -> Vec<Ring> {
     let Some(KeyboardFocus::Instance(id)) = state.keyboard.as_ref().filter(|_| state.visible)
     else {
         return Vec::new();
@@ -108,7 +113,11 @@ fn rings(state: &ChartAppState) -> Vec<([f32; 4], FocusRing)> {
         .iter()
         .find(|b| crate::focus::component(b).as_ref() == Some(id))
     {
-        return b.ring.map(|ring| (b.rect, ring)).into_iter().collect();
+        return b
+            .ring
+            .map(|ring| (b.rect, ring, b.clip))
+            .into_iter()
+            .collect();
     }
     (state.plots.iter())
         .filter_map(|plot| {
@@ -121,19 +130,23 @@ fn rings(state: &ChartAppState) -> Vec<([f32; 4], FocusRing)> {
             }
             let layers = plot.layers.iter().filter(|layer| layer.component == id.id);
             let ring = layers.filter_map(|layer| layer.focus_ring).next()?;
-            Some((plot.rect, ring))
+            Some((plot.rect, ring, plot.clip))
         })
         .collect()
 }
 
 /// The ring `ring` outside the rectangle `rect`, which takes no hits.
-fn mark([x, y, width, height]: [f32; 4], ring: &FocusRing) -> SceneMark {
+fn mark(
+    [x, y, width, height]: [f32; 4],
+    ring: &FocusRing,
+    clip: Option<avenger_layout::Rect>,
+) -> SceneMark {
     let out = ring.offset + ring.width / 2.0;
     let ring_width = (width + 2.0 * out).max(0.0);
     let ring_height = (height + 2.0 * out).max(0.0);
     let rx = x + (width - ring_width) / 2.0;
     let ry = y + (height - ring_height) / 2.0;
-    SceneRectMark {
+    let rect = SceneRectMark {
         name: "focus_ring".to_string(),
         x: rx.into(),
         y: ry.into(),
@@ -145,6 +158,6 @@ fn mark([x, y, width, height]: [f32; 4], ring: &FocusRing) -> SceneMark {
         corner_radius: out.max(0.0).into(),
         interactive: Some(false),
         ..Default::default()
-    }
-    .into()
+    };
+    avenger_geometry::place_mark(rect.into(), 0, clip)
 }

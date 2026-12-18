@@ -7,7 +7,7 @@ edition = "2021"
 default = ["app"]
 # The `Widgets` tool, which draws the widgets in an avenger app and routes its events to them.
 # The controls, their measurements, and their drawing need no app.
-app = ["dep:avenger-app", "dep:async-trait"]
+app = ["dep:avenger-app", "dep:avenger-geometry", "dep:async-trait"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
@@ -16,6 +16,7 @@ avenger-color = { path = "../avenger-color" }
 avenger-common = { path = "../avenger-common" }
 avenger-eventstream = { path = "../avenger-eventstream", default-features = false }
 avenger-format = { path = "../avenger-format" }
+avenger-geometry = { path = "../avenger-geometry", optional = true }
 avenger-layout = { path = "../avenger-layout" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-typst-label = { path = "../avenger-typst-label" }

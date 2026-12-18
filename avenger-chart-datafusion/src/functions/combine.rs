@@ -75,11 +75,7 @@ impl Combine {
             .map(|spec| {
                 Arc::new(ScalarUDF::from(Combine {
                     name: spec.name,
-                    signature: Signature::user_defined(if spec.kind.is_layout() {
-                        Volatility::Stable
-                    } else {
-                        Volatility::Immutable
-                    }),
+                    signature: Signature::user_defined(Volatility::Immutable),
                 }))
             })
             .collect()

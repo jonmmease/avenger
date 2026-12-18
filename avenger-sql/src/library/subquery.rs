@@ -57,42 +57,7 @@ impl ScalarUDFImpl for Nullable {
 
 /// `value`, a chart, declared as a chart that can be `NULL`.
 pub(crate) fn chart(value: Expr) -> Expr {
-    CHART.call(vec![value])
-}
-
-pub(super) static CHART: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
-    Arc::new(ScalarUDF::new_from_impl(ChartValue {
-        signature: Signature::any(1, Volatility::Immutable),
-    }))
-});
-
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct ChartValue {
-    signature: Signature,
-}
-
-impl ScalarUDFImpl for ChartValue {
-    fn name(&self) -> &str {
-        "$chart_value"
-    }
-
-    fn signature(&self) -> &Signature {
-        &self.signature
-    }
-
-    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
-        Ok(avenger_chart::chart_field("chart", true)
-            .data_type()
-            .clone())
-    }
-
-    fn return_field_from_args(&self, _args: ReturnFieldArgs) -> Result<FieldRef> {
-        Ok(Arc::new(avenger_chart::chart_field("chart", true)))
-    }
-
-    fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        Ok(args.args.swap_remove(0))
-    }
+    avenger_chart_datafusion::functions::CHART.call(vec![value])
 }
 
 /// `value`, the chart of the view of the instance of a component whose id is `id`, with `id` as

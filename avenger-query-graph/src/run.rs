@@ -16,6 +16,7 @@ use avenger_datafusion_if::leaf_name;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use avenger_streaming::reuse::BatchSlotTable;
+use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     catalog::TableProvider,
@@ -422,16 +423,18 @@ struct States {
 }
 
 impl States {
-    /// The states of the graph `inner`, with now as the time of the run.
+    /// All sessions share the replay clock, statement timestamp or run start time.
     fn start(
         inner: &GraphInner,
         operation: Option<&Arc<avenger_sql_js_functions::Operation>>,
         wasm: Option<&avenger_sql_wasm_functions::Scope>,
+        statement_time: Option<DateTime<Utc>>,
     ) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
-        if let Some(clock) = crate::ReplayClock::of(&session) {
-            session.execution_props_mut().query_execution_start_time = Some(clock.time());
+        let replay = crate::ReplayClock::of(&session).map(|clock| clock.time());
+        if let Some(time) = replay.or(statement_time) {
+            session.execution_props_mut().query_execution_start_time = Some(time);
         }
         let mut small = inner.small.clone();
         *small.execution_props_mut() = session.execution_props().clone();
@@ -737,8 +740,12 @@ pub(crate) struct Resolved {
     pub results: Vec<Option<Arc<Kept>>>,
 }
 
-pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[], 0..0).await?;
+pub(crate) async fn run(
+    graph: &QueryGraph,
+    inputs: &Inputs,
+    statement_time: Option<DateTime<Utc>>,
+) -> Result<Run> {
+    let resolved = resolve(graph, inputs, &[], 0..0, statement_time).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -767,6 +774,7 @@ pub(crate) async fn resolve(
     inputs: &Inputs,
     extra: &[(usize, BTreeSet<usize>)],
     deferred: std::ops::Range<usize>,
+    statement_time: Option<DateTime<Utc>>,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
     let read: BTreeSet<usize> = (inner.direct.nodes.iter())
@@ -811,9 +819,12 @@ pub(crate) async fn resolve(
     };
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes
-    // none. Both states have the time of that moment.
+    // none. A tuple SET passes the start time of its statement.
     let started = OnceLock::new();
-    let states = || started.get_or_init(|| States::start(inner, guard.0.as_ref(), scope.as_ref()));
+    let states = || {
+        started
+            .get_or_init(|| States::start(inner, guard.0.as_ref(), scope.as_ref(), statement_time))
+    };
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())

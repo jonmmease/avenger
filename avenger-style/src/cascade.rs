@@ -647,6 +647,8 @@ impl Computer<'_> {
                         | Property::BorderWidth
                         | Property::BorderRadius
                         | Property::BorderStyle
+                        | Property::Width
+                        | Property::Height
                         | Property::MaxHeight
                         | Property::MaxWidth
                 );

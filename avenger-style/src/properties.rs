@@ -8,6 +8,7 @@ use crate::{
     vocab::Element::{self, *},
 };
 
+pub(crate) const EDGE: Syntax = Syntax::Edge;
 const LENGTH: Syntax = Syntax::Length { min: None };
 const SIZE: Syntax = Syntax::Length { min: Some(0.0) };
 const UNIT: Syntax = Syntax::Number {
@@ -216,8 +217,16 @@ macro_rules! properties {
 
 properties! {
     // Size and composition.
-    Width = "width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget];
-    Height = "height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark];
+    Width = "width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget, Plot, Empty];
+    Height = "height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget, Plot, Empty];
+    Position = "position", false, Syntax::Keywords(&["static", "relative", "absolute"]), "static", ITEMS;
+    Top = "top", false, EDGE, "auto", ITEMS;
+    Right = "right", false, EDGE, "auto", ITEMS;
+    Bottom = "bottom", false, EDGE, "auto", ITEMS;
+    Left = "left", false, EDGE, "auto", ITEMS;
+    AnchorName = "anchor-name", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["none"])]), "none", &[Plot, PlotArea, Widget];
+    PositionAnchor = "position-anchor", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["auto"])]), "auto", ITEMS;
+    PositionArea = "position-area", false, Syntax::Keywords(&["none", "center"]), "none", ITEMS;
     ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT_AREA;
     ContainIntrinsicHeight = "contain-intrinsic-height", false, SIZE_OR_NONE, "none", PLOT_AREA;
     AspectRatio = "aspect-ratio", false, Syntax::Any(&[Syntax::Ratio, Syntax::Keywords(&["auto", "none"])]), "auto", PLOT_AREA;
@@ -371,6 +380,7 @@ impl Property {
 pub enum Shorthand {
     /// One to four lengths for the sides, and with one number the paddings of a scale.
     Padding,
+    Inset,
     Border,
     Outline,
     /// One length for rows and columns, or two for rows and then columns.
@@ -388,6 +398,7 @@ pub enum Shorthand {
 
 impl Shorthand {
     pub const ALL: &'static [Shorthand] = &[
+        Shorthand::Inset,
         Shorthand::Padding,
         Shorthand::Border,
         Shorthand::Outline,
@@ -401,6 +412,7 @@ impl Shorthand {
 
     pub fn from_name(name: &str) -> Option<Shorthand> {
         Some(match name {
+            "inset" => Shorthand::Inset,
             "padding" => Shorthand::Padding,
             "border" => Shorthand::Border,
             "outline" => Shorthand::Outline,
@@ -416,6 +428,7 @@ impl Shorthand {
 
     pub fn name(self) -> &'static str {
         match self {
+            Shorthand::Inset => "inset",
             Shorthand::Padding => "padding",
             Shorthand::Border => "border",
             Shorthand::Outline => "outline",
@@ -431,6 +444,13 @@ impl Shorthand {
     /// The longhands that the shorthand sets.
     pub fn longhands(self) -> Vec<Property> {
         match self {
+            Shorthand::Inset => vec![
+                Property::Top,
+                Property::Right,
+                Property::Bottom,
+                Property::Left,
+                Property::Inset,
+            ],
             Shorthand::Padding => vec![
                 Property::PaddingTop,
                 Property::PaddingRight,

@@ -1554,3 +1554,28 @@ fn grid_shorthands_set_both_lines_and_tracks_resolve_units() {
     assert_eq!(s[child].keyword(Property::GridColumnStart), Some("auto"));
     assert_eq!(s[child].integer(Property::GridColumnEnd), Some(2));
 }
+
+#[test]
+fn inset_distinguishes_layout_edges_from_the_scalar_mark_inset() {
+    let (mut tree, nodes) = chart();
+    tree.add_class(nodes.plot, "highlight");
+    let host = HostInputs::default();
+    let css = ".highlight { inset: 3px; inset: -4px 12% auto; left: 0; position:absolute; position-anchor: --field; }";
+    let s = styles(&with(css), &tree, &host);
+    let p = &s[nodes.plot];
+    assert_eq!(p.number(Property::Top), Some(-4.));
+    assert_eq!(p.percentage(Property::Right), Some(0.12));
+    assert_eq!(p.keyword(Property::Bottom), Some("auto"));
+    assert_eq!(p.number(Property::Left), Some(0.));
+    assert_eq!(s[nodes.bar].number(Property::Inset), Some(3.));
+    let css =
+        ".highlight { --gap: 7px; inset:var(--gap) !important; left:10px; top:initial !important }";
+    let s = styles(&with(css), &tree, &host);
+    assert_eq!(s[nodes.plot].number(Property::Left), Some(7.));
+    assert_eq!(s[nodes.plot].keyword(Property::Top), Some("auto"));
+    assert_eq!(s[nodes.bar].number(Property::Inset), Some(7.));
+    assert!(Property::Top.parse_value("calc(1px + 3%)").is_none());
+    assert!(Property::Top.parse_value("calc(10% + 5)").is_none());
+    assert!(Property::Top.parse_value("calc(10% * 5)").is_some());
+    assert!(Property::PositionAnchor.parse_value("field").is_none());
+}

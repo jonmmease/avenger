@@ -4023,6 +4023,28 @@ async fn the_variables_of_one_scheduled_set_step_as_one() {
     }
 }
 
+#[tokio::test]
+async fn one_scheduled_set_has_one_timestamp_across_its_outputs() {
+    // Use the live clock. Replay already freezes time for an entire frame.
+    let text = "DECLARE a INT64; DECLARE b INT64;
+                SET (a, b) = (FROM one_row
+                    |> EXTEND UNIX_MICROS(CURRENT_TIMESTAMP()) AS t
+                    |> SELECT AS STRUCT t, t) OPTIONS (every = 'frame');
+                FROM one_row |> SELECT text_box(CAST(a AS STRING)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        first_chart(graph).await;
+        let before = scheduled(graph, "a");
+        assert_eq!(before, scheduled(graph, "b"), "{kind}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        tick(graph, 16).await;
+        let after = scheduled(graph, "a");
+        assert_eq!(after, scheduled(graph, "b"), "{kind}");
+        assert_ne!(before, after, "{kind}");
+    }
+}
+
 /// A `SET` with a schedule whose value is a query over a table follows a change of the table at
 /// its tick, and not at a run before it.
 #[tokio::test]
@@ -8382,4 +8404,120 @@ async fn component_input_links_a_private_input_table_to_the_filtering_slider() {
         connected(&project, text, &queries, queries[1]).await,
         [0, 1]
     );
+}
+
+#[tokio::test]
+async fn positioned_layout_preserves_units_and_row_order_after_baking() {
+    use avenger_chart::{proto::node::Node, Chart};
+    let sql = "FROM UNNEST([1,2]) AS n
+        |> AGGREGATE layout_agg(item(text_box(n), position=>'absolute', left=>n, top=>'10%'),
+              position=>'relative', right=>2 ORDER BY n DESC) AS chart";
+    let (_root, project) = one_partition().await;
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let c = Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let Some(Node::Layout(root)) = &c.root().node else {
+            panic!()
+        };
+        assert_eq!(root.right, "2px");
+        assert_eq!(root.children.len(), 2);
+        for (child, x) in root.children.iter().zip(["2px", "1px"]) {
+            let item = child.item.as_ref().unwrap();
+            assert_eq!(
+                (&*item.position, &*item.left, &*item.top),
+                ("absolute", x, "10%")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn positioned_fps_samples_updates_by_elapsed_script_time() {
+    use avenger_chart::{proto::node::Node, Chart};
+    use avenger_query_graph::{chart_graph::ChartGraph, ReplayClock};
+    let time = |ms| (std::time::UNIX_EPOCH + Duration::from_millis(ms)).into();
+    let clock = ReplayClock::new(time(0));
+    let (_root, project, _) = project_in(SessionContext::new_with_config(clock.config())).await;
+    let sql = "IMPORT MODULE avenger.controls.fps;
+             FROM one_row |> SELECT layout(fps(id => 'left'),item(fps(id => 'right'),position=>'absolute',right=>8)) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let live = query.chart_graph().unwrap();
+    let mut state = avenger_sql::bake::baked_session().unwrap().state();
+    state.config_mut().set_extension(clock.clone());
+    let file = live.bake(&state).await.unwrap().encode().await.unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
+    for (graph, steps, interval) in [(&live, 30, 500), (&decoded, 45, 750)] {
+        let check = |bytes: Vec<u8>, expected: &str| {
+            let chart = Chart::from_bytes(bytes).unwrap();
+            let Some(Node::Layout(p)) = &chart.root().node else {
+                panic!()
+            };
+            assert_eq!(p.children.len(), 2);
+            for child in &p.children {
+                let Some(Node::Text(t)) = &child.node else {
+                    panic!()
+                };
+                let v = chart.value(t.value.as_ref().unwrap());
+                let text = datafusion::arrow::util::display::array_value_to_string(v, 0).unwrap();
+                assert_eq!(
+                    text,
+                    expected,
+                    "steps = {steps}, values = {:?}",
+                    graph.scheduled_values()
+                );
+            }
+        };
+        clock.set_time(time(10000));
+        if steps == 30 {
+            tick(graph, 0).await;
+        }
+        check(first_chart(graph).await, "— FPS");
+        for i in 1..steps {
+            clock.set_time(time(10000 + 10 * i));
+            tick(graph, i * 10).await;
+        }
+        check(first_chart(graph).await, "— FPS");
+        clock.set_time(time(10000 + interval));
+        tick(graph, interval).await;
+        let (clauses, values) = (Default::default(), Default::default());
+        let run = || graph.run(&clauses, &values, None);
+        let sampled = run().await.unwrap();
+        check(chart_bytes(&sampled[0]), "60 FPS");
+        tick(graph, interval + 1).await;
+        let again = run().await.unwrap();
+        // The counter changed, but both displayed rates stayed the same.
+        // A host running the graph again can reuse the chart result.
+        assert!(Arc::ptr_eq(sampled[0][0].column(0), again[0][0].column(0)));
+        clock.set_time(time(2000));
+        tick(graph, interval + 2).await;
+        check(first_chart(graph).await, "— FPS");
+        clock.set_time(time(3000));
+        tick(graph, interval + 1002).await;
+        check(first_chart(graph).await, "1 FPS");
+    }
+}
+
+#[tokio::test]
+async fn a_constant_badge_moves_in_a_baked_layout() {
+    use avenger_chart::{proto::node::Node, Chart};
+    let sql = "DECLARE x FLOAT64 DEFAULT 8.0;
+        SET x = (FROM one_row |> SELECT x + 1.0) OPTIONS (every = 'frame');
+        FROM one_row |> SELECT layout(
+            item(text_box('Label'), position=>'absolute', left=>x)
+        ) AS chart";
+    let (_root, project) = one_partition().await;
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let mut offsets = Vec::new();
+        for t in [0, 16] {
+            tick(&graph, t).await;
+            let c = Chart::from_bytes(first_chart(&graph).await).unwrap();
+            let Some(Node::Layout(root)) = &c.root().node else {
+                panic!()
+            };
+            offsets.push(root.children[0].item.as_ref().unwrap().left.clone());
+        }
+        assert_ne!(offsets[0], offsets[1]);
+    }
 }

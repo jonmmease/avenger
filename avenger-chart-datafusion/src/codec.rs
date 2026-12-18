@@ -15,13 +15,13 @@ use datafusion::{
     catalog::TableProvider,
     common::{
         exec_datafusion_err, not_impl_err,
-        tree_node::{Transformed, TransformedResult},
+        tree_node::{Transformed, TransformedResult, TreeNode},
         DFSchemaRef, DataFusionError, Result, TableReference,
     },
     execution::{config::SessionConfig, TaskContext},
     logical_expr::{
-        AggregateUDF, Expr, Extension, FetchType, Limit, LogicalPlan, ScalarUDF, SkipType,
-        UserDefinedLogicalNode, UserDefinedLogicalNodeCore, WindowUDF,
+        expr_rewriter::NamePreserver, AggregateUDF, Expr, Extension, FetchType, Limit, LogicalPlan,
+        ScalarUDF, SkipType, UserDefinedLogicalNode, UserDefinedLogicalNodeCore, WindowUDF,
     },
 };
 use datafusion_proto::{
@@ -40,6 +40,7 @@ const MARK: u8 = 1;
 const COMPOSITION: u8 = 2;
 const HOST: u8 = 3;
 const WIDGET: u8 = 4;
+const CHART_VALUE: u8 = 5;
 
 /// The codec of the functions and the extension nodes that a host adds to its plans beyond
 /// DataFusion's, such as the library and the transforms of avenger-sql. Each travels as the bytes
@@ -211,9 +212,10 @@ fn is_literal(limit: &Limit) -> Result<bool> {
     Ok(skip && fetch)
 }
 
-/// `plan` with a [`WireLimit`] in place of each limit that DataFusion's message does not hold,
-/// in its subqueries too.
-fn with_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
+/// Preserve nonliteral limits and chart literals, including in subqueries.
+/// DataFusion serializes a literal without its field metadata. A folded chart
+/// must still be a chart when the reader type-checks its parent expression.
+fn for_wire(plan: LogicalPlan) -> Result<LogicalPlan> {
     plan.transform_up_with_subqueries(|plan| match plan {
         LogicalPlan::Limit(limit) if !is_literal(&limit)? => {
             let node = WireLimit {
@@ -225,7 +227,26 @@ fn with_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
                 node: Arc::new(node),
             })))
         }
-        plan => Ok(Transformed::no(plan)),
+        plan => {
+            let names = NamePreserver::new(&plan);
+            plan.map_expressions(|expr| {
+                let name = names.save(&expr);
+                let wire = expr.transform_up(|expr| match expr {
+                    Expr::Literal(value, Some(metadata))
+                        if metadata
+                            .inner()
+                            .get("ARROW:extension:name")
+                            .is_some_and(|s| s == avenger_chart::EXTENSION_NAME) =>
+                    {
+                        Ok(Transformed::yes(
+                            crate::functions::CHART.call(vec![Expr::Literal(value, None)]),
+                        ))
+                    }
+                    other => Ok(Transformed::no(other)),
+                })?;
+                Ok(wire.update_data(|expr| name.restore(expr)))
+            })
+        }
     })
     .data()
 }
@@ -281,7 +302,7 @@ impl PlanCodec {
 
     /// The bytes of `plan`.
     pub fn encode(&self, plan: &LogicalPlan) -> Result<Vec<u8>> {
-        let plan = with_wire_limits(plan.clone())?;
+        let plan = for_wire(plan.clone())?;
         Ok(logical_plan_to_bytes_with_extension_codec(&plan, self)?.to_vec())
     }
 
@@ -435,6 +456,9 @@ impl LogicalExtensionCodec for PlanCodec {
     }
 
     fn try_decode_udf(&self, name: &str, buf: &[u8]) -> Result<Arc<ScalarUDF>> {
+        if buf == [CHART_VALUE] && name == crate::functions::CHART.name() {
+            return Ok(crate::functions::CHART.clone());
+        }
         if let Some((&HOST, bytes)) = buf.split_first() {
             if let Some(udf) = (self.hosts.0.iter()).find_map(|host| host.decode_udf(name, bytes)) {
                 return udf;
@@ -444,7 +468,9 @@ impl LogicalExtensionCodec for PlanCodec {
     }
 
     fn try_encode_udf(&self, node: &ScalarUDF, buf: &mut Vec<u8>) -> Result<()> {
-        if let Some(bytes) = (self.hosts.0.iter()).find_map(|host| host.encode_udf(node)) {
+        if (node.inner().as_ref() as &dyn Any).is::<crate::functions::ChartValue>() {
+            buf.push(CHART_VALUE);
+        } else if let Some(bytes) = (self.hosts.0.iter()).find_map(|host| host.encode_udf(node)) {
             buf.push(HOST);
             buf.extend(bytes?);
         }

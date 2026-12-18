@@ -140,7 +140,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.boxes = evaluated.boxes;
-        state.capture.cancel_hidden(&state.plots, &state.boxes);
+        state.capture.reconcile(&state.plots, &state.boxes);
         state.stops = crate::focus::stops(&state.plots, &state.boxes);
         // An instance that the chart no longer draws loses the focus.
         if let Some(crate::focus::KeyboardFocus::Instance(id)) = &state.keyboard {
@@ -168,6 +168,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
     }
 
     fn dispatched(&self, state: &mut ChartAppState, inputs: &Inputs<'_>) {
+        state.tool_target = Default::default();
         events::capture(state, inputs);
     }
 }

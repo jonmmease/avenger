@@ -1,11 +1,60 @@
 //! The conditional functions.
 
 use datafusion::{
+    arrow::datatypes::DataType,
+    common::DFSchema,
     functions::expr_fn as f,
-    logical_expr::{case, lit, when},
+    logical_expr::{case, cast, lit, when, Expr, ExprSchemable},
 };
 
 use super::Function;
+
+/// Conditional functions can coerce a NULL arm to BYTES and cast the other
+/// arm from BinaryView to Binary. Restore the chart field only if every
+/// non-null result came from a chart.
+pub(crate) fn chart_case(value: Expr, schema: &DFSchema) -> Expr {
+    fn all_charts<'a>(branches: impl Iterator<Item = &'a Expr>, schema: &DFSchema) -> bool {
+        let mut chart = false;
+        for mut expr in branches {
+            while let Expr::Cast(cast) = expr {
+                if !matches!(
+                    cast.field.data_type(),
+                    DataType::Binary | DataType::BinaryView
+                ) {
+                    return false;
+                }
+                expr = &cast.expr;
+            }
+            if matches!(expr, Expr::Literal(v, _) if v.is_null()) {
+                continue;
+            }
+            if !expr
+                .to_field(schema)
+                .is_ok_and(|(_, f)| crate::functions::composition::is_chart(&f))
+            {
+                return false;
+            }
+            chart = true;
+        }
+        chart
+    }
+    let chart = match &value {
+        Expr::Case(case) => all_charts(
+            case.when_then_expr
+                .iter()
+                .map(|(_, then)| then.as_ref())
+                .chain(case.else_expr.as_deref()),
+            schema,
+        ),
+        Expr::ScalarFunction(call) => all_charts(call.args.iter(), schema),
+        _ => false,
+    };
+    if chart {
+        super::subquery::chart(cast(value, DataType::BinaryView))
+    } else {
+        value
+    }
+}
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -27,7 +76,10 @@ pub(super) fn functions() -> Vec<Function> {
                             .when(lit(true), call.arg(1))
                             .otherwise(call.arg(2))?);
                     }
-                    Ok(when(call.arg(0), call.arg(1)).otherwise(call.arg(2))?)
+                    Ok(chart_case(
+                        when(call.arg(0), call.arg(1)).otherwise(call.arg(2))?,
+                        call.context.schema,
+                    ))
                 },
             )
             .safe()
@@ -40,7 +92,10 @@ pub(super) fn functions() -> Vec<Function> {
         .param("value", "The value.")
         .param("null_result", "The result when the value is `NULL`.")
         .form("(value: T, null_result: T) -> T where T: ANY", |call| {
-            Ok(f::coalesce(vec![call.arg(0), call.arg(1)]))
+            Ok(chart_case(
+                f::coalesce(vec![call.arg(0), call.arg(1)]),
+                call.context.schema,
+            ))
         })
         .safe()
         .example("IFNULL(NULL, 0)", "0")
@@ -52,7 +107,7 @@ pub(super) fn functions() -> Vec<Function> {
         .description("Returns `NULL` when every value is `NULL`.")
         .param("values", "The values, of one common supertype.")
         .form("(values: T...) -> T where T: ANY", |call| {
-            Ok(f::coalesce(call.rest()))
+            Ok(chart_case(f::coalesce(call.rest()), call.context.schema))
         })
         .safe()
         .example("COALESCE(NULL, 'b', 'c')", "'b'"),

@@ -760,7 +760,7 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
     labels.sort();
     assert_eq!(labels, ["*", "crosshair", "navigate", "select", "tooltip"]);
 
-    // `IMPORT MODULE avenger.controls.‸` lists both Rust built-in widgets and SQL `playback` plus `*`.
+    // `IMPORT MODULE avenger.controls.‸` lists both Rust built-in widgets and SQL components plus `*`.
     let import_controls = "IMPORT MODULE avenger.controls.\n";
     project.add(TYPING, FileRole::Chart, import_controls);
     let offset = at(
@@ -780,6 +780,7 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
             "*",
             "checkbox",
             "checkboxes",
+            "fps",
             "playback",
             "radio",
             "range_slider",
@@ -824,6 +825,7 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
         [
             "checkbox",
             "checkboxes",
+            "fps",
             "playback",
             "radio",
             "range_slider",

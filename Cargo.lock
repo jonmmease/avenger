@@ -727,6 +727,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "avenger-chart",
+ "avenger-style",
  "chrono",
  "datafusion",
  "datafusion-common",
@@ -1168,6 +1169,7 @@ dependencies = [
  "arrow-array",
  "avenger-common",
  "avenger-format-number-d3",
+ "avenger-layout",
  "avenger-scenegraph",
  "avenger-typst-label",
  "float-cmp 0.10.0",
@@ -1953,6 +1955,7 @@ dependencies = [
  "avenger-eventstream",
  "avenger-format",
  "avenger-format-number-d3",
+ "avenger-geometry",
  "avenger-layout",
  "avenger-scenegraph",
  "avenger-typst-label",

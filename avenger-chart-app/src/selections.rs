@@ -324,6 +324,18 @@ impl Tool<ChartAppState> for Focus {
             debounce: Some(DebounceConfig::new(REST)),
             ..on(&[SceneGraphEventType::CursorMoved])
         };
+        // This scene receives input before the brush and chart scenes.
+        tool.stream(
+            TOOLTIP_SCENE,
+            on(&[
+                SceneGraphEventType::MouseDown,
+                SceneGraphEventType::MouseWheel,
+                SceneGraphEventType::Click,
+                SceneGraphEventType::DoubleClick,
+                SceneGraphEventType::MouseUp,
+            ]),
+            RouteTools,
+        );
         tool.stream(TOOLTIP_SCENE, rest, FollowFocus::Rest);
         let press = on(&[SceneGraphEventType::MouseDown]);
         tool.stream(TOOLTIP_SCENE, press, FollowFocus::Press);
@@ -334,6 +346,28 @@ impl Tool<ChartAppState> for Focus {
         tool.stream(TOOLTIP_SCENE, release, FollowFocus::Release);
         let leave = on(&[SceneGraphEventType::CursorLeft]);
         tool.stream(TOOLTIP_SCENE, leave, FollowFocus::Leave);
+    }
+}
+
+struct RouteTools;
+
+#[async_trait::async_trait]
+impl ToolHandler<ChartAppState, Held> for RouteTools {
+    async fn handle(
+        &self,
+        event: &SceneGraphEvent,
+        state: &mut ChartAppState,
+        _: &mut Held,
+        trees: &SceneTrees<'_>,
+    ) -> Rebuild {
+        // A click and the release of its press share a dispatch. The
+        // release must still reach a drag that ended over a foreground.
+        state.tool_target = match (event, event.position(), trees.below().first()) {
+            (SceneGraphEvent::MouseUp(_), _, _) => Default::default(),
+            (_, Some(at), Some(tree)) => crate::events::ToolTarget::at(state, tree, at),
+            _ => Default::default(),
+        };
+        Rebuild::none()
     }
 }
 
@@ -355,8 +389,15 @@ impl ToolHandler<ChartAppState, Held> for FollowFocus {
         event: &SceneGraphEvent,
         state: &mut ChartAppState,
         held: &mut Held,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Rebuild {
+        // Rest fires on a later, debounced dispatch. Resolve the hit here
+        // without filtering pointer moves delivered to a captured brush.
+        if matches!(self, FollowFocus::Rest) && !held.0 {
+            if let (Some(at), Some(tree)) = (event.position(), trees.below().first()) {
+                state.tool_target = crate::events::ToolTarget::at(state, tree, at);
+            }
+        }
         let under = event.position().and_then(|at| focus_at(state, at));
         match self {
             FollowFocus::Rest if !held.0 => state.focus(under),
@@ -416,6 +457,7 @@ fn areas(state: &ChartAppState, kind: Form, active: bool) -> Vec<(Area, Rect)> {
             && scale.is_none_or(|scale| scale.numeric_interval_domain().is_ok())
     };
     declared(state)
+        .filter(|declared| state.tool_target.accepts(declared.index))
         .filter(|declared| form(declared) == kind && declared.active == active)
         .filter(|declared| {
             (0..2).all(|dimension| !covers[dimension] || usable(declared, dimension))

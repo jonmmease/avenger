@@ -64,12 +64,7 @@ impl CombineFunction {
         }
         Self {
             spec,
-            // Preserve the chart extension on layouts made only of literal blanks.
-            signature: Signature::user_defined(if spec.kind.is_layout() {
-                Volatility::Stable
-            } else {
-                Volatility::Immutable
-            }),
+            signature: Signature::user_defined(Volatility::Immutable),
             documentation: documentation.build(),
         }
     }

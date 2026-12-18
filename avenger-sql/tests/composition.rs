@@ -869,3 +869,81 @@ async fn grid_templates_and_item_placement() {
     );
     assert_eq!(item.justify_self(), proto::ItemAlignment::Center);
 }
+
+#[tokio::test]
+async fn positioned_items_keep_omitted_auto_and_zero_edges_distinct() {
+    use proto::node::Node;
+    let c = chart(
+        "FROM one_row |> SELECT layout(
+        item(layout(text_box('badge'), position=>'relative', left=> -2, top=>'5%'),
+             position=>'absolute', left=>'auto', right=>0, width=>80, height=>24,
+             position_anchor=>'--field', position_area=>'center'),
+        item(text_box(1),anchor_name=>'--field')
+    ) AS chart",
+    )
+    .await;
+    let Some(Node::Layout(root)) = &c.root().node else {
+        panic!()
+    };
+    let badge = &root.children[0];
+    let Some(Node::Layout(inner)) = &badge.node else {
+        panic!()
+    };
+    let options = badge.item.as_ref().unwrap();
+    assert_eq!(
+        (&*inner.position, &*inner.left, &*inner.top),
+        ("relative", "-2px", "5%")
+    );
+    assert_eq!(
+        (&*options.left, &*options.right, &*options.top),
+        ("auto", "0px", "")
+    );
+    assert_eq!((options.width, options.height), (Some(80.), Some(24.)));
+    assert_eq!(options.position_anchor, "--field");
+    assert_eq!(
+        root.children[1].item.as_ref().unwrap().anchor_name,
+        "--field"
+    );
+    let msg = error(
+        "FROM UNNEST([TRUE]) AS b |> WHERE FALSE
+        |> AGGREGATE layout_agg(item(text_box(1), left=>b)) AS chart",
+    )
+    .await;
+    assert!(msg.contains("left"), "{msg}");
+    for (option, reason) in [
+        ("position=>'fixed'", "position"),
+        ("right=>'5s'", "right"),
+        ("position_anchor=>'bad'", "position_anchor"),
+        ("top=>NULL", "top"),
+        ("left=>TRUE", "left"),
+    ] {
+        for child in [
+            format!("layout(text_box(1),{option})"),
+            format!("layout(item(text_box(1),{option}))"),
+        ] {
+            let msg = error(&format!("FROM one_row |> SELECT {child} AS chart")).await;
+            assert!(msg.contains(reason), "{msg}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn conditional_badges_retain_the_chart_type_and_skip_nulls() {
+    for expr in [
+        "IF(n=2,text_box(n),NULL)",
+        "CASE WHEN n=2 THEN text_box(n) END",
+        "COALESCE(NULL,IF(n=2,text_box(n),NULL))",
+    ] {
+        for n in [1, 2] {
+            let c = chart(&format!(
+                "FROM UNNEST([{n}]) AS n
+                 |> SELECT layout(text_box('base'), item({expr},position=>'absolute')) AS chart"
+            ))
+            .await;
+            let Some(proto::node::Node::Layout(p)) = &c.root().node else {
+                panic!()
+            };
+            assert_eq!(p.children.len(), n, "{expr}");
+        }
+    }
+}

@@ -9,7 +9,8 @@ use arrow::{
 };
 use avenger_app::app::Inputs;
 use avenger_chart::events::{types, Event};
-use avenger_chart_eval::EvaluatedPlot;
+use avenger_chart::resolve::Identity;
+use avenger_chart_eval::{EvaluatedBox, EvaluatedPlot};
 use avenger_eventstream::{
     manager::Input,
     scene::{ModifiersState, SceneGraphEvent},
@@ -23,20 +24,61 @@ use crate::{
     CHART_SCENE,
 };
 
+/// Only the winning plot can start a brush or navigation gesture.
+/// Subsequent movement and release go to the tool that holds the press.
+#[derive(Default)]
+pub(crate) enum ToolTarget {
+    #[default]
+    All,
+    Plot(usize),
+    Blocked,
+}
+
+impl ToolTarget {
+    pub(crate) fn accepts(&self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Plot(i) => *i == index,
+            Self::Blocked => false,
+        }
+    }
+
+    pub(crate) fn at(state: &ChartAppState, tree: &SceneGraphRTree, at: [f32; 2]) -> Self {
+        use avenger_geometry::query::{Query, QueryShape, Relation};
+        if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
+            return Self::All;
+        }
+        let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
+        let hit = tree.query(&query);
+        match targets(
+            state,
+            at,
+            hit.first().map(|m| m.mark_instance.name.as_str()),
+        ) {
+            (Some(i), None) => Self::Plot(i),
+            _ => Self::Blocked,
+        }
+    }
+}
+
+enum Press {
+    Plot(Identity),
+    Layout(Identity),
+    // A target removed during a gesture cannot receive the release, even
+    // if it reappears. Nor can a target underneath it take over.
+    Cancelled,
+}
+
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
 #[derive(Default)]
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
     composing: bool,
-    /// A hidden target cannot hand a pending release to another item.
-    cancelled: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
-    /// The plot of the press, by identity so a layout change can reorder the panels.
-    press: Option<avenger_chart::resolve::Identity>,
-    /// Keep the identity, including the item keys, across a reflow.
-    layout: Option<avenger_chart::resolve::Identity>,
+    /// Follow the pressed item through reordering and reflow.
+    press: Option<Press>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
     /// The keyboard focus after the last inputs, before the widgets tool moves it for the next.
@@ -46,31 +88,21 @@ pub(crate) struct Capture {
 impl Capture {
     /// A failed layout has no coordinate system to continue a gesture in.
     pub(crate) fn cancel_geometry(&mut self) {
-        self.cancelled |= self.layout.take().is_some();
-        self.cancelled |= self.press.take().is_some();
+        if self.press.is_some() {
+            self.press = Some(Press::Cancelled);
+        }
     }
 
-    /// A collapsed drawing has no pointer position. Restoring it cannot resume a drag.
-    pub(crate) fn cancel_hidden(
-        &mut self,
-        plots: &[EvaluatedPlot],
-        boxes: &[avenger_chart_eval::EvaluatedBox],
-    ) {
-        if self
-            .layout
-            .as_ref()
-            .is_some_and(|held| !boxes.iter().any(|b| b.target.as_ref() == Some(held)))
-        {
-            self.layout = None;
-            self.cancelled = true;
-        }
-        if let Some(pressed) = &self.press {
-            if plots
+    pub(crate) fn reconcile(&mut self, plots: &[EvaluatedPlot], boxes: &[EvaluatedBox]) {
+        let present = match &self.press {
+            Some(Press::Plot(id)) => plots
                 .iter()
-                .any(|plot| &plot.identity == pressed && plot.input_bounds().is_none())
-            {
-                self.press = None;
-            }
+                .any(|p| &p.identity == id && p.input_bounds().is_some()),
+            Some(Press::Layout(id)) => boxes.iter().any(|b| b.target.as_ref() == Some(id)),
+            _ => return,
+        };
+        if !present {
+            self.press = Some(Press::Cancelled);
         }
     }
 
@@ -88,9 +120,7 @@ impl Capture {
     pub(crate) fn set(&mut self, on: bool) {
         self.on = on;
         if !on {
-            self.cancelled = false;
             self.press = None;
-            self.layout = None;
         }
     }
 
@@ -169,8 +199,6 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::CursorLeft => state.capture.over = false,
             SceneGraphEvent::MouseDown(_) => {
                 state.capture.press = None;
-                state.capture.layout = None;
-                state.capture.cancelled = false;
                 state.capture.over = true;
             }
             SceneGraphEvent::CursorMoved(_) | SceneGraphEvent::MouseWheel(_) => {
@@ -231,14 +259,16 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
-                    if plot.is_none() && row.mark_id.is_some() {
-                        state.capture.layout = input
+                    state.capture.press = match plot {
+                        Some(i) => Some(Press::Plot(state.plots[i].identity.clone())),
+                        None if row.mark_id.is_some() => input
                             .event
                             .position()
                             .and_then(|at| layout_at(state, at))
-                            .and_then(|b| b.target.clone());
-                    }
-                    state.capture.press = plot.map(|index| state.plots[index].identity.clone());
+                            .and_then(|b| b.target.clone())
+                            .map(Press::Layout),
+                        None => None,
+                    };
                     released = false;
                 }
                 row.focused = focused;
@@ -263,15 +293,32 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::MouseDown(down) if !on_widget => {
                 let hit =
                     (input.marks.get(scene).and_then(Option::as_ref)).map(|hit| hit.name.as_str());
-                let plot = plot_under(state, down.position);
-                match focus::instance_at(&state.plots, hit, plot).or_else(|| {
+                let (plot, button) = targets(state, down.position, hit);
+                // An overflowing button or foreground mark still belongs to
+                // its component, even outside the component's base box.
+                let ancestor = |path: &str| {
                     state
                         .boxes
                         .iter()
                         .rev()
-                        .filter(|b| b.contains(down.position))
+                        .filter(|parent| within(path, &parent.path))
                         .find_map(focus::component)
-                }) {
+                };
+                let focused = if let Some(button) = button {
+                    ancestor(&button.path)
+                } else if let Some(index) = plot {
+                    focus::instance_at(&state.plots, hit, plot)
+                        .or_else(|| ancestor(&state.plots[index].path))
+                } else {
+                    state
+                        .boxes
+                        .iter()
+                        .filter(|b| b.contains(down.position))
+                        .filter_map(|b| focus::component(b).map(|id| (b.order, id)))
+                        .max_by_key(|(order, _)| *order)
+                        .map(|(_, id)| id)
+                };
+                match focused {
                     Some(id) => (Some(Some(KeyboardFocus::Instance(id))), None),
                     None => (Some(None), None),
                 }
@@ -310,8 +357,6 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     }
     if released {
         state.capture.press = None;
-        state.capture.layout = None;
-        state.capture.cancelled = false;
     }
     state.capture.seen = Some(state.keyboard.clone());
 }
@@ -403,24 +448,64 @@ fn focus_row(
     }
 }
 
-/// The plot under the pointer at `at`, the last that holds it.
-fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
-    state.plots.iter().rposition(|plot| {
-        plot.input_bounds().is_some_and(|[low, high]| {
-            (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
-        })
-    })
+fn within(path: &str, parent: &str) -> bool {
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// The row of `input`, with the index of its plot, or `None` for an input that makes no row:
-/// an event that the table does not hold, and a click whose press and release have two targets
-/// in the chart's scene, `scene`, whose hit-testing tree is `tree`.
-fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&avenger_chart_eval::EvaluatedBox> {
+/// Pick the top interactive plot, including empty space between its marks.
+fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
+    state
+        .plots
+        .iter()
+        .enumerate()
+        .filter(|(_, plot)| {
+            !plot.pass_through
+                && plot.input_bounds().is_some_and(|[low, high]| {
+                    (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
+                })
+        })
+        .max_by_key(|(_, plot)| plot.order)
+        .map(|(i, _)| i)
+}
+
+/// An interactive plot above a mark owns the pointer even between its marks.
+fn targets<'a>(
+    state: &'a ChartAppState,
+    at: [f32; 2],
+    name: Option<&str>,
+) -> (Option<usize>, Option<&'a EvaluatedBox>) {
+    let drawn = name.and_then(|name| {
+        state.plots.iter().rposition(|plot| {
+            plot.layers
+                .iter()
+                .any(|layer| layer.marks.iter().any(|n| n == name))
+        })
+    });
+    let under = plot_under(state, at);
+    let plot = match (drawn, under) {
+        (Some(i), Some(j)) if state.plots[i].order < state.plots[j].order => Some(j),
+        _ => drawn.or(under),
+    };
+    // A decorative child belongs to its layout, even when an earlier
+    // overlay has advanced the paint order between parent and child.
+    let button = layout_at(state, at).filter(|b| {
+        plot.is_none_or(|i| {
+            let p = &state.plots[i];
+            b.order > p.order || (drawn != Some(i) && within(&p.path, &b.path))
+        })
+    });
+    (plot, button)
+}
+
+fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
     state
         .boxes
         .iter()
-        .rev()
-        .find(|b| b.target.is_some() && b.contains(at))
+        .filter(|b| b.target.is_some() && b.contains(at))
+        .max_by_key(|b| b.order)
 }
 
 fn row(
@@ -487,6 +572,18 @@ fn row(
         event.wheel_x = Some(x);
         event.wheel_y = Some(y);
     }
+    let (press, layout) = match &state.capture.press {
+        Some(Press::Plot(id)) => (Some(id), None),
+        Some(Press::Layout(id)) => (None, Some(id)),
+        Some(Press::Cancelled) if event.key.is_none() => {
+            return (!matches!(
+                input.event,
+                SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_)
+            ))
+            .then_some((event, None));
+        }
+        _ => (None, None),
+    };
     let Some(at) = at else {
         return Some((event, None));
     };
@@ -495,48 +592,24 @@ fn row(
     // plot under the pointer.
     let plots = &state.plots;
     let hit = input.marks.get(scene).and_then(Option::as_ref);
-    let drawing = || {
-        let hit = hit?;
-        (plots.iter())
-            .rposition(|plot| (plot.layers.iter()).any(|layer| layer.marks.contains(&hit.name)))
-    };
-    if state.capture.cancelled
-        && matches!(
-            input.event,
-            SceneGraphEvent::Click(_)
-                | SceneGraphEvent::DoubleClick(_)
-                | SceneGraphEvent::MouseUp(_)
-                | SceneGraphEvent::MouseCancel(_)
-        )
-    {
-        return match input.event {
-            SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_) => None,
-            _ => Some((event, None)),
-        };
-    }
-    // A captured layout keeps its item through reordering. If removed, the
-    // remainder of the gesture cannot activate a different item.
-    let under = || {
-        (!on_widget && !event.consumed && drawing().is_none())
-            .then(|| layout_at(state, at))
-            .flatten()
-    };
+    let (plot, button) = targets(state, at, hit.map(|h| h.name.as_str()));
+    let under = button.filter(|_| !on_widget && !event.consumed);
     // The event stream knows that both ends are on the chart background.
     // A click also requires the same layout occurrence at both ends.
     if matches!(
         input.event,
         SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_)
-    ) && under().and_then(|b| b.target.as_ref()) != state.capture.layout.as_ref()
+    ) && under.and_then(|b| b.target.as_ref()) != layout
     {
         return None;
     }
-    let target = if let Some(held) = &state.capture.layout {
+    let target = if let Some(held) = layout {
         let Some(b) = state.boxes.iter().find(|b| b.target.as_ref() == Some(held)) else {
             return Some((event, None));
         };
         Some(b)
-    } else if state.capture.press.is_none() {
-        under()
+    } else if press.is_none() {
+        under
     } else {
         None
     };
@@ -552,16 +625,8 @@ fn row(
         event.key_texts = b.keys.iter().map(|value| text(value, 0)).collect();
         return Some((event, None));
     }
-    let held = state
-        .capture
-        .press
-        .as_ref()
-        .and_then(|pressed| plots.iter().position(|plot| &plot.identity == pressed));
-    // A removed panel cannot pass the rest of its gesture to its neighbour.
-    if state.capture.press.is_some() && held.is_none() {
-        return Some((event, None));
-    }
-    let Some(index) = held.or_else(drawing).or_else(|| plot_under(state, at)) else {
+    let held = press.and_then(|id| plots.iter().position(|p| &p.identity == id));
+    let Some(index) = held.or(plot) else {
         return Some((event, None));
     };
     let plot = &plots[index];

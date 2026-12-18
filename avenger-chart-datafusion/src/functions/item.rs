@@ -23,7 +23,7 @@ use datafusion_expr::{
 };
 
 /// The named arguments after the chart, in the order of the struct fields.
-pub const ITEM_OPTIONS: [&str; 16] = [
+pub const ITEM_OPTIONS: [&str; 26] = [
     "length",
     "flex_grow",
     "flex_shrink",
@@ -40,6 +40,16 @@ pub const ITEM_OPTIONS: [&str; 16] = [
     "row_span",
     "column_span",
     "justify_self",
+    "position",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "anchor_name",
+    "position_anchor",
+    "position_area",
+    "width",
+    "height",
 ];
 
 /// Each supplied expression retains its Arrow type through sorting and partial merges.
@@ -68,7 +78,7 @@ pub fn is_layout_item(spec: &Composition, ty: &DataType) -> bool {
 struct Item(Signature);
 
 pub fn item() -> ScalarUDF {
-    ScalarUDF::new_from_impl(Item(Signature::user_defined(Volatility::Stable)))
+    ScalarUDF::new_from_impl(Item(Signature::user_defined(Volatility::Immutable)))
 }
 
 impl ScalarUDFImpl for Item {
@@ -113,6 +123,8 @@ impl ScalarUDFImpl for Item {
                     "flex_grow"
                         | "flex_shrink"
                         | "flex_basis"
+                        | "width"
+                        | "height"
                         | "min_width"
                         | "max_width"
                         | "min_height"
@@ -134,14 +146,17 @@ impl ScalarUDFImpl for Item {
             if matches!(name, "row" | "column" | "row_span" | "column_span") && !ty.is_integer() {
                 return plan_err!("item(): {name} requires a positive integer");
             }
-            if name == "flex_basis"
+            if (name == "flex_basis" || super::is_edge(name))
                 && !ty.is_numeric()
                 && !matches!(
                     ty,
                     DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
                 )
             {
-                return plan_err!("item(): flex_basis needs a number or 'auto'");
+                if name == "flex_basis" {
+                    return plan_err!("item(): flex_basis needs a number or 'auto'");
+                }
+                return plan_err!("item(): {name} needs a number or a CSS offset");
             }
             if let Some(v) = value {
                 set(&mut item, name, v).map_err(|e| plan_datafusion_err!("{e}"))?;
@@ -196,6 +211,16 @@ fn set(item: &mut LayoutItem, name: &str, v: &ScalarValue) -> Result<()> {
         _ => exec_err!("item(): `{name}` needs a finite nonnegative number"),
     };
     match name {
+        "position" => item.position = super::placement_value(name, v)?,
+        "top" => item.top = super::placement_value(name, v)?,
+        "right" => item.right = super::placement_value(name, v)?,
+        "bottom" => item.bottom = super::placement_value(name, v)?,
+        "left" => item.left = super::placement_value(name, v)?,
+        "anchor_name" => item.anchor_name = super::placement_value(name, v)?,
+        "position_anchor" => item.position_anchor = super::placement_value(name, v)?,
+        "position_area" => item.position_area = super::placement_value(name, v)?,
+        "width" => item.width = Some(number()?),
+        "height" => item.height = Some(number()?),
         "length" => item.length = Some(number()?),
         "flex_grow" => item.flex_grow = Some(number()?),
         "flex_shrink" => item.flex_shrink = Some(number()?),
