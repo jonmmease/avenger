@@ -153,7 +153,7 @@ fn analyze(
             kind: MemberKind::Type,
             public: binding.decl.scope_kind() == Some(ast::Scope::Public),
             description: binding.description(),
-            ty: pass.aliases.declaration(&binding.decl).ok(),
+            ty: pass.aliases.declaration(&binding.decl),
         })
     });
     let members = functions
