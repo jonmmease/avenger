@@ -118,6 +118,26 @@ impl Layout {
 }
 
 impl Node {
+    pub fn of(plan: &LogicalPlan) -> Option<&Self> {
+        let LogicalPlan::Extension(ext) = plan else {
+            return None;
+        };
+        ext.node.as_any().downcast_ref()
+    }
+
+    pub fn replace(&self, function: Arc<dyn Function>) -> Result<LogicalPlan> {
+        Ok(LogicalPlan::Extension(
+            datafusion::logical_expr::Extension {
+                node: Arc::new(Self::try_new(
+                    function,
+                    self.call.clone(),
+                    self.input.clone(),
+                    self.args.clone(),
+                )?),
+            },
+        ))
+    }
+
     /// Expressions are the flattened arguments followed by the order keys.
     pub fn try_new(
         function: Arc<dyn Function>,
@@ -209,7 +229,7 @@ impl Hash for Node {
 
 impl UserDefinedLogicalNodeCore for Node {
     fn name(&self) -> &str {
-        "ExternalTable"
+        avenger_datafusion_shared::EXTERNAL_TABLE
     }
     fn inputs(&self) -> Vec<&LogicalPlan> {
         self.input.iter().collect()
@@ -442,7 +462,8 @@ impl ExecutionPlan for Exec {
         let args = self.args.clone();
         let forward = self.forward.clone();
         let stream = futures::stream::once(async move {
-            let memory = MemoryConsumer::new("ExternalTable").register(ctx.memory_pool());
+            let memory = MemoryConsumer::new(avenger_datafusion_shared::EXTERNAL_TABLE)
+                .register(ctx.memory_pool());
             let mut batches = Vec::new();
             let mut rows = 0;
             let mut bytes = 0;

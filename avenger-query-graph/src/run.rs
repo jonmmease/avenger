@@ -603,7 +603,7 @@ pub(crate) async fn fresh(
     if guests.0 || guests.1 {
         // A synchronous UDF may wait on the interpreter. Keep the coordinator
         // available to drop the run guard even with a current-thread Tokio host.
-        let slot = avenger_sql_wasm_functions::admit(guests.0, guests.1).await;
+        let slot = avenger_sql_external_functions::admit(guests.0, guests.1).await;
         let state = state.clone();
         return tokio::task::spawn_blocking(move || {
             let _slot = slot;

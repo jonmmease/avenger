@@ -1,6 +1,14 @@
 //! A direct DataFrame has no graph coordinator. Keep its operation alive
 //! through physical execution, including selectors in nested IF plans.
+use avenger_sql_external_functions::Budget;
 use avenger_sql_wasm_functions::Scope;
+
+#[derive(Debug)]
+struct Operation {
+    wasm: Option<Scope>,
+    budget: Arc<Budget>,
+}
+
 use datafusion::{
     catalog::Session,
     common::{exec_err, tree_node::TreeNodeRecursion, Result},
@@ -24,17 +32,38 @@ pub async fn plan(
     session: &dyn Session,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let Some(state) = session.as_any().downcast_ref::<SessionState>() else {
-        return exec_err!("Wasm execution needs an Avenger session");
+        return exec_err!("Guest execution needs an Avenger session");
     };
     let mut state = state.clone();
-    let scope = Arc::new(Scope::start(state.config())?);
-    scope.install(state.config_mut());
     let js = avenger_sql_js_functions::contains_js(plan)?;
+    let wasm = avenger_sql_wasm_functions::contains_wasm(plan)?;
+    let registration = wasm.then(|| Scope::start(state.config())).transpose()?;
+    if let Some(owner) = &registration {
+        owner.install(state.config_mut());
+    } else {
+        state
+            .config_mut()
+            .set_extension(Arc::new(Budget::default()));
+    }
+    let scope = Arc::new(Operation {
+        wasm: registration,
+        budget: state.config().get_extension::<Budget>().unwrap(),
+    });
+    if js
+        && state
+            .config()
+            .get_extension::<avenger_sql_js_functions::Operation>()
+            .is_none()
+    {
+        if let Some(operation) = avenger_sql_js_functions::Operation::start(state.config()) {
+            state.config_mut().set_extension(operation);
+        }
+    }
     let plan = plan.clone();
     #[cfg(not(target_arch = "wasm32"))]
     let input = {
         let _ = planner;
-        let slot = avenger_sql_wasm_functions::admit(js, true).await;
+        let slot = avenger_sql_external_functions::admit(js, wasm).await;
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             tokio::runtime::Builder::new_current_thread()
@@ -66,25 +95,32 @@ pub async fn plan(
 #[derive(Debug)]
 struct Direct {
     input: Arc<dyn ExecutionPlan>,
-    scope: Arc<Scope>,
+    scope: Arc<Operation>,
     js: bool,
 }
-struct Running(Arc<Scope>, bool);
+struct Running(Arc<Operation>, bool);
 impl Drop for Running {
     fn drop(&mut self) {
         if !self.1 {
-            self.0.cancel()
+            if let Some(owner) = &self.0.wasm {
+                owner.cancel();
+                return;
+            }
+            self.0
+                .budget
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Release)
         }
     }
 }
 impl DisplayAs for Direct {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "WasmQuery")
+        write!(f, "GuestQuery")
     }
 }
 impl ExecutionPlan for Direct {
     fn name(&self) -> &str {
-        "WasmQuery"
+        "GuestQuery"
     }
     fn properties(&self) -> &Arc<PlanProperties> {
         self.input.properties()
@@ -133,8 +169,9 @@ impl ExecutionPlan for Direct {
                 );
             let tx = result.tx();
             let js = self.js;
+            let wasm = self.scope.wasm.is_some();
             result.spawn(async move {
-                let slot = avenger_sql_wasm_functions::admit(js, true).await;
+                let slot = avenger_sql_external_functions::admit(js, wasm).await;
                 tokio::task::spawn_blocking(move || {
                     let _slot = slot;
                     tokio::runtime::Builder::new_current_thread()

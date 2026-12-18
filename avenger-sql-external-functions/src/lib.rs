@@ -177,3 +177,23 @@ pub struct Budget {
     #[cfg(not(target_arch = "wasm32"))]
     pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
 }
+
+/// Always reserve a JS slot first in mixed jobs. These permits bound
+/// blocking coordinators. Wasmtime separately bounds live instances.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn admit(js: bool, wasm: bool) -> impl Send {
+    use tokio::sync::Semaphore;
+    static JS: Semaphore = Semaphore::const_new(2);
+    static WASM: Semaphore = Semaphore::const_new(4);
+    let a = if js {
+        Some(JS.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    let b = if wasm {
+        Some(WASM.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    (a, b)
+}

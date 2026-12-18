@@ -341,6 +341,7 @@ pub fn single_use(node: &LogicalPlan) -> Option<&'static str> {
         LogicalPlan::RecursiveQuery(_) => Some("recursive query"),
         LogicalPlan::Extension(extension) => match extension.node.name() {
             "If" => Some("pipe CASE"),
+            avenger_datafusion_shared::EXTERNAL_TABLE => Some("external table function"),
             _ => None,
         },
         _ => None,

@@ -227,7 +227,12 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             .config()
             .get_extension::<avenger_sql_wasm_functions::Budget>()
             .is_none()
-            && avenger_sql_wasm_functions::contains_wasm(&plan)?
+            && (avenger_sql_wasm_functions::contains_wasm(&plan)?
+                || (session
+                    .config()
+                    .get_extension::<avenger_sql_js_functions::Operation>()
+                    .is_none()
+                    && avenger_sql_js_functions::contains_js(&plan)?))
         {
             return guest_exec::plan(self, &plan, session).await;
         }

@@ -12,3 +12,6 @@ avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync"] }

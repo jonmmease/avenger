@@ -106,6 +106,7 @@ impl Reads {
             _ => merge_schema(&plan.inputs()),
         };
         let mut reads = Reads::default();
+        reads.volatile |= avenger_sql_external_functions::table::Node::of(plan).is_some();
         if matches!(plan, LogicalPlan::TableScan(_)) {
             reads.volatile |= avenger_sql_js_functions::contains_js(plan)?
                 || avenger_sql_wasm_functions::contains_wasm(plan)?;
