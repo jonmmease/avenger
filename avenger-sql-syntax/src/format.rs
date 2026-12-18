@@ -262,6 +262,9 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     if p == K::AMP && matches!(pp, Some(K::ARG | K::NAMED_ARG)) {
         return false;
     }
+    if n == K::COLON && np == Some(K::GENERIC_PARAM) {
+        return false;
+    }
     let angled =
         |token: &SyntaxToken| parent_kind(token).is_some_and(|kind| ANGLES.contains(&kind));
     if (n == K::LT && angled(next)) || (p == K::LT && angled(prev)) || (n == K::GT && angled(next))

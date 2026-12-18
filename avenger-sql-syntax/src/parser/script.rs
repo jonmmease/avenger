@@ -1189,6 +1189,26 @@ impl Parser<'_> {
         loop {
             let param = self.start();
             self.name(NameRole::Type);
+            if self.eat(COLON) {
+                loop {
+                    self.record(Expected::Type);
+                    if matches!(
+                        self.current(),
+                        GT | COMMA | L_PAREN | SEMICOLON | EOF | BIT_OR
+                    ) {
+                        self.error_expected("a concrete type");
+                    } else {
+                        self.ty();
+                    }
+                    if !self.eat(BIT_OR) {
+                        break;
+                    }
+                }
+            }
+            if !matches!(self.current(), COMMA | GT | EOF | L_PAREN | SEMICOLON) {
+                self.error_expected("`,` or `>` after a type parameter");
+                self.skip_until(|p| matches!(p.current(), COMMA | GT | L_PAREN | SEMICOLON));
+            }
             param.complete(self, GENERIC_PARAM);
             if !self.eat(COMMA) {
                 break;

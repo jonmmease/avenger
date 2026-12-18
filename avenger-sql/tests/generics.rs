@@ -161,3 +161,49 @@ FROM u |> AGGREGATE caption(NULL, s) AS label";
     let errors = pass::errors(sql);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn bounds_check_results_of_inference_in_either_order() {
+    for bound in ["INT64 | FLOAT64", "FLOAT64 | INT64"] {
+        let decl = format!("CREATE FUNCTION ident<T: {bound}>(x T) RETURNS T AS (x);");
+        assert!(pass::errors(&format!("{decl} FROM t |> SELECT ident(1)")).is_empty());
+        let errors = pass::errors(&format!("{decl} FROM t |> SELECT ident('s')"));
+        assert!(
+            errors.iter().any(|e| e.0.contains("Inferred T = STRING")),
+            "{errors:?}"
+        );
+    }
+    for (bound, msg) in [
+        ("NUMERIC | DECIMAL", "Duplicate bound"),
+        ("STRING | BYTES", "Inferred T = INT64"),
+    ] {
+        let errors = pass::errors(&format!(
+            "CREATE FUNCTION ident<T: {bound}>(x T) AS (x); FROM t |> SELECT ident(1)"
+        ));
+        assert!(errors.iter().any(|e| e.0.contains(msg)), "{errors:?}");
+    }
+}
+
+#[tokio::test]
+async fn bounds_widen_from_the_common_type() {
+    use arrow::datatypes::DataType;
+    for bound in ["NUMERIC | FLOAT64", "FLOAT64 | NUMERIC"] {
+        let sql=format!("CREATE FUNCTION half<T: {bound}>(x T) RETURNS T AS (x/2);
+        CREATE FUNCTION wide<T: FLOAT64 | BIGNUMERIC>(a T,b T) RETURNS T AS (a);
+        CREATE FUNCTION text_only<T: STRING>(x T) AS (x);
+        FROM u |> SELECT half(1) AS f,half(NULL) AS n,wide(1,NUMERIC '2') AS d,text_only(NULL) AS s");
+        let rows = pass::run(&sql).await.unwrap();
+        let schema = rows[0].schema();
+        for i in [0, 1] {
+            assert_eq!(schema.field(i).data_type(), &DataType::Float64);
+        }
+        assert!(matches!(
+            schema.field(2).data_type(),
+            DataType::Decimal256(..)
+        ));
+    }
+    assert!(!pass::errors(
+        "CREATE FUNCTION f<T: STRING | BYTES>(a T) AS (a); FROM t |> SELECT f(NULL)"
+    )
+    .is_empty());
+}

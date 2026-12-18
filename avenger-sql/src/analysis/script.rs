@@ -4618,9 +4618,13 @@ impl Pass<'_> {
                         else {
                             return failed;
                         };
-                        let Some(binding) =
-                            self.select_fields(selector, &table.rows, &mut evidence, expr)
-                        else {
+                        let Some(binding) = self.select_fields(
+                            selector,
+                            &table.rows,
+                            &mut evidence,
+                            &function.generics,
+                            expr,
+                        ) else {
                             invalid_selector = true;
                             continue;
                         };

@@ -526,6 +526,7 @@ fn punctuation(text: &str) -> Option<&'static str> {
         "," => "COMMA",
         "." => "DOT",
         ";" => "SEMICOLON",
+        ":" => "COLON",
         "=" => "EQ",
         "!=" => "NEQ",
         "<" => "LT",

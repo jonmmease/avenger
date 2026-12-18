@@ -182,3 +182,50 @@ pub(crate) fn infer(values: &[Input]) -> Option<Ty> {
     };
     values.iter().all(|v| v.cost(&ty).is_some()).then_some(ty)
 }
+
+/// Apply a bound to the common type. The conversion of every argument
+/// must also be legal, including arguments that fix the type exactly.
+pub(crate) fn bounded(values: &[Input], common: Ty, allowed: &[Ty]) -> Option<Ty> {
+    if allowed.is_empty() || allowed.iter().any(|t| equivalent(t, &common.generalize())) {
+        return Some(common);
+    }
+    if values.iter().any(|v| v.fixed) {
+        return None;
+    }
+    if let [only] = allowed {
+        fn unknown(t: &Ty) -> bool {
+            match t {
+                Ty::Null => true,
+                Ty::Array(a) => unknown(a),
+                Ty::Struct(fields) => fields.iter().all(|(_, t)| unknown(t)),
+                _ => false,
+            }
+        }
+        if values
+            .iter()
+            .all(|v| unknown(&v.ty) && v.cost(only).is_some())
+        {
+            return Some(only.clone());
+        }
+    }
+    let mut choices = allowed
+        .iter()
+        .filter_map(|t| {
+            let distance = coercion(&common, false, t)?;
+            values
+                .iter()
+                .all(|v| v.cost(t).is_some())
+                .then_some((distance, t))
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by_key(|(distance, _)| *distance);
+    let (cost, best) = *choices.first()?;
+    if choices
+        .iter()
+        .skip(1)
+        .any(|(d, t)| *d == cost && !equivalent(t, best))
+    {
+        return None;
+    }
+    Some(best.clone())
+}
