@@ -457,11 +457,12 @@ impl Document {
             })
             .map(|(_, range)| *range)
             .collect();
-        let unread: Vec<TextRange> = avenger_sql::data::file_reads(&root)
-            .into_iter()
-            .filter(|read| self.catalog.files(&read.files).is_none())
-            .map(|read| read.uris)
-            .collect();
+        let unread: Vec<TextRange> =
+            avenger_sql::data::file_reads_with_modules(&root, |names| self.catalog.module(names))
+                .into_iter()
+                .filter(|read| self.catalog.files(&read.files).is_none())
+                .map(|read| read.uris)
+                .collect();
         let mut diagnostics: Vec<Diagnostic> = (syntax.iter())
             .map(|diagnostic| Diagnostic {
                 range: diagnostic.range,

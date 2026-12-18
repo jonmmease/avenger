@@ -83,6 +83,7 @@ Stmt =
 | CreateFunctionStmt
 | CreateComponentStmt
 | CreateConstantStmt
+| CreateTypeStmt
 | CreateExternalTableStmt
 | CreateViewStmt
 | CreateSchemaStmt
@@ -167,6 +168,11 @@ CallerWindow =
 CreateConstantStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
   'constant' ('if' 'not' 'exists')? Path '=' Expr Options?
+
+/// A structural alias for a concrete SQL type.
+CreateTypeStmt =
+  'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
+  'type' ('if' 'not' 'exists')? Path 'as' Type Options?
 
 // The statements of a data script, which registers a project's tables. A chart script or a
 // module that holds one, or a `CREATE TABLE` without `TEMP`, has an error of the validation
@@ -340,7 +346,7 @@ Type =
 
 /// A type by its name, such as `INT64` or `STRING(10)`, or `INTERVAL`.
 NamedType =
-  (NameRef | 'interval') TypeParams?
+  (NameRef ('.' NameRef)* | 'interval') TypeParams?
 
 /// `(parameter, ...)` of a type: literals or `MAX`.
 TypeParams =

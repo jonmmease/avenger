@@ -55,6 +55,7 @@ impl Key {
                 name: column.name.to_ascii_lowercase(),
             },
             Definition::TypeParameter { definition, .. } => Key::TypeParameter(*definition),
+            Definition::TypeAlias { definition, .. } => Key::TypeParameter((*definition)?),
             Definition::RangeVariable { definition, .. } => Key::RangeVariable((*definition)?),
             Definition::Query { definition, .. } => Key::Query((*definition)?),
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
@@ -435,6 +436,7 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
                         | SyntaxKind::CREATE_TABLE_STMT
                         | SyntaxKind::CREATE_VIEW_STMT
                         | SyntaxKind::CREATE_FUNCTION_STMT
+                        | SyntaxKind::CREATE_TYPE_STMT
                         | SyntaxKind::CREATE_COMPONENT_STMT
                 )
             })

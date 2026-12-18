@@ -234,6 +234,15 @@ pub struct FileRead {
 /// catalog of the analysis finds. A statement whose options have errors reads none. A loader reads the schemas of these files before the
 /// analysis, as a catalog fetches the tables of [`crate::catalog::references`].
 pub fn file_reads(root: &SyntaxNode) -> Vec<FileRead> {
+    file_reads_with_modules(root, |_| None)
+}
+
+/// Resolve column and partition types before constructing the catalog keys.
+pub fn file_reads_with_modules(
+    root: &SyntaxNode,
+    modules: impl Fn(&[String]) -> Option<String>,
+) -> Vec<FileRead> {
+    let aliases = crate::aliases::Resolver::new(modules);
     let mut reads = Vec::new();
     for node in root.descendants() {
         let (path, statement) =
@@ -247,7 +256,7 @@ pub fn file_reads(root: &SyntaxNode) -> Vec<FileRead> {
         let (Some(names), Some(statement)) = (path.and_then(|path| path.names()), statement) else {
             continue;
         };
-        let options = file_options(&statement, &mut Vec::new());
+        let options = file_options(&statement, &aliases, &mut Vec::new());
         if let (Some(files), Some(uris)) = (options.files, options.uris) {
             reads.push(FileRead {
                 names,

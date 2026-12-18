@@ -37,6 +37,7 @@
 #[cfg(test)]
 extern crate self as avenger_sql;
 
+mod aliases;
 pub mod analysis;
 pub mod bake;
 pub mod catalog;

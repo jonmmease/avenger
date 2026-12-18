@@ -51,6 +51,7 @@ enum Object {
     Table,
     Function(FunctionKind),
     Constant,
+    Type,
     Component(bool),
     ExternalTable,
     View,
@@ -499,6 +500,8 @@ impl Parser<'_> {
             Some(Object::Function(FunctionKind::Scalar))
         } else if self.eat_keyword("TABLE") {
             Some(Object::Table)
+        } else if self.eat_keyword("TYPE") {
+            Some(Object::Type)
         } else if self.eat_keyword("COMPONENT") {
             Some(Object::Component(false))
         } else if self.eat_keyword("TOOL") {
@@ -576,7 +579,7 @@ impl Parser<'_> {
                 Role::Script | Role::Module => "",
             };
             self.error_expected(&format!(
-                "`TABLE`, `FUNCTION`, `AGGREGATE FUNCTION`, `TABLE FUNCTION`{data} or `CONSTANT`"
+                "`TABLE`, `FUNCTION`, `AGGREGATE FUNCTION`, `TABLE FUNCTION`{data}, `TYPE` or `CONSTANT`"
             ));
             None
         };
@@ -592,14 +595,17 @@ impl Parser<'_> {
             // aggregate expression can, as a widget's does.
             Object::Component(_) => NameRole::Function(FunctionRole::Component),
             Object::Constant => NameRole::Variable,
+            Object::Type => NameRole::Type,
             Object::Schema => NameRole::Schema,
         };
         self.record_name(role);
         let named = match object {
             Object::Table | Object::ExternalTable | Object::View => self.table_path(),
-            Object::Function(_) | Object::Component(_) | Object::Constant | Object::Schema => {
-                self.path(role).is_some()
-            }
+            Object::Function(_)
+            | Object::Component(_)
+            | Object::Constant
+            | Object::Type
+            | Object::Schema => self.path(role).is_some(),
         };
         // The statements of a data script without a name skip the rest, whose errors would
         // follow from the missing name.
@@ -607,7 +613,11 @@ impl Parser<'_> {
             Object::ExternalTable => Some(CREATE_EXTERNAL_TABLE_STMT),
             Object::View => Some(CREATE_VIEW_STMT),
             Object::Schema => Some(CREATE_SCHEMA_STMT),
-            Object::Table | Object::Function(_) | Object::Component(_) | Object::Constant => None,
+            Object::Table
+            | Object::Function(_)
+            | Object::Component(_)
+            | Object::Constant
+            | Object::Type => None,
         };
         if let (false, Some(kind)) = (named, data_kind) {
             self.skip_until(|p| p.current() == SEMICOLON);
@@ -625,6 +635,12 @@ impl Parser<'_> {
             Object::Component(tool) => {
                 self.create_component(tool);
                 CREATE_COMPONENT_STMT
+            }
+            Object::Type => {
+                self.expect_keyword("AS");
+                self.ty();
+                self.options();
+                CREATE_TYPE_STMT
             }
             Object::Constant => {
                 self.expect(EQ, "`=`");
@@ -1370,7 +1386,7 @@ impl Parser<'_> {
             && matches!(self.nth(1), WORD | QUOTED_IDENT)
             && !matches!(
                 self.nth(2),
-                COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
+                DOT | COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
             )
             && !(table && self.selector_at(1))
             && !["DEFAULT", "COLUMN", "NOT", "OPTIONS", "AS"]
@@ -1508,7 +1524,7 @@ impl Parser<'_> {
             return;
         }
         loop {
-            let named = self.at_ident() && !matches!(self.nth(1), COMMA | GT | L_PAREN | LT);
+            let named = self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT);
             let field = self.start();
             if self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
                 self.column_alias();

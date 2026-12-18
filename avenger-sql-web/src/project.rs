@@ -631,7 +631,16 @@ impl Queries {
         let (loader, _) = load(files).await?;
         for path in &charts {
             let text = source.read_text(path).await.map_err(|e| e.to_string())?;
-            if !avenger_sql::data::file_reads(&avenger_sql_syntax::parse(&text).syntax()).is_empty()
+            if avenger_sql_syntax::parse(&text)
+                .syntax()
+                .descendants()
+                .any(|n| {
+                    matches!(
+                        n.kind(),
+                        avenger_sql_syntax::SyntaxKind::CREATE_EXTERNAL_TABLE_STMT
+                            | avenger_sql_syntax::SyntaxKind::LOAD_DATA_STMT
+                    )
+                })
             {
                 loader
                     .read_chart_files(path, &text)

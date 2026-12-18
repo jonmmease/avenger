@@ -522,7 +522,9 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
     let cost = match (from, to) {
         (Ty::Null, _) => 1,
         (Ty::Calendar | Ty::Fixed, Ty::Interval) => 1,
-        (Ty::Array(a), Ty::Array(b)) if a.generalize() == b.generalize() => coercion(a, false, b)?,
+        (Ty::Array(a), Ty::Array(b)) if same_type(&a.generalize(), &b.generalize()) => {
+            coercion(a, false, b)?
+        }
         (Ty::Int64, Ty::Float64) => 1,
         (Ty::Int64, Ty::Numeric) => 2,
         (Ty::Int64, Ty::BigNumeric) => 3,
@@ -919,5 +921,20 @@ impl<'a> Parser<'a> {
             name => Ty::Var(name.to_string()),
         };
         Ok(ty)
+    }
+}
+
+pub(crate) fn same_type(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Array(a), Ty::Array(b)) => same_type(a, b),
+        (Ty::Struct(a), Ty::Struct(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|((an, at), (bn, bt))| {
+                    let anonymous = |n: &str| n.is_empty() || n.starts_with("_field_");
+                    (an.eq_ignore_ascii_case(bn) || (anonymous(an) && anonymous(bn)))
+                        && same_type(at, bt)
+                })
+        }
+        _ => a == b,
     }
 }

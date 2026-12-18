@@ -335,7 +335,17 @@ impl CreateStmt for CreateTableStmt {}
 impl CreateStmt for CreateEventStreamStmt {}
 impl CreateStmt for CreateFunctionStmt {}
 impl CreateStmt for CreateComponentStmt {}
+impl CreateStmt for CreateTypeStmt {}
 impl CreateStmt for CreateConstantStmt {}
+
+impl NamedType {
+    /// Only a simple name can refer to a built-in or a type parameter.
+    pub fn name_ref(&self) -> Option<NameRef> {
+        let mut parts = self.name_refs();
+        let first = parts.next()?;
+        parts.next().is_none().then_some(first)
+    }
+}
 impl CreateStmt for CreateExternalTableStmt {}
 impl CreateStmt for CreateViewStmt {}
 impl CreateStmt for CreateSchemaStmt {}

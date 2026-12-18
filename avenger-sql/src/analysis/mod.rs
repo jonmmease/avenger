@@ -413,6 +413,7 @@ pub(crate) struct ScheduledTable {
 /// a statement above a table reads the rows of its tick before, and each round of the pass
 /// reads the same columns. The first table of a name is the table of the name.
 fn scheduled_tables(
+    aliases: &crate::aliases::Resolver,
     entries: &[component::Entry],
     instances: &[component::Instance],
     active: &pipe_if::Active,
@@ -480,7 +481,7 @@ fn scheduled_tables(
         // error of a statement without its columns, whose reads have no columns to check.
         let list = create.column_list();
         let columns: Vec<_> = (list.iter())
-            .flat_map(|list| crate::data::column_list(list, &mut Vec::new()))
+            .flat_map(|list| crate::data::column_list(list, aliases, &mut Vec::new()))
             .collect();
         let options = (columns.iter())
             .filter_map(|column| {
@@ -2031,6 +2032,7 @@ pub fn analyze(
     let mut strict = false;
     let mut rounds = 0;
     let mut active = pipe_if::Active::default();
+    let aliases = std::rc::Rc::new(crate::aliases::Resolver::new(|path| catalog.module(path)));
     let round = loop {
         rounds += 1;
         let round = Round::run(
@@ -2040,7 +2042,7 @@ pub fn analyze(
             library,
             options,
             (&records, strict),
-            &active,
+            (&active, aliases.clone()),
         );
         if active.discover(&round.pass.active_arms) {
             records = events::Records::default();
@@ -2166,6 +2168,7 @@ pub fn analyze(
     let widget_variables = pass.check_variables(&mut statements);
     let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
     generic::record_names(&mut pass.model, root);
+    pass.finish_aliases(root);
     let event_variables = pass.row_variables();
     Analysis {
         input_statements,
@@ -2223,9 +2226,9 @@ impl<'a> Round<'a> {
         library: &'a Library,
         options: &'a Options,
         (known, strict): (&events::Records, bool),
-        active: &pipe_if::Active,
+        (active, aliases): (&pipe_if::Active, std::rc::Rc<crate::aliases::Resolver<'a>>),
     ) -> Self {
-        let mut pass = Pass::new(root, catalog, library, options);
+        let mut pass = Pass::with_aliases(root, catalog, library, options, aliases);
         pass.active = active.clone();
         pass.known = known.clone();
         pass.strict = strict;
@@ -2258,7 +2261,7 @@ impl<'a> Round<'a> {
             Some(module) => component::module_callables(module, &modules, library),
         };
         let (instances, entries) = component::instances(stmts, &callables, &scope, active);
-        pass.scheduled = scheduled_tables(&entries, &instances, active);
+        pass.scheduled = scheduled_tables(&pass.aliases, &entries, &instances, active);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library, active);
         pass.bindings = vec![None; instances.len()];
         pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances, active);
@@ -2329,6 +2332,7 @@ impl<'a> Round<'a> {
 /// The state of the pass over a script.
 #[derive(Clone)]
 pub(crate) struct Pass<'a> {
+    aliases: std::rc::Rc<crate::aliases::Resolver<'a>>,
     table_columns: script::table::Columns,
     type_args: generic::Types,
     static_args: Vec<(String, pipe_if::Origin)>,
@@ -2573,10 +2577,29 @@ impl<'a> Pass<'a> {
         library: &'a Library,
         options: &'a Options,
     ) -> Self {
+        Self::with_aliases(
+            root,
+            catalog,
+            library,
+            options,
+            std::rc::Rc::new(crate::aliases::Resolver::new(move |path| {
+                catalog.module(path)
+            })),
+        )
+    }
+
+    fn with_aliases(
+        root: &SyntaxNode,
+        catalog: &'a dyn Catalog,
+        library: &'a Library,
+        options: &'a Options,
+        aliases: std::rc::Rc<crate::aliases::Resolver<'a>>,
+    ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
         let mut pass = Pass {
+            aliases,
             table_columns: Default::default(),
             type_args: generic::Types::new(),
             static_args: Vec::new(),
@@ -2947,6 +2970,10 @@ impl Pass<'_> {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]
             }
+            ast::Stmt::CreateTypeStmt(alias) => {
+                self.check_alias(alias);
+                vec![StatementPlan::Definition]
+            }
             ast::Stmt::ImportStylesheetStmt(_) => vec![StatementPlan::Definition],
             ast::Stmt::ImportStmt(import) => {
                 self.import(import, None);
@@ -3174,4 +3201,34 @@ pub fn stylesheet_imports(root: &SyntaxNode) -> Vec<(String, TextRange)> {
             Some((literal.string_value()?, literal.syntax().text_range()))
         })
         .collect()
+}
+
+impl Pass<'_> {
+    fn finish_aliases(&mut self, root: &SyntaxNode) {
+        self.aliases.record_names(root, &mut self.model);
+        if self.diagnostics.len() < 2 {
+            return;
+        }
+        // A cached failure points back to its declaration. Each reference still
+        // needs to fail analysis, but show the author the error only once.
+        let declarations: Vec<_> = root
+            .children()
+            .filter_map(ast::CreateTypeStmt::cast)
+            .map(|decl| decl.range())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        self.diagnostics.retain(|d| {
+            !declarations
+                .iter()
+                .any(|range| range.contains_range(d.range))
+                || seen.insert((d.range, d.message.clone()))
+        });
+    }
+
+    fn check_alias(&mut self, alias: &ast::CreateTypeStmt) {
+        crate::data::description(alias.options().as_ref(), "a type", &mut self.diagnostics);
+        if let Err(e) = self.aliases.validate(alias) {
+            self.error(e.range, e.message);
+        }
+    }
 }

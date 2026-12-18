@@ -308,6 +308,8 @@ fn import_candidates(import: &ast::ImportStmt) -> Vec<Reference> {
 /// own, or one that a public import of the module binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Export {
+    /// Type names and ordinary members shadow independently.
+    pub is_type: bool,
     /// The name that an importer reads, as the text writes it.
     pub name: String,
     /// The module that defines the item, and the item's name there.
@@ -394,6 +396,7 @@ pub(crate) fn parsed_exports(
     let (mut own, mut items, mut all) = (Vec::new(), Vec::new(), Vec::new());
     for builtin in crate::library::standard::module_builtins(names) {
         own.push(Export {
+            is_type: false,
             name: builtin.to_string(),
             item: ModuleItem {
                 module: names.to_vec(),
@@ -411,6 +414,7 @@ pub(crate) fn parsed_exports(
             };
             let name = name.clone();
             (scope == Some(ast::Scope::Public)).then(|| Export {
+                is_type: matches!(stmt, ast::Stmt::CreateTypeStmt(_)),
                 name: name.clone(),
                 item: ModuleItem {
                     module: names.to_vec(),
@@ -418,7 +422,8 @@ pub(crate) fn parsed_exports(
                 },
             })
         };
-        match stmt {
+        match &stmt {
+            ast::Stmt::CreateTypeStmt(t) => own.extend(create(t.name_path(), t.scope_kind())),
             ast::Stmt::CreateTableStmt(t) => own.extend(create(t.name_path(), t.scope_kind())),
             ast::Stmt::CreateExternalTableStmt(t) => {
                 own.extend(create(t.name_path(), t.scope_kind()))
@@ -435,7 +440,7 @@ pub(crate) fn parsed_exports(
                 own.extend(create(create_stmt.path(), create_stmt.scope_kind()))
             }
             ast::Stmt::ImportStmt(import) if import.public_kw().is_some() => {
-                let bound = bound_by(&import, modules, reading);
+                let bound = bound_by(import, modules, reading);
                 match import.star() {
                     Some(_) => all.extend(bound),
                     None => items.extend(bound),
@@ -445,10 +450,10 @@ pub(crate) fn parsed_exports(
         }
     }
     reading.pop();
-    let higher: Vec<String> = (own.iter().chain(&items))
-        .map(|export| export.name.to_lowercase())
+    let higher: Vec<_> = (own.iter().chain(&items))
+        .map(|export| (export.is_type, export.name.to_lowercase()))
         .collect();
-    all.retain(|export| !higher.contains(&export.name.to_lowercase()));
+    all.retain(|export| !higher.contains(&(export.is_type, export.name.to_lowercase())));
     own.extend(items);
     own.extend(all);
     own

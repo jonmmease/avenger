@@ -28,6 +28,7 @@ fn holds_comments(kind: SyntaxKind) -> bool {
             | CREATE_TABLE_STMT
             | CREATE_FUNCTION_STMT
             | CREATE_CONSTANT_STMT
+            | CREATE_TYPE_STMT
             | QUERY
             | PIPE_SELECT
             | PIPE_EXTEND

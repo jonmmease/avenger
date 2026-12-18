@@ -1,11 +1,8 @@
 //! Bind declaration-local type parameters once per call, before checking the SQL body.
 use super::Pass;
-use crate::{
-    library::{
-        inference::{bounded, infer, Input as Observation},
-        Ty,
-    },
-    types,
+use crate::library::{
+    inference::{bounded, infer, Input as Observation},
+    Ty,
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -20,6 +17,7 @@ pub(super) type Types = BTreeMap<String, Ty>;
 pub(super) struct Generics {
     names: Vec<(String, TextRange)>,
     bounds: BTreeMap<String, Vec<Ty>>,
+    bound_text: BTreeMap<String, String>,
 }
 
 pub(super) fn symbolic(ty: &Ty) -> bool {
@@ -40,34 +38,7 @@ fn contains(ty: &Ty, name: &str) -> bool {
     }
 }
 
-fn reserved(name: &str) -> bool {
-    matches!(
-        name,
-        "BOOL"
-            | "BYTES"
-            | "STRING"
-            | "INT64"
-            | "FLOAT64"
-            | "NUMERIC"
-            | "BIGNUMERIC"
-            | "DECIMAL"
-            | "BIGDECIMAL"
-            | "DATE"
-            | "TIME"
-            | "TIMESTAMP"
-            | "DATETIME"
-            | "INTERVAL"
-            | "JSON"
-            | "ARRAY"
-            | "STRUCT"
-            | "RANGE"
-            | "SELECTION"
-            | "ANY"
-            | "TABLE"
-            | "CHART"
-    )
-}
-
+use crate::aliases::reserved;
 impl Generics {
     pub(super) fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -97,7 +68,8 @@ impl Generics {
                 );
                 return None;
             }
-            types::arrow_type(&test.ty()?)
+            pass.aliases
+                .resolve(&test.ty()?)
                 .map_err(|e| pass.error(e.range, e.message))
                 .ok()?;
         }
@@ -116,22 +88,39 @@ impl Generics {
                 pass.error(param.range(), format!("Duplicate type parameter {name}"));
                 return None;
             }
+            result.names.push((name, param.range()));
+        }
+        for param in list.iter().flat_map(|l| l.generic_params()) {
+            let name = param.name()?.text()?.to_ascii_uppercase();
             let mut allowed = Vec::new();
+            let mut spellings = Vec::new();
             for syntax in param.types() {
-                let data = types::arrow_type(&syntax)
+                let data = pass
+                    .aliases
+                    .resolve(&syntax)
                     .map_err(|e| pass.error(e.range, e.message))
                     .ok()?;
                 let ty = Ty::of_arrow(&data)?;
-                if allowed.iter().any(|other| same_type(&ty, other)) {
-                    pass.error(syntax.range(), format!("Duplicate bound {ty} for {name}"));
+                if let Some(first) = allowed.iter().position(|other| same_type(&ty, other)) {
+                    pass.report(
+                        syntax.range(),
+                        format!("Duplicate bound {} for {name}", syntax.syntax()),
+                    )
+                    .help(format!(
+                        "This is the same type as the earlier alternative `{}`",
+                        spellings[first]
+                    ));
                     return None;
                 }
+                spellings.push(syntax.syntax().to_string());
                 allowed.push(ty);
             }
             if !allowed.is_empty() {
-                result.bounds.insert(name.clone(), allowed);
+                result
+                    .bound_text
+                    .insert(name.clone(), spellings.join(" | "));
+                result.bounds.insert(name, allowed);
             }
-            result.names.push((name, param.range()));
         }
         Some(result)
     }
@@ -223,7 +212,9 @@ impl Generics {
                 _ => {}
             }
         }
-        let data = types::arrow_type(syntax)
+        let data = pass
+            .aliases
+            .resolve(syntax)
             .map_err(|e| pass.error(e.range, e.message))
             .ok()?;
         Ty::of_arrow(&data)
@@ -266,11 +257,7 @@ impl Generics {
                     types.insert(name.clone(), target);
                     continue;
                 } else {
-                    let choices = allowed
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" | ");
+                    let choices = &self.bound_text[name];
                     pass.error(at, format!("Inferred {name} = {ty}, expected {choices}"));
                     return None;
                 }
@@ -350,20 +337,7 @@ impl Evidence {
     }
 }
 
-pub(super) fn same_type(a: &Ty, b: &Ty) -> bool {
-    match (a, b) {
-        (Ty::Array(a), Ty::Array(b)) => same_type(a, b),
-        (Ty::Struct(a), Ty::Struct(b)) => {
-            a.len() == b.len()
-                && a.iter().zip(b).all(|((an, at), (bn, bt))| {
-                    let anonymous = |n: &str| n.is_empty() || n.starts_with("_field_");
-                    (an.eq_ignore_ascii_case(bn) || (anonymous(an) && anonymous(bn)))
-                        && same_type(at, bt)
-                })
-        }
-        _ => a == b,
-    }
-}
+pub(super) use crate::library::form::same_type;
 
 /// A declaration can have no calls, or calls with different types. Link its type names
 /// directly from the signature, independently of which bodies the pass planned.

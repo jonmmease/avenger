@@ -314,6 +314,7 @@ impl DataScript {
             }
             ast::Stmt::CreateFunctionStmt(create) => pass.create_function(create, None),
             ast::Stmt::ImportStmt(import) => pass.import(import, None),
+            ast::Stmt::CreateTypeStmt(alias) => pass.check_alias(alias),
             // The statements of a script, whose parse as a data script reports them already.
             ast::Stmt::Query(_)
             | ast::Stmt::DeclareStmt(_)
@@ -338,7 +339,7 @@ impl DataScript {
         // schema.
         let statement = FileStatement::external(create);
         let options = (statement.as_ref())
-            .map(|statement| file_options(statement, &mut pass.diagnostics))
+            .map(|statement| file_options(statement, &pass.aliases, &mut pass.diagnostics))
             .unwrap_or_default();
         let at = (options.uris.or(statement.map(|statement| statement.at)))
             .unwrap_or_else(|| create.syntax().text_range());
@@ -491,7 +492,7 @@ impl DataScript {
             _ => LoadMode::Overwrite,
         };
         let options = (statement.as_ref())
-            .map(|statement| file_options(statement, &mut pass.diagnostics))
+            .map(|statement| file_options(statement, &pass.aliases, &mut pass.diagnostics))
             .unwrap_or_default();
         let at = (options.uris.or(statement.map(|statement| statement.at)))
             .unwrap_or_else(|| load.syntax().text_range());
@@ -623,7 +624,7 @@ impl DataScript {
         let range = query.syntax().text_range();
         let mut rows = rows(pass);
         if let Some(list) = columns {
-            let columns = column_list(&list, &mut pass.diagnostics);
+            let columns = column_list(&list, &pass.aliases, &mut pass.diagnostics);
             rows = pass.typed_columns(rows, &columns, list.syntax().text_range());
         }
         let names: Vec<String> = rows

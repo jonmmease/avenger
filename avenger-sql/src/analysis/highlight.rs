@@ -71,7 +71,7 @@ fn holder<T>(items: &[T], range: TextRange, at: impl Fn(&T) -> TextRange) -> Opt
 /// The role of a name that refers to `definition`.
 fn role(definition: &Definition) -> NameRole {
     match definition {
-        Definition::TypeParameter { .. } => NameRole::Type,
+        Definition::TypeParameter { .. } | Definition::TypeAlias { .. } => NameRole::Type,
         Definition::Column(_) => NameRole::Column,
         Definition::RangeVariable { .. } => NameRole::RangeVariable,
         Definition::Field { .. } => NameRole::Field,
