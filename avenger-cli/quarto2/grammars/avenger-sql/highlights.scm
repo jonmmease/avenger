@@ -205,6 +205,9 @@
 (caller_window
   (name) @label)
 
+(create_type_stmt (path (name_ref) @type))
+(braced_field (name) @property)
+(braced_field ":" @punctuation.delimiter)
 (generic_param (name) @type)
 (generic_param ":" @punctuation.delimiter)
 (type_test_expr (path_expr (path (name_ref) @type)))
@@ -220,8 +223,11 @@
 
 ; The names that refer to definitions
 
-(named_type
-  (name_ref) @type.builtin)
+(named_type (name_ref) @namespace ".")
+((named_type (name_ref) @type.builtin)
+  (#match? @type.builtin "^([iI][nN][tT]64|[fF][lL][oO][aA][tT]64|[nN][uU][mM][eE][rR][iI][cC]|[dD][eE][cC][iI][mM][aA][lL]|[bB][iI][gG][nN][uU][mM][eE][rR][iI][cC]|[bB][iI][gG][dD][eE][cC][iI][mM][aA][lL]|[bB][oO][oO][lL]|[sS][tT][rR][iI][nN][gG]|[bB][yY][tT][eE][sS]|[dD][aA][tT][eE]|[tT][iI][mM][eE]|[dD][aA][tT][eE][tT][iI][mM][eE]|[tT][iI][mM][eE][sS][tT][aA][mM][pP]|[iI][nN][tT][eE][rR][vV][aA][lL]|[sS][eE][lL][eE][cC][tT][iI][oO][nN]|[jJ][sS][oO][nN])$"))
+((named_type (name_ref) @type .)
+  (#not-match? @type "^([iI][nN][tT]64|[fF][lL][oO][aA][tT]64|[nN][uU][mM][eE][rR][iI][cC]|[dD][eE][cC][iI][mM][aA][lL]|[bB][iI][gG][nN][uU][mM][eE][rR][iI][cC]|[bB][iI][gG][dD][eE][cC][iI][mM][aA][lL]|[bB][oO][oO][lL]|[sS][tT][rR][iI][nN][gG]|[bB][yY][tT][eE][sS]|[dD][aA][tT][eE]|[tT][iI][mM][eE]|[dD][aA][tT][eE][tT][iI][mM][eE]|[tT][iI][mM][eE][sS][tT][aA][mM][pP]|[iI][nN][tT][eE][rR][vV][aA][lL]|[sS][eE][lL][eE][cC][tT][iI][oO][nN]|[jJ][sS][oO][nN])$"))
 
 (replacement_path (path (name_ref) @property))
 
@@ -370,6 +376,7 @@
   (assignment (path_expr (path . (name_ref) @variable)))
   (between_expr (path_expr (path . (name_ref) @variable)))
   (bin_expr (path_expr (path . (name_ref) @variable)))
+  (braced_field (path_expr (path . (name_ref) @variable)))
   (call_limit (path_expr (path . (name_ref) @variable)))
   (call_where (path_expr (path . (name_ref) @variable)))
   (case_expr (path_expr (path . (name_ref) @variable)))
@@ -537,6 +544,7 @@
   "MODULE"
   "NAME"
   "NATURAL"
+  "NEW"
   "NEXT"
   "NOT"
   "NULLS"
