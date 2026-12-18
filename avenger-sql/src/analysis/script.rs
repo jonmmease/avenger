@@ -325,7 +325,7 @@ impl External {
 }
 #[derive(Clone, Debug)]
 enum ResultType {
-    Forward(Col, DataType),
+    Forward(Box<Col>, DataType, Option<Ty>),
     Declared(Ty, usize),
 }
 
@@ -634,6 +634,28 @@ impl Pass<'_> {
                 None
             }
         }
+    }
+
+    // Keep SQL-only types such as CHART until the final coercion.
+    pub(super) fn generic_value(
+        &mut self,
+        expr: Expr,
+        want: &Ty,
+        at: TextRange,
+        scope: Scope,
+        syntax: Option<&ast::Expr>,
+    ) -> Option<Expr> {
+        let input = self.call_input(&expr, syntax, scope)?;
+        let found = &input.ty;
+        if input.cost(want).is_none() {
+            self.error(at, format!("Expected type {want}, found {found}"));
+            return None;
+        }
+        let mut expr = expr;
+        if let Some(syntax) = syntax {
+            self.contextual_literal(syntax.clone(), found, want, &mut expr, at)?;
+        }
+        self.coerce_to(expr, want, scope)
     }
 
     /// `expr` as a value of the type `ty`, or `None` with GoogleSQL's error at `range`.
@@ -2255,11 +2277,9 @@ impl Pass<'_> {
         };
         let generics = Generics::declare(self, create.generic_list())?;
         if !generics.is_empty()
-            && (create.js_language().is_some()
-                || create.wasm_language().is_some()
-                || kind == Kind::Table)
+            && (create.js_language().is_some() || create.wasm_language().is_some())
         {
-            self.error(range, "Type parameters require a SQL expression body");
+            self.error(range, "Type parameters require a SQL body");
             return None;
         }
         let window = (create.caller_window())
@@ -2285,7 +2305,7 @@ impl Pass<'_> {
             }
             let ty = match parameter.param_type() {
                 Some(ast::ParamType::SelectorType(s)) => {
-                    self.selector_type(&create.param_list()?, &parameter, &s)?
+                    self.selector_type(&create.param_list()?, &parameter, &s, &generics)?
                 }
                 Some(ast::ParamType::OutputNameType(_)) => {
                     ParamTy::OutputName(match parameter.expr() {
@@ -2355,7 +2375,7 @@ impl Pass<'_> {
         }
         let table_result = if let Some(table) = create.returns_clause().and_then(|r| r.table_type())
         {
-            Some(self.return_table(&params, table)?)
+            Some(self.return_table(&params, table, &generics)?)
         } else {
             None
         };
@@ -2363,6 +2383,7 @@ impl Pass<'_> {
             self,
             params.iter().filter_map(|p| match &p.ty {
                 ParamTy::Value(t) => Some(t),
+                ParamTy::Selector(s) => s.ty.as_ref(),
                 _ => None,
             }),
         )?;
@@ -4398,7 +4419,7 @@ impl Pass<'_> {
                 items.push(super::rows::Item::Carry(passthrough));
                 continue;
             };
-            let Some(found) = rows.ty(col).as_ref().and_then(Ty::of_arrow) else {
+            let Some(found) = rows.sql_type(col) else {
                 self.error(
                     range,
                     format!("Column {name} of RETURNS TABLE has an unsupported type"),
@@ -4560,6 +4581,8 @@ impl Pass<'_> {
         // The arguments that the call checks once against their parameters' values.
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
         let mut columns = Columns::default();
+        let mut evidence = Evidence::default();
+        let mut pending = Vec::new();
         let mut invalid_selector = false;
         let mut arguments = bound
             .into_iter()
@@ -4567,7 +4590,11 @@ impl Pass<'_> {
             .enumerate()
             .collect::<Vec<_>>();
         // The relation may follow its selectors in both the declaration and the call.
-        arguments.sort_by_key(|(_, (_, p))| !matches!(p.ty, ParamTy::Table));
+        arguments.sort_by_key(|(_, (_, p))| match p.ty {
+            ParamTy::Table => 0,
+            ParamTy::Selector(_) | ParamTy::OutputName(_) => 1,
+            _ => 2,
+        });
         for (slot, (arg, param)) in arguments {
             if matches!(param.ty, ParamTy::Selector(_) | ParamTy::OutputName(_)) {
                 let expr = match arg {
@@ -4591,7 +4618,9 @@ impl Pass<'_> {
                         else {
                             return failed;
                         };
-                        let Some(binding) = self.select_fields(selector, &table.rows, expr) else {
+                        let Some(binding) =
+                            self.select_fields(selector, &table.rows, &mut evidence, expr)
+                        else {
                             invalid_selector = true;
                             continue;
                         };
@@ -4628,6 +4657,10 @@ impl Pass<'_> {
                 ),
             };
             let given = at != range;
+            let syntax = match &value {
+                Value::Syntax(s) => Some(s.clone()),
+                _ => None,
+            };
             // Only the bound parameter decides whether (FROM ...) is a
             // scalar subquery or a relation, including named arguments.
             let value = match (value, &param.ty) {
@@ -4681,6 +4714,23 @@ impl Pass<'_> {
                 (Value::Expr(expr), ParamTy::Value(want)) => {
                     let empty = DFSchema::empty();
                     let scope = Scope::constant(&empty, "a table function's argument");
+                    if generic::symbolic(want) {
+                        if given {
+                            let Some(input) = self.call_input(&expr, syntax.as_ref(), scope) else {
+                                return failed;
+                            };
+                            if evidence.add(self, want, input, at).is_none() {
+                                return failed;
+                            }
+                        }
+                        pending.push((
+                            param,
+                            expr,
+                            at,
+                            syntax.or_else(|| param.default_syntax.clone()),
+                        ));
+                        continue;
+                    }
                     let Some(value) = self.value_of_type(expr, &want.arrow(), at, scope) else {
                         return failed;
                     };
@@ -4709,24 +4759,56 @@ impl Pass<'_> {
         if invalid_selector {
             return failed;
         }
+        let specialized;
+        let function = if function.generics.is_empty() {
+            &function
+        } else {
+            let Some(types) = function.generics.resolve(self, &evidence, range) else {
+                return failed;
+            };
+            let mut local = function.clone();
+            if self
+                .specialize_table(&mut local, &mut columns, &tables, &types, range)
+                .is_none()
+            {
+                return failed;
+            }
+            let empty = DFSchema::empty();
+            let scope = Scope::constant(&empty, "a table function's argument");
+            for (param, expr, at, syntax) in pending {
+                let ParamTy::Value(pattern) = &param.ty else {
+                    unreachable!()
+                };
+                let Some(target) = generic::concrete(self, pattern, &types, at) else {
+                    return failed;
+                };
+                let Some(value) = self.generic_value(expr, &target, at, scope, syntax.as_ref())
+                else {
+                    return failed;
+                };
+                bindings.push((param.name.clone(), value));
+            }
+            specialized = local;
+            &specialized
+        };
         let mut rows = if let Some(def) = &function.external {
-            let Some(rows) = self.external_table(&function, def, bindings, tables, columns, range)
+            let Some(rows) = self.external_table(function, def, bindings, tables, columns, range)
             else {
                 return failed;
             };
             rows
         } else {
-            let Some(query) = self.body_query(&function, range) else {
+            let Some(query) = self.body_query(function, range) else {
                 return failed;
             };
             // The errors of the body point at the call, and the model keeps the names of the body
             // from its definition, or from no plan for a function of a table or of any type.
             let prefix = format!("In {}: ", function.name);
-            let member = self.member_index(&function);
+            let member = self.member_index(function);
             self.resolving.extend(member);
             let rows = self.inlined(&prefix, range, |pass| {
                 let saved = std::mem::replace(&mut pass.static_args, origins);
-                let result = pass.plan_table_body(&function, &query, bindings, tables, columns);
+                let result = pass.plan_table_body(function, &query, bindings, tables, columns);
                 pass.static_args = saved;
                 result
             });
@@ -4885,8 +4967,10 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            if let ResultType::Forward(_, ty) = &field.ty {
-                if rows.ty(col).as_ref() != Some(ty) {
+            if let ResultType::Forward(_, ty, logical) = &field.ty {
+                if rows.ty(col).as_ref() != Some(ty)
+                    || rows.sql_type(col).as_ref() != logical.as_ref()
+                {
                     self.error(
                         field.range,
                         format!("Forwarded column {} must keep its type {ty}", field.name),
@@ -4908,7 +4992,7 @@ impl Pass<'_> {
         });
         let mut rows = self.table_projection(rows, projection, at)?;
         for (field, col) in fields.iter().zip(&mut rows.columns) {
-            if let ResultType::Forward(source, _) = &field.ty {
+            if let ResultType::Forward(source, ..) = &field.ty {
                 col.description = source.description.clone();
                 col.record = source.record;
             }

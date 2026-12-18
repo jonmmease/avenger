@@ -141,10 +141,7 @@ impl Ty {
         }
     }
 
-    /// The type of a value of the Arrow type `ty`, or `None` for a type that GoogleSQL lacks.
-    /// Integers and floats of any width are `INT64` and `FLOAT64`, and every string type is a
-    /// `STRING`.
-    fn of_field(field: &Field) -> Option<Self> {
+    pub(crate) fn of_field(field: &Field) -> Option<Self> {
         if crate::functions::composition::is_chart(field) {
             Some(Ty::Chart)
         } else {
@@ -160,6 +157,9 @@ impl Ty {
         }
     }
 
+    /// The type of a value of the Arrow type `ty`, or `None` for a type that GoogleSQL lacks.
+    /// Integers and floats of any width are `INT64` and `FLOAT64`, and every string type is a
+    /// `STRING`.
     pub fn of_arrow(ty: &DataType) -> Option<Ty> {
         let ty = match ty {
             DataType::Null => Ty::Null,

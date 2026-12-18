@@ -95,3 +95,45 @@ async fn literal_inference_is_independent_of_argument_order() {
     ))
     .is_empty());
 }
+
+#[tokio::test]
+async fn selector_fixes_key_and_result_type() {
+    let decl = "CREATE TABLE FUNCTION for_keys<K>(src ANY TABLE, k COLUMN<K> OF src, keys ARRAY<K>) RETURNS TABLE<COLUMN(k) K> AS (FROM src |> WHERE k IN UNNEST(keys) |> SELECT k AS COLUMN(k));";
+    let rows = pass::run(&format!(
+        "{decl} FROM u |> CALL for_keys(keys => [1,2], k => x)"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(rows[0].schema().field(0).name(), "x");
+    let float =
+        format!("{decl} FROM u |> SELECT CAST(x AS FLOAT64) AS x |> CALL for_keys(x,[1,2])");
+    assert!(
+        pass::errors(&float).is_empty(),
+        "{:?}",
+        pass::errors(&float)
+    );
+    assert!(!pass::errors(&float.replace("[1,2]", "ARRAY<INT64>[1,2]")).is_empty());
+    let errors = pass::errors(&format!("{decl} FROM u |> CALL for_keys(x,[1.5])"));
+    assert!(!errors.is_empty());
+}
+
+#[test]
+fn selected_charts_are_distinct_from_bytes() {
+    let sql = "CREATE TABLE FUNCTION keep<T>(src ANY TABLE, c COLUMN<T> OF src)
+RETURNS TABLE<COLUMN(c) T> AS (FROM src |> SELECT c AS COLUMN(c));
+FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL keep(ch)";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    let bad = sql.replace("OF src)", "OF src, d T DEFAULT b'x')");
+    assert!(!pass::errors(&bad).is_empty());
+}
+
+#[test]
+fn plural_selectors_require_one_type() {
+    let decl =
+        "CREATE TABLE FUNCTION same<T>(src ANY TABLE, cols COLUMNS<T> OF src) AS (FROM src);";
+    let errors = pass::errors(&format!("{decl} FROM u |> CALL same([x,s])"));
+    assert!(
+        errors.iter().any(|e| e.0.contains("Cannot infer")),
+        "{errors:?}"
+    );
+}
