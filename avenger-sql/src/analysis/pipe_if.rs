@@ -154,8 +154,8 @@ impl Pass<'_> {
                 ast::Expr::CastExpr(c) => {
                     c.format_clause().is_none()
                         && c.ty()
-                            .and_then(|t| self.aliases.resolve(&t).ok())
-                            .is_some_and(|ty| supported(&ty))
+                            .and_then(|t| self.type_args.resolve(&self.aliases, &t).ok())
+                            .is_some_and(|ty| supported(&ty.arrow()))
                 }
                 ast::Expr::PathExpr(path) => {
                     if path
@@ -225,7 +225,18 @@ impl Pass<'_> {
             let origin = self.origin(&condition);
             let scope = Scope::constant(&empty, "Pipe IF condition");
             let value = match origin {
-                Origin::Runtime(_) => None,
+                Origin::Runtime(_) => {
+                    // Origin probes also run for arguments outside guards. Only a
+                    // reached guard should emit a bad cast target diagnostic.
+                    for cast in condition
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::CastExpr::cast)
+                    {
+                        self.body_type(&cast.ty()?)?;
+                    }
+                    None
+                }
                 _ => Some(self.condition(&condition, scope, "Pipe IF condition")?),
             };
             if matches!(origin, Origin::Formal) {

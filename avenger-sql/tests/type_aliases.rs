@@ -66,10 +66,6 @@ async fn structural_membership_and_errors() {
         ("NEW Point {x:1,X:2}", "Duplicate field"),
         ("NEW Point {x:1,z:2}", "Unknown field"),
         ("id({x:1,y:2})", "infer a type"),
-        (
-            "STRUCT<x FLOAT64, y FLOAT64> {y:1,x:2}",
-            "declaration order",
-        ),
         ("NEW Point {x:'s',y:1}", "expects"),
     ] {
         let errors = pass::errors(&format!("{header} FROM one_row |> SELECT {expr}"));
@@ -89,13 +85,18 @@ async fn structural_membership_and_errors() {
     assert_eq!(&sql[std::ops::Range::<usize>::from(duplicate.range)], "P");
     assert!(duplicate.help.as_deref().unwrap().contains("Point"));
     for (script, error) in [
-        ("CREATE TYPE A AS B; CREATE TYPE B AS INT64;","not a type"),
-        ("CREATE TYPE A AS ARRAY<INT64>; CREATE TYPE B AS ARRAY<A>;","array"),
-        ("CREATE TYPE STRING AS INT64;","reserved"),
-        ("CREATE TYPE T AS STRING; CREATE FUNCTION g<T>(v T) AS (CAST(v AS T)); FROM one_row |> SELECT g(1);","concrete type"),
+        ("CREATE TYPE A AS B; CREATE TYPE B AS INT64;", "not a type"),
+        (
+            "CREATE TYPE A AS ARRAY<INT64>; CREATE TYPE B AS ARRAY<A>;",
+            "array",
+        ),
+        ("CREATE TYPE STRING AS INT64;", "reserved"),
     ] {
         let errors = pass::errors(&format!("{header} {script}"));
-        assert!(errors.iter().any(|e| e.0.contains(error)), "{script}: {errors:?}");
+        assert!(
+            errors.iter().any(|e| e.0.contains(error)),
+            "{script}: {errors:?}"
+        );
     }
 }
 
@@ -282,4 +283,40 @@ fn aliases_in_bounds_share_the_expanded_type() {
     assert!(pass::errors(&dup)
         .iter()
         .any(|e| e.0.contains("Duplicate bound")));
+}
+
+#[tokio::test]
+async fn generic_destinations_shadow_unqualified_aliases() {
+    let catalog = pass::catalog().with_module(&["m"], "MODULE m; CREATE PUBLIC TYPE T AS FLOAT64;");
+    let sql = "IMPORT MODULE m; CREATE TYPE T AS STRING;
+        CREATE FUNCTION g<T>(v T) AS (STRUCT(CAST('23' AS T) AS x, CAST('23' AS m.T) AS y));
+        FROM one_row |> SELECT g(1).x AS x, g(1).y AS y";
+    let result = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let schema = result[0].schema();
+    assert_eq!(
+        schema.field(0).data_type(),
+        &arrow::datatypes::DataType::Int64
+    );
+    assert_eq!(
+        schema.field(1).data_type(),
+        &arrow::datatypes::DataType::Float64
+    );
+    assert!(!pass::errors("CREATE TYPE T AS STRUCT<x INT64>; CREATE FUNCTION g<T>(v T) AS (NEW T{x:1}); FROM one_row |> SELECT g(STRUCT(1 AS x))").is_empty());
+}
+
+#[tokio::test]
+async fn typed_braces_match_by_name_and_emit_in_declaration_order() {
+    let sql = "CREATE FUNCTION bounds<T>(v T) AS (STRUCT<lo T, hi T> {hi:NULL, lo:v});
+        CREATE FUNCTION pair<T>(v T) AS (STRUCT<lo T, hi T>(v, NULL));
+        FROM one_row |> SELECT bounds(7) AS a, pair(7) AS b,
+            STRUCT<lo INT64, hi INT64> {hi: NULL, lo: 7} AS c";
+    let rows = pass::run(sql).await.unwrap();
+    let batch = &rows[0];
+    assert_eq!(batch.column(0), batch.column(1));
+    assert_eq!(batch.column(0), batch.column(2));
+    let arrow::datatypes::DataType::Struct(fields) = batch.column(0).data_type() else {
+        panic!()
+    };
+    assert_eq!(fields[0].name(), "lo");
+    assert_eq!(fields[1].data_type(), &arrow::datatypes::DataType::Int64);
 }

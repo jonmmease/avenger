@@ -1595,8 +1595,8 @@ qualified alias to refer to that concrete type.
 `NEW` accepts a struct alias with unique, named fields. Supply every field exactly once,
 in any order. A missing `y` produces `Missing field y`. Write `y: NULL` for a null value.
 Fields take their declared types and appear in declaration order. `STRUCT { x: 1, y: 2 }`
-infers two integer fields in source order. A typed `STRUCT<x INT64, y INT64> { x: 1, y: 2 }`
-requires declaration order. Use bare braces only for a typed field, a typed array element
+infers two integer fields in source order. A typed `STRUCT<x INT64, y INT64> { y: 2, x: 1 }`
+matches fields by name and returns them in declaration order. Use bare braces only for a typed field, a typed array element
 such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In a call
 or assignment, name the constructor explicitly.
 

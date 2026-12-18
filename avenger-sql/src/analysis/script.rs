@@ -2292,7 +2292,7 @@ impl Pass<'_> {
             ast::FunctionKind::Table => Kind::Table,
         };
         let generics = Generics::declare(self, create.generic_list())?;
-        generics.validate_tests(self, create.syntax())?;
+        generics.validate_body_types(self, create.syntax())?;
         if !generics.is_empty()
             && (create.js_language().is_some() || create.wasm_language().is_some())
         {

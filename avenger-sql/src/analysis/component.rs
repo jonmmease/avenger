@@ -147,11 +147,16 @@ impl Component {
 
     fn conditional_types(&self) -> bool {
         !self.generics.is_empty()
-            && self
-                .body
-                .syntax()
-                .descendants()
-                .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
+            && self.body.syntax().descendants().any(|n| {
+                ast::TypeTestExpr::can_cast(n.kind())
+                    || ast::CastExpr::can_cast(n.kind())
+                        && n.ancestors()
+                            .skip(1)
+                            .find(|n| !ast::Expr::can_cast(n.kind()))
+                            .is_some_and(|p| {
+                                ast::PipeIf::can_cast(p.kind()) || ast::IfElseIf::can_cast(p.kind())
+                            })
+            })
     }
 
     /// The view of the body: its last statement, a query.
@@ -1110,7 +1115,10 @@ impl super::Pass<'_> {
         // A call names a component or tool of the scope, or this one, unless a function of the
         // scope has the name, which a call calls first. The view calls components, whose instances
         // are its private parts, and the statements before it call none.
-        if generics.validate_tests(self, create.syntax()).is_none() {
+        if generics
+            .validate_body_types(self, create.syntax())
+            .is_none()
+        {
             return;
         }
         let (statements, view) = split_view(&body);
