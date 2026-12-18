@@ -1510,6 +1510,7 @@ fn byte_column_in_an_incomplete_aggregate() {
 fn new_events_is_offered_only_to_statements_that_keep_a_cursor() {
     for (statement, allowed) in [
         ("FROM $0", false),
+        ("CREATE EVENT STREAM $0", false),
         ("CREATE VIEW v AS (FROM $0)", false),
         ("CREATE TABLE t AS (FROM $0)", false),
         ("CREATE TABLE t (seq INT64) AS (FROM $0)", true),
@@ -1574,6 +1575,7 @@ fn a_selector_source_completes_only_table_parameters() {
     for text in [
         "CREATE TABLE FUNCTION f(src ANY TABLE, k INT64, keep COLUMN OF sr$0",
         "CREATE TABLE FUNCTION f(k INT64, cols COLUMNS<INT64> OF $0src, src ANY TABLE) AS (FROM src)",
+        "CREATE TABLE FUNCTION f<T>(src ANY TABLE, keep COLUMN<T> OF $0src) AS (FROM src)",
     ] {
         let (items, _) = complete(text);
         assert_eq!(labels(&items, CompletionKind::Table), ["src"]);
@@ -1599,4 +1601,11 @@ fn empty_and_active_selectors_offer_the_current_field() {
         let (items,_) = complete(&format!("CREATE TABLE FUNCTION pick(src ANY TABLE, field COLUMN OF src) AS (FROM src); FROM penguins |> CALL pick({arg})"));
         assert!(labels(&items, CompletionKind::Column).contains(&"species"));
     }
+}
+
+#[test]
+fn a_selector_source_quotes_the_table_name() {
+    let (items, _) =
+        complete("CREATE TABLE FUNCTION f<T>(`source table` ANY TABLE, keep COLUMNS<T> OF $0");
+    assert_eq!(labels(&items, CompletionKind::Table), ["`source table`"]);
 }
