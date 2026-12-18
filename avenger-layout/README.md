@@ -35,8 +35,10 @@ Use `solve` when sizes are known, or `measure` when they depend on available spa
 IDs are optional, but a node needs one for measurement or lookup with `region`.
 IDs must be unique within a layout and implement `Clone + Eq + Hash`.
 
-A region's `slot` is the space allocated by its parent. Its `content` is the
-rectangle to draw into, after padding, contained guides, and placement. Coordinates
+A region's `slot` is the space allocated by its parent. Its `boxed` rectangle
+follows placement and includes the border. Its `outer` rectangle also includes
+guides that extend beyond the border. Draw into `content` after the solver
+reserves space for borders, padding and contained guides. Coordinates
 use `f32` layout units, with the origin at the canvas's top-left corner. The solver
 computes in `f64`, so a length that it chooses, such as a slab's max-content
 length, comes back exactly in a region's size and in the lengths that measurement
@@ -74,7 +76,7 @@ Use `share(false)` when child containers need independent layouts. For example,
 widths separately. A concat inside a `Grid`, `Wrap`, `Flow`, or `Flex` starts its
 own table.
 
-Only the outermost sequence in a shared table can set padding, a maximum size,
+Only the outermost sequence in a shared table can set padding, a border, a maximum size,
 placement, `distribute`, or `Overflow::Contain`. Setting these on a sequence that
 joins its parent's table returns `LayoutError::SharedSequenceSetting`. Disable
 sharing when a nested container needs those settings.
@@ -150,12 +152,12 @@ pixels all three fit. With `FlexWrap::OnePerLine` the cards switch from a
 single line to one card per line as soon as the full row no longer fits.
 
 Use `child(leaf)` for the defaults. The basis starts at the natural size,
-`grow` defaults to zero and `shrink` to one. The basis includes padding and
-contained guides. A flexible basis smaller than the padding starts at the
-amount of padding, as in Chrome. Line breaks use the basis within the
+`grow` defaults to zero and `shrink` to one. The basis includes borders, padding
+and contained guides. A flexible basis is at least as large as the sum of the
+border widths and padding. Line breaks use the basis within the
 item's limits before shrinking. On a single line, items absorb a deficit in
 proportion to their shrink factors times their original bases excluding
-padding. When a factor sum is below one, the line can leave spare space
+borders and padding. When a factor sum is below one, the line can leave spare space
 or overflow.
 
 An unconstrained root places the bounded natural sizes on one line. A
@@ -191,7 +193,7 @@ or `Warning` need to handle the new variants.
 ## Control sizes and spacing
 
 `min_size` and `max_size` bound a node's content. For a container, that content
-includes its tracks and gaps. Padding and contained guides add to those bounds.
+includes its tracks and gaps. Borders, padding and contained guides add to those bounds.
 Nodes stretch to their slots by default, subject to their maximum sizes.
 `Placement::fit(position)` uses the node's max-content size within the available
 space and size bounds, or its minimum if no max-content size is provided.
@@ -386,6 +388,32 @@ its overflow policy.
 `SolveOptions::padding` reserves an outer margin within the requested canvas.
 These policies allocate rectangles. Your renderer controls clipping.
 
+## Reserve space for a border
+
+Pass the used widths to `border(Edges)`. Each width must be finite and
+nonnegative. All four widths default to zero. The renderer chooses the paint.
+A transparent border can still reserve space. With pixel snapping enabled,
+the solver rounds each border width up to a whole device pixel.
+`Region::border_widths` reports the widths used for layout.
+
+For example, a 200-unit box with a 4-unit border and 16 units of padding
+on each side has 160 units for content. A 30-unit guide exported on the left
+extends the outer width to 230. The minimum and maximum sizes on the node
+apply to its content.
+
+| Region field | Left edge | Width |
+| --- | ---: | ---: |
+| `outer` | 0 | 230 |
+| `boxed` | 30 | 200 |
+| `padding` | 34 | 192 |
+| `content` | 50 | 160 |
+
+Use `boxed` for a card background or focus ring. Use `padding` to place a
+badge inside the border. It is the same rectangle that `Frame::Padding`
+supplies to an overlay.
+
+![A badge inside the border with a facet header outside](../avenger-layout-gallery/tests/baselines/positioned_border.png)
+
 ## Position a subtree
 
 An `Overlay` follows a solved host without taking a grid cell, a flex item,
@@ -439,13 +467,13 @@ assert_eq!(solution.region(&1).unwrap().outer, Rect::new(150., 0., 150., 100.));
 
 - Signed offsets can move a box beyond the frame. When insets cross,
   the available length is zero at the start inset.
-- The requested size, minimum and maximum include padding and guides.
+- The requested size, minimum and maximum include borders, padding and guides.
   A minimum can make the box larger than the available space.
   With two insets or neither, `placement.position` aligns the box.
 - Use `.frame(Frame::Padding)` to include the host's padding,
   `Frame::Outer` to include its guides, or `Frame::Root` for the enclosing
   root allocation. The padding frame expands the content by the declared
-  padding within the box. It can overlap contained guides. Use the content
+  padding up to the inner border edge. It can overlap contained guides. Use the content
   frame to keep the inset inside those guides.
 - Use `.anchor(id)` to follow another node in the same
   flow. A pure `.map_frame(...)` can fit the frame to a projection on each solve.

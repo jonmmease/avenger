@@ -128,6 +128,8 @@ const PAPER: [f32; 4] = [0.97, 0.965, 0.95, 1.0];
 const INK: [f32; 4] = [0.09, 0.13, 0.2, 1.0];
 const INK_SOFT: [f32; 4] = [0.29, 0.33, 0.41, 1.0];
 const INK_FAINT: [f32; 4] = [0.6, 0.64, 0.7, 1.0];
+const BORDER: [f32; 4] = [0.08, 0.28, 0.34, 1.0];
+const NODE_PADDING: [f32; 4] = [0.72, 0.91, 0.86, 1.0];
 const CONTENT: [f32; 4] = [0.83, 0.89, 0.96, 1.0];
 const CONTENT_STROKE: [f32; 4] = [0.18, 0.43, 0.71, 1.0];
 const SLAB: [f32; 4] = [0.96, 0.85, 0.73, 1.0];
@@ -238,8 +240,13 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
     /// A leaf's content together with its own slabs: what its slot holds, so the rest of the slot
     /// is slack.
     fn drawn_box(&self, region: &Region<Id>) -> Rect {
-        let mut x = (region.content.x, region.content.right());
-        let mut y = (region.content.y, region.content.bottom());
+        let bounds = if region.has_border() {
+            region.boxed
+        } else {
+            region.content
+        };
+        let mut x = (bounds.x, bounds.right());
+        let mut y = (bounds.y, bounds.bottom());
         for slab in &self.solution.regions {
             if slab.path.len() == region.path.len() + 1
                 && slab.path.starts_with(&region.path)
@@ -535,6 +542,31 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
     fn slots_and_content(&mut self) {
         let solution = self.solution;
         for region in &solution.regions {
+            if region.has_border() {
+                let b = region.border_widths;
+                let r = region.boxed;
+                let inner = Rect::new(
+                    r.x + b.left,
+                    r.y + b.top,
+                    (r.width - b.left - b.right).max(0.),
+                    (r.height - b.top - b.bottom).max(0.),
+                );
+                for (name, bands, color) in [
+                    ("border", slack(&r, &inner), BORDER),
+                    (
+                        "padding",
+                        slack(&region.padding, &region.content),
+                        NODE_PADDING,
+                    ),
+                ] {
+                    if bands.is_empty() {
+                        continue;
+                    }
+                    let name = format!("{name}:{}", compact_path(&region.path));
+                    self.marks
+                        .push(rects_mark(name, &bands, self.tint(color), None, None).into());
+                }
+            }
             let kind = match region.kind {
                 RegionKind::Leaf => {
                     self.leaf(region);
@@ -1005,6 +1037,22 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                 INK,
             ),
         ];
+        let mut bordered = self
+            .solution
+            .regions
+            .iter()
+            .filter(|r| r.has_border())
+            .peekable();
+        if bordered.peek().is_some() {
+            rows.push((Some((BORDER, None, Edge::None)), "border".to_string(), INK));
+        }
+        if bordered.any(|r| r.padding != r.content) {
+            rows.push((
+                Some((NODE_PADDING, None, Edge::None)),
+                "padding frame".to_string(),
+                INK,
+            ));
+        }
         if self.flex_lines().is_empty() || !self.owners().is_empty() {
             rows.extend([
                 (

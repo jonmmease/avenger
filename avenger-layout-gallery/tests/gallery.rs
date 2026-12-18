@@ -397,6 +397,25 @@ fn positioned_frames() {
 }
 
 #[test]
+fn positioned_border() {
+    use avenger_layout::{Edges, Frame};
+    let card = leaf(0., 164.)
+        .id("Content")
+        .border(Edges::all(6.))
+        .padding(Edges::all(28.))
+        .slab(Side::Top, Slab::new().id("Facet header").min_height(36.))
+        .overlay(
+            Overlay::new(leaf(74., 24.).id("Badge"))
+                .frame(Frame::Padding)
+                .position(BoxPlacement::end(Px(0.)), BoxPlacement::start(Px(0.))),
+        );
+    render(
+        "positioned_border",
+        &solve(HConcat::new([card]), explained(Some(388.), None)),
+    );
+}
+
+#[test]
 fn positioned_nested() {
     for (name, width) in [
         ("positioned_nested", 440.),
