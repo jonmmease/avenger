@@ -207,3 +207,70 @@ async fn bounds_widen_from_the_common_type() {
     )
     .is_empty());
 }
+
+#[tokio::test]
+async fn choose_pipeline_for_each_call() {
+    let decl="CREATE TABLE FUNCTION normalize<T: DATE | TIMESTAMP>(src ANY TABLE, v COLUMN<T> OF src) AS (
+    FROM src |> IF T IS TIMESTAMP THEN (|> SELECT DATE(v) AS day)
+    ELSEIF T IS NOT TIMESTAMP THEN (|> SELECT v AS day)
+    ELSE (|> SELECT missing)
+);";
+    let date =
+        "FROM UNNEST([DATE '2026-01-02']) AS d |> SELECT d AS stamp |> CALL normalize(stamp)";
+    let time="FROM UNNEST([TIMESTAMP '2026-01-01 10:00:00+00']) AS t |> SELECT t AS stamp |> CALL normalize(stamp)";
+    for (a, b) in [(date, time), (time, date)] {
+        let batches = pass::run(&format!("{decl} {a} |> UNION ALL ({b})"))
+            .await
+            .unwrap();
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+        assert_eq!(
+            batches[0].schema().field(0).data_type(),
+            &arrow::datatypes::DataType::Date32
+        );
+    }
+}
+
+#[test]
+fn group_rows_check_uses_the_invocations_type() {
+    let sql = "CREATE AGGREGATE FUNCTION tally<T>(v T) AS (
+        (FROM one_row |> IF T IS INT64 THEN (|> WHERE EXISTS(FROM GROUP ROWS))
+         |> AGGREGATE COUNT(*))
+    );
+    FROM t |> AGGREGATE tally(x) OVER () AS n";
+    let errors = pass::errors(sql);
+    assert!(
+        errors.iter().any(|e| e.0.contains("reads GROUP ROWS")),
+        "{errors:?}"
+    );
+    let other = pass::errors(&sql.replace("tally(x)", "tally(s)"));
+    assert!(
+        !other.iter().any(|e| e.0.contains("reads GROUP ROWS")),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn type_tests_have_a_separate_namespace_and_require_static_guards() {
+    for condition in ["v IS DATE", "Unknown IS DATE", "T IS INT64 AND v > 0"] {
+        let errors=pass::errors(&format!("CREATE TABLE FUNCTION pick<T>(src ANY TABLE,v COLUMN<T> OF src) AS (FROM src |> IF {condition} THEN (|> LIMIT 1)); FROM u |> CALL pick(x)"));
+        assert!(!errors.is_empty(), "{condition}");
+    }
+}
+
+#[tokio::test]
+async fn static_if_uses_the_selected_bound() {
+    let sql = "CREATE TABLE FUNCTION widened<T: FLOAT64 | NUMERIC>(src ANY TABLE, v T)
+        AS (FROM src |> IF T IS FLOAT64 THEN (|> SELECT v AS value) ELSE (|> SELECT missing));
+        FROM u |> CALL widened(1)";
+    let rows = pass::run(sql).await.unwrap();
+    assert_eq!(
+        rows[0].schema().field(0).data_type(),
+        &arrow::datatypes::DataType::Float64
+    );
+    let fixed = sql
+        .replace("v T)", "v COLUMN<T> OF src)")
+        .replace("widened(1)", "widened(x)");
+    assert!(pass::errors(&fixed)
+        .iter()
+        .any(|e| e.0.contains("Inferred T")));
+}

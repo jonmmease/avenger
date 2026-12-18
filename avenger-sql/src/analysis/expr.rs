@@ -615,6 +615,7 @@ impl Pass<'_> {
             ast::Expr::SubscriptExpr(subscript) => self.subscript(subscript, scope),
             ast::Expr::PrefixExpr(prefix) => self.prefix(prefix, scope),
             ast::Expr::BinExpr(bin) => self.binary(bin, scope),
+            ast::Expr::TypeTestExpr(test) => self.type_test(test),
             ast::Expr::IsExpr(is) => {
                 let value = self.child(is.expr(), scope);
                 let operand = is.expr()?.syntax().text_range();

@@ -467,6 +467,10 @@ impl Parser<'_> {
             let test = ["NULL", "TRUE", "FALSE", "UNKNOWN"]
                 .iter()
                 .any(|word| self.at_keyword(word));
+            if self.in_static_guard && !test {
+                self.ty();
+                return marker.complete(self, TYPE_TEST_EXPR);
+            }
             match test {
                 true => {
                     self.bump_keyword();

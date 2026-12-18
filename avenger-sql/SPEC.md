@@ -1539,3 +1539,24 @@ A component or tool can link a writable target and its inputs, as in `echo<T>(IN
 ### Type bounds
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.
+
+### Type tests in pipe IF
+
+Use `T IS DATE` or `T IS NOT DATE` in a pipe `IF` or `ELSEIF` condition to test the inferred SQL type. A test compares types exactly. The analyzer plans only the selected subpipeline. The other branches must still parse.
+
+```sql
+CREATE TABLE FUNCTION daily_counts<T: DATE | TIMESTAMP>(
+    src ANY TABLE, event_time COLUMN<T> OF src
+) AS (
+    FROM src
+    |> IF T IS TIMESTAMP THEN (
+        |> SELECT DATE(event_time) AS day
+    ) ELSE (
+        |> SELECT event_time AS day
+    )
+    |> AGGREGATE COUNT(*) AS n GROUP BY day
+);
+FROM UNNEST([DATE '2026-01-01']) AS d |> SELECT d AS stamp |> CALL daily_counts(stamp);
+```
+
+Combine type tests with `OR` or `AND` and other constant conditions. Row values cannot participate in the condition. Ordinary predicates such as `IS NULL` keep their meaning.

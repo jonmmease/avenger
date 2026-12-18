@@ -73,6 +73,37 @@ impl Generics {
         self.names.is_empty()
     }
 
+    pub(super) fn validate_tests(
+        &self,
+        pass: &mut Pass<'_>,
+        root: &avenger_sql_syntax::SyntaxNode,
+    ) -> Option<()> {
+        for test in root.descendants().filter_map(ast::TypeTestExpr::cast) {
+            let Some(name) = test_name(&test) else {
+                pass.error(
+                    test.range(),
+                    "A type test requires a type parameter on the left",
+                );
+                return None;
+            };
+            if !self
+                .names
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case(&name))
+            {
+                pass.error(
+                    test.range(),
+                    format!("No type parameter {name} is declared here"),
+                );
+                return None;
+            }
+            types::arrow_type(&test.ty()?)
+                .map_err(|e| pass.error(e.range, e.message))
+                .ok()?;
+        }
+        Some(())
+    }
+
     pub(super) fn declare(pass: &mut Pass<'_>, list: Option<ast::GenericList>) -> Option<Self> {
         let mut result = Self::default();
         for param in list.iter().flat_map(|l| l.generic_params()) {
@@ -361,6 +392,18 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
                 definition,
             });
         }
+        for test in owner.descendants().filter_map(ast::TypeTestExpr::cast) {
+            if let Some(key) = test_name(&test) {
+                if let Some(definition) = definitions.get(&key.to_ascii_uppercase()) {
+                    if let Some(lhs) = test.expr() {
+                        model.names.push(NameUse {
+                            range: lhs.range(),
+                            definition: definition.clone(),
+                        });
+                    }
+                }
+            }
+        }
         for slot in owner.children().filter(|n| {
             ast::ParamList::can_cast(n.kind()) || ast::ReturnsClause::can_cast(n.kind())
         }) {
@@ -385,4 +428,15 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
             }
         }
     }
+}
+
+pub(super) fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
+    let ast::Expr::PathExpr(p) = test.expr()? else {
+        return None;
+    };
+    let names = p.path()?.names()?;
+    if names.len() != 1 {
+        return None;
+    }
+    names.into_iter().next()
 }

@@ -356,6 +356,21 @@ impl Document {
                 match expected {
                     Expected::Expression => values = true,
                     Expected::Type => {
+                        if token
+                            .parent_ancestors()
+                            .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
+                            || token.kind() == SyntaxKind::IS_KW
+                        {
+                            for t in TYPES {
+                                items.simple(
+                                    t.to_string(),
+                                    CompletionKind::Type,
+                                    None,
+                                    rank::KEYWORD,
+                                );
+                            }
+                            continue;
+                        }
                         for ty in ["BOOL", "STRING", "INT64", "FLOAT64"] {
                             items.simple(ty.into(), CompletionKind::Type, None, rank::KEYWORD);
                         }
@@ -373,6 +388,7 @@ impl Document {
                 }
             }
             if values {
+                generic_items(token, &mut items);
                 for word in ["TRUE", "FALSE", "NULL", "CAST", "SAFE_CAST"] {
                     items.simple(word.into(), CompletionKind::Keyword, None, rank::KEYWORD);
                 }
