@@ -173,6 +173,8 @@ pub struct ScaleNavigation {
 /// at every length, and the domain of the fitted scale that it started from.
 #[derive(Clone, Debug)]
 pub(crate) struct ScaleView {
+    /// Only the domain is shared. Pointer input replaces the range with
+    /// the initiating plot's pixels on every mutable access.
     pub(crate) scale: ConfiguredScale,
     /// Unknown until a restored view has a nonempty range to fit.
     pub(crate) start: Option<ArrayRef>,

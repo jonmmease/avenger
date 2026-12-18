@@ -58,6 +58,8 @@ type Result<T> = std::result::Result<T, EvalError>;
 pub(crate) struct AxisGuide {
     /// The position of the group in `Resolved::scales`.
     pub(crate) group: usize,
+    /// The plots that can share this axis, within the scale group.
+    pub(crate) alignment: usize,
     pub(crate) side: GuideSide,
     pub(crate) axis: Axis,
     /// Whether the axis draws grid lines across the plot.
@@ -592,11 +594,13 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
         // The axes of the plot so far, by channel and side.
         let mut seen: Vec<(Channel, GuideSide)> = Vec::new();
         for (index, group) in inputs.resolved.scales.iter().enumerate() {
-            let in_plot = (group.members.iter())
-                .any(|member| inputs.resolved.tree.layers[member.layer].plot == plot_index);
-            if !in_plot {
+            let Some(alignment) = group
+                .alignments
+                .iter()
+                .position(|a| a.plots.binary_search(&plot_index).is_ok())
+            else {
                 continue;
-            }
+            };
             let Some(Some(GuideNodes::Axis(nodes))) = inputs.nodes.guides.get(index) else {
                 continue;
             };
@@ -615,11 +619,17 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
                 side = opposite(side);
             }
             seen.push((group.channel, side));
-            let existing = (axes.iter()).position(|axis| axis.group == index && axis.side == side);
+            let existing = (axes.iter()).position(|axis| {
+                axis.group == index && axis.alignment == alignment && axis.side == side
+            });
             let axis = match existing {
                 Some(axis) => axis,
                 None => {
-                    axes.push(axis(inputs, index, group, nodes, fitting, side, second)?);
+                    let inset = inputs.resolved.tree.plots[plot_index].inset(group.channel);
+                    let fitting = fitting.clone().with_inset(inset);
+                    axes.push(axis(
+                        inputs, index, alignment, nodes, &fitting, side, second,
+                    )?);
                     axes.len() - 1
                 }
             };
@@ -629,12 +639,12 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
     Ok((axes, plots))
 }
 
-/// The axis of the position group `group`, at `index`, on `side`, which is the second axis of its
+/// The axis of `alignment` in group `index`, on `side`, which is the second axis of its
 /// channel in its plot when `second` holds, without grid lines.
 fn axis(
     inputs: &GuideInputs,
     index: usize,
-    group: &ScaleGroup,
+    alignment: usize,
     nodes: &AxisNodes,
     fitting: &FittingScale,
     side: GuideSide,
@@ -642,6 +652,7 @@ fn axis(
 ) -> Result<AxisGuide> {
     {
         let styles = inputs.styles;
+        let group = &inputs.resolved.scales[index];
         let spec = axis_spec(group);
         let grid = visible(&styles[nodes.grid]) && !second;
         let title_syntax = title_syntax(spec.title.as_ref());
@@ -721,11 +732,17 @@ fn axis(
         };
         Ok(AxisGuide {
             group: index,
+            alignment,
             side,
             axis,
             grid,
             offset: offset(&styles[nodes.axis]),
-            title_key: format!("{side:?} {title}"),
+            // Equal titles can merge across scales within a frame.
+            title_key: if group.alignments.len() == 1 {
+                format!("{side:?} {title}")
+            } else {
+                format!("{side:?} {:?} {title}", group.alignments[alignment].owner)
+            },
             title,
             config,
             view: None,
