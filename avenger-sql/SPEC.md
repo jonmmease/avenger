@@ -1531,3 +1531,7 @@ FROM UNNEST(['West', 'East']) AS r |> SELECT r AS region |> CALL for_keys(region
 ```
 
 The call `FROM sales |> CALL for_keys(region, ['West'])` uses the type of `region` to check the array.
+
+### Component and tool types
+
+A component or tool can link a writable target and its inputs, as in `echo<T>(INOUT v T, step T NOT AGGREGATE)`. The target fixes `T` for its instance. An integer target rejects a fractional step. A type used only by row parameters is inferred when the view receives its rows. Supply an early input for any type needed by private state. A row parameter with `COLUMN` keeps the caller’s field type.

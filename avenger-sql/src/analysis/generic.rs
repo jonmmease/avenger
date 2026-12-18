@@ -1,8 +1,7 @@
 //! Bind declaration-local type parameters once per call, before checking the SQL body.
-use super::{expr::Scope, Pass};
+use super::Pass;
 use crate::{
     library::{
-        self,
         inference::{infer, Input as Observation},
         Ty,
     },
@@ -84,6 +83,25 @@ impl Generics {
             result.names.push((name, param.range()));
         }
         Some(result)
+    }
+
+    // An unknown input can take its type from the rows of this instance.
+    pub(super) fn defer(&mut self, rows: &Self, evidence: &Evidence) {
+        self.names.retain(|(name, _)| {
+            !rows.names.iter().any(|(n, _)| n == name)
+                || evidence
+                    .0
+                    .get(name)
+                    .is_some_and(|vs| vs.iter().any(|v| v.fixed || known(&v.ty)))
+        });
+    }
+
+    pub(super) fn needed<'a>(&self, inputs: impl Iterator<Item = &'a Ty> + Clone) -> Self {
+        let mut result = self.clone();
+        result
+            .names
+            .retain(|(name, _)| inputs.clone().any(|t| contains(t, name)));
+        result
     }
 
     pub(super) fn check_inputs<'a>(
@@ -211,23 +229,13 @@ pub(super) fn concrete(
 #[derive(Default)]
 pub(super) struct Evidence(BTreeMap<String, Vec<Observation>>);
 impl Evidence {
-    pub(super) fn value(
-        &mut self,
-        pass: &mut Pass<'_>,
-        pattern: &Ty,
-        value: &Expr,
-        scope: Scope,
-        at: TextRange,
-    ) -> Option<()> {
-        if !symbolic(pattern) {
-            return Some(());
-        }
-        let ty = if super::expr::is_chart_expr(value, scope.schema) {
-            Ty::Chart
-        } else {
-            library::observed_type(value, &pass.type_of(value, scope)?)?
-        };
-        self.observe(pass, pattern, &ty, Some(value), false, at)
+    pub(super) fn fixed(types: &Types) -> Self {
+        Self(
+            types
+                .iter()
+                .map(|(v, t)| (v.clone(), vec![Observation::fixed(t.clone())]))
+                .collect(),
+        )
     }
 
     pub(super) fn observe(
@@ -260,5 +268,18 @@ impl Evidence {
             return None;
         }
         Some(())
+    }
+}
+
+pub(super) fn same_type(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Array(a), Ty::Array(b)) => same_type(a, b),
+        (Ty::Struct(a), Ty::Struct(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((an, at), (bn, bt))| an.eq_ignore_ascii_case(bn) && same_type(at, bt))
+        }
+        _ => a == b,
     }
 }

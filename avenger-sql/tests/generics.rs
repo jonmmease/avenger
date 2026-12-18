@@ -137,3 +137,27 @@ fn plural_selectors_require_one_type() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn state_fixes_the_type_of_component_arguments() {
+    let sql="DECLARE n INT64 DEFAULT 1;
+DECLARE s STRING DEFAULT 'hi';
+CREATE COMPONENT echo<T>(INOUT v T, step T NOT AGGREGATE) BEGIN
+    SET v = step;
+    FROM UNNEST([CAST(v AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
+END;
+FROM one_row |> SELECT vconcat(echo(&n, 2, id => 'num'), echo(&s, 'b', id => 'str')) AS chart";
+    let errors = pass::errors(sql);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!pass::errors(&sql.replace("&n, 2", "&n, 2.5")).is_empty());
+}
+
+#[test]
+fn row_evidence_precedes_null_fallback() {
+    let sql="CREATE COMPONENT caption<T>(step T NOT AGGREGATE, x T) BEGIN
+    FROM GROUP ROWS |> AGGREGATE mark_text(text => CAST(step AS STRING), x => CAST(x AS STRING)) AS chart;
+END;
+FROM u |> AGGREGATE caption(NULL, s) AS label";
+    let errors = pass::errors(sql);
+    assert!(errors.is_empty(), "{errors:?}");
+}

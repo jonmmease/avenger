@@ -147,7 +147,7 @@ CreateFunctionStmt =
 /// statements END`
 CreateComponentStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  ('component' | 'tool') ('if' 'not' 'exists')? Path ParamList Options? ComponentBody
+  ('component' | 'tool') ('if' 'not' 'exists')? Path GenericList? ParamList Options? ComponentBody
 
 /// `BEGIN statement; ... END`
 ComponentBody =
