@@ -842,6 +842,14 @@ pub(crate) fn common_path(a: &str, b: &str) -> String {
         .join(".")
 }
 
+/// Plots that must align along one position channel. The owner coordinates
+/// their tracks and axes, even when the domain has a wider scope.
+pub struct Alignment {
+    pub owner: String,
+    /// Distinct indices into `Tree::plots`, in tree order.
+    pub plots: Vec<usize>,
+}
+
 /// One scale: the encodings that go through it, with the second channels of their pairs, and its
 /// spec, axis, and legend, which merge those of its encodings.
 pub struct ScaleGroup {
@@ -859,6 +867,8 @@ pub struct ScaleGroup {
     /// The encodings of the scale, in tree order, with the second channel of a pair after its
     /// first.
     pub members: Vec<Member>,
+    /// Physical alignment within this domain. Empty for non-position scales.
+    pub alignments: Vec<Alignment>,
     /// The path of the node that owns the scale: the innermost node that holds every layer of
     /// the scale, which declares the rules of its axis or legend.
     pub owner: String,
@@ -1129,6 +1139,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                     axis: entry.encoding.axis.clone(),
                     legend: entry.encoding.legend.clone(),
                     members: vec![member],
+                    alignments: Vec::new(),
                     owner: layer.path.clone(),
                     kind: is_position(entry.channel).then(|| tree.plots[layer.plot].kind),
                 });
@@ -1190,6 +1201,21 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             channel,
             summary: None,
             fits: false,
+        });
+    }
+    // Resolve alignment after inherited members join. A wrap can span
+    // several tables while all its plots still share one set of tracks.
+    for group in groups.iter_mut().filter(|g| g.is_position()) {
+        let mut plots: Vec<_> = group
+            .members
+            .iter()
+            .map(|m| tree.layers[m.layer].plot)
+            .collect();
+        plots.sort_unstable();
+        plots.dedup();
+        group.alignments.push(Alignment {
+            owner: group.owner.clone(),
+            plots,
         });
     }
     Ok(groups)
@@ -1414,18 +1440,11 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
         }
     }
     for group in groups {
-        let plots: Vec<&PlotRef> = {
-            let mut plots: Vec<usize> = group
-                .members
-                .iter()
-                .map(|member| tree.layers[member.layer].plot)
-                .collect();
-            plots.dedup();
-            plots.into_iter().map(|plot| &tree.plots[plot]).collect()
-        };
+        // Polar plots always fit one circle for the whole domain.
         if matches!(group.channel, Channel::Theta | Channel::Radius) {
             let mut first: Option<(&str, [f32; 3])> = None;
-            for plot in &plots {
+            for &index in group.alignments.iter().flat_map(|a| &a.plots) {
+                let plot = &tree.plots[index];
                 let Some(circle) = circle(plot.plot) else {
                     continue;
                 };
@@ -1444,43 +1463,56 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
                     Some(_) => {}
                 }
             }
+            continue;
         }
-        if let Some(first) = plots.first() {
-            for plot in plots.iter().skip(1) {
-                if plot.inset(group.channel) != first.inset(group.channel) {
-                    return Err(ChartError::invalid(
-                        plot.path.clone(),
-                        format!(
-                            "plots `{}` and `{}` sharing a position scale must agree on inset_{}",
-                            first.path,
-                            plot.path,
-                            group.channel.field_name()
-                        ),
-                    ));
-                }
+        if !matches!(group.channel, Channel::X | Channel::Y) {
+            continue;
+        }
+        for alignment in &group.alignments {
+            check_alignment(tree, group, alignment)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_alignment(tree: &Tree, group: &ScaleGroup, alignment: &Alignment) -> Result<()> {
+    let plots = || alignment.plots.iter().map(|&plot| &tree.plots[plot]);
+    let mut members = plots();
+    if let Some(first) = members.next() {
+        for plot in members {
+            if plot.inset(group.channel) != first.inset(group.channel) {
+                return Err(ChartError::invalid(
+                    plot.path.clone(),
+                    format!(
+                        "plots `{}` and `{}` sharing a position scale must agree on inset_{}",
+                        first.path,
+                        plot.path,
+                        group.channel.field_name()
+                    ),
+                ));
             }
         }
-        let length = |plot: &PlotRef| match group.channel {
-            Channel::X => plot.plot.width,
-            Channel::Y => plot.plot.height,
-            _ => None,
-        };
-        let mut fixed: Option<(&str, f32)> = None;
-        for plot in &plots {
-            match (fixed, length(plot)) {
-                (None, Some(length)) => fixed = Some((&plot.path, length)),
-                (Some((path, known)), Some(length)) if known != length => {
-                    return Err(ChartError::invalid(
-                        plot.path.clone(),
-                        format!(
-                            "the plots `{path}` and `{}` share `{}` and fix different lengths along it, which is a conflict",
-                            plot.path,
-                            group.channel.field_name()
-                        ),
-                    ));
-                }
-                _ => {}
+    }
+    let length = |plot: &PlotRef| match group.channel {
+        Channel::X => plot.plot.width,
+        Channel::Y => plot.plot.height,
+        _ => None,
+    };
+    let mut fixed: Option<(&str, f32)> = None;
+    for plot in plots() {
+        match (fixed, length(plot)) {
+            (None, Some(length)) => fixed = Some((&plot.path, length)),
+            (Some((path, known)), Some(length)) if known != length => {
+                return Err(ChartError::invalid(
+                    plot.path.clone(),
+                    format!(
+                        "the plots `{path}` and `{}` share `{}` and fix different lengths along it, which is a conflict",
+                        plot.path,
+                        group.channel.field_name()
+                    ),
+                ));
             }
+            _ => {}
         }
     }
     Ok(())
