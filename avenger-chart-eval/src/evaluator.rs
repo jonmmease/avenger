@@ -56,6 +56,9 @@ use crate::{
     EvalError, EvalWarning, Registry,
 };
 
+mod positions;
+use positions::PlotScales;
+
 type Result<T> = std::result::Result<T, EvalError>;
 
 /// How far past the right edge of its canvas a part of a layout reaches before it overflows, in
@@ -235,8 +238,10 @@ pub struct ChartEvaluator {
     state: EvaluationState,
     /// The last revision of an axis, which each new view of an axis takes the next of.
     revision: u64,
-    /// The rectangle of each plot at the last evaluation.
-    rects: Vec<avenger_layout::Rect>,
+    /// The size of each visible plot at the last evaluation.
+    sizes: Vec<Option<[f32; 2]>>,
+    /// Position ranges from the last solve, indexed by scale group.
+    fitted: Vec<Option<PlotScales>>,
     /// Whether a floor raised an answer that the layout keeps for its next solves, above what
     /// the content of its strip measures.
     raised: bool,
@@ -432,7 +437,8 @@ impl ChartEvaluator {
                 ..EvaluationState::default()
             },
             revision: 0,
-            rects: Vec::new(),
+            sizes: Vec::new(),
+            fitted: Vec::new(),
             raised: false,
             asks_again: false,
             given: None,
@@ -533,220 +539,178 @@ impl ChartEvaluator {
     /// a dimension where the host gives none, and at the chart's natural size in a dimension
     /// without either.
     pub fn evaluate(&mut self, host: &HostInputs) -> Result<EvaluatedChart> {
+        self.evaluate_with(host, Chart::resolve)
+    }
+
+    fn evaluate_with(
+        &mut self,
+        host: &HostInputs,
+        resolve: fn(&Chart) -> Resolved<'_>,
+    ) -> Result<EvaluatedChart> {
         self.state.views.retain(|_, view| view.moved());
         self.resize(host);
         self.restyle(host);
         let styles = self.styles.as_ref().expect("the styles are computed");
         let chart = &self.chart;
-        let resolved = chart.resolve();
+        let resolved = resolve(chart);
+        let inputs = &Inputs {
+            tree: &self.tree,
+            chart,
+            resolved: &resolved,
+            nodes: &self.nodes,
+            drawn: &self.drawn,
+            styles,
+            registry: &self.registry,
+            engine: &self.engine,
+            state: &self.state,
+            kinds: &self.kinds,
+            identities: &self.identities,
+        };
         if self.prepared.is_none() {
             let grids = layout::validate_layouts(chart, &self.tree, &self.nodes, styles, host)?;
             #[allow(unused_mut)]
-            let mut prepared = prepare(
-                &Inputs {
-                    tree: &self.tree,
-                    chart,
-                    resolved: &resolved,
-                    nodes: &self.nodes,
-                    drawn: &self.drawn,
-                    styles,
-                    registry: &self.registry,
-                    engine: &self.engine,
-                    state: &self.state,
-                    kinds: &self.kinds,
-                    identities: &self.identities,
-                },
-                grids,
-            )?;
+            let mut prepared = prepare(inputs, grids)?;
             #[cfg(feature = "geo")]
             if let Some(resolver) = &self.resolver {
                 prepared.geo_plots.set_image_resolver(resolver.clone())?;
             }
             self.prepared = Some(prepared);
+            self.fitted.clear();
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
             // every answer again.
             self.measured = None;
         }
-        // The axes of the scales whose views changed show their new views, and the layout lowers
-        // again, so their slabs measure again.
-        let prepared = self.prepared.as_mut().expect("the chart is prepared");
-        let mut changed = false;
-        for axis in &mut prepared.guides.axes {
-            let view = self.state.views.get(&axis.group).map(|view| &view.scale);
-            let shown = axis.view.as_ref().map(|domain| domain.as_ref());
-            if shown == view.map(|view| view.domain().as_ref()) {
-                continue;
-            }
-            let Some(position) = &prepared.positions[axis.group] else {
-                continue;
-            };
-            self.revision += 1;
-            axis.set_view(view, &position.fitting, self.revision, &self.engine)?;
-            changed = true;
-        }
-        if changed {
-            prepared.lowered = layout::lower(&Lowering {
-                tree: &self.tree,
-                floors: &self.state.floors,
-                grids: &prepared.grids,
-                labels: &prepared.labels,
-                engine: &self.engine,
-                chart,
-                resolved: &resolved,
-                guides: &prepared.guides,
-                geo_plots: &prepared.geo_plots,
-                widgets: &prepared.widgets,
-                nodes: &self.nodes,
-                styles,
-                natural: &prepared.natural,
-                identities: &self.identities,
-            })?;
-        }
-        let prepared = self.prepared.as_ref().expect("the chart is prepared");
-
         let message = chart.message();
         let size = [host.width.or(message.width), host.height.or(message.height)];
         let options = layout::solve_options(size, &styles[self.nodes.chart]);
-        // The floors hold during the solve, and grow to its answers after it.
-        let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
-        let mut measurer = Measurer {
-            controls: &prepared.lowered.controls,
-            control_measurements: Default::default(),
-            error: None,
-            guides: &prepared.guides,
-            geo_plots: &prepared.geo_plots,
-            widgets: &prepared.widgets,
-            engine: &self.engine,
-            floors: &floors,
-            raised: false,
-        };
-        let layout = &prepared.lowered.layout;
-        let kept = match std::mem::take(&mut self.asks_again) {
+        let mut kept = match std::mem::take(&mut self.asks_again) {
             true => None,
             false => self.measured.take(),
         };
-        let mut reused = kept.is_some();
-        // A kept layout solves again at another size. A layout that lowered again is another
-        // layout, which reuses the answers of the contents that it still has.
-        let mut measured = match (kept, size) {
-            (Some(mut measured), [Some(width), Some(height)])
-                if !changed
-                    && measured.options().width.is_some()
-                    && measured.options().height.is_some() =>
-            {
-                measured.remeasure(Size::new(width, height), &mut measurer)?;
-                measured
-            }
-            (Some(previous), _) => layout.measure_reusing(&previous, &options, &mut measurer)?,
-            (None, _) => layout.measure(&options, &mut measurer)?,
-        };
-        measurer.check_controls()?;
-        // An answer that the layout kept from before a floor grew can stand below the floor.
-        if reused && layout::below_floors(&floors, &measured) {
-            measurer.raised = false;
-            measured = layout.measure(&options, &mut measurer)?;
-            measurer.check_controls()?;
-            reused = false;
-        }
-        // The host may pass this natural size straight back as a fixed viewport.
-        // At a fixed width the axes can reserve more space, wrapping a control
-        // onto another row. Include that row in the height we give the host.
-        if size == [None, None] && !prepared.lowered.controls.is_empty() {
-            let width = measured.solution().size().width;
-            let at_width = layout::solve_options([Some(width), None], &styles[self.nodes.chart]);
-            measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
-            measurer.check_controls()?;
-        }
-        let canvas = measured.solution().size();
-        let solution = layout::Placed::new(measured.solution(), &prepared.lowered, &mut measurer)?;
-        // The host caches only the thickness of each control. Its local
-        // strips are invisible to below_floors on the next resize.
-        self.asks_again |= layout::grow_floors(
-            &mut self.state.floors,
-            &prepared.lowered,
-            &measured,
-            &solution,
-        );
-        self.raised = (reused && self.raised) || measurer.raised;
-        let stopped = solution.stopped_at_limit();
-
-        let mut warnings = self.warnings.clone();
-        warnings.extend(styles.warnings().iter().cloned().map(EvalWarning::Style));
-        warnings.extend(prepared.warnings.iter().cloned());
-        warnings.extend(prepared.lowered.warnings.iter().cloned());
-        if stopped {
-            warnings.push(EvalWarning::Fit {
-                path: "root".to_string(),
-                reason: "the layout stopped at its limit of solves, so its parts may not fit"
-                    .to_string(),
-            });
-        }
-
-        let rects: Vec<_> = (0..resolved.tree.plots.len())
-            .map(|plot| {
-                solution
-                    .region(&SlabId::Plot(plot))
-                    .map(|region| region.content)
-                    .unwrap_or_default()
-            })
-            .collect();
-
-        // Hidden plots retain their indices, but must not fit a projection or
-        // change a saved view at an artificial zero size.
-        let sizes: Vec<_> = rects
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                solution
-                    .region(&SlabId::Plot(i))
-                    .map(|_| [r.width, r.height])
-            })
-            .collect();
-        // Each position scale of a Cartesian plot fits at the size of its first plot: the plots of
-        // a shared scale stand in matched tracks of one length.
-        let mut positions: Vec<Option<ConfiguredScale>> = vec![None; resolved.scales.len()];
-        for (index, position) in prepared.positions.iter().enumerate() {
-            let Some(position) = position else {
-                continue;
+        let prepared = self.prepared.as_mut().expect("the chart is prepared");
+        let mut changed =
+            positions::update_axes(inputs, prepared, &mut self.revision, &self.fitted)?;
+        // A different shared domain can change labels, which in turn can
+        // change the shortest span. Bound that feedback even for tick cycles.
+        const MAX_REFITS: usize = 3;
+        let mut retries = 0;
+        let mut measured;
+        let (solution, rects, sizes, mut positions, mut warnings) = loop {
+            // The floors hold during the solve, and grow to its answers after it.
+            let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
+            let mut measurer = Measurer {
+                controls: &prepared.lowered.controls,
+                control_measurements: Default::default(),
+                error: None,
+                guides: &prepared.guides,
+                geo_plots: &prepared.geo_plots,
+                widgets: &prepared.widgets,
+                engine: &self.engine,
+                floors: &floors,
+                raised: false,
             };
-            let group = &resolved.scales[index];
-            if matches!(group.channel, Channel::Theta | Channel::Radius) {
-                continue;
-            }
-            let plot = resolved.tree.layers[group.lead().layer].plot;
-            if sizes[plot].is_none() {
-                continue;
-            }
-            let rect = rects[plot];
-            let length = match group.channel {
-                Channel::Y => rect.height,
-                _ => rect.width,
-            };
-            let range = position.fitting.pixel_range(length);
-            // Preserve the domain of a held view, including through a collapse.
-            if let Some(view) = self.state.views.get_mut(&index) {
-                if view.start.is_none() && range.start < range.end {
-                    view.start = Some(position.fitting.at_pixels(length)?.scale.domain().clone());
+            let layout = &prepared.lowered.layout;
+            let mut reused = kept.is_some();
+            // A kept layout solves again at another size. A layout that lowered again is another
+            // layout, which reuses the answers of the contents that it still has.
+            measured = match (kept, size) {
+                (Some(mut measured), [Some(width), Some(height)])
+                    if !changed
+                        && measured.options().width.is_some()
+                        && measured.options().height.is_some() =>
+                {
+                    measured.remeasure(Size::new(width, height), &mut measurer)?;
+                    measured
                 }
-                view.scale = view
-                    .scale
-                    .clone()
-                    .with_range_interval(range.directed(position.fitting.direction()));
-                positions[index] = Some(view.scale.clone());
+                (Some(previous), _) => {
+                    layout.measure_reusing(&previous, &options, &mut measurer)?
+                }
+                (None, _) => layout.measure(&options, &mut measurer)?,
+            };
+            measurer.check_controls()?;
+            // An answer that the layout kept from before a floor grew can stand below the floor.
+            if reused && layout::below_floors(&floors, &measured) {
+                measurer.raised = false;
+                measured = layout.measure(&options, &mut measurer)?;
+                measurer.check_controls()?;
+                reused = false;
+            }
+            // The host may pass this natural size straight back as a fixed viewport.
+            // At a fixed width the axes can reserve more space, wrapping a control
+            // onto another row. Include that row in the height we give the host.
+            if size == [None, None] && !prepared.lowered.controls.is_empty() {
+                let width = measured.solution().size().width;
+                let at_width =
+                    layout::solve_options([Some(width), None], &styles[self.nodes.chart]);
+                measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
+                measurer.check_controls()?;
+            }
+            let solution =
+                layout::Placed::new(measured.solution(), &prepared.lowered, &mut measurer)?;
+            let raised = measurer.raised;
+            // Hidden plots retain their indices but have no range to fit.
+            let (rects, sizes): (Vec<_>, Vec<_>) = (0..resolved.tree.plots.len())
+                .map(|plot| {
+                    let rect = solution
+                        .region(&SlabId::Plot(plot))
+                        .map(|region| region.content);
+                    (rect.unwrap_or_default(), rect.map(|r| [r.width, r.height]))
+                })
+                .unzip();
+            let mut warnings = self.warnings.clone();
+            warnings.extend(styles.warnings().iter().cloned().map(EvalWarning::Style));
+            warnings.extend(prepared.warnings.iter().cloned());
+            warnings.extend(prepared.lowered.warnings.iter().cloned());
+            let positions = positions::cartesian(
+                &resolved,
+                prepared,
+                &self.kinds,
+                &sizes,
+                &self.state.views,
+                &mut warnings,
+            )?;
+            changed = positions::update_axes(inputs, prepared, &mut self.revision, &positions)?;
+            if changed && retries < MAX_REFITS {
+                retries += 1;
+                kept = Some(measured);
                 continue;
             }
-            let at = position.fitting.at_pixels(length)?;
-            if !range.collapsed && !at.marks_fit {
+            // The host caches only the thickness of each control. Its local
+            // strips are invisible to below_floors on the next resize.
+            self.asks_again |= layout::grow_floors(
+                &mut self.state.floors,
+                &prepared.lowered,
+                &measured,
+                &solution,
+            );
+            self.raised = (reused && self.raised) || raised;
+            // The last axis update also governs paint at the solve limit.
+            self.asks_again |= changed;
+            if changed || solution.stopped_at_limit() {
                 warnings.push(EvalWarning::Fit {
-                    path: resolved.tree.plots[plot].path.clone(),
-                    reason: format!(
-                        "the plot is too small along `{}` for the reach of its marks",
-                        group.channel.field_name()
-                    ),
+                    path: "root".to_string(),
+                    reason: "the layout stopped at its limit of solves, so its parts may not fit"
+                        .to_string(),
                 });
             }
-            positions[index] = Some(at.scale);
+
+            break (solution, rects, sizes, positions, warnings);
+        };
+        let prepared = self.prepared.as_ref().expect("the chart is prepared");
+        let canvas = measured.solution().size();
+        for (&group, view) in &mut self.state.views {
+            if view.start.is_some() {
+                continue;
+            }
+            // Restoration at collapse defers the comparison with home until
+            // any member has a positive span for the combined mark extents.
+            if let (Some(fit), Some(position)) = (&positions[group], &prepared.positions[group]) {
+                let range = fit.common.numeric_interval_range()?;
+                if range.0 != range.1 {
+                    view.start = Some(position.fitting.at(range)?.scale.domain().clone());
+                }
+            }
         }
         // Each polar plot fits its circle at its size, and the scales of `theta` and `radius` take
         // their ranges at its frame, which the plots of a shared scale share.
@@ -762,7 +726,7 @@ impl ChartEvaluator {
                 .fit(&sizes, &mut self.state.projections, &mut warnings)?;
         for fit in polar_fits.values() {
             for (group, scale) in [&fit.theta, &fit.radius].into_iter().flatten() {
-                positions[*group].get_or_insert_with(|| scale.clone());
+                positions[*group].get_or_insert_with(|| PlotScales::new(scale.clone()));
             }
         }
 
@@ -971,7 +935,9 @@ impl ChartEvaluator {
                                         member.layer == index && member.channel == channel
                                     })
                                 })
-                                .and_then(|(group, _)| positions[group].clone())
+                                .and_then(|(group, _)| {
+                                    positions[group].as_ref().map(|s| s.at(plot_index).clone())
+                                })
                         });
                         PlotCoords::new(Arc::new(cartesian), [x, y])
                     }
@@ -1010,7 +976,9 @@ impl ChartEvaluator {
                     let [x, y] = [Channel::X, Channel::Y].map(|channel| {
                         (resolved.scales.iter().enumerate())
                             .find(|(_, group)| group.channel == channel && in_plot(group))
-                            .and_then(|(group, _)| positions[group].clone())
+                            .and_then(|(group, _)| {
+                                positions[group].as_ref().map(|s| s.at(plot_index).clone())
+                            })
                     });
                     PlotCoords::new(Arc::new(cartesian), [x, y])
                 }
@@ -1141,7 +1109,8 @@ impl ChartEvaluator {
             }
         }
         self.measured = Some(measured);
-        self.rects = rects;
+        self.sizes = sizes;
+        self.fitted = positions;
         Ok(EvaluatedChart {
             scene: SceneGraph {
                 marks,
@@ -1214,9 +1183,7 @@ impl ChartEvaluator {
             let group = &new_resolved.scales[index];
             // A view stands for the new scale when the new scale scales the same values: a plot
             // of the same structure that scales other fields starts at its fit.
-            let viewable = group.is_navigated()
-                && kinds[index] == FitKind::Interval
-                && !state::selection_domain(&group.spec)
+            let viewable = Self::viewable(group, kinds[index])
                 && state::same_values(&old_resolved, old_index, &new_resolved, index);
             if let (true, true, Some(view)) = (
                 options.keeps_views(),
@@ -1286,7 +1253,8 @@ impl ChartEvaluator {
         };
         self.prepared = None;
         self.measured = None;
-        self.rects.clear();
+        self.sizes.clear();
+        self.fitted.clear();
         Ok(())
     }
 
@@ -1589,21 +1557,17 @@ impl ChartEvaluator {
 
     /// The width and the height of the plot at index `plot` at the last evaluation.
     fn plot_size(&self, plot: usize) -> Option<[f32; 2]> {
-        let rect = self.rects.get(plot)?;
-        Some([rect.width, rect.height])
+        *self.sizes.get(plot)?
     }
 
     /// The fitted scale of `channel` of the plot at index `plot` at its size at the last
     /// evaluation, without its view, which a navigation returns to.
     pub fn home_scale(&self, plot: usize, channel: Channel) -> Option<ConfiguredScale> {
         let group = self.plot_group(plot, channel)?;
+        self.plot_size(plot)?;
+        let fit = self.fitted.get(group)?.as_ref()?;
         let position = self.prepared.as_ref()?.positions[group].as_ref()?;
-        let [width, height] = self.plot_size(plot)?;
-        let length = match channel {
-            Channel::Y => height,
-            _ => width,
-        };
-        Some(position.fitting.at_pixels(length).ok()?.scale)
+        fit.home(position, Some(plot))
     }
 
     /// The view of the scale of `channel`, `x` or `y`, of the plot at index `plot` of the
@@ -1618,40 +1582,46 @@ impl ChartEvaluator {
         plot: usize,
         channel: Channel,
     ) -> Option<&mut ConfiguredScale> {
-        self.view_mut(plot, channel, false)
-    }
-
-    // Restoring a saved domain is valid even while pointer navigation is disabled.
-    fn view_mut(
-        &mut self,
-        plot: usize,
-        channel: Channel,
-        restoring: bool,
-    ) -> Option<&mut ConfiguredScale> {
         let group = self.plot_group(plot, channel)?;
         let resolved = self.chart.resolve();
-        if !restoring {
-            let plot_ref = &resolved.tree.plots[plot];
-            let projection = avenger_coords::CartesianProjection::new(self.plot_size(plot)?)
-                .with_insets([Channel::X, Channel::Y].map(|c| plot_ref.inset(c)));
-            if projection.collapsed() {
-                return None;
-            }
-        }
-        let spec_group = &resolved.scales[group];
-        let viewable = spec_group.is_navigated()
-            && self.kinds[group] == FitKind::Interval
-            && !state::selection_domain(&spec_group.spec);
-        drop(resolved);
-        if !viewable {
+        let plot_ref = &resolved.tree.plots[plot];
+        let projection = avenger_coords::CartesianProjection::new(self.plot_size(plot)?)
+            .with_insets([Channel::X, Channel::Y].map(|c| plot_ref.inset(c)));
+        if projection.collapsed() {
             return None;
         }
+        // Consecutive events can target different plots before another draw.
+        let local = self.fitted.get(group)?.as_ref()?.at(plot);
+        let (start, end) = local.numeric_interval_range().ok()?;
+        if start == end {
+            return None;
+        }
+        let range = local.range().clone();
+        if !Self::viewable(&resolved.scales[group], self.kinds[group]) {
+            return None;
+        }
+        let view = self.group_view_mut(group)?;
+        view.config.range = range;
+        Some(view)
+    }
+
+    fn viewable(group: &avenger_chart::resolve::ScaleGroup, kind: FitKind) -> bool {
+        group.is_navigated() && kind == FitKind::Interval && !state::selection_domain(&group.spec)
+    }
+
+    /// Restoring a saved domain can reach the group even while all plots are hidden.
+    fn group_view_mut(&mut self, group: usize) -> Option<&mut ConfiguredScale> {
         if !self.state.views.contains_key(&group) {
-            let scale = self.home_scale(plot, channel)?;
-            // A zero-length fit ignores mark extents. Defer the comparison
-            // with the home domain until the plot has a usable range again.
-            let (low, high) = scale.numeric_interval_range().ok()?;
-            let start = (low != high).then(|| scale.domain().clone());
+            let position = self.prepared.as_ref()?.positions[group].as_ref()?;
+            let (scale, start) = match self.fitted.get(group)? {
+                Some(fit) => {
+                    let scale = fit.home(position, None)?;
+                    let (low, high) = scale.numeric_interval_range().ok()?;
+                    let start = (low != high).then(|| scale.domain().clone());
+                    (scale, start)
+                }
+                None => (position.fitting.scale().clone(), None),
+            };
             self.state.views.insert(group, ScaleView { scale, start });
         }
         Some(&mut self.state.views.get_mut(&group)?.scale)
@@ -1688,15 +1658,15 @@ impl ChartEvaluator {
         else {
             return false;
         };
-        let plot_channel = (self.plot_groups.iter().enumerate()).find_map(|(plot, groups)| {
-            (groups.iter())
-                .find(|(_, own)| **own == group)
-                .map(|(channel, _)| (plot, *channel))
-        });
-        let Some((plot, channel)) = plot_channel else {
+        if !Self::viewable(&self.chart.resolve().scales[group], self.kinds[group])
+            || !self
+                .plot_groups
+                .iter()
+                .any(|channels| channels.values().any(|&g| g == group))
+        {
             return false;
-        };
-        let Some(view) = self.view_mut(plot, channel, true) else {
+        }
+        let Some(view) = self.group_view_mut(group) else {
             return false;
         };
         *view = view.clone().with_domain(domain);
@@ -1721,15 +1691,13 @@ impl ChartEvaluator {
         scales || projections
     }
 
-    /// The view of the scale of `channel` of the plot at index `plot`, when it has one.
-    pub fn scale_view(&self, plot: usize, channel: Channel) -> Option<&ConfiguredScale> {
-        Some(
-            &self
-                .state
-                .views
-                .get(&self.plot_group(plot, channel)?)?
-                .scale,
-        )
+    /// The shared view with the range of `plot`. A hidden plot has no pixel range.
+    pub fn scale_view(&self, plot: usize, channel: Channel) -> Option<ConfiguredScale> {
+        let group = self.plot_group(plot, channel)?;
+        self.plot_size(plot)?;
+        let view = &self.state.views.get(&group)?.scale;
+        let local = self.fitted.get(group)?.as_ref()?.at(plot);
+        Some(view.clone().with_range(local.range().clone()))
     }
 
     /// The identity of the scale of `channel` of the plot at index `plot`, when it has one.
@@ -1740,9 +1708,9 @@ impl ChartEvaluator {
     }
 
     /// Each scale of the chart at the last evaluation, in the order of its scale groups, as it
-    /// draws: a position scale's view, when a pan or a zoom gave it one, or else its fit at the
-    /// size of its first plot, and another scale as the evaluation configured it. A scale without
-    /// an identity, or one that the evaluation did not reach, is left out.
+    /// draws. A Cartesian group reports its shortest usable range. Read the evaluated
+    /// plot's coordinates for its own pixel mapping. The result omits groups without
+    /// an identity or a visible scale.
     pub fn scales(&self) -> Vec<EvaluatedScale> {
         let Some(prepared) = self.prepared.as_ref() else {
             return Vec::new();
@@ -1756,18 +1724,15 @@ impl ChartEvaluator {
                     .collect();
                 plots.sort_unstable();
                 plots.dedup();
-                let scale = match (prepared.positions.get(group)?, self.state.views.get(&group)) {
-                    (Some(_), Some(view)) => view.scale.clone(),
-                    // A position scale without a view fits the length of its first plot.
-                    (Some(position), None) => {
-                        let [width, height] = self.plot_size(*plots.first()?)?;
-                        let length = match spec.channel {
-                            Channel::Y => height,
-                            _ => width,
-                        };
-                        position.fitting.at_pixels(length).ok()?.scale
+                let scale = match &prepared.positions[group] {
+                    Some(position) => {
+                        let fit = self.fitted.get(group)?.as_ref()?;
+                        match self.state.views.get(&group) {
+                            Some(view) => view.scale.clone().with_range(fit.common.range().clone()),
+                            None => fit.home(position, None)?,
+                        }
                     }
-                    (None, _) => prepared.scales.get(group)?.clone()?,
+                    None => prepared.scales.get(group)?.clone()?,
                 };
                 Some(EvaluatedScale {
                     identity,
@@ -2248,8 +2213,6 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         // The reach of the marks of a polar plot is in pixels across the plot, which its outer
         // radius takes instead.
         let along_plot = matches!(group.channel, Channel::X | Channel::Y);
-        let inset =
-            resolved.tree.plots[resolved.tree.layers[group.lead().layer].plot].inset(group.channel);
         let reversed = match group.channel {
             Channel::Y => fit::direction(group, kinds[index]) == Direction::Forward,
             _ => fit::direction(group, kinds[index]) == Direction::Reverse,
@@ -2274,6 +2237,8 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
                         && member.summary.is_none() =>
                 {
                     let sources = member_values.len() / reach.len();
+                    let inset = resolved.tree.plots[resolved.tree.layers[member.layer].plot]
+                        .inset(group.channel);
                     let (low, high) = reach::along(reach, group.channel, reversed, inset);
                     Some((low.repeat(sources), high.repeat(sources)))
                 }
@@ -2290,7 +2255,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             lumps[index].as_ref(),
             polar::wraps(resolved, group),
         )?;
-        let mut position = match carried.get(&index) {
+        let position = match carried.get(&index) {
             Some(Carried::Position(fit, old)) => state::carry_position(
                 chart,
                 group,
@@ -2302,7 +2267,6 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             )?,
             _ => position,
         };
-        position.fitting = position.fitting.with_inset(inset);
         positions[index] = Some(position);
     }
     let polars = Polars::prepare(
@@ -2365,9 +2329,9 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         let Some(length) = layout::natural_length(&at.scale, step) else {
             continue;
         };
-        let length = length + 2. * position.fitting.inset();
-        for member in &group.members {
-            let plot = &mut natural[resolved.tree.layers[member.layer].plot][slot];
+        for &index in group.alignments.iter().flat_map(|a| &a.plots) {
+            let length = length + 2. * resolved.tree.plots[index].inset(group.channel);
+            let plot = &mut natural[index][slot];
             *plot = Some(plot.map_or(length, |known: f32| known.max(length)));
         }
     }
@@ -2476,12 +2440,16 @@ fn member_values(
 fn layer_scales<'a>(
     resolved: &Resolved,
     layer: usize,
-    positions: &'a [Option<ConfiguredScale>],
+    positions: &'a [Option<PlotScales>],
     scales: &'a [Option<ConfiguredScale>],
 ) -> BTreeMap<Channel, &'a ConfiguredScale> {
     let mut channels = BTreeMap::new();
     for (index, group) in resolved.scales.iter().enumerate() {
-        let Some(scale) = positions[index].as_ref().or(scales[index].as_ref()) else {
+        let Some(scale) = positions[index]
+            .as_ref()
+            .map(|s| s.at(resolved.tree.layers[layer].plot))
+            .or(scales[index].as_ref())
+        else {
             continue;
         };
         for member in group.members.iter().filter(|member| member.layer == layer) {

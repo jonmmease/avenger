@@ -261,7 +261,7 @@ fn settled(state: &mut ChartAppState, identity: &Identity) {
             let Some(scale) = state.evaluator.scale_identity(index, channel) else {
                 continue;
             };
-            let shown = (state.evaluator.scale_view(index, channel).cloned())
+            let shown = (state.evaluator.scale_view(index, channel))
                 .or_else(|| state.evaluator.home_scale(index, channel));
             if let Some(shown) = shown {
                 domains.push((scale.clone(), shown.domain().clone()));

@@ -352,7 +352,7 @@ pub struct Matches {
 
 /// The matches of the plots of each shared `x`, `y`, and projection whose plots stand in more than
 /// one track: along the columns for `x`, along the rows for `y`, and along both for a projection.
-/// A shared position scale has one length in every plot, and the geo plots of a shared projection
+/// Aligned plots have one length along their shared scale, and the geo plots of a shared projection
 /// fit one view, so those plots must stand in one track each, and their tracks must have equal
 /// sizes.
 pub(crate) fn matches(
@@ -371,21 +371,24 @@ pub(crate) fn matches(
             Channel::Y => 1,
             _ => continue,
         };
-        let plots: BTreeSet<usize> = group
-            .members
-            .iter()
-            .map(|member| tree.layers[member.layer].plot)
-            .collect();
         let shared = format!("`{}`", group.channel.field_name());
-        matches.plots(tree, tables, &plots, &group.owner, along, &shared)?;
+        for alignment in &group.alignments {
+            matches.plots(
+                tree,
+                tables,
+                &alignment.plots,
+                &alignment.owner,
+                along,
+                &shared,
+            )?;
+        }
     }
     for projection in projections {
-        let plots: BTreeSet<usize> = projection.plots.iter().copied().collect();
         for along in [0, 1] {
             matches.plots(
                 tree,
                 tables,
-                &plots,
+                &projection.plots,
                 &projection.owner,
                 along,
                 "a projection",
@@ -402,7 +405,7 @@ impl Matches {
         &mut self,
         tree: &Tree,
         tables: &Tables,
-        plots: &BTreeSet<usize>,
+        plots: &[usize],
         owner: &str,
         along: usize,
         shared: &str,

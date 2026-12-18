@@ -139,6 +139,7 @@ enum TagKey {
     /// The ticks or the labels of the axes of a scale group, which draw one scale.
     Axis {
         group: usize,
+        alignment: usize,
         part: usize,
     },
     /// The titles of the axes at a position on a side of their plots, from the plot out, which
@@ -171,7 +172,11 @@ enum TagKey {
 impl fmt::Display for TagKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TagKey::Axis { group, part } => write!(f, "axis {group} {part}"),
+            TagKey::Axis {
+                group,
+                alignment,
+                part,
+            } => write!(f, "axis {group} {alignment} {part}"),
             TagKey::AxisTitle { position } => write!(f, "axis title {position}"),
             TagKey::Legends { owner, side } => write!(f, "legends {owner} {side:?}"),
             TagKey::PlotLegends { plot, side } => write!(f, "plot legends {plot} {side:?}"),
@@ -444,7 +449,7 @@ impl Bounds {
 }
 
 /// Matched tracks have the same span, but a plot can still be smaller than its
-/// track. Apply the intersection of the limits to every user of a shared range.
+/// track. Intersect size limits only within each alignment.
 fn plot_bounds(lowering: &Lowering) -> Result<Vec<[Bounds; 2]>, crate::EvalError> {
     use Property::*;
     let resolved = lowering.resolved;
@@ -463,32 +468,31 @@ fn plot_bounds(lowering: &Lowering) -> Result<Vec<[Bounds; 2]>, crate::EvalError
             Channel::Y => 1,
             _ => continue,
         };
-        let plots = group
-            .members
-            .iter()
-            .map(|m| resolved.tree.layers[m.layer].plot);
-        let Some(shared) = plots
-            .clone()
-            .map(|p| bounds[p][axis])
-            .reduce(|a, b| Bounds {
-                min: a.min.max(b.min),
-                max: a.max.min(b.max),
-            })
-        else {
-            continue;
-        };
-        if shared.min > shared.max {
-            return Err(crate::EvalError::InvalidLayout(format!(
-                "{}: plots sharing `{}` need a common {} but the minimum {} exceeds the maximum {}",
-                group.owner,
-                group.channel.field_name(),
-                ["width", "height"][axis],
-                shared.min,
-                shared.max
-            )));
-        }
-        for plot in plots {
-            bounds[plot][axis] = shared;
+        for alignment in &group.alignments {
+            let plots = alignment.plots.iter().copied();
+            let Some(shared) = plots
+                .clone()
+                .map(|p| bounds[p][axis])
+                .reduce(|a, b| Bounds {
+                    min: a.min.max(b.min),
+                    max: a.max.min(b.max),
+                })
+            else {
+                continue;
+            };
+            if shared.min > shared.max {
+                return Err(crate::EvalError::InvalidLayout(format!(
+                    "{}: plots sharing `{}` need a common {} but the minimum {} exceeds the maximum {}",
+                    alignment.owner,
+                    group.channel.field_name(),
+                    ["width", "height"][axis],
+                    shared.min,
+                    shared.max
+                )));
+            }
+            for plot in plots {
+                bounds[plot][axis] = shared;
+            }
         }
     }
     Ok(bounds)
@@ -854,6 +858,11 @@ impl Lowering<'_> {
     /// The path of the node that owns the scale group `group`.
     fn owner(&self, group: usize) -> &str {
         owner_path(&self.nodes.nodes, &self.resolved.scales[group].owner)
+    }
+
+    fn axis_owner(&self, axis: &crate::guides::AxisGuide) -> &str {
+        let alignment = &self.resolved.scales[axis.group].alignments[axis.alignment];
+        owner_path(&self.nodes.nodes, &alignment.owner)
     }
 
     /// The path of the node that holds the plots of the group of the widget `widget`, or `None`
@@ -1463,7 +1472,7 @@ impl Lowering<'_> {
             declared.insert((tag.to_string(), matched), (tag, rule));
         };
         for axis in &self.guides.axes {
-            if self.owner(axis.group) != path {
+            if self.axis_owner(axis) != path {
                 continue;
             }
             for (part, kind) in AXIS_RULE_PARTS.into_iter().enumerate() {
@@ -1471,6 +1480,7 @@ impl Lowering<'_> {
                     declare(
                         TagKey::Axis {
                             group: axis.group,
+                            alignment: axis.alignment,
                             part,
                         },
                         false,
@@ -1558,7 +1568,7 @@ impl Lowering<'_> {
         };
         for &axis_index in axes {
             let axis = &self.guides.axes[axis_index];
-            let owner_rules = node_rules(self.chart, self.owner(axis.group));
+            let owner_rules = node_rules(self.chart, self.axis_owner(axis));
             for (part, kind) in AXIS_RULE_PARTS.into_iter().enumerate() {
                 if let AxisHost::Empty(_) = host {
                     let shared = owner_rules
@@ -1582,6 +1592,7 @@ impl Lowering<'_> {
                     _ => (
                         TagKey::Axis {
                             group: axis.group,
+                            alignment: axis.alignment,
                             part,
                         },
                         format!("axis {axis_index} {part} {}", axis.revision),
@@ -1616,7 +1627,7 @@ impl Lowering<'_> {
         (0..self.guides.axes.len())
             .filter(|&index| {
                 let axis = &self.guides.axes[index];
-                if !path.starts_with(&format!("{}.", self.owner(axis.group))) {
+                if !path.starts_with(&format!("{}.", self.axis_owner(axis))) {
                     return false;
                 }
                 let lane = usize::from(axis.side.is_vertical());
