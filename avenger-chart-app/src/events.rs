@@ -45,7 +45,7 @@ impl ToolTarget {
 
     pub(crate) fn at(state: &ChartAppState, tree: &SceneGraphRTree, at: [f32; 2]) -> Self {
         use avenger_geometry::query::{Query, QueryShape, Relation};
-        if state.boxes.is_empty() && !state.plots.iter().any(|p| p.foreground) {
+        if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
             return Self::All;
         }
         let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
@@ -301,7 +301,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                         .boxes
                         .iter()
                         .rev()
-                        .filter(|parent| path.starts_with(&parent.path))
+                        .filter(|parent| within(path, &parent.path))
                         .find_map(focus::component)
                 };
                 let focused = if let Some(button) = button {
@@ -313,9 +313,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     state
                         .boxes
                         .iter()
-                        .rev()
                         .filter(|b| b.contains(down.position))
-                        .find_map(focus::component)
+                        .filter_map(|b| focus::component(b).map(|id| (b.order, id)))
+                        .max_by_key(|(order, _)| *order)
+                        .map(|(_, id)| id)
                 };
                 match focused {
                     Some(id) => (Some(Some(KeyboardFocus::Instance(id))), None),
@@ -447,18 +448,30 @@ fn focus_row(
     }
 }
 
-/// The plot under the pointer at `at`, the last that holds it.
-fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
-    state.plots.iter().rposition(|plot| {
-        !plot.foreground
-            && plot.input_bounds().is_some_and(|[low, high]| {
-                (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
-            })
-    })
+fn within(path: &str, parent: &str) -> bool {
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// A later sibling covers an overflowing foreground. A foreground
-/// plot takes input only on a mark hit.
+/// Pick the top interactive plot, including empty space between its marks.
+fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
+    state
+        .plots
+        .iter()
+        .enumerate()
+        .filter(|(_, plot)| {
+            !plot.pass_through
+                && plot.input_bounds().is_some_and(|[low, high]| {
+                    (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
+                })
+        })
+        .max_by_key(|(_, plot)| plot.order)
+        .map(|(i, _)| i)
+}
+
+/// An interactive plot above a mark owns the pointer even between its marks.
 fn targets<'a>(
     state: &'a ChartAppState,
     at: [f32; 2],
@@ -481,7 +494,7 @@ fn targets<'a>(
     let button = layout_at(state, at).filter(|b| {
         plot.is_none_or(|i| {
             let p = &state.plots[i];
-            b.order > p.order || (drawn != Some(i) && p.path.starts_with(&b.path))
+            b.order > p.order || (drawn != Some(i) && within(&p.path, &b.path))
         })
     });
     (plot, button)

@@ -168,12 +168,14 @@ pub(crate) fn draw(
             _ => avenger_layout::Edges::default(),
         };
         let order = lowered.order.get(id).copied().unwrap_or_default();
-        let rect = [
+        let bounds = avenger_layout::Rect::new(
             r.x - pad.left,
             r.y - pad.top,
             r.width + pad.left + pad.right,
             r.height + pad.top + pad.bottom,
-        ];
+        )
+        .intersection(region.outer);
+        let rect = [bounds.x, bounds.y, bounds.width, bounds.height];
         if order > 0 && target.is_some() {
             // The event stream only clicks when the press and release hit
             // the same mark. Keep a button above the changing marks behind it.

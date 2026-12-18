@@ -1471,7 +1471,7 @@ fn native_widget_paints_above_a_positioned_chart_anchored_to_it() {
     ]);
     let chart = Chart::builder(layout).selections(filter()).build().unwrap();
     let out = evaluate(&chart, [400., 300.]);
-    assert!(out.plots[0].foreground);
+    assert!(out.plots[0].order > 0);
     assert!(!warns(&out, "--widget"));
     let (widgets, other): (Vec<_>, Vec<_>) = out
         .scene
@@ -1480,4 +1480,30 @@ fn native_widget_paints_above_a_positioned_chart_anchored_to_it() {
         .partition(|m| matches!(m, SceneMark::Group(g) if g.name.starts_with("widget ")));
     assert_eq!(widgets.len(), 1);
     assert!(other.iter().all(|m| m.zindex() < widgets[0].zindex()));
+}
+
+#[test]
+fn outer_widget_width_is_the_flex_basis_and_obeys_absolute_bounds() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let widget = Node::widget(WidgetNode::new(weight_slider().width(240.)))
+        .item(LayoutItem::builder().width(180.).classes(["knob"]));
+    let chart = Chart::builder(Layout::builder().children([widget]))
+        .number_format_syntax("d3")
+        .selections(filter())
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with(
+            "@container (width < 400px) { .knob { position:absolute; max-width:150px } }
+         @container (width > 500px) { .knob { flex-grow:1 } }",
+        ),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    for (w, size) in [(450., 180.), (380., 150.), (600., 590.)] {
+        let out = eval.evaluate(&host([w, 200.])).unwrap();
+        assert_eq!(out.widgets[0].rect[2], size);
+    }
 }

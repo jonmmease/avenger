@@ -1442,3 +1442,50 @@ async fn positioned_content_passes_through_decoration_and_keeps_a_base_drag() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn absolute_plot_receives_clicks_in_the_space_between_its_marks() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let plot = |name: &str, x| {
+        NodeBuilder::from(Plot::canvas([CanvasLayer::rect(
+            cars().slice(0, 1),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_value(x))
+                .y(Encoding::direct_value(0.))
+                .width(120.)
+                .height(120.),
+        )
+        .id(name)
+        .interactive(true)]))
+    };
+    let chart = Chart::builder(
+        Layout::builder().children([
+            plot("front", 80.).item(
+                LayoutItem::builder()
+                    .position("absolute")
+                    .width(150.)
+                    .height(100.),
+            ),
+            plot("back", 0.).item(LayoutItem::builder().width(200.).height(120.)),
+        ]),
+    )
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    send(
+        &mut app,
+        [
+            moved([40., 40.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let click = rows.iter().find(|r| r.ty == types::CLICK).unwrap();
+    assert_eq!(click.plot_marks, texts(&[Some("front")]));
+    assert!(click.mark_id.is_none());
+    assert!(click.inverted_texts[0].is_some());
+}

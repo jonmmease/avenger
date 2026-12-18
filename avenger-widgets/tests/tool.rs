@@ -381,7 +381,7 @@ const TAB: Key = Key::Named(NamedKey::Tab);
 const SHIFT: Key = Key::Named(NamedKey::Shift);
 
 #[test]
-fn overlay_clip_limits_widget_hits_without_moving_the_control() {
+fn viewport_clip_limits_widget_hits_without_moving_the_control() {
     pollster::block_on(async {
         let mut state = placed();
         state.clip = Some(Rect::new(30., 0., 50., 100.));

@@ -389,8 +389,15 @@ impl ToolHandler<ChartAppState, Held> for FollowFocus {
         event: &SceneGraphEvent,
         state: &mut ChartAppState,
         held: &mut Held,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Rebuild {
+        // Rest fires on a later, debounced dispatch. Resolve the hit here
+        // without filtering pointer moves delivered to a captured brush.
+        if matches!(self, FollowFocus::Rest) && !held.0 {
+            if let (Some(at), Some(tree)) = (event.position(), trees.below().first()) {
+                state.tool_target = crate::events::ToolTarget::at(state, tree, at);
+            }
+        }
         let under = event.position().and_then(|at| focus_at(state, at));
         match self {
             FollowFocus::Rest if !held.0 => state.focus(under),

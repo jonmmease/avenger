@@ -81,8 +81,8 @@ pub struct EvaluatedChart {
 pub struct EvaluatedPlot {
     /// The structural path, including any enclosing layouts and positioned items.
     pub path: String,
-    /// A foreground plot only claims a pointer on a hit.
-    pub foreground: bool,
+    /// A positioned drawing with neither interactive layers nor tools.
+    pub pass_through: bool,
     /// Drawing priority across overlay boundaries.
     pub order: usize,
     pub clip: Option<avenger_layout::Rect>,
@@ -782,7 +782,7 @@ impl ChartEvaluator {
                     coords: PlotCoords::cartesian([0., 0.], [None, None]),
                     layers: Vec::new(),
                     facets: plot_ref.facets(),
-                    foreground: false,
+                    pass_through: false,
                     order: 0,
                     clip: None,
                 });
@@ -829,6 +829,7 @@ impl ChartEvaluator {
                     .map(|axis| axis.axis.grid(plot_size).into())
                     .collect(),
             };
+            let mut interactive_plot = !plot_ref.plot.tools.is_empty();
             let mut layers = Vec::with_capacity(plot_ref.layers.len());
             for index in plot_ref.layers.clone() {
                 let layer = &resolved.tree.layers[index];
@@ -906,6 +907,7 @@ impl ChartEvaluator {
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
                 let interactive = layer.layer.interactive();
+                interactive_plot |= interactive || !layer.layer.tools().is_empty();
                 for mut drawn in drawn {
                     let name = drawn.mark.mark_name().to_string();
                     data.insert(name.clone(), Arc::new(drawn.rows));
@@ -1006,14 +1008,11 @@ impl ChartEvaluator {
                 }
                 .into(),
             ));
+            let order = prepared.lowered.order.get(&id).copied().unwrap_or_default();
             plots.push(EvaluatedPlot {
                 path: plot_ref.path.clone(),
-                foreground: prepared
-                    .lowered
-                    .order
-                    .get(&id)
-                    .is_some_and(|&layer| layer > 0),
-                order: prepared.lowered.order.get(&id).copied().unwrap_or_default(),
+                pass_through: order > 0 && !interactive_plot,
+                order,
                 clip: None,
                 name: plot_ref.name.clone(),
                 identity: plot_ref.identity.clone(),
