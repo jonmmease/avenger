@@ -32,7 +32,7 @@ pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
 pub(crate) mod codec;
-mod conditional;
+pub(crate) mod conditional;
 pub mod context;
 mod datetime;
 mod datetime_format;

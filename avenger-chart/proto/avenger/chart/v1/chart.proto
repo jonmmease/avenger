@@ -626,6 +626,22 @@ message Layout {
   GridTemplate grid_template_rows = 26 [(avenger.chart.v1.element) = "track"];
   // Horizontal alignment within grid cells. Defaults to stretch.
   CrossAlignment justify_items = 27;
+  // Use static, relative or absolute placement.
+  string position = 28;
+  // Offset from the top in pixels or CSS text.
+  string top = 29;
+  // Offset from the right in pixels or CSS text.
+  string right = 30;
+  // Offset from the bottom in pixels or CSS text.
+  string bottom = 31;
+  // Offset from the left in pixels or CSS text.
+  string left = 32;
+  // Name this in-flow box with a CSS dashed identifier.
+  string anchor_name = 33;
+  // Reference a named box in the containing layout. Defaults to auto.
+  string position_anchor = 34;
+  // Use center to center unpinned axes or none for normal alignment.
+  string position_area = 35;
 }
 
 message LayoutItem {
@@ -648,6 +664,24 @@ message LayoutItem {
   optional uint32 row_span = 15;
   optional uint32 column_span = 16;
   ItemAlignment justify_self = 17;
+  // Use static, relative or absolute placement.
+  string position = 18;
+  // Offset from the top in pixels or CSS text.
+  string top = 19;
+  // Offset from the right in pixels or CSS text.
+  string right = 20;
+  // Offset from the bottom in pixels or CSS text.
+  string bottom = 21;
+  // Offset from the left in pixels or CSS text.
+  string left = 22;
+  // Name this in-flow box with a CSS dashed identifier.
+  string anchor_name = 23;
+  // Reference a named box in the containing layout. Defaults to auto.
+  string position_anchor = 24;
+  // Use center to center unpinned axes or none for normal alignment.
+  string position_area = 25;
+  optional float width = 26;
+  optional float height = 27;
 }
 
 // A scalar label with an intrinsic size and optional measurement candidates.

@@ -23,7 +23,7 @@ use datafusion_expr::{
 };
 
 /// The named arguments after the chart, in the order of the struct fields.
-pub const ITEM_OPTIONS: [&str; 16] = [
+pub const ITEM_OPTIONS: [&str; 26] = [
     "length",
     "flex_grow",
     "flex_shrink",
@@ -40,6 +40,16 @@ pub const ITEM_OPTIONS: [&str; 16] = [
     "row_span",
     "column_span",
     "justify_self",
+    "position",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "anchor_name",
+    "position_anchor",
+    "position_area",
+    "width",
+    "height",
 ];
 
 /// Each supplied expression retains its Arrow type through sorting and partial merges.
@@ -68,7 +78,7 @@ pub fn is_layout_item(spec: &Composition, ty: &DataType) -> bool {
 struct Item(Signature);
 
 pub fn item() -> ScalarUDF {
-    ScalarUDF::new_from_impl(Item(Signature::user_defined(Volatility::Stable)))
+    ScalarUDF::new_from_impl(Item(Signature::user_defined(Volatility::Immutable)))
 }
 
 impl ScalarUDFImpl for Item {
@@ -196,6 +206,16 @@ fn set(item: &mut LayoutItem, name: &str, v: &ScalarValue) -> Result<()> {
         _ => exec_err!("item(): `{name}` needs a finite nonnegative number"),
     };
     match name {
+        "position" => item.position = super::placement_value(name, v)?,
+        "top" => item.top = super::placement_value(name, v)?,
+        "right" => item.right = super::placement_value(name, v)?,
+        "bottom" => item.bottom = super::placement_value(name, v)?,
+        "left" => item.left = super::placement_value(name, v)?,
+        "anchor_name" => item.anchor_name = super::placement_value(name, v)?,
+        "position_anchor" => item.position_anchor = super::placement_value(name, v)?,
+        "position_area" => item.position_area = super::placement_value(name, v)?,
+        "width" => item.width = Some(number()?),
+        "height" => item.height = Some(number()?),
         "length" => item.length = Some(number()?),
         "flex_grow" => item.flex_grow = Some(number()?),
         "flex_shrink" => item.flex_shrink = Some(number()?),

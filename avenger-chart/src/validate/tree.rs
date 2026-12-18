@@ -1277,7 +1277,7 @@ impl proto::LayoutItem {
         }
         if flexible
             .into_iter()
-            .chain([self.length])
+            .chain([self.length, self.width, self.height])
             .flatten()
             .any(|n| !n.is_finite() || n < 0.)
         {

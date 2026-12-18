@@ -198,8 +198,9 @@ impl Accumulator for CompositionAccumulator {
             _ => ChildOrder::AsGiven,
         };
         let options = (instance.options.iter())
-            .map(|value| match value {
-                Some(value) => super::arg(value),
+            .zip(instance.composition().params)
+            .map(|(value, param)| match value {
+                Some(value) => super::composition_option(instance.composition(), param.name, value),
                 None => Ok(None),
             })
             .collect::<Result<Vec<Option<Arg>>>>()?;

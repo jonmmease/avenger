@@ -1183,14 +1183,25 @@ fn item() -> Function {
         "Number of grid rows to occupy. Defaults to one.",
         "Number of grid columns to occupy. Defaults to one.",
         "Horizontal grid alignment within a cell. Use auto, start, center, end or stretch.",
+        "Use static, relative or absolute placement.",
+        "Offset from the top in pixels or CSS text.",
+        "Offset from the right in pixels or CSS text.",
+        "Offset from the bottom in pixels or CSS text.",
+        "Offset from the left in pixels or CSS text.",
+        "Name this in-flow box with a CSS dashed identifier.",
+        "Reference a named box in the containing layout. Defaults to auto.",
+        "Use center to center unpinned axes or none for normal alignment.",
+        "Outer width in CSS pixels, including guides.",
+        "Outer height in CSS pixels, including guides.",
     ]) {
         function = function.param(name, doc);
         let ty = match name {
-            "align_self" | "justify_self" => Ty::String,
+            "position" | "anchor_name" | "position_anchor" | "position_area" | "align_self"
+            | "justify_self" => Ty::String,
             "row" | "column" | "row_span" | "column_span" => Ty::Int64,
             "classes" => Ty::Array(Box::new(Ty::String)),
             "reserve" => Ty::Bool,
-            "flex_basis" => Ty::Any,
+            "top" | "right" | "bottom" | "left" | "flex_basis" => Ty::Any,
             _ => Ty::Float64,
         };
         args.push(FormArg {
@@ -1235,6 +1246,16 @@ fn child_param(function: Function, spec: &Composition, doc: &str) -> Function {
     }
 }
 
+fn composition_input(spec: &Composition, param: &ChartParam) -> (Takes, Accept) {
+    let mut accepted = takes(param);
+    let mut ty = ty_of(param.accepts);
+    if spec.kind.is_layout() && avenger_chart_datafusion::functions::is_edge(param.name) {
+        accepted.values.push(Ty::Float64);
+        ty = Accept::Value(Ty::Any);
+    }
+    (accepted, ty)
+}
+
 /// The aggregate of a composition, which composes the charts of the rows of a group: the charts,
 /// the key of a facet, then the options of its composition.
 fn aggregate_composition(spec: &'static Composition) -> Function {
@@ -1257,8 +1278,9 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
         args.push(any("key", true));
     }
     for param in spec.params {
-        function = function.chart_param(param.name, param.doc, takes(param));
-        args.push(arg(param.name, ty_of(param.accepts), param.required));
+        let (accepted, ty) = composition_input(spec, param);
+        function = function.chart_param(param.name, param.doc, accepted);
+        args.push(arg(param.name, ty, param.required));
     }
     let signature = Signature {
         args,
@@ -1337,10 +1359,11 @@ fn scalar_composition(spec: &'static Composition) -> Function {
         ..any("chart", true)
     }];
     for param in spec.params {
-        function = function.chart_param(param.name, param.doc, takes(param));
+        let (accepted, ty) = composition_input(spec, param);
+        function = function.chart_param(param.name, param.doc, accepted);
         args.push(FormArg {
             named_only: true,
-            ..arg(param.name, ty_of(param.accepts), false)
+            ..arg(param.name, ty, false)
         });
     }
     if spec.name == "layer" {

@@ -429,7 +429,7 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, wrap_mode, id, role, classes, interactive, keys, columns, grid_template_columns, grid_template_rows, justify_items)
+layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, wrap_mode, id, role, classes, interactive, keys, columns, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area)
   display: one of flex, none, grid
   flex_direction: one of row, column
   flex_wrap: one of nowrap, wrap
@@ -453,6 +453,14 @@ layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padd
   grid_template_columns: array of track(...); array of number -> length
   grid_template_rows: array of track(...); array of number -> length
   justify_items: one of start, center, end, stretch
+  position: string
+  top: string
+  right: string
+  bottom: string
+  left: string
+  anchor_name: string
+  position_anchor: string
+  position_area: string
 facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)

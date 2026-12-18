@@ -55,5 +55,47 @@ pub fn composition_option(
             spec.name
         );
     }
+    if spec.kind.is_layout() && !value.is_null() && is_position_option(name) {
+        return placement_value(name, value).map(|text| Some(Arg::Str(text)));
+    }
     arg(value)
+}
+
+/// Physical offsets take CSS syntax or numeric pixels on both containers and items.
+pub fn is_edge(name: &str) -> bool {
+    matches!(name, "top" | "right" | "bottom" | "left")
+}
+
+fn is_position_option(name: &str) -> bool {
+    is_edge(name)
+        || matches!(
+            name,
+            "position" | "anchor_name" | "position_anchor" | "position_area"
+        )
+}
+
+fn placement_value(
+    name: &str,
+    value: &datafusion_common::ScalarValue,
+) -> datafusion_common::Result<String> {
+    use datafusion_common::{plan_err, ScalarValue};
+    let text = if let Some(Some(text)) = value.try_as_str() {
+        text.to_owned()
+    } else if is_edge(name) && value.data_type().is_numeric() {
+        match value.cast_to(&arrow::datatypes::DataType::Float64)? {
+            ScalarValue::Float64(Some(n)) if (n as f32).is_finite() => format!("{n}px"),
+            _ => return plan_err!("{name} requires a finite length"),
+        }
+    } else {
+        return plan_err!("invalid value for {name}");
+    };
+    let property =
+        avenger_style::Property::from_name(&name.replace('_', "-")).expect("position property");
+    if property.parse_value(&text).is_none() {
+        return plan_err!(
+            "invalid {name} '{text}', expected {}",
+            property.syntax().grammar()
+        );
+    }
+    Ok(text)
 }

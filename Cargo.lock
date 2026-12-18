@@ -727,6 +727,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "avenger-chart",
+ "avenger-style",
  "chrono",
  "datafusion",
  "datafusion-common",
