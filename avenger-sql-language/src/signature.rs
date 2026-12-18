@@ -54,6 +54,7 @@ struct At {
     name: Option<String>,
     /// The names of the call's named arguments, in lower case.
     named: Vec<String>,
+    after_named: bool,
     /// The number of the call's positional arguments, with the one at the cursor.
     positional: usize,
     lambdas: Vec<(usize, usize)>,
@@ -157,7 +158,10 @@ impl Document {
             resolved = Some(1);
         }
         let active_signature = resolved
-            .or_else(|| (function.forms.iter()).position(|form| takes(&form.signature.args, &at)))
+            .or_else(|| {
+                (function.forms.iter())
+                    .position(|form| takes(&function.name, &form.signature.args, &at))
+            })
             .unwrap_or(0);
         let signatures = (function.forms.iter())
             .zip(function.signatures_named(&called.name))
@@ -269,6 +273,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         position: None,
         name: None,
         named: Vec::new(),
+        after_named: false,
         positional: usize::from(list.receiver().is_some()),
         lambdas: Vec::new(),
     };
@@ -291,6 +296,11 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
                 at.name = name.clone();
             }
             at.named.extend(name);
+        } else if !at.named.is_empty() {
+            // The label under construction has no arrow yet.
+            if !here {
+                at.after_named = true;
+            }
         } else {
             if here {
                 at.position = Some(at.positional);
@@ -323,7 +333,18 @@ fn active(args: &[FormArg], at: &At) -> Option<usize> {
 }
 
 /// Whether a form with `args` takes the call's positional arguments and its named arguments.
-fn takes(args: &[FormArg], at: &At) -> bool {
+fn takes(name: &str, args: &[FormArg], at: &At) -> bool {
+    use avenger_sql::library::binding::{prefix, Slot};
+    let slots = args
+        .iter()
+        .map(|a| Slot::library(name, a))
+        .collect::<Vec<_>>();
+    let labels = std::iter::repeat_n(None, at.positional)
+        .chain(at.named.iter().map(|n| Some(n.as_str())))
+        .collect::<Vec<_>>();
+    if at.after_named || prefix(&slots, &labels).is_err() {
+        return false;
+    }
     let positional: Vec<&FormArg> = args.iter().filter(|arg| !arg.named_only).collect();
     if at.named.iter().any(|n| n == "transformation") {
         // The label selects the form even while editing the lambda's header.

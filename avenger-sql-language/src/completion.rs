@@ -25,7 +25,7 @@ use crate::{
     collapse,
     data::{self, FileString, OptionList},
     escape,
-    hover::{callee, create_header},
+    hover::callee,
     quote,
     signature::temporary_header,
     statements, token_before, Document, Offset,
@@ -363,6 +363,9 @@ impl Document {
             .iter()
             .find(|(r, _)| r.contains_inclusive(start))
         {
+            if let Some(before) = before.as_ref() {
+                self.parameters(before, &mut items);
+            }
             for (column, selected) in columns {
                 if selected.is_some_and(|r| !r.contains_inclusive(start)) {
                     continue;
@@ -1041,7 +1044,13 @@ impl Document {
                 .starts_with('(');
         let first = items.entries.len();
         if !safe {
-            self.local_functions(root, replace.start(), place, true, items);
+            self.local_functions(
+                root,
+                replace.start(),
+                place,
+                Some(dot.text_range().start()),
+                items,
+            );
         }
         for f in self.library.functions() {
             if f.chainable(receiver)
@@ -1377,7 +1386,7 @@ impl Document {
                 items.push(item);
             }
         }
-        self.local_functions(root, start, place, false, items);
+        self.local_functions(root, start, place, None, items);
         // A component of the script where an expression stands, and one that reads the rows of
         // its call where an aggregate stands, since its call takes no window. Inside `tools =>
         // [...]`, only tools (offered by `array_elements`) belong, not components.
@@ -1405,7 +1414,7 @@ impl Document {
         root: &SyntaxNode,
         start: Offset,
         place: Option<&Place>,
-        chained: bool,
+        dot: Option<Offset>,
         items: &mut Items,
     ) {
         let aggregates = place.is_some_and(|place| place.aggregates || place.windows);
@@ -1420,10 +1429,7 @@ impl Document {
             };
             let role = FunctionRole::from(kind);
             if takes
-                && (!chained
-                    || create
-                        .param_list()
-                        .is_some_and(|list| list.parameters().next().is_some()))
+                && dot.is_none_or(|at| accepts_chain(self, &create, self.model().field_base_at(at)))
             {
                 items.extend_temporary(&create, role);
             }
@@ -1631,7 +1637,7 @@ impl Document {
         let Some(function) = called.map(|called| called.function) else {
             return;
         };
-        let named = named_before(&list, end);
+
         if matches!(function.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
             && !self.byte_mask(&list, &call, end)
         {
@@ -1655,20 +1661,32 @@ impl Document {
             return;
         }
         let hosted_item = hosted_item_list(list.syntax(), &self.library);
+        let mut available = HashSet::new();
+        for form in &function.forms {
+            let slots = form.signature.slots(&function.name);
+            available.extend(available_names(&slots, &list, end));
+        }
+        if function.name == "ARRAY_ZIP"
+            && list
+                .arguments()
+                .any(|a| matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end)
+        {
+            available.remove("transformation");
+        }
+        if function.name == "ARRAY_REDUCE"
+            && list
+                .arguments()
+                .filter(|a| matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end)
+                .count()
+                >= 2
+        {
+            available.remove("finisher");
+        }
         for param in &function.params {
             if hosted_item && avenger_sql::library::layout_only_option(&param.name) {
                 continue;
             }
-            let nameable = function.family != Family::GoogleSql
-                || (function.name == "ARRAY_ZIP"
-                    && param.name == "transformation"
-                    && !list.arguments().any(|a| {
-                        matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end
-                    }))
-                || (function.forms.iter())
-                    .flat_map(|form| &form.signature.args)
-                    .any(|arg| arg.named_only && arg.param.eq_ignore_ascii_case(&param.name));
-            if !nameable || named.contains(&param.name.to_ascii_lowercase()) {
+            if !available.contains(&param.name.to_ascii_lowercase()) {
                 continue;
             }
             let marker = if function
@@ -2085,12 +2103,62 @@ pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
         .and_then(ast::ArgList::cast)
 }
 
-/// The names, in lower case, that the arguments of `list` before `end` give.
-fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
-    (list.arguments())
-        .filter(|argument| argument.syntax().text_range().start() < end)
-        .filter_map(|argument| argument.label()?.text())
-        .map(|name| name.to_ascii_lowercase())
+/// Omit the current argument while replacing it, but keep labels after
+/// the cursor so a completion cannot introduce a duplicate.
+fn available_names(
+    slots: &[avenger_sql::library::binding::Slot],
+    list: &ast::ArgList,
+    end: Offset,
+) -> HashSet<String> {
+    use avenger_sql::library::binding::{prefix, Role};
+    let mut labels = Vec::new();
+    // A missing argument has no node. Use its surrounding commas, so a
+    // later argument is never mistaken for the label being edited.
+    let next = list
+        .syntax()
+        .children_with_tokens()
+        .find(|t| t.kind() == SyntaxKind::COMMA && t.text_range().start() >= end);
+    if list.receiver().is_some() {
+        labels.push(None);
+    }
+    for arg in list.written_arguments() {
+        let name = arg.label().and_then(|n| n.text());
+        // The parser may synthesize an empty argument at the cursor.
+        if arg.range().is_empty() {
+            continue;
+        }
+        if arg.range().end() < end {
+            labels.push(name);
+        } else if next
+            .as_ref()
+            .is_some_and(|t| arg.range().start() >= t.text_range().end())
+        {
+            let Some(name) = name else {
+                return HashSet::new();
+            };
+            labels.push(Some(name));
+        }
+    }
+    let pipe = list
+        .syntax()
+        .parent()
+        .is_some_and(|c| c.kind() == SyntaxKind::PIPE_CALL);
+    let slots = slots
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(i, _)| !pipe || slots.iter().position(|s| s.role == Role::Table) != Some(*i))
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>();
+    let labels = labels.iter().map(Option::as_deref).collect::<Vec<_>>();
+    let Ok(bound) = prefix(&slots, &labels) else {
+        return HashSet::new();
+    };
+    slots
+        .iter()
+        .zip(bound.arguments)
+        .filter(|(s, args)| s.named && args.is_empty())
+        .map(|(s, _)| s.name.to_ascii_lowercase())
         .collect()
 }
 
@@ -2101,12 +2169,32 @@ pub(crate) fn sql_parameters(
     list: &ast::ArgList,
     end: Offset,
 ) -> Vec<CompletionItem> {
-    let named = named_before(list, end);
+    use avenger_sql::library::binding::{Role, Slot};
+    let names = header
+        .params
+        .iter()
+        .flat_map(|list| list.parameters())
+        .map(|p| {
+            (
+                p.name().and_then(|n| n.text()).unwrap_or_default(),
+                if matches!(p.param_type(), Some(ast::ParamType::AnyTable(_))) {
+                    Role::Table
+                } else {
+                    Role::Value
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let slots = names
+        .iter()
+        .map(|(name, role)| Slot::declared(name, *role, false))
+        .collect::<Vec<_>>();
+    let available = available_names(&slots, list, end);
     (header.params.iter())
         .flat_map(|list| list.parameters())
         .filter_map(|parameter| {
             let name = parameter.name()?.text()?;
-            if named.contains(&name.to_ascii_lowercase()) {
+            if !available.contains(&name.to_ascii_lowercase()) {
                 return None;
             }
             Some(CompletionItem {
@@ -2115,7 +2203,7 @@ pub(crate) fn sql_parameters(
                 insert: format!("{name} => "),
                 label: name,
                 kind: CompletionKind::Parameter,
-                detail: Some(crate::hover::parameter_text(&parameter)),
+                detail: Some(header.parameter_label(&parameter)),
                 documentation: crate::hover::parameter_doc(&parameter),
             })
         })
@@ -2274,9 +2362,13 @@ impl Items {
             filter: None,
             sort: sort(rank::FUNCTION, &name),
             insert: name.clone(),
+            detail: Some(
+                crate::signature::Header::from(create)
+                    .signature(&name, None)
+                    .label,
+            ),
             label: name,
             kind: CompletionKind::Function(role),
-            detail: Some(create_header(create)),
             documentation: create.options().as_ref().and_then(options_description),
         });
     }
@@ -3005,4 +3097,73 @@ fn constructor_shape(
         ),
         Shape::Data(ty) => struct_fields(&ty),
     }
+}
+
+fn accepts_chain(
+    document: &Document,
+    create: &ast::CreateFunctionStmt,
+    receiver: Option<&datafusion::arrow::datatypes::DataType>,
+) -> bool {
+    use avenger_sql::library::{binding::accepts_receiver, Ty};
+    let Some(first) = create.param_list().and_then(|l| l.parameters().next()) else {
+        return false;
+    };
+    let Some(input) = receiver.and_then(Ty::of_arrow) else {
+        return true;
+    };
+    let Some(ast::ParamType::Type(ty)) = first.param_type() else {
+        return true;
+    };
+    fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
+        match ty {
+            ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
+            ast::Type::StructType(s) => {
+                return Some(Ty::Struct(
+                    s.struct_fields()
+                        .map(|f| {
+                            Some((
+                                f.name().and_then(|n| n.text()).unwrap_or_default(),
+                                pattern(doc, &f.ty()?)?,
+                            ))
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                ))
+            }
+            ast::Type::NamedType(n) => {
+                if let Some(usage) = doc.model().name_at(n.name_refs().last()?.range().start()) {
+                    match &usage.definition {
+                        Definition::TypeAlias { ty, .. } => return Ty::of_arrow(ty.as_ref()?),
+                        Definition::TypeParameter { .. } => {
+                            return Some(Ty::Var(n.name_ref()?.text()?.to_ascii_uppercase()))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ty::of_arrow(&avenger_sql::types::arrow_type(ty).ok()?)
+    }
+    let Some(receiver) = pattern(document, &ty) else {
+        return true;
+    };
+    let mut vars = Vec::new();
+    for param in create
+        .generic_list()
+        .iter()
+        .flat_map(|g| g.generic_params())
+    {
+        let Some(name) = param.name().and_then(|n| n.text()) else {
+            return true;
+        };
+        let Some(bounds) = param
+            .types()
+            .map(|t| pattern(document, &t))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return true;
+        };
+        vars.push((name, bounds));
+    }
+    accepts_receiver(&input, &receiver, &vars)
 }

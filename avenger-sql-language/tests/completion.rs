@@ -697,7 +697,7 @@ fn a_call_of_a_temporary_function_completes_its_parameters() {
     );
     let alpha = item(&completions, "alpha").unwrap();
     assert_eq!(alpha.insert, "alpha => ");
-    assert_eq!(alpha.detail.as_deref(), Some("alpha FLOAT64"));
+    assert_eq!(alpha.detail.as_deref(), Some("alpha: FLOAT64"));
     assert_eq!(alpha.documentation.as_deref(), Some("The first"));
     // A parameter that the call names already is not offered again.
     let (completions, _) = complete(&format!(
@@ -1634,4 +1634,22 @@ fn constructor_completion_filters_aliases_and_supplied_fields() {
         let (fields, _) = complete(&format!("{header} FROM one_row |> SELECT {expr}"));
         assert_eq!(labels(&fields, CompletionKind::Field), ["y"], "{expr}");
     }
+}
+
+#[test]
+fn named_parameters_exclude_positional_inputs_and_repeated_values() {
+    for (sql,want,used) in [
+        ("FROM penguins |> SELECT SUBSTR(species, $0, length => 2)","position","length"),
+        ("FROM penguins |> SELECT SUBSTR(species, $0)","position","value"),
+        ("CREATE FUNCTION f(x INT64,y INT64) AS (x+y); FROM penguins |> SELECT f(1,$0)","y","x"),
+        ("CREATE TABLE FUNCTION f(t ANY TABLE,k COLUMN OF t) AS (FROM t); FROM penguins |> CALL f($0)","k","t"),
+    ]{
+        let items=complete(sql).0;
+        let names=labels(&items,CompletionKind::Parameter);
+        assert!(names.contains(&want) && !names.contains(&used),"{sql}: {names:?}");
+    }
+    let items = complete("FROM penguins |> AGGREGATE mark_bar($0").0;
+    assert!(labels(&items, CompletionKind::Parameter).contains(&"x"));
+    let items = complete("FROM penguins |> SELECT CONCAT(species,$0)").0;
+    assert!(!labels(&items, CompletionKind::Parameter).contains(&"values"));
 }
