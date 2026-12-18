@@ -1678,6 +1678,14 @@ fn a_floating_widget_uses_its_box_and_a_shared_widget_needs_a_unique_anchor() {
             ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
         eval.evaluate(&host([640., 320.])).unwrap()
     };
+    let normal = evaluate(plot().into(), "");
+    let shifted = evaluate(
+        plot().into(),
+        "widget {position:relative;left:8px;top:-4px}",
+    );
+    let [x, y, w, h] = normal.widgets[0].rect;
+    assert_eq!(shifted.widgets[0].rect, [x + 8., y - 4., w, h]);
+    assert_eq!(shifted.plots[0].rect, normal.plots[0].rect);
     let css = "widget {position:absolute;left:10px;right:10px;top:5px;height:36px}";
     let out = evaluate(plot().into(), css);
     assert_eq!(out.widgets[0].rect, [10., 5., 620., 36.]);

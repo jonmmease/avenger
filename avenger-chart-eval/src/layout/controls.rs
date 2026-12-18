@@ -165,6 +165,7 @@ impl<'a> Placed<'a> {
 }
 
 enum Sizing<'a> {
+    Widget,
     Intrinsic,
     Layout(&'a proto::Layout, String),
     Plot(usize, &'a ComputedStyle),
@@ -350,7 +351,7 @@ impl Lowering<'_> {
             style,
             widget.side,
             widget.offset,
-            Sizing::Intrinsic,
+            Sizing::Widget,
             anchor,
             ids,
             |ids| {
@@ -527,18 +528,30 @@ impl Lowering<'_> {
         let mut slab = Slab::new().id(id).max_content(preferred);
         let offset = control.offset;
         ids.controls.push(control);
-        let (length, cap) = if vertical {
-            (Property::Height, Property::MaxHeight)
+        let (length, minimum, cap, hint) = if vertical {
+            (
+                Property::Height,
+                Property::MinHeight,
+                Property::MaxHeight,
+                Property::ContainIntrinsicHeight,
+            )
         } else {
-            (Property::Width, Property::MaxWidth)
+            (
+                Property::Width,
+                Property::MinWidth,
+                Property::MaxWidth,
+                Property::ContainIntrinsicWidth,
+            )
         };
         let (fixed, full, grow, max) = if style.number(length).is_some() {
             (true, false, false, None)
         } else {
             match sizing {
+                // A shifted widget keeps the length of its guide slot.
+                Sizing::Widget => (true, false, false, None),
                 Sizing::Intrinsic => (min == preferred, false, false, None),
-                Sizing::Layout(p, path) => {
-                    let extra = self.growth_capacity(p, &path, vertical, natural.solution(), ids);
+                Sizing::Layout(p, ref path) => {
+                    let extra = self.growth_capacity(p, path, vertical, natural.solution(), ids);
                     (
                         min == preferred && extra == 0.,
                         false,
@@ -546,28 +559,15 @@ impl Lowering<'_> {
                         extra.is_finite().then_some(preferred + extra),
                     )
                 }
-                Sizing::Plot(index, style) => {
-                    let (length, minimum, cap, hint) = if vertical {
-                        (
-                            Property::Height,
-                            Property::MinHeight,
-                            Property::MaxHeight,
-                            Property::ContainIntrinsicHeight,
-                        )
-                    } else {
-                        (
-                            Property::Width,
-                            Property::MinWidth,
-                            Property::MaxWidth,
-                            Property::ContainIntrinsicWidth,
-                        )
-                    };
-                    let fixed = style.number(length).is_some();
-                    let full =
-                        !fixed && style.number(hint).is_none() && style.number(minimum).is_none();
+                Sizing::Plot(index, area) => {
+                    let fixed = area.number(length).is_some();
+                    let full = !fixed
+                        && area.number(hint).is_none()
+                        && area.number(minimum).is_none()
+                        && style.number(minimum).is_none();
                     // Plot limits apply to the drawing area. The track also
                     // holds the axes, legends and overhang of its labels.
-                    let max = style.number(cap).map(|cap| {
+                    let max = area.number(cap).map(|cap| {
                         let region = natural
                             .solution()
                             .region(&SlabId::Plot(index))
@@ -579,11 +579,6 @@ impl Lowering<'_> {
                         };
                         preferred + (cap - content).max(0.)
                     });
-                    if let Some(max) = max.filter(|_| full) {
-                        slab = slab
-                            .max_length(max)
-                            .place(Placement::stretch(plot_align(style)));
-                    }
                     (fixed, full, true, max)
                 }
             }
@@ -593,6 +588,11 @@ impl Lowering<'_> {
             (None, Some(b)) => Some(b.max(min)),
             (a, None) => a,
         };
+        if let (true, Some(limit), Sizing::Plot(_, area)) = (full, max, &sizing) {
+            slab = slab
+                .max_length(limit)
+                .place(Placement::stretch(plot_align(area)));
+        }
         let floor = if fixed { preferred } else { min };
         slab = if vertical {
             slab.min_height(floor)

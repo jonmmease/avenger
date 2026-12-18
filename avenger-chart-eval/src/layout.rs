@@ -264,6 +264,7 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
 
 /// What the lowering reads.
 pub(crate) struct Lowering<'a> {
+    pub(crate) tree: &'a avenger_style::StyleTree,
     pub(crate) floors: &'a Floors,
     pub(crate) grids: &'a Grids,
     pub(crate) chart: &'a Chart,

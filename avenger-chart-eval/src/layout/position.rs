@@ -220,7 +220,13 @@ impl Lowering<'_> {
                     };
                     let plot = &self.resolved.tree.plots[i];
                     let style = self.plot_style(&plot.path);
-                    if style.is_hidden() || !ids.nodes.contains_key(&plot.path) || absolute(style) {
+                    let node = self.nodes.nodes[&plot.path].plot;
+                    let owner = self.nodes.nodes[path].plot;
+                    if !ids.nodes.contains_key(&plot.path)
+                        || std::iter::successors(Some(node), |&n| self.tree.parent(n))
+                            .take_while(|&n| n != owner)
+                            .any(|n| self.styles[n].is_hidden() || absolute(&self.styles[n]))
+                    {
                         continue;
                     }
                     scope.name(style, SlabId::Plot(i), Frame::Outer);

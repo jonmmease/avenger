@@ -544,6 +544,7 @@ impl ChartEvaluator {
             #[allow(unused_mut)]
             let mut prepared = prepare(
                 &Inputs {
+                    tree: &self.tree,
                     chart,
                     resolved: &resolved,
                     nodes: &self.nodes,
@@ -586,6 +587,7 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                tree: &self.tree,
                 floors: &self.state.floors,
                 grids: &prepared.grids,
                 labels: &prepared.labels,
@@ -2128,6 +2130,7 @@ fn carry_states(
 
 /// What preparing a chart's scales, guides, and layout reads.
 struct Inputs<'a> {
+    tree: &'a StyleTree,
     chart: &'a Chart,
     resolved: &'a Resolved<'a>,
     nodes: &'a StyleNodes,
@@ -2148,6 +2151,7 @@ struct Inputs<'a> {
 /// them, and the position scales fit their domains to the values with the reach of their marks.
 fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     let Inputs {
+        tree,
         chart,
         resolved,
         nodes,
@@ -2404,6 +2408,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     );
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        tree,
         floors: &state.floors,
         grids: &grids,
         labels: &labels,

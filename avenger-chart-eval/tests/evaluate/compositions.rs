@@ -1875,14 +1875,26 @@ fn a_guide_uses_the_plot_areas_computed_preferred_length_and_thickness() {
         .unwrap();
     let css =
         ".rail[guide=bottom] > plot-area { contain-intrinsic-width: 120px; contain-intrinsic-height: 26px; }";
-    let mut eval =
-        ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
-    let result = eval.evaluate(&host([412., 220.])).unwrap();
+    let evaluate = |css: &str| {
+        let mut eval =
+            ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new())
+                .unwrap();
+        eval.evaluate(&host([412., 220.])).unwrap()
+    };
+    let result = evaluate(css);
     let first = result.plots[1].rect;
     let second = result.plots[2].rect;
     assert_eq!(&first[2..], &[206., 26.]);
     assert_eq!(first[1], second[1]);
     assert_eq!(second[0] - first[0], 206.);
+    // Outer limits govern packing even when the plot area has no width hint.
+    let area = ".rail > plot-area {height:26px}";
+    let capped = evaluate(&format!("{area} .rail {{max-width:180px}}"));
+    assert_eq!(capped.plots[1].rect[2], 180.);
+    assert_eq!(capped.plots[1].rect[0], 116.);
+    let row = evaluate(&format!("{area} .rail {{min-width:120px;max-width:180px}}"));
+    assert_eq!(row.plots[1].rect[1], row.plots[2].rect[1]);
+    assert_eq!(row.plots[1].rect[2], 180.);
 }
 
 #[test]
