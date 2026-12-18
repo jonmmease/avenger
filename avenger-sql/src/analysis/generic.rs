@@ -4,7 +4,10 @@ use crate::library::{
     inference::{bounded, infer, Input as Observation},
     Ty,
 };
-use crate::{aliases::Resolver, types::TypeError};
+use crate::{
+    aliases::{Resolver, MAX_TYPE_DEPTH, MAX_TYPE_NODES},
+    types::TypeError,
+};
 use avenger_sql_syntax::SyntaxNode;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -59,75 +62,128 @@ impl TypeScope {
         left: &mut usize,
         depth: usize,
     ) -> Result<Ty, TypeError> {
-        let limit = || TypeError::new(syntax.range(), "Expanded type alias is too large");
-        if depth > crate::aliases::MAX_TYPE_DEPTH || *left == 0 {
-            return Err(limit());
+        let names = self.0.keys().collect::<Vec<_>>();
+        let (ty, checks) = aliases.pattern(syntax, &names)?;
+        let at = syntax.range();
+        let lookup = |key: &str| self.0.get(key).and_then(Option::as_ref);
+        // A discarded argument is checked in full but is not a child of
+        // the resulting type. Bound this work separately from the result.
+        let mut discarded = MAX_TYPE_NODES;
+        for check in checks {
+            instantiate(&check, &lookup, &mut discarded, 0, at)?;
         }
-        if !self.0.is_empty() {
-            match syntax {
-                ast::Type::NamedType(n) if n.type_params().is_none() && n.type_args().is_none() => {
-                    if let Some(name) = n.name_ref().and_then(|n| n.text()) {
-                        if let Some(bound) = self.0.get(&name.to_ascii_uppercase()) {
-                            let Some(ty) = bound else {
-                                return Err(TypeError::new(n.range(),format!("Type {name} is only known in the view. State requires an early argument")));
-                            };
-                            if !fits(ty, left, depth) {
-                                return Err(limit());
-                            }
-                            return Ok(ty.clone());
-                        }
-                    }
-                }
-                ast::Type::ArrayType(a) => {
-                    *left -= 1;
-                    let element = a.ty().ok_or_else(|| {
-                        TypeError::new(a.range(), "An array needs an element type")
-                    })?;
-                    let t = self.resolve_in(aliases, &element, left, depth + 1)?;
-                    if matches!(t, Ty::Array(_)) {
-                        return Err(TypeError::new(a.range(), "An array cannot hold arrays"));
-                    }
-                    return Ok(Ty::Array(Box::new(t)));
-                }
-                ast::Type::StructType(s) => {
-                    *left -= 1;
-                    let fields = s
-                        .struct_fields()
-                        .map(|f| {
-                            let ty = f.ty().ok_or_else(|| {
-                                TypeError::new(f.range(), "Expected a field type")
-                            })?;
-                            Ok((
-                                f.name().and_then(|n| n.text()).unwrap_or_default(),
-                                self.resolve_in(aliases, &ty, left, depth + 1)?,
-                            ))
-                        })
-                        .collect::<Result<_, TypeError>>()?;
-                    return Ok(Ty::Struct(fields));
-                }
-                _ => {}
-            }
-        }
-        let data = aliases.resolve(syntax)?;
-        let ty = Ty::of_arrow(&data)
-            .ok_or_else(|| TypeError::new(syntax.range(), "Unsupported SQL type"))?;
-        if !fits(&ty, left, depth) {
-            return Err(limit());
-        }
+        let ty = instantiate(&ty, &lookup, left, depth, at)?;
+        check_constructor(syntax, &names, &ty)?;
         Ok(ty)
     }
 }
 
-// Bound types and aliases can occur many times in a single destination.
-fn fits(ty: &Ty, left: &mut usize, depth: usize) -> bool {
-    if *left == 0 || depth > crate::aliases::MAX_TYPE_DEPTH {
-        return false;
+// Check a substitution before cloning the inserted type. All occurrences
+// share a budget, including when a template duplicated a parameter.
+fn instantiate<'a>(
+    pattern: &Ty,
+    lookup: &impl Fn(&str) -> Option<&'a Ty>,
+    left: &mut usize,
+    depth: usize,
+    at: TextRange,
+) -> Result<Ty, TypeError> {
+    if *left == 0 || depth > MAX_TYPE_DEPTH {
+        return Err(TypeError::new(at, "Expanded type alias is too large"));
     }
     *left -= 1;
+    let mut child = |ty: &Ty| instantiate(ty, lookup, left, depth + 1, at);
+    Ok(match pattern {
+        Ty::Var(key) => {
+            let value = lookup(key).ok_or_else(|| {
+                TypeError::new(
+                    at,
+                    format!(
+                        "Type {key} is only known in the view. State requires an early argument"
+                    ),
+                )
+            })?;
+            if matches!(value, Ty::Var(_)) {
+                return Ok(value.clone());
+            }
+            *left += 1;
+            instantiate(value, lookup, left, depth, at)?
+        }
+        Ty::Array(t) => {
+            let element = child(t)?;
+            if matches!(element, Ty::Array(_)) {
+                return Err(TypeError::new(at, "An array cannot hold arrays"));
+            }
+            Ty::Array(Box::new(element))
+        }
+        Ty::Struct(fields) => Ty::Struct(
+            fields
+                .iter()
+                .map(|(n, t)| Ok((n.clone(), child(t)?)))
+                .collect::<Result<_, TypeError>>()?,
+        ),
+        _ => pattern.clone(),
+    })
+}
+
+fn check_constructor(syntax: &ast::Type, names: &[&String], ty: &Ty) -> Result<(), TypeError> {
+    // In ARRAY<T>[...] the syntax node represents just the element.
+    if matches!(ty, Ty::Array(_))
+        && syntax
+            .syntax()
+            .parent()
+            .is_some_and(|p| ast::ArrayExpr::can_cast(p.kind()))
+    {
+        return Err(TypeError::new(
+            syntax.range(),
+            "An array cannot hold arrays",
+        ));
+    }
+    let ast::Type::NamedType(n) = syntax else {
+        return Ok(());
+    };
+    if !n
+        .syntax()
+        .parent()
+        .is_some_and(|p| ast::BracedExpr::can_cast(p.kind()))
+    {
+        return Ok(());
+    }
+    if n.name_ref()
+        .and_then(|r| r.text())
+        .is_some_and(|name| names.iter().any(|k| k.eq_ignore_ascii_case(&name)))
+    {
+        return Err(TypeError::new(
+            n.range(),
+            "NEW requires a concrete struct alias",
+        ));
+    }
     match ty {
-        Ty::Array(t) => fits(t, left, depth + 1),
-        Ty::Struct(fields) => fields.iter().all(|(_, t)| fits(t, left, depth + 1)),
-        _ => true,
+        // An identity alias may produce a struct when the call binds T.
+        Ty::Var(_) => Ok(()),
+        Ty::Struct(fields) => {
+            let mut seen = std::collections::HashSet::new();
+            if fields.is_empty()
+                || fields
+                    .iter()
+                    .any(|(k, _)| k.is_empty() || !seen.insert(k.to_ascii_lowercase()))
+            {
+                return Err(TypeError::new(
+                    n.range(),
+                    "A braced constructor requires unique named fields",
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(TypeError::new(n.range(), "NEW requires a struct alias")),
+    }
+}
+
+pub(super) fn has_unbound(pattern: &Ty, bindings: &Types) -> bool {
+    match pattern {
+        Ty::Var(name) => !bindings.contains_key(name),
+        Ty::Array(t) => has_unbound(t, bindings),
+        Ty::Struct(fields) => fields.iter().any(|(_, t)| has_unbound(t, bindings)),
+        _ => false,
     }
 }
 
@@ -157,6 +213,9 @@ fn target(node: SyntaxNode) -> Option<ast::Type> {
         COLUMN_DEF if node.parent()?.parent()?.kind() == CREATE_TABLE_STMT => {
             ast::ColumnDef::cast(node)?.ty()
         }
+        BRACED_EXPR => ast::BracedExpr::cast(node)?
+            .named_type()
+            .map(ast::Type::NamedType),
         TYPE_TEST_EXPR => ast::TypeTestExpr::cast(node)?.ty(),
         CAST_EXPR => ast::CastExpr::cast(node)?.ty(),
         ARRAY_EXPR => ast::ArrayExpr::cast(node)?.ty(),
@@ -170,6 +229,7 @@ pub(super) struct Generics {
     names: Vec<(String, TextRange)>,
     bounds: BTreeMap<String, Vec<Ty>>,
     bound_text: BTreeMap<String, String>,
+    checks: Vec<Ty>,
 }
 
 pub(super) fn symbolic(ty: &Ty) -> bool {
@@ -233,34 +293,32 @@ impl Generics {
                 continue;
             }
             self.test_parameter(pass, &test)?;
-            self.pattern(pass, &test.ty()?)?;
+            self.body_pattern(pass, &test.ty()?)?;
         }
         if !self.is_empty() {
             for node in root.children().filter(body).flat_map(|b| b.descendants()) {
-                if ast::TypeTestExpr::can_cast(node.kind())
-                    || (!ast::BracedExpr::can_cast(node.kind()) && target(node.clone()).is_none())
-                    || super::pipe_if::in_branch(&node)
-                {
+                if ast::TypeTestExpr::can_cast(node.kind()) || super::pipe_if::in_branch(&node) {
                     continue;
                 }
-                if let Some(named) =
-                    ast::BracedExpr::cast(node.clone()).and_then(|b| b.named_type())
-                {
-                    if named.name_ref().and_then(|n| n.text()).is_some_and(|name| {
-                        self.names
-                            .iter()
-                            .any(|(key, _)| key.eq_ignore_ascii_case(&name))
-                    }) {
-                        pass.error(named.range(), "NEW requires a concrete struct alias");
-                        return None;
-                    }
-                }
                 if let Some(ty) = target(node) {
-                    self.pattern(pass, &ty)?;
+                    self.body_pattern(pass, &ty)?;
                 }
             }
         }
         Some(())
+    }
+
+    fn body_pattern(&self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
+        let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let (ty, _) = pass
+            .aliases
+            .pattern(syntax, &names)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
+        check_constructor(syntax, &names, &ty)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
+        Some(ty)
     }
 
     pub(super) fn declare(pass: &mut Pass<'_>, list: Option<ast::GenericList>) -> Option<Self> {
@@ -327,14 +385,36 @@ impl Generics {
             return crate::library::form::coercion(ty, false, pattern).is_some();
         }
         let mut vars = BTreeMap::new();
-        Observation::fixed(ty.clone()).collect(pattern, &mut vars)
-            && vars.iter().all(|(name, values)| {
-                infer(values)
-                    .and_then(|ty| {
-                        bounded(values, ty, self.bounds.get(name).map_or(&[], Vec::as_slice))
-                    })
-                    .is_some()
-            })
+        if !Observation::fixed(ty.clone()).collect(pattern, &mut vars) {
+            return false;
+        }
+        let mut types = Types::new();
+        for (name, values) in vars {
+            let allowed = self.bounds.get(&name).map_or(&[][..], Vec::as_slice);
+            let Some(t) = infer(&values).and_then(|ty| bounded(&values, ty, allowed)) else {
+                return false;
+            };
+            types.insert(name, t);
+        }
+        self.check_arguments(&types, TextRange::default()).is_ok()
+    }
+
+    // A selector or early component argument can bind only some of the
+    // variables. Recheck discarded arguments as their inputs become known.
+    fn check_arguments(&self, types: &Types, at: TextRange) -> Result<(), TypeError> {
+        let mut left = MAX_TYPE_NODES;
+        for check in &self.checks {
+            if !has_unbound(check, types) {
+                let ty = instantiate(check, &|name| types.get(name), &mut left, 0, at)?;
+                if !known(&ty) {
+                    return Err(TypeError::new(
+                        at,
+                        format!("Cannot instantiate {check} as {ty}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn needed<'a>(&self, inputs: impl Iterator<Item = &'a Ty> + Clone) -> Self {
@@ -396,17 +476,15 @@ impl Generics {
         self.names.iter().all(|(n, _)| types.contains_key(n))
     }
 
-    pub(super) fn pattern(&self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
-        let scope = TypeScope(
-            self.names
-                .iter()
-                .map(|(name, _)| (name.clone(), Some(Ty::Var(name.clone()))))
-                .collect(),
-        );
-        scope
-            .resolve(&pass.aliases, syntax)
+    pub(super) fn pattern(&mut self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
+        let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let (ty, checks) = pass
+            .aliases
+            .pattern(syntax, &names)
             .map_err(|e| pass.error(e.range, e.message))
-            .ok()
+            .ok()?;
+        self.checks.extend(checks);
+        Some(ty)
     }
 
     pub(super) fn resolve(
@@ -453,6 +531,9 @@ impl Generics {
             }
             types.insert(name.clone(), ty);
         }
+        self.check_arguments(&types, at)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
         Some(types)
     }
 }
@@ -472,7 +553,10 @@ pub(super) fn concrete(
     types: &Types,
     at: TextRange,
 ) -> Option<Ty> {
-    let ty = pattern.substitute(types);
+    let mut left = MAX_TYPE_NODES;
+    let ty = instantiate(pattern, &|name| types.get(name), &mut left, 0, at)
+        .map_err(|e| pass.error(e.range, e.message))
+        .ok()?;
     if known(&ty) {
         Some(ty)
     } else {

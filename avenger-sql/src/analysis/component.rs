@@ -800,7 +800,7 @@ impl super::Pass<'_> {
             return;
         };
         let name = names.join(".");
-        let Some(generics) = Generics::declare(self, create.generic_list()) else {
+        let Some(mut generics) = Generics::declare(self, create.generic_list()) else {
             return;
         };
         let is_tool = create.is_tool();
@@ -1963,7 +1963,7 @@ impl super::Pass<'_> {
             let Some(pattern) = &p.pattern else {
                 continue;
             };
-            if generic::symbolic(&pattern.substitute(&component.types)) {
+            if generic::has_unbound(pattern, &component.types) {
                 continue;
             }
             let t = generic::concrete(self, pattern, &component.types, at)?;

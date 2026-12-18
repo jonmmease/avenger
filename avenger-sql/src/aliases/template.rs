@@ -84,15 +84,15 @@ impl Shape {
         Self::new(kind, at)
     }
 
-    fn lower(&self) -> Ty {
+    fn lower(&self, names: &[&String]) -> Ty {
         match &self.0.kind {
-            Kind::Slot(_) => unreachable!("unapplied alias parameter"),
+            Kind::Slot(i) => Ty::Var(names[*i].clone()),
             Kind::Leaf(t) => t.clone(),
-            Kind::Array(t) => Ty::Array(Box::new(t.lower())),
+            Kind::Array(t) => Ty::Array(Box::new(t.lower(names))),
             Kind::Struct(fields) => Ty::Struct(
                 fields
                     .iter()
-                    .map(|(name, t)| (name.clone(), t.lower()))
+                    .map(|(name, t)| (name.clone(), t.lower(names)))
                     .collect(),
             ),
         }
@@ -418,11 +418,30 @@ impl Resolver<'_> {
         }
     }
 
+    // Function variables enter an application as fresh slots. Only the
+    // resulting shape contributes evidence. Erased arguments are checked
+    // independently once the variables they read become concrete.
+    pub(crate) fn pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
+        let slots = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ((*name).clone(), i))
+            .collect();
+        let mut expansion = Expansion::default();
+        let shape = self
+            .compiler()
+            .expand(ty, &slots, false, &mut expansion, 0)?;
+        Ok((
+            shape.lower(names),
+            expansion.checks.iter().map(|t| t.lower(names)).collect(),
+        ))
+    }
+
     pub fn resolve(&self, ty: &ast::Type) -> Result<DataType> {
         let shape =
             self.compiler()
                 .expand(ty, &Slots::new(), false, &mut Expansion::default(), 0)?;
-        Ok(shape.lower().arrow())
+        Ok(shape.lower(&[]).arrow())
     }
 
     // Only declarations usable by their bare name have a concrete default shape.
@@ -434,7 +453,7 @@ impl Resolver<'_> {
         Some(
             t.instantiate(vec![], decl.range(), &mut Expansion::default())
                 .ok()?
-                .lower()
+                .lower(&[])
                 .arrow(),
         )
     }

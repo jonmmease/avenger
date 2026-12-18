@@ -2322,7 +2322,7 @@ impl Pass<'_> {
             ast::FunctionKind::Window => Kind::Window,
             ast::FunctionKind::Table => Kind::Table,
         };
-        let generics = Generics::declare(self, create.generic_list())?;
+        let mut generics = Generics::declare(self, create.generic_list())?;
         generics.validate_body_types(self, create.syntax())?;
         if !generics.is_empty()
             && (create.js_language().is_some() || create.wasm_language().is_some())
@@ -2352,7 +2352,7 @@ impl Pass<'_> {
             }
             let ty = match parameter.param_type() {
                 Some(ast::ParamType::SelectorType(s)) => {
-                    self.selector_type(&create.param_list()?, &parameter, &s, &generics)?
+                    self.selector_type(&create.param_list()?, &parameter, &s, &mut generics)?
                 }
                 Some(ast::ParamType::OutputNameType(_)) => {
                     ParamTy::OutputName(match parameter.expr() {
@@ -2431,7 +2431,7 @@ impl Pass<'_> {
         }
         let table_result = if let Some(table) = create.returns_clause().and_then(|r| r.table_type())
         {
-            Some(self.return_table(&params, table, &generics)?)
+            Some(self.return_table(&params, table, &mut generics)?)
         } else {
             None
         };
