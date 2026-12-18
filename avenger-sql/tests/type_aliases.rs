@@ -146,7 +146,7 @@ fn discovery_expands_imported_aliases_before_keying_files() {
         assert!(tree.ok(), "{:?}", tree.diagnostics());
         file_reads_with_modules(&tree.syntax(), |path| {
             (path == ["schema"])
-                .then(|| format!("MODULE schema; CREATE PUBLIC TYPE Amount AS {expansion};"))
+                .then(|| format!("MODULE schema; CREATE PUBLIC TYPE Amount<T = {expansion}> AS T;"))
         })
         .pop()
         .unwrap()
@@ -154,6 +154,7 @@ fn discovery_expands_imported_aliases_before_keying_files() {
     };
     let key = read("s.Amount", "INT64");
     assert_eq!(key, read("INT64", "INT64"));
+    assert_eq!(key, read("s.Amount<INT64>", "FLOAT64"));
     assert_ne!(key, read("s.Amount", "FLOAT64"));
     assert_eq!(googlesql_name(key.columns.unwrap()[0].data_type()), "INT64");
 }
@@ -202,6 +203,25 @@ fn report_a_broken_definition_once_and_bound_repeated_expansion() {
         1,
         "{errors:?}"
     );
+
+    let large = format!(
+        "CREATE TYPE Pair<T> AS STRUCT<x T,y T>; CREATE TYPE Huge AS {}INT64{};",
+        "Pair<".repeat(16),
+        ">".repeat(16)
+    );
+    assert!(pass::errors(&large)
+        .iter()
+        .any(|e| e.0.contains("too large")));
+
+    let mut wrappers =
+        String::from("CREATE TYPE Unused<A,B> AS INT64; CREATE TYPE W0<T> AS Unused<T,T>;");
+    for i in 1..20 {
+        wrappers.push_str(&format!(
+            "CREATE TYPE W{i}<T> AS Unused<W{0}<T>, W{0}<T>>;",
+            i - 1
+        ));
+    }
+    assert!(pass::errors(&wrappers).is_empty());
 
     // A small number of declarations can describe billions of fields.
     let mut sql = String::from("CREATE TYPE P0 AS INT64;");
@@ -319,4 +339,112 @@ async fn typed_braces_match_by_name_and_emit_in_declaration_order() {
     };
     assert_eq!(fields[0].name(), "lo");
     assert_eq!(fields[1].data_type(), &arrow::datatypes::DataType::Int64);
+}
+
+#[tokio::test]
+async fn aliases_expand_in_their_defining_scope_and_substitute_once() {
+    use arrow::datatypes::DataType;
+    let catalog = pass::catalog()
+        .with_module(
+            &["g"],
+            "MODULE g;
+            CREATE PUBLIC TYPE Reversed<X,Y> AS Pair<Y,X>;
+            CREATE PUBLIC TYPE Pair<X = Number, Y = DATE> AS STRUCT<a X,b Y>;
+            CREATE PRIVATE TYPE Number AS FLOAT64;",
+        )
+        .with_module(&["lib"], "MODULE lib; IMPORT PUBLIC MODULE g.Pair AS P;");
+    let sql = "IMPORT MODULE lib.*; IMPORT MODULE g AS geo; CREATE TYPE Number AS BOOL;
+        CREATE TYPE Id<A> AS A; CREATE TYPE Qualified<Geo> AS geo.Pair<Geo>;
+        FROM one_row |> SELECT NEW P{a:1,b:NULL} AS p,
+        NEW geo.Reversed<INT64, STRING>{b:3,a:'x'} AS r,
+        NEW Qualified<Id<Id<INT64>>>{a:2,b:NULL} AS q
+        |> SELECT p.a, r.a AS s, r.b AS i, q.a AS n, q.b AS d";
+    let rows = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let schema = rows[0].schema();
+    let fields = schema
+        .fields()
+        .iter()
+        .map(|f| f.data_type().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            DataType::Float64,
+            DataType::Utf8View,
+            DataType::Int64,
+            DataType::Int64,
+            DataType::Date32
+        ]
+    );
+}
+
+#[test]
+fn validate_parameters_defaults_and_all_written_arguments() {
+    for (sql, message, span) in [
+        ("CREATE TYPE A<T,t> AS INT64;", "Duplicate", "t"),
+        ("CREATE TYPE A<T=INT64,U> AS T;", "precede", "U"),
+        (
+            "CREATE TYPE T AS DATE; CREATE TYPE A<T=T> AS T;",
+            "concrete",
+            "T",
+        ),
+        ("CREATE TYPE A<T=U,U=DATE> AS T;", "concrete", "U"),
+        ("CREATE TYPE A<T=Missing> AS T;", "not a type", "Missing"),
+        ("CREATE TYPE A<T=A<DATE>> AS T;", "Circular", "A<DATE>"),
+        (
+            "CREATE TYPE A<T> AS A<ARRAY<T>>;",
+            "Circular",
+            "A<ARRAY<T>>",
+        ),
+        ("CREATE TYPE A<T> AS T<INT64>;", "cannot take", "<INT64>"),
+        (
+            "CREATE TYPE A<T> AS T; CREATE TYPE B AS A;",
+            "expects 1",
+            "A",
+        ),
+        (
+            "CREATE TYPE A AS DATE; CREATE TYPE B AS A<DATE>;",
+            "expects 0",
+            "<DATE>",
+        ),
+        (
+            "CREATE TYPE A<T=ARRAY<INT64>> AS ARRAY<T>;",
+            "array",
+            "ARRAY<T>",
+        ),
+        (
+            "CREATE TYPE A<T> AS INT64; CREATE TYPE B AS A<Missing>;",
+            "not a type",
+            "Missing",
+        ),
+        (
+            "CREATE TYPE A<T> AS INT64; CREATE TYPE B AS A<B>;",
+            "Circular",
+            "B",
+        ),
+    ] {
+        let errors = pass::errors(sql);
+        assert!(
+            errors.iter().any(|e| e.0.contains(message) && e.1 == span),
+            "{sql} {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn erased_types_are_checked_as_sql_but_do_not_cross_the_external_boundary() {
+    let sql = "CREATE TYPE FirstOf<A,B> AS A;
+        CREATE FUNCTION f(a FirstOf<INT64,STRUCT<INT64>>) RETURNS INT64 LANGUAGE js AS 'return 1n;'";
+    let errors = pass::errors(sql);
+    assert!(
+        !errors.iter().any(|e| e.0.contains("unique named fields")),
+        "{errors:?}"
+    );
+    let bad = sql.replace("INT64,STRUCT<INT64>", "STRUCT<INT64>,INT64");
+    assert!(pass::errors(&bad)
+        .iter()
+        .any(|e| e.0.contains("unique named fields")));
+    assert!(pass::errors(&sql.replace("STRUCT<INT64>", "Missing"))
+        .iter()
+        .any(|e| e.0.contains("not a type")));
 }

@@ -1,5 +1,6 @@
 //! Resolve structural type aliases against their declaration sites. This is independent
 //! of query planning so discovery can form the same file keys and scheduled schemas.
+mod template;
 use crate::{
     catalog,
     library::standard,
@@ -81,7 +82,7 @@ pub(crate) struct Resolver<'a> {
     roots: RefCell<HashMap<Vec<String>, SyntaxNode>>,
     scopes: RefCell<HashMap<SyntaxNode, std::rc::Rc<Scope>>>,
     exports: RefCell<HashMap<Vec<String>, Vec<catalog::Export>>>,
-    resolved: RefCell<HashMap<SyntaxNode, DataType>>,
+    resolved: RefCell<HashMap<SyntaxNode, std::rc::Rc<template::Template>>>,
 }
 
 fn module_key(path: &[String]) -> Vec<String> {
@@ -89,10 +90,12 @@ fn module_key(path: &[String]) -> Vec<String> {
 }
 
 impl<'a> Resolver<'a> {
-    pub fn register_module(&self, path: &[String], root: &SyntaxNode) {
+    pub fn register_module(&self, path: &[String], root: &SyntaxNode) -> SyntaxNode {
         self.roots
             .borrow_mut()
-            .insert(module_key(path), root.clone());
+            .entry(module_key(path))
+            .or_insert_with(|| root.clone())
+            .clone()
     }
 
     pub fn new(modules: impl Fn(&[String]) -> Option<String> + 'a) -> Self {
@@ -288,111 +291,6 @@ impl<'a> Resolver<'a> {
         Ok(binding.clone())
     }
 
-    pub fn resolve(&self, ty: &ast::Type) -> Result<DataType> {
-        self.expand(ty, &mut vec![])
-    }
-
-    fn expand(&self, ty: &ast::Type, stack: &mut Vec<ast::CreateTypeStmt>) -> Result<DataType> {
-        types::resolve(ty, &mut |named| {
-            if named.type_args().is_some()
-                || named.type_params().is_some()
-                || named.interval_kw().is_some()
-                || named.name_refs().count() == 1
-                    && named
-                        .name_ref()
-                        .and_then(|r| r.text())
-                        .is_some_and(|s| reserved(&s.to_ascii_uppercase()))
-            {
-                return types::named_type(named);
-            }
-            let binding = self.binding(named)?;
-            let result = self.expand_declaration(&binding.decl, stack);
-            result.map_err(|mut e| {
-                if binding.module.is_some() || stack.contains(&binding.decl) {
-                    e.range = named.range();
-                }
-                e
-            })
-        })
-        .and_then(|data| {
-            // Shared Arrow fields become owned subtrees in Ty. Bound that
-            // expansion even when declarations form a small acyclic diamond.
-            fn fits(data: &DataType, remaining: &mut usize, depth: usize) -> bool {
-                if depth > MAX_TYPE_DEPTH || *remaining == 0 {
-                    return false;
-                }
-                *remaining -= 1;
-                match data {
-                    DataType::List(f) => fits(f.data_type(), remaining, depth + 1),
-                    DataType::Struct(fs) => {
-                        fs.iter().all(|f| fits(f.data_type(), remaining, depth + 1))
-                    }
-                    _ => true,
-                }
-            }
-            let mut left = MAX_TYPE_NODES;
-            if fits(&data, &mut left, 0) {
-                Ok(data)
-            } else {
-                Err(TypeError::new(
-                    ty.range(),
-                    "Expanded type alias is too large",
-                ))
-            }
-        })
-    }
-
-    pub fn declaration(&self, decl: &ast::CreateTypeStmt) -> Result<DataType> {
-        self.expand_declaration(decl, &mut Vec::new())
-    }
-
-    fn expand_declaration(
-        &self,
-        decl: &ast::CreateTypeStmt,
-        stack: &mut Vec<ast::CreateTypeStmt>,
-    ) -> Result<DataType> {
-        if let Some(params) = decl.alias_param_list() {
-            return Err(TypeError::new(
-                params.range(),
-                "Generic aliases require template resolution",
-            ));
-        }
-        if let Some(result) = self.resolved.borrow().get(decl.syntax()) {
-            return Ok(result.clone());
-        }
-        if let Some(start) = stack.iter().position(|item| item == decl) {
-            let path = stack[start..]
-                .iter()
-                .chain([decl])
-                .filter_map(|s| s.path()?.name_refs().next()?.text())
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            return Err(TypeError::new(
-                decl.range(),
-                format!("Circular type alias: {path}"),
-            ));
-        }
-        if stack.len() >= 128 {
-            return Err(TypeError::new(
-                stack[0].range(),
-                "Type alias chain is too deep",
-            ));
-        }
-        let ty = decl
-            .ty()
-            .ok_or_else(|| TypeError::new(decl.range(), "A type alias requires a type"))?;
-        stack.push(decl.clone());
-        let result = self.expand(&ty, stack);
-        stack.pop();
-        // Depth and cycle errors depend on the path taken to this declaration.
-        if let Ok(data) = &result {
-            self.resolved
-                .borrow_mut()
-                .insert(decl.syntax().clone(), data.clone());
-        }
-        result
-    }
-
     pub fn check_import(&self, import: &ast::ImportStmt) -> Result<()> {
         let Some(name) = import.alias().and_then(|a| a.name()) else {
             return Ok(());
@@ -413,7 +311,7 @@ impl<'a> Resolver<'a> {
         Ok(())
     }
 
-    pub fn validate(&self, decl: &ast::CreateTypeStmt) -> Result<DataType> {
+    pub fn validate(&self, decl: &ast::CreateTypeStmt) -> Result<()> {
         let path = decl
             .path()
             .ok_or_else(|| TypeError::new(decl.range(), "Missing type name"))?;
@@ -455,7 +353,7 @@ impl<'a> Resolver<'a> {
                 ));
             }
         }
-        self.declaration(decl)
+        self.check_template(decl)
     }
 }
 
@@ -470,7 +368,7 @@ impl Resolver<'_> {
                 None
             };
             let description = b.description();
-            let ty = self.declaration(&b.decl).ok();
+            let ty = self.declaration(&b.decl);
             let item = b.module.map(|module| ModuleItem {
                 module,
                 name: name.clone(),

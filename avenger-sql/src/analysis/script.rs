@@ -2592,7 +2592,14 @@ impl Pass<'_> {
                     .into_iter()
                     .flat_map(|r| r.syntax().descendants()),
             );
-        for ty in declared.filter_map(ast::Type::cast) {
+        // Validate the expanded ABI, including nested fields, once per root.
+        // A well-formed type argument can disappear during alias expansion.
+        for ty in declared.filter_map(ast::Type::cast).filter(|ty| {
+            !ty.syntax()
+                .ancestors()
+                .skip(1)
+                .any(|node| ast::Type::can_cast(node.kind()))
+        }) {
             if self
                 .aliases
                 .resolve(&ty)
@@ -5472,6 +5479,7 @@ impl Pass<'_> {
             );
             return None;
         }
+        let module = ast::Module::cast(self.aliases.register_module(&names, module.syntax()))?;
         if declared {
             let options = module.module_stmt().and_then(|stmt| stmt.options());
             let description =
