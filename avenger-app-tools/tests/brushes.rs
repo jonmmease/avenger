@@ -556,6 +556,7 @@ async fn escape_and_cancellation_restore_the_value() {
     send(&mut app, [moved([100.0, 90.0]), pressed]).await;
     send(&mut app, [moved([130.0, 110.0])]).await;
     send(&mut app, [WindowEvent::WindowFocused(false)]).await;
+    assert_eq!(app.cursor(), CursorIcon::Default);
     assert!(same(selection(&app), Some(BOX)));
     assert_eq!(app.state().settles.len(), settled + 1);
 }

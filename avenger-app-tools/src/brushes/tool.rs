@@ -334,13 +334,12 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
             SceneGraphEvent::MouseCancel(_) => {
                 own.pressed_elsewhere = false;
                 own.press = None;
-                match own.held.take() {
-                    Some(held) if !held.canceled => {
-                        let brush = held.brush;
-                        self.redraw(brushes[brush].cancel(app, &mut own.owns[brush]))
-                    }
-                    _ => Rebuild::none(),
+                let mut rebuild = self.hover(app, own, None, trees);
+                if let Some(held) = own.held.take().filter(|held| !held.canceled) {
+                    let brush = held.brush;
+                    rebuild.merge(self.redraw(brushes[brush].cancel(app, &mut own.owns[brush])));
                 }
+                rebuild
             }
             SceneGraphEvent::KeyPress(_) => match &mut own.held {
                 Some(held) if !held.canceled => {

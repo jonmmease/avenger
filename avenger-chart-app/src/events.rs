@@ -482,7 +482,9 @@ pub(crate) fn tool_hit(
     {
         return false;
     }
-    if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
+    // A mark in an adjacent guide can extend into the host even when
+    // neither plot has positioned children.
+    if state.boxes.is_empty() && state.plots.len() == 1 {
         return true;
     }
     let tree = trees.below().first().unwrap_or(trees);
