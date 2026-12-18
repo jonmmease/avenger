@@ -42,6 +42,7 @@ pub fn layout_only_option(name: &str) -> bool {
             | "reserve"
     )
 }
+pub mod binding;
 pub(crate) mod bitwise;
 pub(crate) mod bucket;
 mod bytes;
