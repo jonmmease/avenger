@@ -1152,3 +1152,15 @@ async fn reduce_commands_in_order_against_prior_state() {
     assert_eq!(pass::values::literal(batches[0].column(0), 0), "4");
     assert_eq!(pass::values::literal(batches[0].column(1), 0), "2");
 }
+
+#[test]
+fn fps_schedules_only_a_called_component() {
+    assert!(schedules(
+        "IMPORT MODULE avenger.controls.fps; FROM one_row |> SELECT text_box('idle') AS chart"
+    )
+    .is_empty());
+    for sql in ["IMPORT MODULE avenger.controls.fps; FROM one_row |> SELECT fps() AS chart",
+        "IMPORT MODULE avenger.controls; FROM one_row |> SELECT layout(text_box('game'), item(controls.fps(), position=>'absolute')) AS chart"] {
+        assert!(schedules(sql).contains(&Some(Every::Frame)));
+    }
+}

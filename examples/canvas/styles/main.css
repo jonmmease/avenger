@@ -19,3 +19,5 @@
     flex-direction: column;
   }
 }
+
+plot.field > plot-area { anchor-name: --field; }

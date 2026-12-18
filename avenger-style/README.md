@@ -160,6 +160,24 @@ The box shorthands are `padding` (one to four lengths, and with one number the p
 
 Use `flex: auto`, `flex: none` or all three parts such as `flex: 1 1 120px`. The `grid-column` and `grid-row` shorthands take an automatic or positive start and an optional span, such as `grid-row: 2 / span 3`. A single `span 2` lets the grid choose the start. The end longhand takes `auto` or `span n`.
 
+## Positioning inside a layout
+
+```css
+.dashboard { position: relative; }
+.dashboard > .meter { position: absolute; inset: 8px 8px auto auto; }
+.dashboard > .field > plot-area { anchor-name: --drawing; }
+@container (width >= 600px) {
+  .dashboard > .meter { position-anchor: --drawing; position-area: center; }
+}
+```
+
+A relative item keeps its slot. Absolute items leave flex and grid flow and use
+the nearest positioned layout or the root of the current layout tree.
+`inset` on a layout child sets one to four offsets in top, right, bottom, left
+order. Signed lengths, percentages and `auto` are supported. A mark still uses
+`inset` for its single nonnegative drawing inset. An item's `width` and `height`
+include its guides. Set the size of the drawing itself on `plot-area`.
+
 ## Properties
 
 The language has the properties of this table. A declaration on a node whose element does not accept the property has no effect, but an inherited property still passes through it to its children. A property that the table does not list is a warning, not an error, and the rule keeps its other declarations.

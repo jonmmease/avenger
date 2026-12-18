@@ -471,6 +471,51 @@ FROM UNNEST([1]) AS n
 
 [The choices example](../examples/canvas/choices.av.sql) groups a canvas square and label into a checkbox and wraps the ordered checkboxes as the window resizes.
 
+### Positioned layout items
+
+Use a layout for independent drawings and controls. Use `layer()` when marks share a plot.
+An absolute item takes no flex or grid space. Here the canvas fills the layout and the meter
+sits eight CSS pixels from its top-right corner.
+
+```sql
+IMPORT MODULE avenger.controls.fps;
+
+FROM one_row
+|> AGGREGATE mark_canvas_rect(
+     coord => canvas(view_box => [240, 120]), fill => '#acdace'
+   ) AS game
+|> SELECT layout(
+     game,
+     item(fps(id => 'meter'), position => 'absolute', top => 8, right => 8),
+     display => 'grid'
+   ) AS chart
+```
+
+- Set `position` on `item()`, `layout()` or `layout_agg()`. The default `'static'` keeps
+  the flow slot. `'relative'` keeps the slot and shifts the drawing and its hit targets.
+  `'absolute'` uses the padding box of the nearest positioned layout, or the root of
+  the local layout if all ancestors are static. A chart boundary starts a new scope.
+- `top`, `right`, `bottom` and `left` take signed pixels or CSS strings such as `'5%'`,
+  `'1em'` or `'auto'`. Omit a property to let the stylesheet set it. Explicit options
+  on an outer `item()` override those on its child property by property.
+- A single edge pins the item. Paired edges stretch an automatic size. With neither edge,
+  an item fits at the start. Use `position_area => 'center'` to center unpinned axes,
+  or set `justify_self` and `align_self` independently. Use `width`, `height` and their
+  min/max bounds on `item()` for outer sizes including guides. In flex the main size
+  supplies the automatic basis and still participates in growing and shrinking.
+- Name an in-flow sibling with `anchor_name => '--target'`, then set
+  `position_anchor => '--target'` on the absolute item. A CSS rule such as
+  `plot.field > plot-area { anchor-name: --target; }` targets just the drawing area,
+  including the fitted frame of a canvas. See [the meter report](../examples/canvas/reports/meter.av.qmd).
+  A missing, hidden or ambiguous name warns and falls back to the containing layout.
+- Absolute siblings paint in declaration order above the in-flow children. Decorations
+  pass clicks through. Interactive items keep their identity during responsive reflow.
+  Give a plot an explicit ID to retain its identity when moving it to another layout.
+
+`avenger.controls.fps` displays scheduled script updates per second, sampled over at
+least half a second. Calling it keeps the script ticking even when idle. A still
+render shows the initial label. Importing the module alone starts no schedule.
+
 ## Widgets
 
 A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `text_input` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and a widget that takes a column accepts it as the second argument. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.

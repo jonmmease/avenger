@@ -403,3 +403,34 @@ BEGIN
     height => IF(title IS NULL AND NOT readout, 48, 64),
   ) AS chart;
 END;
+
+-- IMPORT MODULE avenger.controls.fps;
+-- FROM one_row |> SELECT fps() AS chart
+CREATE PUBLIC COMPONENT fps()
+OPTIONS (description = 'Shows the script update rate over at least half a second. Counts scheduled frame updates, not displayed frames. Keeps an otherwise idle view ticking.')
+BEGIN
+  DECLARE started INT64;
+  DECLARE updates INT64 DEFAULT 0;
+  DECLARE rate INT64;
+
+  SET (started, updates, rate) = (
+    FROM one_row
+    |> EXTEND UNIX_MICROS(CURRENT_TIMESTAMP()) AS now_us
+    |> EXTEND now_us - started AS elapsed
+    |> EXTEND elapsed IS NULL OR elapsed < 0 AS restart
+    |> SELECT AS STRUCT
+         IF(restart OR elapsed >= 500000, now_us, started),
+         IF(restart OR elapsed >= 500000, 0, updates + 1),
+         CASE
+           WHEN restart THEN NULL
+           WHEN elapsed >= 500000 THEN CAST(ROUND((updates + 1) * 1000000.0 / elapsed) AS INT64)
+           ELSE rate
+         END
+  ) OPTIONS (every = 'frame', events = FALSE);
+
+  FROM one_row
+  |> SELECT text_box(
+       CONCAT(IFNULL(CAST(rate AS STRING), '—'), ' FPS'),
+       role => 'fps', text_align => 'end', measure_over => ['888 FPS']
+     ) AS chart;
+END;
