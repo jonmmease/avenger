@@ -1260,7 +1260,7 @@ CREATE TABLE FUNCTION choose_shape(src ANY TABLE, detail BOOL DEFAULT FALSE) AS 
 FROM UNNEST([1, 2]) AS n |> CALL choose_shape(detail => TRUE)
 ```
 
-A condition can use literals, module constants and SQL scalar or table function parameters bound to constant arguments, including defaults. Use `BOOL`, `INT64`, `FLOAT64`, `STRING` and `NULL` with parentheses, arithmetic, comparisons, `NOT`, `AND`, `OR`, `IS [NOT] NULL`, `CAST` and `SAFE_CAST`. A column, a declared variable, a query parameter, a subquery or a function call requires a runtime choice.
+A condition can use literals, type tests, module constants and SQL scalar or table function parameters bound to constant arguments, including defaults. Use `BOOL`, `INT64`, `FLOAT64`, `STRING` and `NULL` with parentheses, arithmetic, comparisons, `NOT`, `AND`, `OR`, `IS [NOT] NULL`, `CAST` and `SAFE_CAST`. A column, a declared variable, a query parameter, a subquery or a function call requires a runtime choice.
 
 ### Runtime CASE
 
@@ -1601,7 +1601,7 @@ such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In 
 or assignment, name the constructor explicitly.
 
 A type alias can stand anywhere its expansion can, including in a table schema, a generic
-bound or the right side of a pipe type test. A parameter declared `p Vec2` accepts a
+bound or the right side of a type test. A parameter declared `p Vec2` accepts a
 struct with integer coordinates by ordinary coercion. A bound `T: Vec2 | Vec3` can widen
 integer coordinates to the matching shape. Use `NEW Vec2` to supply the type explicitly. `T IS Vec2` also matches a separately named alias of the same
 shape. Field names match without regard to case and field order matters. Two equivalent
@@ -1615,9 +1615,25 @@ that chooses a calculation by the selected column's type.
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.
 
-### Type tests in pipe IF
+### Type tests
 
-Use `T IS DATE` or `T IS NOT DATE` in a pipe `IF` or `ELSEIF` condition to test the inferred SQL type. A test compares types exactly. The analyzer plans only the selected subpipeline. The other branches must still parse.
+Use `T IS DATE` or `T IS NOT DATE` anywhere a Boolean expression is allowed.
+The left side must name an in-scope type parameter. Once the call binds `T`,
+the result is a constant Boolean. The analyzer resolves aliases and compares
+types exactly, including the fields of a struct and the elements of an array.
+It does not coerce either type for the comparison.
+
+```sql
+CREATE FUNCTION is_temporal<T>(v T) AS (T IS DATE OR T IS TIMESTAMP);
+FROM one_row |> SELECT is_temporal(DATE '2026-01-01') AS temporal;
+```
+
+A type test follows the rules of the surrounding expression. A filter can
+combine it with a row value. Scalar `IF()` and `CASE` check all branches and
+require compatible result types. Pipe `CASE` still checks each subpipeline.
+
+Use pipe `IF` when only the selected subpipeline should be analyzed.
+Each `IF` and `ELSEIF` condition must be static. All branches must parse.
 
 ```sql
 CREATE TABLE FUNCTION daily_counts<T: DATE | TIMESTAMP>(
@@ -1634,7 +1650,7 @@ CREATE TABLE FUNCTION daily_counts<T: DATE | TIMESTAMP>(
 FROM UNNEST([DATE '2026-01-01']) AS d |> SELECT d AS stamp |> CALL daily_counts(stamp);
 ```
 
-Combine type tests with `OR` or `AND` and other constant conditions. Row values cannot participate in the condition. Ordinary predicates such as `IS NULL` keep their meaning.
+Ordinary predicates such as `IS NULL` and `IS DISTINCT FROM` keep their meaning.
 
 In generic components and tools, a type test in a private state statement can use only types fixed by the early arguments. The view can also test types inferred from row arguments. Each instance discovers only the children of its selected branches. For a grouped call, start the view with `FROM GROUP ROWS` and put the type test after it. A conditional subquery over `GROUP ROWS` requires an ungrouped call.
 

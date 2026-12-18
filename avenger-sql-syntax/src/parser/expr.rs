@@ -465,22 +465,24 @@ impl Parser<'_> {
                 self.expr_at(BIT_OR_LEVEL);
                 return marker.complete(self, IS_DISTINCT_EXPR);
             }
-            let test = ["NULL", "TRUE", "FALSE", "UNKNOWN"]
-                .iter()
-                .any(|word| self.at_keyword(word));
-            if self.in_static_guard && !test {
+            if self.eat_keyword_of(&["NULL", "TRUE", "FALSE", "UNKNOWN"]) {
+                return marker.complete(self, IS_EXPR);
+            }
+            if self.at_ident()
+                || ["ARRAY", "STRUCT", "RANGE", "INTERVAL"]
+                    .iter()
+                    .any(|word| self.keyword_at(0, word))
+                || (self.keyword_at(0, "FUNCTION") && self.nth(1) == LT)
+            {
                 self.ty();
-                return marker.complete(self, TYPE_TEST_EXPR);
+            } else {
+                // The editor offers type names only when the left operand is a type parameter.
+                self.record(Expected::Type);
+                self.error_expected(
+                    "`NULL`, `TRUE`, `FALSE`, `UNKNOWN`, `DISTINCT FROM` or a type",
+                );
             }
-            match test {
-                true => {
-                    self.bump_keyword();
-                }
-                false => {
-                    self.error_expected("`NULL`, `TRUE`, `FALSE`, `UNKNOWN` or `DISTINCT FROM`");
-                }
-            }
-            return marker.complete(self, IS_EXPR);
+            return marker.complete(self, TYPE_TEST_EXPR);
         }
         self.eat_keyword("NOT");
         if self.eat_keyword("LIKE") {

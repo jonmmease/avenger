@@ -1244,6 +1244,20 @@ impl super::Pass<'_> {
             .and_then(|view| super::inputs::source(self, view.syntax()));
         let mut state_rows = None;
         for stmt in &statements {
+            for test in stmt
+                .syntax()
+                .descendants()
+                .filter_map(ast::TypeTestExpr::cast)
+            {
+                if !self.selected(stmt.syntax(), test.syntax()) {
+                    continue;
+                }
+                let name = component.generics.test_parameter(self, &test)?;
+                if !component.types.contains_key(&name) {
+                    self.error(test.range(), format!("Type {name} is only known in the view. State requires an early argument"));
+                    return None;
+                }
+            }
             let Some(source) = super::inputs::source(self, stmt.syntax()) else {
                 continue;
             };
@@ -1314,20 +1328,6 @@ impl super::Pass<'_> {
     ) -> Option<()> {
         if !component.conditional_types() {
             return Some(());
-        }
-        let (statements, _) = split_view(&component.body);
-        for stmt in &statements {
-            for test in stmt
-                .syntax()
-                .descendants()
-                .filter_map(ast::TypeTestExpr::cast)
-            {
-                let name = generic::test_name(&test)?.to_ascii_uppercase();
-                if !component.types.contains_key(&name) {
-                    self.error(at,format!("Type {name} is only known in the view. State requires an early argument"));
-                    return None;
-                }
-            }
         }
         let saved = std::mem::replace(&mut self.type_args, component.types.clone());
         if let Some(module) = &component.module {

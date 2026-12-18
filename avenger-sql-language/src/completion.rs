@@ -380,12 +380,12 @@ impl Document {
             for expected in expected_at(&self.text, start, self.role) {
                 match expected {
                     Expected::Expression => values = true,
-                    Expected::Type => {
+                    Expected::Type if accepts_type(token) => {
                         self.aliases_at(start, AliasContext::at(Some(token)), &mut items);
                         if token
                             .parent_ancestors()
                             .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
-                            || token.kind() == SyntaxKind::IS_KW
+                            || matches!(token.kind(), SyntaxKind::IS_KW | SyntaxKind::NOT_KW)
                         {
                             for t in TYPES {
                                 items.simple(
@@ -414,7 +414,7 @@ impl Document {
                 }
             }
             if values {
-                generic_items(token, &mut items);
+                type_test_items(token, &mut items);
                 for word in ["TRUE", "FALSE", "NULL", "CAST", "SAFE_CAST"] {
                     items.simple(word.into(), CompletionKind::Keyword, None, rank::KEYWORD);
                 }
@@ -635,6 +635,9 @@ impl Document {
                     }
                 }
                 Expected::Type => {
+                    if before.as_ref().is_some_and(|token| !accepts_type(token)) {
+                        continue;
+                    }
                     let context = AliasContext::at(before.as_ref());
                     self.aliases_at(start, context, &mut items);
                     if context == AliasContext::Constructor {
@@ -761,6 +764,9 @@ impl Document {
                             }
                         }
                     }
+                }
+                if calls {
+                    type_test_items(before, &mut items);
                 }
                 self.argument_values(&root, start, place, before, calls, &mut items);
             }
@@ -2968,7 +2974,7 @@ pub(crate) fn static_guard(token: &SyntaxToken) -> bool {
     false
 }
 
-fn generic_items(token: &SyntaxToken, items: &mut Items) {
+fn generic_names(token: &SyntaxToken) -> impl Iterator<Item = String> {
     let generics = token
         .parent_ancestors()
         .find(|n| {
@@ -2976,11 +2982,59 @@ fn generic_items(token: &SyntaxToken, items: &mut Items) {
                 || ast::CreateComponentStmt::can_cast(n.kind())
         })
         .and_then(|node| node.children().find_map(ast::GenericList::cast));
-    for param in generics.iter().flat_map(|g| g.generic_params()) {
-        if let Some(name) = param.name().and_then(|n| n.text()) {
-            items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
+    generics
+        .into_iter()
+        .flat_map(|g| g.generic_params())
+        .filter_map(|param| param.name()?.text())
+}
+
+fn generic_items(token: &SyntaxToken, items: &mut Items) {
+    for name in generic_names(token) {
+        items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
+    }
+}
+
+fn in_body(token: &SyntaxToken) -> bool {
+    token.parent_ancestors().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::FUNCTION_BODY | SyntaxKind::COMPONENT_BODY
+        )
+    })
+}
+
+fn type_test_items(token: &SyntaxToken, items: &mut Items) {
+    if in_body(token) {
+        for name in generic_names(token) {
+            items.simple(
+                format!("{} IS", quote(&name)),
+                CompletionKind::Keyword,
+                None,
+                rank::KEYWORD,
+            );
         }
     }
+}
+
+pub(crate) fn accepts_type(token: &SyntaxToken) -> bool {
+    let test = if matches!(token.kind(), SyntaxKind::IS_KW | SyntaxKind::NOT_KW) {
+        token.parent()
+    } else {
+        token
+            .parent_ancestors()
+            .find(|node| ast::TypeTestExpr::can_cast(node.kind()))
+    };
+    let Some(test) = test else { return true };
+    if !in_body(token) {
+        return false;
+    }
+    let Some(ast::Expr::PathExpr(path)) = test.children().find_map(ast::Expr::cast) else {
+        return false;
+    };
+    let Some(names) = path.path().and_then(|p| p.names()) else {
+        return false;
+    };
+    matches!(names.as_slice(), [name] if generic_names(token).any(|n| n.eq_ignore_ascii_case(name)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

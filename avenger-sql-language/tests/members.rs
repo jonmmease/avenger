@@ -982,3 +982,21 @@ fn imported_signatures_use_visible_type_names() {
     let hover = p.hover(PLAIN, at(&p, PLAIN, "wrap(t", 0, 2)).unwrap();
     assert!(hover.markdown.contains(label), "{hover:?}");
 }
+
+#[test]
+fn imported_types_complete_only_on_the_type_side_of_a_test() {
+    let mut project = project();
+    let module = "MODULE weather; CREATE PUBLIC TYPE Point AS STRUCT<x INT64>;";
+    for (import, expr, expected) in [
+        ("weather.*", "", false),
+        ("weather.*", "T IS ", true),
+        ("weather", "v IS weather.", false),
+        ("weather", "T IS weather.", true),
+    ] {
+        let sql = format!("IMPORT MODULE {import}; CREATE FUNCTION f<T>(v T) AS ({expr})");
+        project.set_texts([(MODULE, module), (PLAIN, sql.as_str())]);
+        let at = Offset::from((sql.len() - 1) as u32);
+        let items = project.completions(PLAIN, at).items;
+        assert_eq!(items.iter().any(|i| i.label == "Point"), expected, "{sql}");
+    }
+}
