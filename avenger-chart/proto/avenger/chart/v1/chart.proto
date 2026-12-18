@@ -311,11 +311,13 @@ message Plot {
   // The largest height of the plot's area, in pixels, when `height` is unset. For a guide plot
   // on the left or right without a fixed `height`, caps its length along the host plot.
   optional float max_height = 19;
-  // Lower bounds on the flexible drawing area, excluding axes and other guides.
+  // Minimum width of the drawing area in pixels, excluding axes and other guides.
   optional float min_width = 21;
+  // Minimum height of the drawing area in pixels, excluding axes and other guides.
   optional float min_height = 22;
-  // Natural lengths of the flexible drawing area, between its minimum and maximum.
+  // Natural width of the drawing area in pixels, between `min_width` and `max_width`.
   optional float preferred_width = 23;
+  // Natural height of the drawing area in pixels, between `min_height` and `max_height`.
   optional float preferred_height = 24;
   // The coordinate system, with its options and the layers that draw into it.
   oneof coord {
