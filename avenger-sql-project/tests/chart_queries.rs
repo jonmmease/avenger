@@ -8497,3 +8497,27 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
         check(first_chart(graph).await, "1 FPS");
     }
 }
+
+#[tokio::test]
+async fn a_constant_badge_moves_in_a_baked_layout() {
+    use avenger_chart::{proto::node::Node, Chart};
+    let sql = "DECLARE x FLOAT64 DEFAULT 8.0;
+        SET x = (FROM one_row |> SELECT x + 1.0) OPTIONS (every = 'frame');
+        FROM one_row |> SELECT layout(
+            item(text_box('Label'), position=>'absolute', left=>x)
+        ) AS chart";
+    let (_root, project) = one_partition().await;
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let mut offsets = Vec::new();
+        for t in [0, 16] {
+            tick(&graph, t).await;
+            let c = Chart::from_bytes(first_chart(&graph).await).unwrap();
+            let Some(Node::Layout(root)) = &c.root().node else {
+                panic!()
+            };
+            offsets.push(root.children[0].item.as_ref().unwrap().left.clone());
+        }
+        assert_ne!(offsets[0], offsets[1]);
+    }
+}

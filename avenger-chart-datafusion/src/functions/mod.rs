@@ -8,6 +8,7 @@
 //! [`FORMAT_SYNTAXES`].
 
 mod bytes;
+mod chart;
 mod combine;
 mod composition;
 mod item;
@@ -16,6 +17,8 @@ mod rows;
 mod variable;
 mod widget;
 
+pub(crate) use chart::ChartValue;
+pub use chart::CHART;
 pub use combine::{combine, Combine};
 pub use composition::{aggregate_name, CompositionInstance};
 pub use item::{is_layout_item, item, ITEM_OPTIONS};
