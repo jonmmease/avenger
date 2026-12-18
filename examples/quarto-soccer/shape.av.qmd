@@ -8,7 +8,47 @@ Blue attacks to the right. Watch the white ball move across the pitch. Can you s
 #| echo: false
 DECLARE elapsed FLOAT64 DEFAULT 0.0;
 DECLARE blue BOOL DEFAULT TRUE;
+DECLARE cells BOOL DEFAULT TRUE;
 IMPORT MODULE avenger.controls.*;
+
+CREATE TABLE FUNCTION voronoi(
+    src ANY TABLE,
+    x COLUMN<FLOAT64> OF src,
+    y COLUMN<FLOAT64> OF src,
+    width FLOAT64,
+    height FLOAT64
+)
+RETURNS TABLE<src.*, vertex INT64, vx FLOAT64, vy FLOAT64>
+LANGUAGE js
+OPTIONS (library = ['d3-delaunay@6'])
+AS r"""
+  const { Delaunay } = libraries["d3-delaunay"];
+  const points = [], seen = new Set();
+  if (![width, height].every(v => Number.isFinite(v) && v > 0))
+    throw Error("Expected positive bounds");
+  for (let i = 0; i < src.rows; ++i) {
+    const a = x.get(i), b = y.get(i);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    const key = a + "," + b;
+    if (seen.has(key)) throw Error("Coincident players");
+    seen.add(key);
+    points.push([a, b, i]);
+  }
+  const sourceRows = [], vertex = [], vx = [], vy = [];
+  if (points.length) {
+    const cells = Delaunay.from(points).voronoi([0, 0, width, height]);
+    for (const polygon of cells.cellPolygons()) {
+      const row = points[polygon.index][2];
+      polygon.forEach(([a, b], j) => {
+        sourceRows.push(row);
+        vertex.push(BigInt(j));
+        vx.push(a);
+        vy.push(b);
+      });
+    }
+  }
+  return { sourceRows, columns: { vertex, vx, vy } };
+""";
 
 -- Blue attacks toward increasing x. All coordinates are pitch metres.
 CREATE FUNCTION in_target_zone(px FLOAT64, py FLOAT64)
@@ -82,11 +122,14 @@ FROM frames
 |> AGGREGATE hconcat(
     playback(&elapsed, elapsed_s, step => 0.2, domain => [0.0, 10.0],
              every => 200, title => 'Time (s)', width => 460),
-    checkbox(&blue, title => 'Highlight Blue (clear for Red)')
+    checkbox(&blue, title => 'Highlight Blue'),
+    checkbox(&cells, title => 'Nearest player')
 ) AS controls
 ```
 
 The shaded example zone covers the wide attacking channels and the area near goal. Rings show which players on the selected team are inside. Clear Highlight Blue to see Red’s zone at the other end of the pitch.
+
+The thin gray lines divide the pitch by distance to the nearest outfield player on either team. Each region contains one player. These boundaries ignore speed, reaction time and goalkeepers. Clear Nearest player to hide them.
 
 ```{avenger-sql}
 #| echo: false
@@ -109,6 +152,15 @@ FROM (
         fill => value(IF(blue,'#2c67cc','#ce402e')), fill_opacity => 0.14,
         stroke => value(IF(blue,'#2c67cc','#ce402e')), stroke_width => 1
     ) AS target_zone
+) CROSS JOIN (
+    FROM players
+    |> WHERE cells AND NOT is_goalkeeper AND frame_id = CAST(ROUND(elapsed * 5) AS INT64)
+    |> CALL voronoi(x_m, y_m, 105.0, 68.0)
+    |> AGGREGATE mark_line(
+        x => vx, y => vy, order => vertex,
+        detail => CONCAT(CAST(frame_id AS STRING), ':', team, ':', CAST(player_id AS STRING)),
+        stroke => '#83928e', stroke_width => 0.8, interactive => FALSE
+    ) AS boundaries
 ) CROSS JOIN (
     FROM players
     |> WHERE NOT is_goalkeeper AND frame_id = CAST(ROUND(elapsed * 5) AS INT64)
@@ -136,7 +188,7 @@ FROM (
                     stroke => '#14232c', stroke_width => 1.8)
     ) AS ball
 )
-|> SELECT layer(pitch,target_zone,outfield,ball,width => 654,height => 408) AS chart
+|> SELECT layer(pitch,target_zone,boundaries,outfield,ball,width => 654,height => 408) AS chart
 ```
 
 ## How the team moves
@@ -185,3 +237,67 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+
+### d3-delaunay and dependency licenses
+
+d3-delaunay
+
+Copyright 2018-2026 Observable, Inc.
+Copyright 2021 Mapbox
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+delaunator
+
+ISC License
+
+Copyright (c) 2026, Mapbox
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+robust-predicates
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org>
