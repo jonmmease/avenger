@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use avenger_sql::{
     data::options_description,
-    library::{Accept, Arity, FormArg, Function},
+    library::{Accept, Arity, FormArg, Function, Label},
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
@@ -83,10 +83,13 @@ impl Document {
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
         if let (false, Some(header)) = (contextual, temporary_header(&root, &name, offset)) {
-            return Some(SignatureHelp {
-                signatures: vec![temporary_signature(&header, &list, offset)],
-                active_signature: 0,
-            });
+            return Some(function_help(
+                &header,
+                &name,
+                &list,
+                offset,
+                self.model().call_at(call.text_range()),
+            ));
         }
         let mut at = at(&list, offset);
         let called = called?;
@@ -202,8 +205,11 @@ pub(crate) fn call_at(root: &SyntaxNode, offset: Offset) -> Option<(ast::ArgList
 /// help and the completion of a call's parameters read.
 #[derive(Clone, Debug)]
 pub(crate) struct Header {
-    generics: Option<ast::GenericList>,
     pub(crate) path: Option<ast::Path>,
+    generics: Option<ast::GenericList>,
+    pub(crate) aliases: Vec<(avenger_sql_syntax::TextRange, String)>,
+    window: bool,
+    component: bool,
     pub(crate) params: Option<ast::ParamList>,
     pub(crate) returns: Option<ast::ReturnsClause>,
     pub(crate) options: Option<ast::Options>,
@@ -212,8 +218,11 @@ pub(crate) struct Header {
 impl From<&ast::CreateFunctionStmt> for Header {
     fn from(create: &ast::CreateFunctionStmt) -> Self {
         Header {
-            generics: create.generic_list(),
             path: create.name_path(),
+            window: create.caller_window().is_some(),
+            component: false,
+            generics: create.generic_list(),
+            aliases: Vec::new(),
             params: create.param_list(),
             returns: create.returns_clause(),
             options: create.options(),
@@ -224,8 +233,11 @@ impl From<&ast::CreateFunctionStmt> for Header {
 impl From<&ast::CreateComponentStmt> for Header {
     fn from(create: &ast::CreateComponentStmt) -> Self {
         Header {
-            generics: create.generic_list(),
             path: create.path(),
+            window: false,
+            component: true,
+            generics: create.generic_list(),
+            aliases: Vec::new(),
             params: create.param_list(),
             returns: None,
             options: create.options(),
@@ -241,18 +253,10 @@ pub(crate) fn function_help(
     name: &str,
     list: &ast::ArgList,
     offset: Offset,
+    resolved: Option<&avenger_sql::analysis::CallForm>,
 ) -> SignatureHelp {
-    let mut signature = temporary_signature(header, list, offset);
-    let written = (header.path.as_ref())
-        .map(|path| path.syntax().to_string())
-        .unwrap_or_default();
-    // The label starts with the name that the call writes, and the parameters' ranges move.
-    let shift = name.len() as isize - written.len() as isize;
-    signature.label = format!("{name}{}", &signature.label[written.len()..]);
-    for parameter in &mut signature.parameters {
-        let range = &mut parameter.range;
-        *range = (range.start as isize + shift) as usize..(range.end as isize + shift) as usize;
-    }
+    let mut signature = header.signature(name, resolved);
+    signature.active_parameter = active_declared(header, list, offset);
     SignatureHelp {
         signatures: vec![signature],
         active_signature: 0,
@@ -404,9 +408,7 @@ pub(crate) fn temporary_header(root: &SyntaxNode, name: &str, offset: Offset) ->
         .map(|create| Header::from(&create))
 }
 
-/// The signature of a temporary function, component, or tool, as its `CREATE` writes its
-/// parameters.
-fn temporary_signature(header: &Header, list: &ast::ArgList, offset: Offset) -> SignatureInfo {
+fn active_declared(header: &Header, list: &ast::ArgList, offset: Offset) -> Option<usize> {
     let mut at = at(list, offset);
     if list
         .syntax()
@@ -424,52 +426,231 @@ fn temporary_signature(header: &Header, list: &ast::ArgList, offset: Offset) -> 
         }
     }
 
-    let name = (header.path.as_ref())
-        .map(|path| path.syntax().to_string())
-        .unwrap_or_default();
-    let generic = header
-        .generics
-        .as_ref()
-        .map(|g| collapse(&g.syntax().to_string()))
-        .unwrap_or_default();
-    let mut label = format!("{name}{generic}(");
-    let mut parameters = Vec::new();
-    let mut names = Vec::new();
-    for (index, parameter) in (header.params.iter())
-        .flat_map(|list| list.parameters())
-        .enumerate()
-    {
-        if index > 0 {
-            label.push_str(", ");
-        }
-        let text = crate::hover::parameter_text(&parameter);
-        parameters.push(ParameterInfo {
-            range: label.len()..label.len() + text.len(),
-            documentation: crate::hover::parameter_doc(&parameter),
+    let params = header.params.as_ref()?;
+    if let Some(name) = at.name {
+        return params.parameters().position(|p| {
+            p.name()
+                .and_then(|n| n.text())
+                .is_some_and(|n| n.eq_ignore_ascii_case(&name))
         });
-        label.push_str(&text);
-        names.push(
-            parameter
-                .name()
-                .and_then(|name| name.text())
-                .unwrap_or_default(),
+    }
+    at.position.filter(|&p| p < params.parameters().count())
+}
+
+impl Header {
+    // Replace only resolved type occurrences. Field and parameter names can
+    // use exactly the same spelling as an alias.
+    fn text(&self, syntax: &SyntaxNode) -> String {
+        let mut text = syntax.to_string();
+        let span = syntax.text_range();
+        for (range, replacement) in self.aliases.iter().rev() {
+            if span.contains_range(*range) {
+                let start = usize::from(range.start() - span.start());
+                text.replace_range(start..start + usize::from(range.len()), replacement);
+            }
+        }
+        collapse(&text)
+    }
+    pub(crate) fn parameter_label(&self, p: &ast::Parameter) -> String {
+        let name = p.name().and_then(|n| n.text()).unwrap_or_default();
+        let write = p
+            .mode()
+            .is_some_and(|t| matches!(t.kind(), SyntaxKind::OUT_KW | SyntaxKind::INOUT_KW));
+        let mut text = format!(
+            "{}{name}: {}",
+            if write { "&" } else { "" },
+            p.param_type()
+                .map(|t| self.text(t.syntax()))
+                .unwrap_or_default()
         );
+        if p.column_kw().is_some() {
+            text.push_str(" COLUMN");
+        }
+        if p.aggregate_kw().is_some() {
+            text.push_str(" NOT AGGREGATE");
+        }
+        if let Some(default) = p.expr() {
+            text.push_str(&format!(" DEFAULT {}", self.text(default.syntax())));
+        }
+        text
     }
-    label.push(')');
-    if let Some(returns) = &header.returns {
-        label.push(' ');
-        label.push_str(&collapse(&returns.syntax().to_string()));
-    }
-    let active_parameter = match &at.name {
-        Some(name) => names
+    pub(crate) fn signature(
+        &self,
+        name: &str,
+        call: Option<&avenger_sql::analysis::CallForm>,
+    ) -> SignatureInfo {
+        let mut label = Label::new(name);
+        let mut parameters = Vec::new();
+        for param in self.params.iter().flat_map(|p| p.parameters()) {
+            let optional = param.expr().is_some()
+                || param.mode().is_some_and(|m| m.kind() == SyntaxKind::OUT_KW);
+            label.parameter(
+                &self.parameter_label(&param),
+                if optional {
+                    Arity::Optional
+                } else {
+                    Arity::Required
+                },
+            );
+            parameters.push(ParameterInfo {
+                range: label.args.last().unwrap().clone(),
+                documentation: crate::hover::parameter_doc(&param),
+            });
+        }
+        label.text.push(')');
+        let result = self
+            .returns
+            .as_ref()
+            .map(|r| {
+                if let Some(ty) = r.ty() {
+                    return self.text(ty.syntax());
+                }
+                self.text(r.syntax())
+                    .split_once(' ')
+                    .map(|(_, t)| t.to_owned())
+                    .unwrap_or_default()
+            })
+            .filter(|result| !result.is_empty())
+            .or_else(|| self.component.then(|| "CHART".into()))
+            .or_else(|| match &call?.form {
+                avenger_sql::analysis::CallSignature::Bound { result, .. }
+                    if !result.is_empty() =>
+                {
+                    Some(result.clone())
+                }
+                _ => None,
+            });
+        if let Some(result) = result {
+            label.text.push_str(&format!(" -> {result}"));
+        }
+        if self.window {
+            label.text.push_str(" OVER (...)");
+        }
+        let bounds = self
+            .generics
             .iter()
-            .position(|param| param.eq_ignore_ascii_case(name)),
-        None => at.position.filter(|&position| position < parameters.len()),
-    };
-    SignatureInfo {
-        label,
-        documentation: header.options.as_ref().and_then(options_description),
-        parameters,
-        active_parameter,
+            .flat_map(|g| g.generic_params())
+            .filter_map(|g| {
+                let name = g.name()?.text()?;
+                let types = g.types().map(|t| self.text(t.syntax())).collect::<Vec<_>>();
+                Some(format!(
+                    "{name}: {}",
+                    if types.is_empty() {
+                        "ANY".into()
+                    } else {
+                        types.join(" | ")
+                    }
+                ))
+            })
+            .collect::<Vec<_>>();
+        if !bounds.is_empty() {
+            label
+                .text
+                .push_str(&format!(" where {}", bounds.join(", ")));
+        }
+        SignatureInfo {
+            label: label.text,
+            documentation: self.options.as_ref().and_then(options_description),
+            parameters,
+            active_parameter: None,
+        }
     }
+
+    pub(crate) fn hover(
+        &self,
+        name: &str,
+        call: Option<&avenger_sql::analysis::CallForm>,
+    ) -> String {
+        let info = self.signature(name, call);
+        let params = self
+            .params
+            .iter()
+            .flat_map(|p| p.parameters())
+            .map(|p| {
+                let name = p.name().and_then(|n| n.text()).unwrap_or_default();
+                if p.mode()
+                    .is_some_and(|m| matches!(m.kind(), SyntaxKind::INOUT_KW | SyntaxKind::OUT_KW))
+                {
+                    format!("&{name}")
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut markdown = format!("```googlesql\n{}\n```", info.label);
+        let templated = self.generics.is_some()
+            || self.params.iter().flat_map(|p| p.parameters()).any(|p| {
+                matches!(
+                    p.param_type(),
+                    Some(ast::ParamType::AnyType(_) | ast::ParamType::AnyTable(_))
+                )
+            });
+        let table = call.is_some_and(|c| {
+            matches!(&c.form,
+            avenger_sql::analysis::CallSignature::Bound {columns,..} if !columns.is_empty())
+        });
+        if templated || table {
+            markdown.push_str(&resolved_label(
+                name,
+                call,
+                &params,
+                &info.label,
+                self.window,
+            ));
+        }
+        crate::hover::describe(&mut markdown, info.documentation.as_deref());
+        for (param, info) in params.iter().zip(&info.parameters) {
+            if let Some(doc) = &info.documentation {
+                markdown.push_str(&format!("\n\n+ `{param}`: {doc}"));
+            }
+        }
+        markdown
+    }
+}
+
+pub(crate) fn resolved_label(
+    name: &str,
+    call: Option<&avenger_sql::analysis::CallForm>,
+    params: &[String],
+    label: &str,
+    window: bool,
+) -> String {
+    use avenger_sql::analysis::CallSignature;
+    let Some(call) = call else {
+        return String::new();
+    };
+    let CallSignature::Bound {
+        arguments,
+        result,
+        columns,
+        ..
+    } = &call.form
+    else {
+        return String::new();
+    };
+    if result.is_empty() {
+        return String::new();
+    }
+    let mut concrete = Label::new(name);
+    for a in arguments {
+        let Some(param) = params.get(a.slot) else {
+            return String::new();
+        };
+        concrete.parameter(&format!("{param}: {}", a.ty), Arity::Required);
+    }
+    concrete.text.push_str(&format!(") -> {result}"));
+    if !columns.is_empty() {
+        let fields = columns
+            .iter()
+            .map(|(n, t)| format!("{n} {t}"))
+            .collect::<Vec<_>>();
+        concrete.text.push_str(&format!("<{}>", fields.join(", ")));
+    }
+    if window {
+        concrete.text.push_str(" OVER (...)");
+    }
+    if concrete.text == label || concrete.text.len() > 350 {
+        return String::new();
+    }
+    format!("\n\nResolved as `{}`", concrete.text)
 }

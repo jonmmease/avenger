@@ -128,11 +128,9 @@ fn a_member_s_hover_gives_its_header_its_module_and_its_comment() {
         .unwrap();
     assert_eq!(hover.range, range(&project, PLAIN, "warm", 0));
     for part in [
-        "warm(t FLOAT64)",
+        "weather.warm(t: FLOAT64) -> BOOL",
         // A parameter's options document it after the header, and the header leaves them out.
         "+ `t`: The temperature of the day",
-        "module `weather`",
-        MODULE,
         "Whether a day is warm.",
     ] {
         assert!(hover.markdown.contains(part), "{part}: {}", hover.markdown);
@@ -146,9 +144,9 @@ fn a_call_of_a_member_takes_its_signature() {
         .signature_help(ALIASED, at(&project, ALIASED, "w.warm(t", 0, 7))
         .unwrap();
     let signature = &help.signatures[0];
-    assert_eq!(signature.label, "w.warm(t FLOAT64)");
+    assert_eq!(signature.label, "w.warm(t: FLOAT64) -> BOOL");
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
-    assert_eq!(&signature.label[parameter.range.clone()], "t FLOAT64");
+    assert_eq!(&signature.label[parameter.range.clone()], "t: FLOAT64");
 }
 
 #[test]
@@ -206,13 +204,13 @@ fn a_call_of_a_standard_module_s_function_takes_its_signature() {
     assert!(
         signature
             .label
-            .starts_with("stack.stack(value FLOAT64, offset STRING"),
+            .starts_with("stack.stack(value: FLOAT64[, offset: STRING"),
         "{}",
         signature.label
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
     assert!(
-        signature.label[parameter.range.clone()].starts_with("offset STRING"),
+        signature.label[parameter.range.clone()].starts_with("offset: STRING"),
         "{}",
         signature.label
     );
@@ -400,14 +398,14 @@ fn a_bare_name_that_an_import_binds_goes_to_its_member() {
         .unwrap();
     assert_eq!(hover.range, range(&project, BARE, "cold", 0));
     assert!(
-        hover.markdown.contains("module `weather`"),
+        hover.markdown.contains("cold(t: FLOAT64) -> BOOL"),
         "{}",
         hover.markdown
     );
     let help = project
         .signature_help(HOT, at(&project, HOT, "hot(t", 0, 4))
         .unwrap();
-    assert_eq!(help.signatures[0].label, "hot(t FLOAT64)");
+    assert_eq!(help.signatures[0].label, "hot(t: FLOAT64) -> BOOL");
 }
 
 #[test]
@@ -589,9 +587,8 @@ fn the_component_of_a_module_takes_definition_hover_signature_help_completion_re
         .hover(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3))
         .unwrap();
     for part in [
-        "CREATE PUBLIC COMPONENT counter( OUT n_clicks INT64,",
+        "c.counter([&n_clicks: INT64]",
         "Counts the clicks of a button",
-        "A component of the module `controls`",
         "A button that counts its clicks.",
     ] {
         assert!(hover.markdown.contains(part), "{part}: {}", hover.markdown);
@@ -602,10 +599,10 @@ fn the_component_of_a_module_takes_definition_hover_signature_help_completion_re
     let signature = &help.signatures[0];
     assert_eq!(
         signature.label,
-        "counter(OUT n_clicks INT64, color STRING DEFAULT 'steelblue' NOT AGGREGATE)"
+        "counter([&n_clicks: INT64][, color: STRING NOT AGGREGATE DEFAULT 'steelblue']) -> CHART"
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
-    assert!(signature.label[parameter.range.clone()].starts_with("color STRING"));
+    assert!(signature.label[parameter.range.clone()].starts_with("color: STRING"));
     // The references from the module: its name and each call.
     let references: Vec<(String, TextRange)> = (project
         .references(CONTROLS, name.start() + Offset::from(1))
@@ -956,4 +953,32 @@ fn stylesheet_paths_complete_and_link_from_the_styles_root() {
         .diagnostics(TYPING)
         .iter()
         .any(|d| d.message.contains("Stylesheet not found")));
+}
+
+#[test]
+fn imported_signatures_use_visible_type_names() {
+    let sql = "IMPORT MODULE weather AS w; FROM UNNEST([1]) AS t |> SELECT w.wrap(t)";
+    let module = "MODULE weather; CREATE PUBLIC TYPE Point AS STRUCT<x INT64>; CREATE PRIVATE TYPE Count AS INT64; CREATE PUBLIC FUNCTION wrap(n Count) RETURNS /* public */ Point AS (STRUCT(n AS x));";
+    let p = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_files([
+        (
+            MODULE,
+            FileRole::Module {
+                names: vec!["weather".into()],
+            },
+            module,
+        ),
+        (PLAIN, FileRole::Chart, sql),
+    ]);
+    let label = "w.wrap(n: INT64) -> w.Point";
+    let help = p
+        .signature_help(PLAIN, at(&p, PLAIN, "wrap(t", 0, 5))
+        .unwrap();
+    assert_eq!(help.signatures[0].label, label);
+    let hover = p.hover(PLAIN, at(&p, PLAIN, "wrap(t", 0, 2)).unwrap();
+    assert!(hover.markdown.contains(label), "{hover:?}");
 }

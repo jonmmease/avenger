@@ -458,29 +458,19 @@ impl Signature {
                 PartSet::Fixed => "TIME PART OR DAY".to_string(),
             },
         };
-        let mut out = format!("{name}(");
-        let mut args = Vec::with_capacity(self.args.len());
-        for (index, arg) in self.args.iter().enumerate() {
-            let sep = if index == 0 { "" } else { ", " };
+        let mut label = Label::new(name);
+        for arg in &self.args {
             let core = match (arg.named_only, arg.writes) {
                 (true, true) => format!("{} => &{}", arg.param, accept(&arg.accept)),
                 (true, false) => format!("{} => {}", arg.param, accept(&arg.accept)),
                 (false, true) => format!("&{}: {}", arg.param, accept(&arg.accept)),
                 (false, false) => format!("{}: {}", arg.param, accept(&arg.accept)),
             };
-            if arg.arity == Arity::Optional {
-                out.push('[');
-            }
-            out.push_str(sep);
-            args.push(out.len()..out.len() + core.len());
-            out.push_str(&core);
-            match arg.arity {
-                Arity::Required => {}
-                Arity::Optional => out.push(']'),
-                Arity::Repeated => out.push_str(", ..."),
-            }
+            label.parameter(&core, arg.arity);
         }
-        out.push_str(&format!(") -> {}", self.result.substitute(&single)));
+        label
+            .text
+            .push_str(&format!(") -> {}", self.result.substitute(&single)));
         let multi: Vec<String> = (self.vars.iter())
             .filter(|(_, set)| set.len() != 1)
             .map(|(var, set)| match set.is_empty() {
@@ -492,9 +482,9 @@ impl Signature {
             })
             .collect();
         if !multi.is_empty() {
-            out.push_str(&format!(" where {}", multi.join(", ")));
+            label.text.push_str(&format!(" where {}", multi.join(", ")));
         }
-        Label { text: out, args }
+        label
     }
 }
 
@@ -503,6 +493,32 @@ impl Signature {
 pub struct Label {
     pub text: String,
     pub args: Vec<std::ops::Range<usize>>,
+}
+
+impl Label {
+    pub fn new(name: &str) -> Self {
+        Self {
+            text: format!("{name}("),
+            args: Vec::new(),
+        }
+    }
+    /// Record byte ranges before adding any optional or repetition punctuation.
+    pub fn parameter(&mut self, text: &str, arity: Arity) {
+        if arity == Arity::Optional {
+            self.text.push('[');
+        }
+        if !self.args.is_empty() {
+            self.text.push_str(", ");
+        }
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.args.push(start..self.text.len());
+        match arity {
+            Arity::Required => {}
+            Arity::Optional => self.text.push(']'),
+            Arity::Repeated => self.text.push_str(", ..."),
+        }
+    }
 }
 
 /// What resolution knows of an argument of a call.

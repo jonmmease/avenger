@@ -91,8 +91,8 @@ fn a_temporary_function_and_a_table_function_have_signatures() {
     let text = "CREATE FUNCTION twice(v INT64) AS (v * 2);\nFROM penguins |> SELECT twice($0)";
     let twice = help(text).unwrap();
     assert_eq!(twice.signatures.len(), 1);
-    assert_eq!(twice.signatures[0].label, "twice(v INT64)");
-    assert_eq!(active(&twice.signatures[0]), Some("v INT64"));
+    assert_eq!(twice.signatures[0].label, "twice(v: INT64)");
+    assert_eq!(active(&twice.signatures[0]), Some("v: INT64"));
     assert_eq!(twice.signatures[0].documentation, None);
     // The description of a function documents its signature.
     let text = "CREATE FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
@@ -111,11 +111,11 @@ FROM penguins |> SELECT shift(1, $0)";
     let shift = help(text).unwrap();
     assert_eq!(
         shift.signatures[0].label,
-        "shift(x INT64, step STRING DEFAULT 'none')"
+        "shift(x: INT64[, step: STRING DEFAULT 'none']) -> INT64"
     );
     assert_eq!(
         active(&shift.signatures[0]),
-        Some("step STRING DEFAULT 'none'")
+        Some("step: STRING DEFAULT 'none'")
     );
     let documentation = |index: usize| shift.signatures[0].parameters[index].documentation.clone();
     assert_eq!(documentation(0), None);
@@ -267,14 +267,14 @@ fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument()
         let help = help(&format!("{create}FROM one_row |> SELECT {call} AS chart")).unwrap();
         let signature = &help.signatures[help.active_signature];
         assert!(
-            signature.label.starts_with("tally(OUT n"),
+            signature.label.starts_with("tally([&n"),
             "{}",
             signature.label
         );
         active(signature).map(str::to_string)
     };
-    assert!(at("tally($0)").unwrap().starts_with("OUT n"));
-    assert!(at("tally(&cl$0)").unwrap().starts_with("OUT n"));
+    assert!(at("tally($0)").unwrap().starts_with("&n"));
+    assert!(at("tally(&cl$0)").unwrap().starts_with("&n"));
     assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
 }
 
@@ -293,7 +293,7 @@ fn a_column_parameter_keeps_its_modifier_in_signature_help() {
     let help = help(text).unwrap();
     assert_eq!(
         active(&help.signatures[help.active_signature]),
-        Some("v FLOAT64 COLUMN")
+        Some("v: FLOAT64 COLUMN")
     );
 }
 #[test]
@@ -500,6 +500,10 @@ fn a_pipe_supplies_the_relation_before_the_selector() {
 fn generic_prefix_preserves_the_active_parameter() {
     let help=help("CREATE FUNCTION choose<T>(x T, y T) RETURNS T AS (x); FROM penguins |> SELECT choose(species, $0island)").unwrap();
     let sig = &help.signatures[0];
-    assert!(sig.label.starts_with("choose<T>("), "{}", sig.label);
-    assert_eq!(active(sig), Some("y T"));
+    assert!(
+        sig.label == "choose(x: T, y: T) -> T where T: ANY",
+        "{}",
+        sig.label
+    );
+    assert_eq!(active(sig), Some("y: T"));
 }

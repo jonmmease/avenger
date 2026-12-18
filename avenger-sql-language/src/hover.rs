@@ -195,6 +195,24 @@ impl Document {
                         let create = node_at(&root, *definition, SyntaxKind::PATH)
                             .and_then(|path| path.parent())
                             .and_then(ast::CreateFunctionStmt::cast);
+                        if let (Some(create), Some(range)) =
+                            (&create, call_range(&root, name.range))
+                        {
+                            let mut markdown = crate::signature::Header::from(create)
+                                .hover(self.slice(name.range), model.call_at(range));
+                            if mark_window.is_some() || mark_title.is_some() {
+                                markdown.push_str("\n\n");
+                            }
+                            mark_notes(
+                                &mut markdown,
+                                mark_window.as_deref(),
+                                mark_title.as_deref(),
+                            );
+                            return Some(Hover {
+                                range: name.range,
+                                markdown,
+                            });
+                        }
                         let header = (create.as_ref())
                             .map(create_header)
                             .unwrap_or_else(|| function_name.clone());
@@ -208,17 +226,43 @@ impl Document {
                         markdown
                     }
                     (None, Some(function)) => {
-                        // The form that the call resolves to tells apart the forms of a function
-                        // that has several.
-                        let resolved = (function.forms.len() > 1)
-                            .then(|| call_range(&root, name.range))
-                            .flatten()
-                            .and_then(|range| {
-                                (model.calls.iter()).rfind(|call| call.range == range)
-                            })
-                            .map(|call| format!("\n\nResolved as `{}`", call.form))
-                            .unwrap_or_default();
-                        brief(function, &resolved)
+                        let written = self.slice(name.range);
+                        let call = call_range(&root, name.range).and_then(|r| model.call_at(r));
+                        let mut resolved = String::new();
+                        if let Some(form) = call
+                            .and_then(|c| c.index)
+                            .and_then(|i| function.forms.get(i))
+                        {
+                            let params = form
+                                .signature
+                                .args
+                                .iter()
+                                .map(|a| a.param.clone())
+                                .collect::<Vec<_>>();
+                            if function.forms.len() > 1 || !form.signature.vars.is_empty() {
+                                let label = form.signature.render(written);
+                                resolved = crate::signature::resolved_label(
+                                    written,
+                                    call,
+                                    &params,
+                                    if function.forms.len() > 1 { "" } else { &label },
+                                    false,
+                                );
+                            }
+                        }
+                        if let Some(avenger_sql::analysis::CallSignature::Specialized(label)) =
+                            call.map(|c| &c.form)
+                        {
+                            resolved = format!("\n\nResolved as `{label}`");
+                        }
+                        if matches!(
+                            function.family,
+                            avenger_sql::library::Family::Mark
+                                | avenger_sql::library::Family::Composition
+                        ) {
+                            resolved.clear();
+                        }
+                        brief(function, written, &resolved)
                     }
                     (None, None) => {
                         let mut markdown = format!("```googlesql\n{function_name}\n```");
@@ -240,6 +284,13 @@ impl Document {
                     .and_then(|definition| node_at(&root, *definition, SyntaxKind::PATH))
                     .and_then(|path| path.parent())
                     .and_then(ast::CreateComponentStmt::cast);
+                if let (Some(create), Some(range)) = (&create, call_range(&root, name.range)) {
+                    return Some(Hover {
+                        range: name.range,
+                        markdown: crate::signature::Header::from(create)
+                            .hover(self.slice(name.range), model.call_at(range)),
+                    });
+                }
                 let header = (create.as_ref())
                     .and_then(component_header)
                     .unwrap_or_else(|| component_name.clone());
@@ -282,6 +333,18 @@ impl Document {
         let range = name_ref.syntax().text_range();
         let param = name_ref.text()?;
         let call = named.syntax().parent()?.parent()?;
+        if let Some(info) = self
+            .signature_help(offset)
+            .and_then(|help| help.signatures.into_iter().nth(help.active_signature))
+        {
+            let called = self.called(&call);
+            if called.is_none()
+                || (called.is_some_and(|c| c.fills.is_none())
+                    && crate::signature::temporary_header(root, &callee(&call)?, offset).is_some())
+            {
+                return parameter_hover(info, range);
+            }
+        }
         let called = self.called(&call)?;
         let function = called.function;
         let resolved = (self.model().calls.iter())
@@ -434,8 +497,8 @@ fn constructor_hover(function: &Function, written: &str, place: &str) -> String 
 /// form is longer than [`FORM`], then `resolved`, its summary, its description, and its notes.
 /// The reference of the library holds its parameters, clauses, and examples, and the hover of an
 /// argument's name shows its parameter.
-fn brief(function: &Function, resolved: &str) -> String {
-    let labels = function.signatures();
+fn brief(function: &Function, written: &str, resolved: &str) -> String {
+    let labels = function.signatures_named(written);
     let forms: Vec<String> = match labels
         .iter()
         .all(|label| label.text.chars().count() <= FORM)
@@ -447,7 +510,7 @@ fn brief(function: &Function, resolved: &str) -> String {
                 .collect();
             let mut seen = std::collections::HashSet::new();
             results.retain(|ty| seen.insert(ty.clone()));
-            vec![format!("{}(...) -> {}", function.name, results.join(" | "))]
+            vec![format!("{}(...) -> {}", written, results.join(" | "))]
         }
     };
     let mut markdown = format!(
@@ -585,4 +648,15 @@ pub(crate) fn parameter_notes(markdown: &mut String, create: &ast::CreateFunctio
     if !notes.is_empty() {
         markdown.push_str(&format!("\n\n{}", notes.join("\n")));
     }
+}
+
+pub(crate) fn parameter_hover(
+    info: crate::signature::SignatureInfo,
+    range: TextRange,
+) -> Option<Hover> {
+    let param = info.parameters.get(info.active_parameter?)?;
+    let label = &info.label[param.range.clone()];
+    let mut markdown = format!("```googlesql\n{label}\n```");
+    describe(&mut markdown, param.documentation.as_deref());
+    Some(Hover { range, markdown })
 }

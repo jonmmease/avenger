@@ -1211,7 +1211,10 @@ fn a_module_s_member_answers_by_its_qualified_name() {
     assert_eq!(definition["uri"], json!(module), "{definition}");
     let hover = client.request::<HoverRequest>(at.clone());
     let shown = hover["contents"]["value"].as_str().unwrap_or_default();
-    assert!(shown.contains("warm(t FLOAT64)"), "{hover}");
+    assert!(
+        shown.contains("weather.warm(t: FLOAT64) -> BOOL"),
+        "{hover}"
+    );
     let mut signature = json!({"textDocument": {"uri": warm}});
     signature["position"] = position(2, member + "warm(".len() as u32);
     let help = client.request::<SignatureHelpRequest>(signature);
