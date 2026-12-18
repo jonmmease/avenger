@@ -1722,6 +1722,7 @@ dependencies = [
  "avenger-sql-external-functions",
  "avenger-sql-wasm-functions-interface",
  "datafusion",
+ "heck",
  "serde",
  "serde_json",
  "sha2",

@@ -2,6 +2,7 @@
 //! sink, then construct engine values directly. Keep no dynamic value tree
 //! between calls or in accumulator state.
 use super::*;
+use avenger_sql_external_functions::table;
 use avenger_sql_external_functions::{argument_bytes, check_allowed, decimal, time, MAX_BYTES};
 use datafusion::{
     arrow::{
@@ -18,6 +19,7 @@ mod state;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Rows<'a> {
+    Table(&'a table::Layout),
     Exact,
     Broadcast(&'a [bool]),
     Selected(&'a [usize]),
@@ -33,6 +35,7 @@ pub struct Request<'a> {
 }
 #[derive(Debug)]
 pub enum Output {
+    Table(table::Reply),
     Column(ArrayRef),
     States(Vec<Vec<u8>>),
 }
@@ -129,6 +132,11 @@ impl<'a> Prepared<'a> {
         let t = shape::success(self.plan.function(self.request.op)?)?;
         let mut cost = Cost::default();
         let r = self.request;
+        if let Rows::Table(layout) = self.rows {
+            let reply = output::table(layout, t, value, &mut cost)?;
+            reply.validate(layout, r.rows)?;
+            return Ok(Output::Table(reply));
+        }
         if matches!(r.op, Op::Initialize | Op::Update | Op::Merge) {
             return state::save(t, &value, r.groups, &mut cost).map(Output::States);
         }

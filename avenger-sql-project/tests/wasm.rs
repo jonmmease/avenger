@@ -29,6 +29,10 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
                 )
                 .into_bytes(),
             ),
+            (
+                "table.wasm",
+                include_bytes!("../../examples/wasm-umap/functions/table.wasm").to_vec(),
+            ),
             ("modules/square.wasm", b"wrong file".to_vec()),
             (
                 "square.wasm",
@@ -182,4 +186,53 @@ async fn a_baked_result_needs_no_module() {
     assert!(!baked.has_wasm());
     let file = baked.encode().await.unwrap();
     avenger_query_graph::chart_graph::ChartGraph::decode(&file.bytes, &ctx.state()).unwrap();
+}
+
+#[tokio::test]
+async fn tables_generate_gather_and_omit_optional_fields() {
+    use arrow::{array::AsArray, datatypes::Int64Type};
+    let sql="CREATE TABLE FUNCTION nums(k INT64) RETURNS TABLE<n INT64> LANGUAGE wasm OPTIONS(entry_point='avenger:neighbors/operations#series') AS FILE 'table.wasm';
+    CREATE TABLE FUNCTION copies(src ANY TABLE, times COLUMN<INT64> OF src, copy_number COLUMN NAME DEFAULT NULL)
+    RETURNS TABLE<src.*, COLUMN(copy_number) INT64> LANGUAGE wasm OPTIONS(entry_point='avenger:neighbors/operations#expand') AS FILE 'table.wasm';
+    FROM nums(3) |> ORDER BY n |> CALL copies(n, copy_number => ordinal)";
+    let p = project(true, false).await;
+    for (text, width) in [
+        (sql.to_string(), 2),
+        (sql.replace(", copy_number => ordinal", ""), 1),
+    ] {
+        let rows = p
+            .run_chart("tables", &text)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(rows[0].num_columns(), width);
+        assert_eq!(
+            rows[0]
+                .column(0)
+                .as_primitive::<Int64Type>()
+                .values()
+                .as_ref(),
+            &[2, 2, 1]
+        );
+        if width == 2 {
+            assert_eq!(
+                rows[0]
+                    .column(1)
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .as_ref(),
+                &[1, 2, 1]
+            );
+        }
+    }
+    let disabled = project(false, false).await;
+    assert!(disabled
+        .run_chart("tables", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .is_err());
 }

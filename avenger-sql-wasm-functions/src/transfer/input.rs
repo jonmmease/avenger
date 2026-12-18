@@ -5,6 +5,10 @@ impl Prepared<'_> {
         let d = self.plan.definition();
         let r = self.request;
         let f = self.plan.function(r.op)?;
+        if let Rows::Table(layout) = self.rows {
+            d.table.as_ref().ok_or_else(invalid)?.check(layout)?;
+            return table(layout, r, f, c);
+        }
         let mut args = Vec::with_capacity(f.params.len());
         let mut types = f.params.iter().map(|(_, t)| t);
         let mut next = || types.next().ok_or_else(invalid);
@@ -83,6 +87,7 @@ impl Prepared<'_> {
             let index = |i: usize| -> Result<usize> {
                 let k = match self.rows {
                     Rows::Exact => i,
+                    Rows::Table(_) => return Err(invalid()),
                     Rows::Selected(indices) => *indices.get(i).ok_or_else(invalid)?,
                     Rows::Broadcast(b) => {
                         if *b.get(j).ok_or_else(invalid)? {
@@ -322,5 +327,68 @@ fn cell<V: Lower>(a: &ArrayRef, i: usize, s: &S, t: &T, c: &mut Cost) -> Result<
                 _ => return Err(invalid()),
             })
         }
+    }
+}
+
+fn table<V: Lower>(
+    layout: &table::Layout,
+    r: Request<'_>,
+    f: &Function,
+    c: &mut Cost,
+) -> Result<Vec<V>> {
+    use table::Role;
+    let mut columns = r.columns.iter();
+    let mut next = |s: &S, n: usize| -> Result<&ArrayRef> {
+        let a = columns.next().ok_or_else(invalid)?;
+        if a.len() != n {
+            return Err(invalid());
+        }
+        codec::check(s, a.data_type())?;
+        Ok(a)
+    };
+    let mut args = Vec::new();
+    for (role, (_, w)) in layout.inputs.iter().zip(&f.params) {
+        c.slots(1)?;
+        args.push(match role {
+            Role::Rows => V::atom(Atom::U32(r.rows.try_into().map_err(error)?)),
+            Role::Scalar(s) => cell(next(s, 1)?, 0, s, w, c)?,
+            Role::Column(s) => table_column(next(s, r.rows)?, s, w, c)?,
+            Role::Columns(types) => {
+                let T::List(element) = w else {
+                    return Err(invalid());
+                };
+                c.slots(types.len())?;
+                V::list(
+                    element,
+                    types
+                        .iter()
+                        .map(|s| table_column(next(s, r.rows)?, s, element, c)),
+                )?
+            }
+        })
+    }
+    if columns.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(args)
+}
+fn table_column<V: Lower>(a: &ArrayRef, s: &S, w: &T, c: &mut Cost) -> Result<V> {
+    if let T::List(element) = w {
+        V::list(element, (0..a.len()).map(|i| cell(a, i, s, element, c)))
+    } else if shape::bitmap(w) {
+        bitmap(
+            a.len(),
+            |i| {
+                let (v, i) = resolve(a, i)?;
+                if v.is_null(i) {
+                    Ok(None)
+                } else {
+                    number(v, i).map(Some)
+                }
+            },
+            c,
+        )
+    } else {
+        Err(invalid())
     }
 }

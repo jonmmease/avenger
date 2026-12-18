@@ -1193,131 +1193,102 @@ impl Parser<'_> {
             self.name(NameRole::Window);
             window.complete(self, CALLER_WINDOW);
         }
-        match kind {
-            FunctionKind::Table => {
-                if self.at_keyword("RETURNS") {
-                    let returns = self.start();
-                    self.bump_keyword();
-                    let table = self.start();
-                    self.expect_keyword("TABLE");
-                    if self.expect(LT, "`<`") {
-                        self.table_columns(true);
-                    }
-                    table.complete(self, TABLE_TYPE);
-                    returns.complete(self, RETURNS_CLAUSE);
+        if table {
+            if self.at_keyword("RETURNS") {
+                let returns = self.start();
+                self.bump_keyword();
+                let table = self.start();
+                self.expect_keyword("TABLE");
+                if self.expect(LT, "`<`") {
+                    self.table_columns(true);
                 }
-                if self.language() {
-                    return;
-                }
-                self.options();
-                if self.no_body() {
-                    return;
-                }
-                let body = self.start();
-                self.expect_keyword("AS");
-                self.query();
-                body.complete(self, FUNCTION_BODY);
+                table.complete(self, TABLE_TYPE);
+                returns.complete(self, RETURNS_CLAUSE);
             }
-            FunctionKind::Scalar | FunctionKind::Aggregate | FunctionKind::Window => {
-                if self.at_keyword("RETURNS") {
-                    let returns = self.start();
-                    self.bump_keyword();
-                    self.ty();
-                    returns.complete(self, RETURNS_CLAUSE);
-                }
-                let external = self.at_keyword("LANGUAGE");
-                let wasm = external && self.keyword_at(1, "wasm");
-                if external {
-                    let language = self.start();
-                    self.bump_keyword();
-                    if !wasm && !self.keyword_at(0, "js") {
-                        let at = self.range();
-                        self.error(
-                            DiagnosticCode::Unsupported,
-                            at,
-                            "Expected js or wasm after LANGUAGE",
-                        );
-                        language.complete(self, JS_LANGUAGE);
-                        self.skip_until(|p| p.current() == SEMICOLON);
-                        return;
-                    }
-                    self.bump();
-                    language.complete(self, if wasm { WASM_LANGUAGE } else { JS_LANGUAGE });
-                }
-                // GoogleSQL's attributes of a function, as `DETERMINISTIC`.
-                let attribute = [
-                    "DETERMINISTIC",
-                    "IMMUTABLE",
-                    "STABLE",
-                    "VOLATILE",
-                    "SQL",
-                    "REMOTE",
-                ]
-                .iter()
-                .any(|word| self.keyword_at(0, word))
-                    || (self.keyword_at(0, "NOT") && self.keyword_at(1, "DETERMINISTIC"))
-                    || (self.keyword_at(0, "WITH") && self.keyword_at(1, "CONNECTION"));
-                if attribute {
-                    let range = self.range();
-                    self.error(
-                        DiagnosticCode::Unsupported,
-                        range,
-                        "avenger-sql's functions take no attributes, such as DETERMINISTIC",
-                    );
-                    self.skip_statement();
-                    return;
-                }
-                // As in GoogleSQL, OPTIONS goes before the body, or after it.
-                let before = self.at_keyword("OPTIONS");
-                self.options();
-                if self.no_body() {
-                    return;
-                }
-                let body = self.start();
-                self.expect_keyword("AS");
-                if wasm {
-                    let source = self.start();
-                    self.expect_keyword("FILE");
-                    let literal = self.start();
-                    self.expect(STRING, "one Wasm file path");
-                    literal.complete(self, LITERAL);
-                    source.complete(self, WASM_FILE);
-                } else if external {
-                    let source = self.start();
-                    let file = self.at_keyword("FILE");
-                    if file {
-                        self.bump_keyword();
-                    }
-                    let literal = self.start();
-                    self.expect(STRING, "one JavaScript source or path string");
-                    literal.complete(self, LITERAL);
-                    source.complete(self, if file { JS_FILE } else { JS_INLINE });
-                } else {
-                    self.parens(|p| {
-                        p.expr();
-                    });
-                }
-                body.complete(self, FUNCTION_BODY);
-                if !before {
-                    self.options();
-                }
+        } else if self.at_keyword("RETURNS") {
+            let returns = self.start();
+            self.bump_keyword();
+            self.ty();
+            returns.complete(self, RETURNS_CLAUSE);
+        }
+        let external = self.at_keyword("LANGUAGE");
+        let wasm = external && self.keyword_at(1, "wasm");
+        if external {
+            let language = self.start();
+            self.bump_keyword();
+            if !wasm && !self.keyword_at(0, "js") {
+                let at = self.range();
+                self.error(
+                    DiagnosticCode::Unsupported,
+                    at,
+                    "Expected js or wasm after LANGUAGE",
+                );
+                language.complete(self, JS_LANGUAGE);
+                self.skip_until(|p| p.current() == SEMICOLON);
+                return;
             }
+            self.bump();
+            language.complete(self, if wasm { WASM_LANGUAGE } else { JS_LANGUAGE });
         }
-    }
-
-    /// Whether a function names a LANGUAGE, which it reports, skipping the rest of the statement.
-    fn language(&mut self) -> bool {
-        if !self.keyword_at(0, "LANGUAGE") {
-            return false;
+        // GoogleSQL's attributes of a function, as `DETERMINISTIC`.
+        let attribute = [
+            "DETERMINISTIC",
+            "IMMUTABLE",
+            "STABLE",
+            "VOLATILE",
+            "SQL",
+            "REMOTE",
+        ]
+        .iter()
+        .any(|word| self.keyword_at(0, word))
+            || (self.keyword_at(0, "NOT") && self.keyword_at(1, "DETERMINISTIC"))
+            || (self.keyword_at(0, "WITH") && self.keyword_at(1, "CONNECTION"));
+        if attribute {
+            let range = self.range();
+            self.error(
+                DiagnosticCode::Unsupported,
+                range,
+                "avenger-sql's functions take no attributes, such as DETERMINISTIC",
+            );
+            self.skip_statement();
+            return;
         }
-        let range = self.range();
-        self.error(
-            DiagnosticCode::Unsupported,
-            range,
-            "Table functions take no LANGUAGE",
-        );
-        self.skip_until(|p| p.current() == SEMICOLON);
-        true
+        // As in GoogleSQL, OPTIONS goes before the body, or after it.
+        let before = self.at_keyword("OPTIONS");
+        self.options();
+        if self.no_body() {
+            return;
+        }
+        let body = self.start();
+        self.expect_keyword("AS");
+        if wasm {
+            let source = self.start();
+            self.expect_keyword("FILE");
+            let literal = self.start();
+            self.expect(STRING, "one Wasm file path");
+            literal.complete(self, LITERAL);
+            source.complete(self, WASM_FILE);
+        } else if external {
+            let source = self.start();
+            let file = self.at_keyword("FILE");
+            if file {
+                self.bump_keyword();
+            }
+            let literal = self.start();
+            self.expect(STRING, "one JavaScript source or path string");
+            literal.complete(self, LITERAL);
+            source.complete(self, if file { JS_FILE } else { JS_INLINE });
+        } else if table {
+            self.query();
+        } else {
+            self.parens(|p| {
+                p.expr();
+            });
+        }
+        body.complete(self, FUNCTION_BODY);
+        if !before {
+            self.options();
+        }
     }
 
     /// Whether a function ends without a body, as a declaration of GoogleSQL's does, which it

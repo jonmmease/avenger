@@ -1,0 +1,23 @@
+package avenger:neighbors;
+
+interface operations {
+    record edges {
+        source-id: list<s64>,
+        target-id: list<s64>,
+        neighbor-rank: list<s64>,
+        distance: list<f64>,
+    }
+    knn: func(rows: u32, id: list<s64>, features: list<list<f64>>, neighbors: s64) -> result<edges, string>;
+
+    record added { copy-number: list<s64> }
+    record expansion { source-rows: list<u32>, columns: added }
+    expand: func(rows: u32, copies: list<option<s64>>) -> result<expansion, string>;
+
+    record selection { source-rows: list<u32> }
+    reverse: func(rows: u32) -> result<selection, string>;
+
+    record numbers { n: list<s64> }
+    series: func(count: s64) -> result<numbers, string>;
+}
+
+world functions { export operations; }

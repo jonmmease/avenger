@@ -22,8 +22,8 @@ impl Function for Fixture {
     fn as_any(&self) -> &dyn Any {
         self
     }
-    fn id(&self) -> &str {
-        "test"
+    fn id(&self) -> String {
+        "test".into()
     }
     fn validate(&self, _: &Layout) -> Result<()> {
         Ok(())

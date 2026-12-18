@@ -30,6 +30,7 @@ fn square(instance: Instance) -> Arc<Definition> {
             constant: false,
         }],
         output: ValueType::Float64,
+        table: None,
         order_required: None,
         instance,
         entry_point: entry.into(),

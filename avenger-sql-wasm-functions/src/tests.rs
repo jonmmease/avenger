@@ -10,6 +10,7 @@ fn def(kind: Kind) -> Definition {
     )
     .unwrap();
     let entry = match kind {
+        Kind::Table => unreachable!("the demo component has only expression exports"),
         Kind::Scalar => "avenger:demo/functions#square",
         Kind::Window => "avenger:demo/functions#project",
         Kind::Aggregate => "avenger:demo/grouped-sum",
@@ -26,6 +27,7 @@ fn def(kind: Kind) -> Definition {
             constant: false,
         }],
         output: ValueType::Float64,
+        table: None,
         order_required: None,
         instance: Instance::Reuse,
         entry_point: entry.into(),
