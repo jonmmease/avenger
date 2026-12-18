@@ -756,3 +756,13 @@ fn generic_calls_show_a_stable_signature_and_resolved_types() {
     let (_, arg) = hover(&doc, "x =>", 0).unwrap();
     assert!(arg.contains("x: T") && arg.contains("The number."), "{arg}");
 }
+
+#[test]
+fn hover_keeps_the_declared_bound_in_a_cast_target() {
+    let doc=document("CREATE FUNCTION f<ValueType: INT64 | STRING>(x ValueType) AS (CAST(x AS ValueType)); FROM one_row |> SELECT f(1), f('a')");
+    let (_, description) = hover(&doc, "ValueType", 2).unwrap();
+    assert!(
+        description.contains("ValueType: INT64 | STRING"),
+        "{description}"
+    );
+}

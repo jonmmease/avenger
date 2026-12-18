@@ -1666,3 +1666,61 @@ fn only_type_parameters_offer_types_after_is() {
         }
     }
 }
+
+#[test]
+fn body_type_completion_tracks_the_enclosing_declaration() {
+    let prefix = "CREATE FUNCTION f<Item, Other>(v Item, w Other) AS (";
+    for expr in [
+        "Item IS NOT $0",
+        "Item IS $0NULL",
+        "Item IS ARRAY<$0>",
+        "CAST(v AS $0)",
+        "ARRAY<$0>[]",
+        "STRUCT<x $0>{x:v}",
+    ] {
+        let (items, _) = complete(&format!("{prefix}{expr})"));
+        let types = labels(&items, CompletionKind::Type);
+        assert!(
+            types.contains(&"Item") && types.contains(&"Other"),
+            "{expr}: {types:?}"
+        );
+    }
+    let (items, _) = complete(
+        "CREATE TYPE Item AS STRUCT<x INT64>; CREATE FUNCTION f<Item>(v Item) AS (NEW $0 {})",
+    );
+    assert!(item(&items, "Item").is_none());
+    let guard = "CREATE TABLE FUNCTION f<Day: DATE | TIMESTAMP, ValueType>(src ANY TABLE, d Day, x ValueType) AS (FROM src |> IF";
+    let (items, _) = complete(&format!(
+        "{guard} CAST(Day IS $0 AS STRING) = 'true' THEN ())"
+    ));
+    assert!(labels(&items, CompletionKind::Type).contains(&"Day"));
+    let (items, _) = complete(&format!("{guard} CAST(1 AS $0) IS THEN ())"));
+    assert!(!labels(&items, CompletionKind::Type).contains(&"DATE"));
+    let (items, _) = complete(&format!("{guard} CAST(1 AS $0) IS NULL THEN ())"));
+    let types = labels(&items, CompletionKind::Type);
+    assert!(
+        types.contains(&"ValueType") && !types.contains(&"Day"),
+        "{types:?}"
+    );
+}
+
+#[test]
+fn only_early_types_are_offered_for_private_state() {
+    let prefix = "CREATE COMPONENT f<Early,Late>(initial Early NOT AGGREGATE, v Late) BEGIN ";
+    for stmt in [
+        "DECLARE n $0;",
+        "CREATE TABLE t (n $0);",
+        "DECLARE n BOOL DEFAULT Early IS $0;",
+    ] {
+        let (items, _) = complete(&format!("{prefix}{stmt} FROM GROUP ROWS; END;"));
+        let types = labels(&items, CompletionKind::Type);
+        assert!(
+            types.contains(&"Early") && !types.contains(&"Late"),
+            "{stmt}: {types:?}"
+        );
+    }
+    let (items, _) = complete(&format!(
+        "{prefix} FROM GROUP ROWS |> SELECT CAST(NULL AS $0); END;"
+    ));
+    assert!(item(&items, "Late").is_some());
+}

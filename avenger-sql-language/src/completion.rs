@@ -381,12 +381,10 @@ impl Document {
                 match expected {
                     Expected::Expression => values = true,
                     Expected::Type if accepts_type(token) => {
-                        self.aliases_at(start, AliasContext::at(Some(token)), &mut items);
-                        if token
-                            .parent_ancestors()
-                            .any(|n| ast::TypeTestExpr::can_cast(n.kind()))
-                            || matches!(token.kind(), SyntaxKind::IS_KW | SyntaxKind::NOT_KW)
-                        {
+                        let context = AliasContext::at(Some(token));
+                        self.aliases_at(start, context, &mut items);
+                        generic_items(token, &mut items, self);
+                        if context != AliasContext::GuardCast {
                             for t in TYPES {
                                 items.simple(
                                     t.to_string(),
@@ -647,22 +645,7 @@ impl Document {
                         items.simple(ty.to_string(), CompletionKind::Type, None, rank::KEYWORD);
                     }
                     if let Some(token) = before.as_ref() {
-                        if token
-                            .parent_ancestors()
-                            .take_while(|n| {
-                                !ast::Expr::can_cast(n.kind())
-                                    && !ast::Options::can_cast(n.kind())
-                                    && !ast::RangeType::can_cast(n.kind())
-                            })
-                            .any(|n| {
-                                matches!(
-                                    n.kind(),
-                                    SyntaxKind::PARAM_LIST | SyntaxKind::RETURNS_CLAUSE
-                                )
-                            })
-                        {
-                            generic_items(token, &mut items);
-                        }
+                        generic_items(token, &mut items, self);
                     }
                 }
                 Expected::Statement => {
@@ -1080,6 +1063,7 @@ impl Document {
     }
 
     fn aliases_at(&self, start: Offset, context: AliasContext, items: &mut Items) {
+        let before = token_before(&self.root(), start);
         let defining = self
             .root()
             .token_at_offset(start)
@@ -1097,6 +1081,7 @@ impl Document {
             {
                 if usage.range == *at
                     && defining != Some(*at)
+                    && !shadows_type(before.as_ref(), name)
                     && (self.role == Role::Module || at.end() < start)
                     && context.accepts(ty.as_ref())
                 {
@@ -2974,22 +2959,124 @@ pub(crate) fn static_guard(token: &SyntaxToken) -> bool {
     false
 }
 
-fn generic_names(token: &SyntaxToken) -> impl Iterator<Item = String> {
-    let generics = token
+fn parameters_at(token: &SyntaxToken) -> impl Iterator<Item = ast::GenericParam> {
+    token
         .parent_ancestors()
         .find(|n| {
             ast::CreateFunctionStmt::can_cast(n.kind())
                 || ast::CreateComponentStmt::can_cast(n.kind())
         })
-        .and_then(|node| node.children().find_map(ast::GenericList::cast));
-    generics
+        .and_then(|n| n.children().find_map(ast::GenericList::cast))
         .into_iter()
         .flat_map(|g| g.generic_params())
-        .filter_map(|param| param.name()?.text())
 }
 
-fn generic_items(token: &SyntaxToken, items: &mut Items) {
-    for name in generic_names(token) {
+pub(crate) fn shadows_type(before: Option<&SyntaxToken>, name: &str) -> bool {
+    before.is_some_and(|token| {
+        parameters_at(token).any(|p| {
+            p.name()
+                .and_then(|n| n.text())
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    })
+}
+
+// The final query sees the row types. State can only use types that a
+// non-row argument can bind before that query runs.
+fn available_parameters(token: &SyntaxToken) -> impl Iterator<Item = ast::GenericParam> {
+    let private = token
+        .parent_ancestors()
+        .find_map(ast::ComponentBody::cast)
+        .and_then(|body| {
+            if let Some(ast::Stmt::Query(view)) = body.stmts().last() {
+                if view.range().contains_range(token.text_range()) {
+                    return None;
+                }
+            }
+            ast::CreateComponentStmt::cast(body.syntax().parent()?)?.param_list()
+        });
+    parameters_at(token).filter(move |p| {
+        let Some(list) = &private else { return true };
+        let Some(name) = p.name().and_then(|n| n.text()) else {
+            return false;
+        };
+        list.parameters().filter(|p| !p.reads_rows()).any(|p| {
+            let Some(ast::ParamType::Type(t)) = p.param_type() else {
+                return false;
+            };
+            t.syntax()
+                .descendants()
+                .filter_map(ast::NamedType::cast)
+                .any(|n| {
+                    n.name_ref()
+                        .and_then(|r| r.text())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&name))
+                })
+        })
+    })
+}
+
+fn generic_names(token: &SyntaxToken) -> impl Iterator<Item = String> {
+    available_parameters(token).filter_map(|param| param.name()?.text())
+}
+
+fn generic_items(token: &SyntaxToken, items: &mut Items, document: &Document) {
+    let context = AliasContext::at(Some(token));
+    if token.kind() == SyntaxKind::DOT || context == AliasContext::Constructor {
+        return;
+    }
+    let slot = token.parent_ancestors().find(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::PARAM_LIST
+                | SyntaxKind::RETURNS_CLAUSE
+                | SyntaxKind::DECLARE_STMT
+                | SyntaxKind::COLUMN_DEF
+        ) || ast::Expr::can_cast(n.kind())
+            || ast::Options::can_cast(n.kind())
+            || ast::RangeType::can_cast(n.kind())
+    });
+    let editing_is = matches!(token.kind(), SyntaxKind::IS_KW | SyntaxKind::NOT_KW);
+    match slot.map(|n| n.kind()) {
+        Some(SyntaxKind::PARAM_LIST | SyntaxKind::RETURNS_CLAUSE) => (),
+        Some(SyntaxKind::IS_EXPR | SyntaxKind::IS_DISTINCT_EXPR)
+            if in_body(token) && editing_is => {}
+        Some(
+            SyntaxKind::DECLARE_STMT
+            | SyntaxKind::COLUMN_DEF
+            | SyntaxKind::TYPE_TEST_EXPR
+            | SyntaxKind::CAST_EXPR
+            | SyntaxKind::ARRAY_EXPR
+            | SyntaxKind::STRUCT_EXPR,
+        ) if in_body(token) => (),
+        _ => return,
+    }
+    for p in available_parameters(token) {
+        let Some(name) = p.name().and_then(|n| n.text()) else {
+            continue;
+        };
+        if context == AliasContext::GuardCast
+            && p.types().next().is_some()
+            && !p.types().any(|t| {
+                let data = avenger_sql::types::arrow_type(&t).ok().or_else(|| {
+                    let ast::Type::NamedType(n) = t else {
+                        return None;
+                    };
+                    let at = n.name_refs().last()?.range();
+                    document
+                        .model()
+                        .names
+                        .iter()
+                        .find_map(|u| match &u.definition {
+                            Definition::TypeAlias { ty, .. } if u.range == at => ty.clone(),
+                            _ => None,
+                        })
+                });
+                context.accepts(data.as_ref())
+            })
+        {
+            continue;
+        }
         items.simple(quote(&name), CompletionKind::Type, None, rank::KEYWORD);
     }
 }
@@ -3025,6 +3112,13 @@ pub(crate) fn accepts_type(token: &SyntaxToken) -> bool {
             .find(|node| ast::TypeTestExpr::can_cast(node.kind()))
     };
     let Some(test) = test else { return true };
+    if test
+        .children()
+        .find_map(ast::Expr::cast)
+        .is_some_and(|e| e.range().contains_range(token.text_range()))
+    {
+        return true;
+    }
     if !in_body(token) {
         return false;
     }
@@ -3058,7 +3152,14 @@ impl AliasContext {
         } else if static_guard(token)
             && token
                 .parent_ancestors()
-                .any(|n| ast::CastExpr::can_cast(n.kind()))
+                .find_map(ast::Expr::cast)
+                .is_some_and(|expr| {
+                    let ast::Expr::CastExpr(cast) = expr else {
+                        return false;
+                    };
+                    cast.expr()
+                        .is_none_or(|e| !e.range().contains_range(token.text_range()))
+                })
         {
             Self::GuardCast
         } else {

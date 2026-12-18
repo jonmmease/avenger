@@ -1196,7 +1196,8 @@ impl Project {
             .flat_map(|import| self.import_exports(import))
             .filter(|export| {
                 if export.is_type {
-                    context.accepts(self.export_type(export))
+                    !crate::completion::shadows_type(before.as_ref(), &export.name)
+                        && context.accepts(self.export_type(export))
                 } else {
                     !constructor
                 }

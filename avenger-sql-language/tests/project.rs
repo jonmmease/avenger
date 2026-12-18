@@ -404,6 +404,26 @@ fn type_imports_keep_their_identity() {
         .rename(path, at_point, "T")
         .unwrap_err()
         .contains("type aliases"));
+    let body = "IMPORT MODULE geo.*;
+        CREATE FUNCTION f<Item>(x Item) AS (STRUCT<pt Point, v Item>(NEW Point{x:1,y:2}, x));
+        FROM one_row |> SELECT f(1) AS a, f('hello') AS b";
+    project.set_texts([(path, body)]);
+    assert_eq!(project.diagnostics(path), []);
+    let at = |s: &str| Offset::from(body.find(s).unwrap() as u32);
+    assert!(project.rename(path, at("Item"), "Point").is_err());
+    assert!(project.rename(path, at("Point"), "Item").is_err());
+    assert_eq!(
+        project.rename(path, at("Item"), "Other").unwrap()[path].len(),
+        3
+    );
+    let shadowed = "IMPORT MODULE geo.*; CREATE FUNCTION f<Point>(v Point) AS (NEW  {})";
+    project.set_texts([(path, shadowed)]);
+    let cursor = Offset::from(shadowed.find(" {}").unwrap() as u32);
+    assert!(!project
+        .completions(path, cursor)
+        .items
+        .iter()
+        .any(|i| i.label == "Point"));
     let mixed = "IMPORT MODULE geo.Point AS Pt; FROM one_row |> SELECT NEW Pt {x: 1, y: 2} AS p, Pt(2) AS n";
     project.set_texts([("modules/geo.av.sql", module), (path, mixed)]);
     assert_eq!(project.diagnostics(path), []);
