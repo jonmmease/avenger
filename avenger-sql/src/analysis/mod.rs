@@ -20,6 +20,7 @@ mod ddl;
 mod events;
 mod expr;
 mod formats;
+mod generic;
 mod group_rows;
 mod held;
 mod highlight;

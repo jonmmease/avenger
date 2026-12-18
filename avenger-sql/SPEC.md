@@ -1504,3 +1504,18 @@ FROM balls
 - `avenger-sql-syntax/sql.ungram`: the grammar of the subset.
 - `library::reference`: every function, its forms, and its parameters.
 - `avenger-chart/VEGA-LITE.md`: the names of Vega-Lite and Altair in the format and in avenger-sql.
+
+## Generic SQL functions
+
+A type parameter links positions in a signature. Each call infers a new set of types.
+
+```sql
+CREATE FUNCTION extent_pair<T>(lo T, hi T)
+RETURNS STRUCT<low T, high T>
+AS (STRUCT(lo AS low, hi AS high));
+FROM UNNEST([1]) AS n |> SELECT extent_pair(n, 2.5) AS pair;
+```
+
+`extent_pair(1, 2.5)` returns two `FLOAT64` fields. `extent_pair(NULL, 2)` returns two `INT64` fields. A variable with only bare `NULL` inputs defaults to `INT64`, as does the element of an untyped empty list with no other evidence. An omitted default supplies no evidence. Inferred lists of literals can widen to a common element type. An explicitly typed array keeps its element type. Defaults must be literals and fit the inferred type when used.
+
+Scalar, aggregate and caller-window SQL functions can declare several type parameters, as in `pair<K, V>(k K, v V)`. Each must occur in an input type. Types can occur inside arrays and structs. Each `ANY TYPE` parameter remains independent. A type parameter belongs to its declaration. Calls take ordinary arguments. External declarations and parameter value lists require concrete types.

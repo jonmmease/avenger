@@ -1,0 +1,264 @@
+//! Bind declaration-local type parameters once per call, before checking the SQL body.
+use super::{expr::Scope, Pass};
+use crate::{
+    library::{
+        self,
+        inference::{infer, Input as Observation},
+        Ty,
+    },
+    types,
+};
+use avenger_sql_syntax::{
+    ast::{self, AstNode},
+    TextRange,
+};
+use datafusion::logical_expr::Expr;
+use std::collections::BTreeMap;
+
+pub(super) type Types = BTreeMap<String, Ty>;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Generics {
+    names: Vec<(String, TextRange)>,
+}
+
+pub(super) fn symbolic(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) => true,
+        Ty::Array(element) => symbolic(element),
+        Ty::Struct(fields) => fields.iter().any(|(_, t)| symbolic(t)),
+        _ => false,
+    }
+}
+
+fn contains(ty: &Ty, name: &str) -> bool {
+    match ty {
+        Ty::Var(v) => v == name,
+        Ty::Array(element) => contains(element, name),
+        Ty::Struct(fields) => fields.iter().any(|(_, t)| contains(t, name)),
+        _ => false,
+    }
+}
+
+impl Generics {
+    pub(super) fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    pub(super) fn declare(pass: &mut Pass<'_>, list: Option<ast::GenericList>) -> Option<Self> {
+        let mut result = Self::default();
+        for param in list.iter().flat_map(|l| l.generic_params()) {
+            let name = param.name()?.text()?.to_ascii_uppercase();
+            if matches!(
+                name.as_str(),
+                "BOOL"
+                    | "BYTES"
+                    | "STRING"
+                    | "INT64"
+                    | "FLOAT64"
+                    | "NUMERIC"
+                    | "BIGNUMERIC"
+                    | "DECIMAL"
+                    | "BIGDECIMAL"
+                    | "DATE"
+                    | "TIME"
+                    | "TIMESTAMP"
+                    | "DATETIME"
+                    | "INTERVAL"
+                    | "JSON"
+                    | "ARRAY"
+                    | "STRUCT"
+                    | "RANGE"
+                    | "SELECTION"
+                    | "ANY"
+                    | "TABLE"
+                    | "CHART"
+            ) {
+                pass.error(param.range(), format!("{name} is reserved as a type name"));
+                return None;
+            }
+            if result.names.iter().any(|(n, _)| n == &name) {
+                pass.error(param.range(), format!("Duplicate type parameter {name}"));
+                return None;
+            }
+            result.names.push((name, param.range()));
+        }
+        Some(result)
+    }
+
+    pub(super) fn check_inputs<'a>(
+        &self,
+        pass: &mut Pass<'_>,
+        inputs: impl Iterator<Item = &'a Ty> + Clone,
+    ) -> Option<()> {
+        for (name, at) in &self.names {
+            if !inputs.clone().any(|ty| contains(ty, name)) {
+                pass.error(
+                    *at,
+                    format!("Type parameter {name} must occur in an input type"),
+                );
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn pattern(&self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
+        if !self.is_empty() {
+            match syntax {
+                ast::Type::NamedType(n) if n.type_params().is_none() => {
+                    if let Some(name) = n.name_ref().and_then(|n| n.text()) {
+                        if let Some((key, _)) = self
+                            .names
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&name))
+                        {
+                            return Some(Ty::Var(key.clone()));
+                        }
+                    }
+                }
+                ast::Type::ArrayType(a) => {
+                    let t = self.pattern(pass, &a.ty()?)?;
+                    if matches!(t, Ty::Array(_)) {
+                        pass.error(a.range(), "An array cannot hold arrays");
+                        return None;
+                    }
+                    return Some(Ty::Array(Box::new(t)));
+                }
+                ast::Type::StructType(s) => {
+                    let fields = s
+                        .struct_fields()
+                        .map(|f| {
+                            Some((
+                                f.name().and_then(|n| n.text()).unwrap_or_default(),
+                                self.pattern(pass, &f.ty()?)?,
+                            ))
+                        })
+                        .collect::<Option<_>>()?;
+                    return Some(Ty::Struct(fields));
+                }
+                _ => {}
+            }
+        }
+        let data = types::arrow_type(syntax)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
+        Ty::of_arrow(&data)
+    }
+
+    pub(super) fn resolve(
+        &self,
+        pass: &mut Pass<'_>,
+        evidence: &Evidence,
+        at: TextRange,
+    ) -> Option<Types> {
+        let mut types = Types::new();
+        for (name, _) in &self.names {
+            let Some(values) = evidence.0.get(name) else {
+                pass.error(
+                    at,
+                    format!("Cannot infer {name}. Supply a typed argument or a CAST"),
+                );
+                return None;
+            };
+            let ty = match infer(values) {
+                Some(t) if known(&t) => t,
+                _ => {
+                    let actual = values
+                        .iter()
+                        .map(|v| v.ty.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    pass.error(
+                        at,
+                        format!(
+                            "Cannot infer {name} from {actual}. Supply compatible types or a CAST"
+                        ),
+                    );
+                    return None;
+                }
+            };
+            types.insert(name.clone(), ty);
+        }
+        Some(types)
+    }
+}
+
+fn known(t: &Ty) -> bool {
+    match t {
+        Ty::Array(t) => !matches!(**t, Ty::Array(_)) && known(t),
+        Ty::Struct(f) => f.iter().all(|(_, t)| known(t)),
+        Ty::Null | Ty::Var(_) | Ty::Any | Ty::Table => false,
+        _ => true,
+    }
+}
+
+pub(super) fn concrete(
+    pass: &mut Pass<'_>,
+    pattern: &Ty,
+    types: &Types,
+    at: TextRange,
+) -> Option<Ty> {
+    let ty = pattern.substitute(types);
+    if known(&ty) {
+        Some(ty)
+    } else {
+        pass.error(at, format!("Cannot instantiate {pattern} as {ty}"));
+        None
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Evidence(BTreeMap<String, Vec<Observation>>);
+impl Evidence {
+    pub(super) fn value(
+        &mut self,
+        pass: &mut Pass<'_>,
+        pattern: &Ty,
+        value: &Expr,
+        scope: Scope,
+        at: TextRange,
+    ) -> Option<()> {
+        if !symbolic(pattern) {
+            return Some(());
+        }
+        let ty = if super::expr::is_chart_expr(value, scope.schema) {
+            Ty::Chart
+        } else {
+            library::observed_type(value, &pass.type_of(value, scope)?)?
+        };
+        self.observe(pass, pattern, &ty, Some(value), false, at)
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        pass: &mut Pass<'_>,
+        pattern: &Ty,
+        ty: &Ty,
+        value: Option<&Expr>,
+        fixed: bool,
+        at: TextRange,
+    ) -> Option<()> {
+        let mut input = if fixed {
+            Observation::fixed(ty.clone())
+        } else {
+            Observation::new(ty.clone(), value)
+        };
+        input.fixed = fixed;
+        self.add(pass, pattern, input, at)
+    }
+
+    pub(super) fn add(
+        &mut self,
+        pass: &mut Pass<'_>,
+        pattern: &Ty,
+        input: Observation,
+        at: TextRange,
+    ) -> Option<()> {
+        if !input.collect(pattern, &mut self.0) {
+            pass.error(at, format!("Expected {pattern}, found {}", input.ty));
+            return None;
+        }
+        Some(())
+    }
+}
