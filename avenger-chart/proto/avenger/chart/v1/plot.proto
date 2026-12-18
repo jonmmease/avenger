@@ -26,6 +26,11 @@ message Scope {
   ScopeKind kind = 2;
   // Facet columns that distinguish calls of this instance.
   repeated string panel_columns = 3;
+  // SQL declaration name and defining module, independent of import aliases.
+  string type_name = 4;
+  optional string module = 5;
+  // Authored tokens on this occurrence only.
+  repeated string classes = 6;
 }
 
 // The kind of an enclosing scope on a layer.

@@ -1973,11 +1973,19 @@ fn a_text_box_keeps_its_private_component_scopes() {
     let chart = Chart::builder(TextBox::new("Ready"))
         .build()
         .unwrap()
-        .with_scope("label", ScopeKind::Component)
+        .with_instance_scope(&avenger_chart::proto::Scope {
+            id: "label".into(),
+            type_name: "badge".into(),
+            classes: vec!["Status".into()],
+            module: Some("team.ui".into()),
+            ..Default::default()
+        })
         .with_scope("player", ScopeKind::Component);
     let mut eval = evaluator(
         chart,
-        cascade("text-box > component#player > component#label { offset: 7px; }"),
+        cascade(
+            r#"text-box > component#player > component#label.Status[type=badge][module="team.ui"] { offset: 7px; }"#,
+        ),
     );
     let nodes = nodes_of(eval.style_tree(), Element::Component);
     assert_eq!(nodes.len(), 2);
@@ -1991,11 +1999,13 @@ fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_comp
     let scoped = |id: &str, scopes: &[(&str, ScopeKind)]| {
         CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
             .id(id)
-            .scopes(
-                scopes
-                    .iter()
-                    .map(|(scope_id, kind)| Scope::builder().id(*scope_id).kind(*kind)),
-            )
+            .scopes(scopes.iter().map(|(scope_id, kind)| {
+                Scope::builder()
+                    .id(*scope_id)
+                    .kind(*kind)
+                    .type_name("brush")
+                    .classes(["accent"])
+            }))
     };
     let chart = Chart::builder(Plot::cartesian([
         scoped("rule", &[("mean", ScopeKind::Tool)]),
@@ -2008,7 +2018,7 @@ fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_comp
     .build()
     .unwrap();
     let css = "\
-        tool#mean mark#rule { opacity: 0.25; }\n\
+        tool#mean.accent[type=brush] mark#rule { opacity: 0.25; }\n\
         component#mean mark#rule { opacity: 0.9; }\n\
         #rule { stroke-width: 7px; }\n\
         component#panel tool#hint mark#dot { opacity: 0.5; }\n\

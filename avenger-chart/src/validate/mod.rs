@@ -652,6 +652,9 @@ fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
                 "a scope id is not empty and holds no whitespace and no dot",
             ));
         }
+        if !scope.classes.is_empty() {
+            classes(&scope.classes, &format!("{path}.scopes[{index}]"))?;
+        }
         if proto::ScopeKind::try_from(scope.kind).is_err() {
             return Err(fail(
                 format!("{path}.scopes[{index}].kind"),
@@ -662,11 +665,16 @@ fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     Ok(())
 }
 
+/// A CSS class on a chart is a single nonempty token.
+pub fn valid_class(class: &str) -> bool {
+    !class.is_empty() && !class.chars().any(char::is_whitespace)
+}
+
 /// Checks the class names of a node, which stylesheets select: each is not empty and holds no
 /// whitespace.
 fn classes(classes: &[String], path: &str) -> Result<()> {
     for (index, class) in classes.iter().enumerate() {
-        if class.is_empty() || class.chars().any(char::is_whitespace) {
+        if !valid_class(class) {
             return Err(fail(
                 format!("{path}.classes[{index}]"),
                 "a class is not empty and holds no whitespace",

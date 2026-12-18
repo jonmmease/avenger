@@ -163,7 +163,7 @@ pub(crate) fn build(
             parent =
                 *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
                     let node = tree.add(parent, element);
-                    identify(&mut tree, node, &scope.id, &[]);
+                    identify_scope(&mut tree, node, scope);
                     node
                 });
             instance.get_or_insert(parent);
@@ -369,6 +369,16 @@ fn plot_attributes(
     }
 }
 
+fn identify_scope(tree: &mut StyleTree, node: NodeId, scope: &proto::Scope) {
+    identify(tree, node, &scope.id, &scope.classes);
+    if !scope.type_name.is_empty() {
+        tree.set_attribute(node, "type", &scope.type_name);
+    }
+    if let Some(module) = &scope.module {
+        tree.set_attribute(node, "module", module);
+    }
+}
+
 fn scope_element(scope: &proto::Scope) -> Element {
     match proto::ScopeKind::try_from(scope.kind) {
         Ok(proto::ScopeKind::Tool) => Element::Tool,
@@ -534,7 +544,7 @@ fn composition(
         let mut parent = plot_node;
         for scope in &view.scopes {
             parent = tree.add(parent, scope_element(scope));
-            identify(tree, parent, &scope.id, &[]);
+            identify_scope(tree, parent, scope);
             component.get_or_insert(parent);
         }
     }

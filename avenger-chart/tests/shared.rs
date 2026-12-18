@@ -43,9 +43,9 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             scopes: match component.is_empty() {
                 true => vec![],
                 false => vec![proto::Scope {
-                    panel_columns: vec![],
                     id: component.to_string(),
                     kind: proto::ScopeKind::Component as i32,
+                    ..Default::default()
                 }],
             },
             ..symbols(0)
@@ -71,9 +71,9 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     for bad_id in ["", "a.b", "a b"] {
         let bad = proto::CartesianLayer {
             scopes: vec![proto::Scope {
-                panel_columns: vec![],
                 id: bad_id.to_string(),
                 kind: proto::ScopeKind::Tool as i32,
+                ..Default::default()
             }],
             ..symbols(0)
         };
@@ -85,9 +85,9 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     }
     let bad_kind = proto::CartesianLayer {
         scopes: vec![proto::Scope {
-            panel_columns: vec![],
             id: "mean".to_string(),
             kind: 99,
+            ..Default::default()
         }],
         ..symbols(0)
     };
