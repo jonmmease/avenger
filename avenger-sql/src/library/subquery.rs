@@ -80,28 +80,24 @@ pub(crate) fn projected_control(value: Expr) -> Expr {
 /// component call inside `controls` supplies a guide side.
 pub(crate) fn component(
     value: Expr,
-    id: &str,
-    kind: avenger_chart::proto::ScopeKind,
+    scope: avenger_chart::proto::Scope,
     guide: Option<&str>,
     inherit: &[avenger_chart::proto::Channel],
     focus: Focus,
-    panels: &[String],
 ) -> Expr {
     use datafusion::logical_expr::lit;
-    let mut args = vec![
+    use prost::Message;
+    COMPONENT.call(vec![
         value,
-        lit(id),
+        lit(scope.encode_to_vec()),
         lit(guide.unwrap_or("")),
         lit(focus.as_str()),
-        lit(kind.as_str_name()),
         lit(inherit
             .iter()
             .map(|c| c.field_name())
             .collect::<Vec<_>>()
             .join(",")),
-    ];
-    args.extend(panels.iter().cloned().map(lit));
-    COMPONENT.call(args)
+    ])
 }
 
 /// Whether an instance of a component takes the keyboard focus, and who draws its focus ring.
@@ -197,7 +193,15 @@ impl ScalarUDFImpl for Component {
                 _ => Err(exec_datafusion_err!("invalid control kind")),
             };
         }
-        let id = literal_str(&args, 1, "id")?;
+        use prost::Message;
+        let Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Binary(Some(bytes)))) =
+            args.args.get(1)
+        else {
+            return Err(exec_datafusion_err!("missing component scope"));
+        };
+        let scope = avenger_chart::proto::Scope::decode(bytes.as_slice())
+            .map_err(|e| exec_datafusion_err!("invalid component scope: {e}"))?;
+        let id = &scope.id;
         let side = match literal_str(&args, 2, "guide side")? {
             "" => None,
             "top" => Some(avenger_chart::proto::Side::Top),
@@ -206,9 +210,9 @@ impl ScalarUDFImpl for Component {
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
         use avenger_chart::proto::ScopeKind;
-        let kind = ScopeKind::from_str_name(literal_str(&args, 4, "scope kind")?)
-            .ok_or_else(|| exec_datafusion_err!("invalid component scope"))?;
-        let inherit = literal_str(&args, 5, "inherited channels")?
+        let kind = ScopeKind::try_from(scope.kind)
+            .map_err(|_| exec_datafusion_err!("invalid component scope"))?;
+        let inherit = literal_str(&args, 4, "inherited channels")?
             .split_terminator(',')
             .map(|name| {
                 avenger_chart::resolve::inheritable_channels()
@@ -216,12 +220,9 @@ impl ScalarUDFImpl for Component {
                     .ok_or_else(|| exec_datafusion_err!("invalid inherited channel {name}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let panels = (6..args.args.len())
-            .map(|i| literal_str(&args, i, "panel column").map(str::to_owned))
-            .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         map_views(&args, side.is_some(), |chart| {
-            let chart = chart.with_panel_scope(id, kind, &panels);
+            let chart = chart.with_instance_scope(&scope);
             let chart = match (kind, side) {
                 (ScopeKind::Tool, _) => chart.fitting_no_scale(),
                 (_, Some(side)) => chart

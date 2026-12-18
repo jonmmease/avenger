@@ -720,6 +720,39 @@ async fn is_nan_takes_integers_and_nulls() {
 }
 
 #[test]
+fn standard_component_reference_lists_named_call_options() {
+    let library = Library::shared();
+    for (module, name, tool) in [
+        ("avenger.controls", "fps", false),
+        ("avenger.tools", "crosshair", true),
+    ] {
+        let entry = library
+            .module(module)
+            .unwrap()
+            .functions
+            .iter()
+            .find(|f| f.name == format!("{module}.{name}"))
+            .unwrap();
+        for option in ["id", "classes", "orient"] {
+            let present = !(tool && option == "orient");
+            assert_eq!(
+                entry.param_named(option).is_some(),
+                present,
+                "{name}.{option}"
+            );
+            assert_eq!(
+                entry.forms[0]
+                    .signature
+                    .args
+                    .iter()
+                    .any(|arg| arg.param == option && arg.named_only),
+                present
+            );
+        }
+    }
+}
+
+#[test]
 fn each_standard_module_analyzes_without_errors() {
     use avenger_sql::{analysis::MemberKind, library::standard::MODULES};
     for module in MODULES {

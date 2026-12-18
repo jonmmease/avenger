@@ -373,11 +373,11 @@ async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
     let constant = "CREATE COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
         FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 'text') AS chart; \
         END;\n\
-        FROM one_row |> SELECT vconcat(badge('a', id => 'one'), badge('b', id => 'two')) AS chart";
+        FROM one_row |> SELECT vconcat(badge('a', id => 'one', classes => ['First', 'chip']), badge('b', id => 'two')) AS chart";
     let rows = "CREATE COMPONENT badge(v FLOAT64, label STRING NOT AGGREGATE) BEGIN \
         FROM GROUP ROWS |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => FORMAT('%s %d', label, COUNT(v)), id => 'text') AS chart; \
         END;\n\
-        FROM penguins |> AGGREGATE vconcat(badge(body_mass_g, 'a', id => 'one'), badge(flipper_length_mm, 'b', id => 'two')) AS chart";
+        FROM penguins |> AGGREGATE vconcat(badge(body_mass_g, 'a', id => 'one', classes => ['First', 'chip']), badge(flipper_length_mm, 'b', id => 'two')) AS chart";
     for text in [constant, rows] {
         let session = pass::session();
         let analysis = pass::analysis(text);
@@ -403,6 +403,10 @@ async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
             .map(|layer| layer.identity.name())
             .collect();
         assert_eq!(ids, ["one.text", "two.text"], "{text}");
+        let first = &resolved.tree.layers[0].layer.scopes()[0];
+        assert_eq!(first.type_name, "badge");
+        assert_eq!(first.classes, ["First", "chip"]);
+        assert!(resolved.tree.layers[1].layer.scopes()[0].classes.is_empty());
     }
 }
 

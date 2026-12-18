@@ -33,8 +33,8 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `facet-row`, `facet-column`, `facet-wrap` | A composition grouped by a facet key | `role` |
 | `plot-area` | The drawing rectangle of a canvas, Cartesian, polar or geographic plot, including a guide plot | |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
-| `component` | The instance of a component in a plot or composition, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
-| `tool` | The instance of a tool in a plot, whose id is the instance's id, whose `mark` children are the marks of the tool's view, and whose `component` and `tool` children are its private parts. So `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`. Unlike `component`, `tool` does not take `offset`, because a tool overlays its host plot rather than standing beside it. | |
+| `component` | The instance of a component in a plot or composition, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | `type`, `module` |
+| `tool` | The instance of a tool in a plot, whose id is the instance's id, whose `mark` children are the marks of the tool's view, and whose `component` and `tool` children are its private parts. So `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`. Unlike `component`, `tool` does not take `offset`, because a tool overlays its host plot rather than standing beside it. | `type`, `module` |
 | `axis` | An axis | `channel`, `scale`, `kind` |
 | `legend` | A legend or a colorbar | `type`, `channel`, `scale`, `kind` |
 | `facet` | The header of a facet composition, with its title, labels, ticks and rule | `type` |
@@ -50,10 +50,14 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |
 
+SQL component and tool calls accept `classes`. For example, `component.primary[type=badge][module="team.ui"] mark` selects the marks of a `badge` instance with class `primary`. The `type` and `module` attributes use the ASCII lowercase declaration name and defining module path, even through an import alias. Script-local definitions omit `module`. IDs and classes retain their authored spelling.
+
 The attributes have these values:
 
 | Attribute | Value |
 |---|---|
+| `component[type]`, `tool[type]` | The SQL declaration name in ASCII lowercase |
+| `component[module]`, `tool[module]` | The defining module path in ASCII lowercase, absent for script-local definitions |
 | `plot[type]` | `canvas`, `cartesian`, `polar` or `geo` |
 | `plot[projection]` | The projection of a geo plot, such as `albers_usa` |
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
