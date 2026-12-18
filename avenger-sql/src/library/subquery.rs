@@ -60,6 +60,17 @@ pub(crate) fn chart(value: Expr) -> Expr {
     avenger_chart_datafusion::functions::CHART.call(vec![value])
 }
 
+/// A scalar layout or text box gets placement without a component scope.
+pub(crate) fn inline_control(value: Expr) -> Expr {
+    COMPONENT.call(vec![value, datafusion::logical_expr::lit("inline")])
+}
+
+/// Lifting can project a widget into a column. A projected value must
+/// already be a control, with its original side and inherited channels.
+pub(crate) fn projected_control(value: Expr) -> Expr {
+    COMPONENT.call(vec![value, datafusion::logical_expr::lit("projected")])
+}
+
 /// Qualify the view's event scope independently of its placement. Only a
 /// component call inside `controls` supplies a guide side.
 pub(crate) fn component(
@@ -167,6 +178,17 @@ impl ScalarUDFImpl for Component {
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         use datafusion::common::exec_datafusion_err;
+        if args.args.len() == 2 {
+            return match literal_str(&args, 1, "control kind")? {
+                "inline" => map_views(&args, true, |chart| {
+                    chart
+                        .as_guide(avenger_chart::proto::Side::Bottom)
+                        .map_err(|e| exec_datafusion_err!("{e}"))
+                }),
+                "projected" => map_views(&args, true, projected),
+                _ => Err(exec_datafusion_err!("invalid control kind")),
+            };
+        }
         let id = literal_str(&args, 1, "id")?;
         let side = match literal_str(&args, 2, "guide side")? {
             "" => None,
@@ -175,7 +197,7 @@ impl ScalarUDFImpl for Component {
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
-        use avenger_chart::proto::{node::Node, ScopeKind};
+        use avenger_chart::proto::ScopeKind;
         let kind = ScopeKind::from_str_name(literal_str(&args, 4, "scope kind")?)
             .ok_or_else(|| exec_datafusion_err!("invalid component scope"))?;
         let inherit = literal_str(&args, 5, "inherited channels")?
@@ -190,41 +212,69 @@ impl ScalarUDFImpl for Component {
             .map(|i| literal_str(&args, i, "panel column").map(str::to_owned))
             .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
-        let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
-        let array = args.args[0].to_array(args.number_rows)?;
-        let charts =
-            avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
-        let charts = charts
-            .into_iter()
-            .map(|chart| {
-                chart
-                    // Like a NULL child of layer(), an empty control takes no slot.
-                    // A childless layout() is still a real box.
-                    .filter(|chart| {
-                        side.is_none() || !matches!(chart.root().node, Some(Node::Empty(_)))
-                    })
-                    .map(|chart| {
-                        let chart = chart.with_panel_scope(id, kind, &panels);
-                        let chart = match (kind, side) {
-                            (ScopeKind::Tool, _) => chart.fitting_no_scale(),
-                            (_, Some(side)) => chart
-                                .as_control(side, &inherit)
-                                .map_err(|e| exec_datafusion_err!("component `{id}`: {e}"))?,
-                            _ => chart,
-                        };
-                        Ok(match focus {
-                            Focus::None => chart,
-                            Focus::Ring => chart.focusable(),
-                            Focus::OwnRing => chart.focusable().own_focus_ring(),
-                        })
-                    })
-                    .transpose()
+        map_views(&args, side.is_some(), |chart| {
+            let chart = chart.with_panel_scope(id, kind, &panels);
+            let chart = match (kind, side) {
+                (ScopeKind::Tool, _) => chart.fitting_no_scale(),
+                (_, Some(side)) => chart
+                    .as_control(side, &inherit)
+                    .map_err(|e| exec_datafusion_err!("component `{id}`: {e}"))?,
+                _ => chart,
+            };
+            Ok(match focus {
+                Focus::None => chart,
+                Focus::Ring => chart.focusable(),
+                Focus::OwnRing => chart.focusable().own_focus_ring(),
             })
-            .collect::<Result<Vec<_>>>()?;
-        let array =
-            avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;
-        Ok(ColumnarValue::Array(Arc::new(array)))
+        })
     }
+}
+
+fn projected(chart: avenger_chart::Chart) -> Result<avenger_chart::Chart> {
+    use avenger_chart::proto::node::Node;
+    use datafusion::common::exec_datafusion_err;
+    let root = chart.root();
+    if root.guide.is_some()
+        || matches!(root.node, Some(Node::Widget(_)))
+        || matches!(&root.node, Some(Node::Plot(p)) if p.guide.is_some())
+    {
+        return Ok(chart);
+    }
+    Err(exec_datafusion_err!(
+        "A chart column in `controls` must already contain a control. \
+         Pass `layout(...)` or `text_box(...)` directly, or wrap a plot in `layout(...)`"
+    ))
+}
+
+fn map_views(
+    args: &ScalarFunctionArgs,
+    hosted: bool,
+    map: impl Fn(avenger_chart::Chart) -> Result<avenger_chart::Chart>,
+) -> Result<ColumnarValue> {
+    use datafusion::common::exec_datafusion_err;
+    let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
+    let array = args.args[0].to_array(args.number_rows)?;
+    let charts =
+        avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
+    let charts = charts
+        .into_iter()
+        .map(|chart| {
+            chart
+                // Like a NULL child of layer(), an empty control takes no slot.
+                // A childless layout() is still a real box.
+                .filter(|chart| {
+                    !hosted
+                        || !matches!(
+                            chart.root().node,
+                            Some(avenger_chart::proto::node::Node::Empty(_))
+                        )
+                })
+                .map(&map)
+                .transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let array = avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;
+    Ok(ColumnarValue::Array(Arc::new(array)))
 }
 
 /// Read a correlated group after the join. A missing group is an empty

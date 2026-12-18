@@ -851,7 +851,31 @@ FROM penguins |> WHERE body_mass_g > 4000
                          tools => [snap(body_mass_g, 4200)]) AS chart
 ```
 
-A `CREATE COMPONENT` view can stand alone or sit beside a plot. Pass a component call in `controls => [...]` on a mark or a `layer` to place its whole view on one side of the plot. The call's `orient` overrides `OPTIONS (orient = ...)` on the definition. The default is `'bottom'`. A hosted component can return a plot, a text box, or a `layout` or `layout_agg` of these views. The array accepts widget and component calls. To host a layout, define a component that returns it. A component cannot be a positional argument of `layer(...)`.
+A `CREATE COMPONENT` view can stand alone or sit beside a plot. Pass a component call in `controls => [...]` on a mark or a `layer` to place its whole view on one side of the plot. The call's `orient` overrides `OPTIONS (orient = ...)` on the definition. The default is `'bottom'`. A hosted component can return a plot, a text box, or a `layout` or `layout_agg` of these views. A component cannot be a positional argument of `layer(...)`.
+
+For a one-off group, pass a scalar `layout(...)` directly in `controls`. You can also pass a `text_box(...)` as a separate label. Each call occupies one slot below the plot. The [toolbar](../examples/canvas/toolbar.av.sql) puts a swatch, a slider and its readout in one slot.
+
+```sql
+IMPORT MODULE avenger.controls.slider;
+DECLARE frame INT64 DEFAULT 35;
+
+FROM one_row
+|> AGGREGATE mark_canvas_rect(
+     x => 0, y => 0, width => frame, height => 24,
+     coord => canvas(view_box => [100, 24]),
+     controls => [
+       layout(
+         item(slider(&frame, domain => [0, 100], step => 1), flex_grow => 1),
+         text_box(frame, measure_over => [100]),
+         gap => 8, align_items => 'center'
+       )
+     ]
+   ) AS chart
+```
+
+The literal array takes direct calls to widgets, components, `layout` and `text_box`. Put marks or a `layer` inside a layout to give them independent coordinates and scales. To share coordinates with the host, put the marks in its `layer`. Each mark inside a layout aggregates the same group of input rows as the host. A scalar label can read a group key or an aggregate such as `COUNT(*)`.
+
+A hosted layout can contain nested layouts, labels, components, widgets and plots. A widget inside it occupies its own cell. Put a shared widget beside the group of panels instead of repeating the widget cell in every panel. A plot in a hosted view cannot have its own controls, title or attribution. An inline layout adds no component ID or keyboard focus stop. Its children keep their own IDs and bindings.
 
 The [player component](../examples/canvas/modules/transport.av.sql) puts a reset button, slider and frame number in one row. The [standalone player](../examples/canvas/player.av.sql) selects `player(&frame, id => 'player')` as its chart. The [hosted player](../examples/canvas/hosted-player.av.sql) uses `controls => [player(&frame, id => 'player')]` on a bar chart.
 
@@ -895,12 +919,12 @@ FROM penguins
    ) AS chart
 ```
 
-- Each side keeps widgets and components in call order. In CSS, `[guide=bottom]` selects a view on the bottom side. Use `layout[guide=bottom]`, `text-box[guide=bottom]` or `plot[guide=bottom]` to target a particular kind of view. The other values are `top`, `left` and `right`. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
+- Each side keeps controls in call order. In CSS, `[guide=bottom]` selects a view on the bottom side. Use `layout[guide=bottom]`, `text-box[guide=bottom]` or `plot[guide=bottom]` to target a particular kind of view. The other values are `top`, `left` and `right`. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
 - A layout occupies one slot. The host packs controls by minimum length, then shrinks them from their natural sizes or shares extra room among controls that can grow. Wrapping inside a slot uses the flex items' bases. Set `flex_wrap => 'wrap'` on the layout to enable it.
-- A component returning an empty chart, such as `layout(NULL)` or `layout_agg` over no rows, takes no slot. A childless `layout()` still creates a box.
-- Inside a hosted layout, an `item` with `position => 'absolute'` takes no space along the guide or across it. The host still places the whole component on its `orient` side.
+- An empty result, such as `layout(NULL)` or a component returning `layout_agg` over no rows, takes no slot. A childless `layout()` still creates a box.
+- Inside a hosted layout, an `item` with `position => 'absolute'` takes no space along the guide or across it. The whole layout stays in its guide slot.
 - A standalone row fills the available width. A hosted row stays compact unless a child can grow. For example, with 400 pixels after gaps, a 120-pixel button group and a 160-pixel player with `item(rail, flex_grow => 1)` get 120 and 280 pixels. With no growth, the player keeps 160 pixels. A stretched child can request space across a row or column. Grid layouts can grow along fractional tracks or stretched auto tracks.
-- The stylesheet sets `offset` to 12 pixels for both components and widgets. Each control sits that far from the near edge of its line. The largest offset in the line sets the gap between controls. Use `component#mass { offset: 20; }` to change the offset of one instance.
+- The stylesheet sets `offset` to 12 pixels for widgets, components and inline views. Use `layout.toolbar[guide] { offset: 4px; }` to change the gap for an inline group with class `toolbar`. Each control sits that far from the near edge of its line. The largest offset in the line sets the gap between controls. Use `component#mass { offset: 20; }` to change the offset of one instance.
 - Hosted views omit axes, grid lines, plot borders and legends by default. A local scale can request an axis or legend explicitly, for example `x(v, axis => title('Frame'))`. The view reserves space for it. Standalone views retain their usual guides.
 - A component fits its own scales by default. Add `OPTIONS (inherit_scales = ['color', 'size'])` to its definition to read those scales from a host without changing the host's domain, palette or legend. Each requested channel matches independently and exactly. If the host supplies `color` alone, the component still fits `size` locally. A host's `fill` cannot supply `color`. Standalone calls use local scales.
 - Several host layers can share a matching scale. If they use independent scales for a requested channel, share the scale or remove that channel from `inherit_scales`. Positions always stay local. Direct encodings such as `value('red')` bypass scales.

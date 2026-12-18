@@ -3275,7 +3275,7 @@ async fn only_requested_host_scales_are_read_without_fitting_or_merging() {
 }
 
 #[test]
-fn control_options_reject_invalid_channels_and_bare_layout_calls() {
+fn control_options_reject_invalid_channels() {
     for option in [
         "['x']",
         "['text']",
@@ -3296,11 +3296,218 @@ fn control_options_reject_invalid_channels_and_bare_layout_calls() {
             "{option}"
         );
     }
-    let bad = "FROM one_row |> AGGREGATE mark_symbol(x => 1,controls => [layout(text_box('A'))]) AS chart";
-    assert!(pass::analysis(bad)
-        .diagnostics
+}
+
+#[test]
+fn a_control_requires_an_eligible_direct_call() {
+    for bad in [
+        "mark_symbol(x => x)",
+        "layer(mark_symbol(x => x))",
+        "layout_agg(text_box(x))",
+        "hconcat(text_box(1))",
+        "x",
+        "42",
+        "IF(TRUE, text_box(1), NULL)",
+    ] {
+        let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [{bad}]) AS chart");
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, at)| msg.contains("controls") && at == bad),
+            "{bad} {errors:?}"
+        );
+    }
+    let bad = "FROM t |> AGGREGATE mark_symbol(x => x, controls => [layout(mark_symbol(x => x, controls => [text_box(1)]))]) AS chart";
+    assert!(pass::errors(bad)
         .iter()
-        .any(|d| d.message.contains("controls")));
+        .any(|(m, _)| m.contains("controls of its own")));
+}
+
+#[tokio::test]
+async fn a_projected_chart_cannot_bypass_the_control_root_check() {
+    for other in ["mark_rule(x => x)", "layout_agg(text_box(x))"] {
+        let sql = format!(
+            "FROM t |> AGGREGATE mark_symbol(x => x) AS host, {other} AS other
+            |> SELECT layer(host, controls => [other]) AS chart"
+        );
+        let error = pass::run(&sql).await.unwrap_err().join(" ");
+        assert!(error.contains("chart column in `controls`"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn an_inline_box_only_disappears_when_all_its_children_do() {
+    use avenger_chart::proto::node::Node;
+    let result = chart(
+        "FROM t |> AGGREGATE mark_symbol(x => x, controls => [
+        layout(), layout(NULL), layout(classes => ['swatch']),
+        layout(item(NULL, reserve => TRUE))
+    ]) AS chart",
+    )
+    .await;
+    let resolved = result.resolve();
+    let views = &resolved.tree.plots[0].plot.guide_views;
+    assert_eq!(views.len(), 3);
+    assert!(matches!(&views[1].node, Some(Node::Layout(l)) if l.classes == ["swatch"]));
+    assert!(matches!(&views[2].node, Some(Node::Layout(l)) if l.children.len() == 1));
+}
+
+#[tokio::test]
+async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
+    use avenger_chart::resolve::ControlRef;
+    let sql = "IMPORT MODULE avenger.controls.*;
+        DECLARE b BOOL DEFAULT TRUE;
+        DECLARE enabled BOOL DEFAULT TRUE;
+        CREATE COMPONENT chip()
+        OPTIONS (focusable = TRUE)
+        BEGIN FROM one_row |> SELECT text_box('Go') AS chart; END;
+        FROM t |> AGGREGATE mark_symbol(x => x, controls => [
+            layout(chip(id => 'inside'), checkbox(&b, id => 'leaf')),
+            checkbox(&enabled, id => 'sibling'),
+            chip(id => 'outside')
+        ]) AS chart";
+    let result = chart(sql).await;
+    let resolved = result.resolve();
+    let host = &resolved.tree.plots[0];
+    assert!(matches!(
+        host.controls.as_slice(),
+        [
+            ControlRef::View { .. },
+            ControlRef::Widget(_),
+            ControlRef::View { .. }
+        ]
+    ));
+    assert_eq!(host.plot.widgets[0].id, "sibling");
+    assert_eq!(resolved.tree.leaves.len(), 1);
+    assert_eq!(
+        resolved.tree.leaves[0].leaf.widget.as_ref().unwrap().id,
+        "leaf"
+    );
+    let Some(avenger_chart::proto::node::Node::Layout(row)) = &host.plot.guide_views[0].node else {
+        panic!()
+    };
+    let child = &row.children[0];
+    assert!(child.guide.is_none());
+    let scope = child.node.as_ref().unwrap().view().unwrap();
+    assert!(scope.focusable);
+    assert_eq!(scope.scopes[0].id, "inside");
+    let grouped = chart(
+        "IMPORT MODULE avenger.controls.checkbox;
+        DECLARE enabled BOOL DEFAULT TRUE;
+        CREATE COMPONENT switches(INOUT flag BOOL)
+        BEGIN
+            FROM one_row |> AGGREGATE layout(checkbox(&flag, id => 'check')) AS chart;
+        END;
+        FROM t |> AGGREGATE mark_symbol(x => x, controls => [
+            switches(&enabled, id => 'group')
+        ]) AS chart",
+    )
+    .await;
+    let grouped = grouped.resolve();
+    assert_eq!(
+        grouped.tree.leaves[0].leaf.widget.as_ref().unwrap().id,
+        "group.check"
+    );
+
+    let repeated = "IMPORT MODULE avenger.controls.checkbox;
+        DECLARE b BOOL DEFAULT TRUE;
+        FROM t |> EXTEND MOD(x,2) AS k
+        |> AGGREGATE mark_symbol(x => x, controls => [layout(checkbox(&b, id => 'leaf'))]) AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart,k) AS chart";
+    let error = pass::run(repeated).await.unwrap_err().join(" ");
+    assert!(error.contains("would draw twice"), "{error}");
+}
+
+#[tokio::test]
+async fn an_inline_toolbar_is_one_view_on_a_mark_or_a_layer() {
+    let toolbar = include_str!("../../examples/canvas/toolbar.av.sql");
+    for sql in [
+        toolbar.replace("controls => [", "controls => [text_box('Progress'),"),
+        toolbar
+            .replace(
+                "AGGREGATE mark_canvas_rect(",
+                "AGGREGATE layer(mark_canvas_rect(",
+            )
+            .replace("controls => [", "), controls => [text_box('Progress'),"),
+    ] {
+        let result = chart(&sql).await;
+        let tree = result.resolve();
+        let host = tree.tree.plots[0].plot;
+        assert_eq!(host.guide_views.len(), 2);
+        assert!(host.widgets.is_empty());
+        assert_eq!(tree.widgets.len(), 1);
+        assert_eq!(tree.tree.plots[1].host, Some(0));
+        for node in &host.guide_views {
+            assert_eq!(
+                node.guide.as_ref().unwrap().orient(),
+                avenger_chart::proto::Side::Bottom
+            );
+            assert!(node.node.as_ref().unwrap().view().is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_inline_group_keeps_local_marks_and_group_rows() {
+    use datafusion::arrow::array::Int64Array;
+    let result = chart(
+        "FROM UNNEST([1, 2, 100, 200]) AS x
+        |> EXTEND IF(x < 10, 'near', 'far') AS k, x * 10 AS local_x
+        |> AGGREGATE mark_symbol(x => x, controls => [
+          layout(layer(
+            mark_symbol(x => local_x, id => 'points', keys => ['local_x']),
+            mark_rule(x => local_x, interactive => FALSE)
+          )),
+          text_box(COUNT(*))
+        ]) AS chart GROUP BY k |> AGGREGATE facet_wrap(chart, k) AS chart",
+    )
+    .await;
+    let resolved = result.resolve();
+    assert_eq!(resolved.tree.plots.len(), 4);
+    for (i, panel) in resolved.tree.plots.chunks_exact(2).enumerate() {
+        assert_eq!(panel[1].host, Some(2 * i));
+        assert_eq!(panel[1].identity.panel_key(), panel[0].identity.panel_key());
+        assert_eq!(panel[1].layers.len(), 2);
+        let values = |layer: usize, name: &str| {
+            let column = resolved.tree.layers[layer]
+                .table
+                .column_by_name(name)
+                .unwrap();
+            let mut xs = column
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .to_vec();
+            xs.sort_unstable();
+            xs
+        };
+        let host = values(panel[0].layers.start, "x");
+        assert!(host == [1, 2] || host == [100, 200]);
+        let expected: Vec<_> = host.iter().map(|x| x * 10).collect();
+        for layer in panel[1].layers.clone() {
+            assert_eq!(values(layer, "local_x"), expected);
+        }
+    }
+    // The hosts share an axis. Each inset shares only its own pair of layers.
+    let mut groups: Vec<Vec<_>> = resolved
+        .scales
+        .iter()
+        .filter(|g| g.channel == avenger_chart::proto::Channel::X)
+        .map(|g| {
+            g.members
+                .iter()
+                .map(|m| resolved.tree.layers[m.layer].plot)
+                .collect()
+        })
+        .collect();
+    groups.sort();
+    assert_eq!(groups, [[0, 2], [1, 1], [3, 3]]);
+    for expr in ["text_box(x)", "layout(mark_symbol(x => SUM(SUM(x))))"] {
+        let sql = format!("FROM t |> AGGREGATE mark_symbol(x => x, controls => [{expr}]) AS chart");
+        assert!(!pass::errors(&sql).is_empty(), "{sql}");
+    }
 }
 
 #[tokio::test]

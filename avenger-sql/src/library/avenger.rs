@@ -86,8 +86,7 @@ const COORD_DOC: &str =
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
 const CONTROLS_DOC: &str =
-    "An array of widgets and components that draw as controls beside the plot, on the side of each control's \
-     `orient`, as `controls => [slider(&v, col, orient => 'top')]`.";
+    "An array of widgets, components, `layout(...)` or `text_box(...)` calls. An inline layout or label takes one slot below the plot. Use `layout(mark_symbol(...), ...)` for a separate plot. Widgets and components accept `orient`.";
 
 /// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so
 /// `base`'s own plot options apply.

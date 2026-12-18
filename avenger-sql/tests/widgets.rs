@@ -648,6 +648,19 @@ FROM penguins
 }
 
 #[tokio::test]
+async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
+    let sql = "IMPORT MODULE avenger.controls.*;
+        DECLARE f SELECTION;
+        FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*),
+          controls => [layout(range_slider(&f, body_mass_g), text_box(COUNT(*)),
+                              mark_symbol(x => bill_length_mm))] ORDER BY species) AS chart";
+    let lifted = mounted::lift(&pass::session(), sql).await.unwrap();
+    let live = chart(sql).await;
+    let staged = chart(&lifted.text).await;
+    assert_eq!(live, staged, "{}", lifted.text);
+}
+
+#[tokio::test]
 async fn a_layer_of_widgets_alone_has_no_plot() {
     let text = "DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;

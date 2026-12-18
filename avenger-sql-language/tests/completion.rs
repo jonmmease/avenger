@@ -1234,6 +1234,11 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     assert_eq!(found, ["tally"]);
     assert!(item(&completions, "slider").is_some());
     assert!(item(&completions, "radio").is_some());
+    assert!(item(&completions, "layout").is_some());
+    assert!(item(&completions, "text_box").is_some());
+    assert!(item(&completions, "mark_symbol").is_none());
+    let (_, inside) = components("FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [layout($0)]) AS chart");
+    assert!(item(&inside, "mark_symbol").is_some());
 
     // Statement completions include CREATE COMPONENT and CREATE TOOL.
     let (stmt_completions, _) = complete("C$0");

@@ -40,6 +40,10 @@ fn unimported_tools_and_controls_error_with_working_quick_fixes() {
             "avenger.controls",
         ),
         (
+            "DECLARE flag BOOL DEFAULT FALSE;\nFROM one_row |> AGGREGATE mark_symbol(x => 1, controls => [checkbox(&flag)]) AS chart",
+            "avenger.controls",
+        ),
+        (
             "DECLARE flag BOOL DEFAULT FALSE;\nFROM one_row |> AGGREGATE checkbox(&flag) AS chart",
             "avenger.controls",
         ),

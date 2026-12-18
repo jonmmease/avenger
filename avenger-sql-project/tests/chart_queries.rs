@@ -8607,6 +8607,66 @@ async fn player_stands_alone_or_in_a_guide_and_keeps_its_input_after_baking() {
 }
 
 #[tokio::test]
+async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
+    use avenger_chart::{
+        proto::{encoding::Kind, node::Node, Channel},
+        Chart,
+    };
+    use datafusion::arrow::util::display::array_value_to_string;
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(CHART, include_str!("../../examples/canvas/toolbar.av.sql"))
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        for frame in [35, 81] {
+            let values = [("frame".to_owned(), ScalarValue::Int64(Some(frame)))].into();
+            let batches = graph.run(&Default::default(), &values, None).await.unwrap();
+            let chart = Chart::from_bytes(chart_bytes(&batches[0])).unwrap();
+            let resolved = chart.resolve();
+            let tree = &resolved.tree;
+            let [bar, swatch] = tree.plots.as_slice() else {
+                panic!()
+            };
+            assert_eq!(swatch.host, Some(0));
+            let [view] = bar.plot.guide_views.as_slice() else {
+                panic!()
+            };
+            let Some(Node::Layout(row)) = &view.node else {
+                panic!()
+            };
+            assert!(matches!(row.children[1].node, Some(Node::Widget(_))));
+            let Some(Node::Text(label)) = &row.children[2].node else {
+                panic!()
+            };
+            assert_eq!(
+                array_value_to_string(chart.value(label.value.as_ref().unwrap()), 0).unwrap(),
+                frame.to_string()
+            );
+            for (layer, expected) in tree.layers.iter().zip([frame, 12]) {
+                let (_, width) = layer
+                    .mark
+                    .encodings()
+                    .find(|(c, _)| *c == Channel::Width)
+                    .unwrap();
+                let value = match width.kind.as_ref().unwrap() {
+                    Kind::DirectValue(v) => chart.value(v),
+                    Kind::DirectField(name) => layer.table.column_by_name(name).unwrap(),
+                    _ => panic!(),
+                };
+                assert_eq!(
+                    array_value_to_string(value, 0)
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap(),
+                    expected as f64
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
     use avenger_chart::{proto::Channel, resolve::ControlRef, Chart};
     let (_root, project) = one_partition().await;
