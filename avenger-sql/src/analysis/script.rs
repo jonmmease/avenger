@@ -6075,8 +6075,9 @@ fn js_allowed(values: &[ScalarValue], value: &ScalarValue) -> bool {
 pub(super) fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
-        // An array literal of such values, as `[0.0, 20.0]`.
-        Expr::ScalarFunction(call) if call.name() == "make_array" => {
+        Expr::ScalarFunction(call)
+            if matches!(call.name(), "make_array" | "struct" | "named_struct") =>
+        {
             call.args.iter().all(one_value)
         }
         Expr::Cast(cast) => one_value(&cast.expr),

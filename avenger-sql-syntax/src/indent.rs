@@ -100,8 +100,8 @@ fn case_elses(text: &str, tokens: &[Token]) -> Vec<usize> {
     for token in tokens {
         match token.kind {
             K::SEMICOLON => open.clear(),
-            K::L_PAREN | K::L_BRACK => open.push(false),
-            K::R_PAREN | K::R_BRACK => {
+            K::L_PAREN | K::L_BRACK | K::L_BRACE => open.push(false),
+            K::R_PAREN | K::R_BRACK | K::R_BRACE => {
                 // A `CASE` without its `END` closes with the bracket around it.
                 while open.last() == Some(&true) {
                     open.pop();
@@ -208,15 +208,16 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         let mut start = lines.start(offset);
         loop {
             let at = (before.iter()).position(|token| usize::from(token.range.start()) >= start);
-            let Some(at) = at.filter(|at| matches!(before[*at].kind, K::R_PAREN | K::R_BRACK))
+            let Some(at) =
+                at.filter(|at| matches!(before[*at].kind, K::R_PAREN | K::R_BRACK | K::R_BRACE))
             else {
                 return start;
             };
             let mut open = 0usize;
             let opener = (0..=at).rev().find(|index| {
                 match before[*index].kind {
-                    K::R_PAREN | K::R_BRACK => open += 1,
-                    K::L_PAREN | K::L_BRACK => open = open.saturating_sub(1),
+                    K::R_PAREN | K::R_BRACK | K::R_BRACE => open += 1,
+                    K::L_PAREN | K::L_BRACK | K::L_BRACE => open = open.saturating_sub(1),
                     _ => {}
                 }
                 open == 0
@@ -285,8 +286,8 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
             K::WORD if frames.is_empty() && blocks > 0 && is_word(text, token, "END") => {
                 blocks -= 1;
             }
-            K::L_PAREN | K::L_BRACK => frames.push(open(start, false)),
-            K::R_PAREN | K::R_BRACK => {
+            K::L_PAREN | K::L_BRACK | K::L_BRACE => frames.push(open(start, false)),
+            K::R_PAREN | K::R_BRACK | K::R_BRACE => {
                 // A `CASE` without its `END` closes with the bracket around it.
                 while frames.last().is_some_and(|frame| frame.case) {
                     frames.pop();
@@ -314,7 +315,7 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
 
     if let Some(first) = first {
         match first.kind {
-            K::R_PAREN | K::R_BRACK => {
+            K::R_PAREN | K::R_BRACK | K::R_BRACE => {
                 let frame = frames.iter().rev().find(|frame| !frame.case);
                 return Some(frame.map_or(top, |frame| match commented {
                     true => frame.items,
@@ -377,7 +378,7 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
             }
         }
     };
-    let opened = matches!(prev.kind, K::L_PAREN | K::L_BRACK);
+    let opened = matches!(prev.kind, K::L_PAREN | K::L_BRACK | K::L_BRACE);
     let item = prev.kind == K::COMMA || opened || head();
     // Whether `prev` is a binary operator that ends its line, as `AND` in `|> WHERE x AND`, so
     // that the chain continues on the line. A `*` continues one only after an operand, since
@@ -394,6 +395,7 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
                 | K::PARAM
                 | K::R_PAREN
                 | K::R_BRACK
+                | K::R_BRACE
         ),
     };
     let trailing = prev.kind == K::THIN_ARROW

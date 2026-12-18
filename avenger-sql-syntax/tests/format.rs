@@ -327,3 +327,18 @@ fn generic_bounds_format_as_part_of_the_signature() {
     assert!(text.contains("echo<T: INT64 | FLOAT64>(x T)"), "{text}");
     assert_eq!(format(&text, Role::Script), text);
 }
+
+#[test]
+fn aliases_and_braces_preserve_paths_and_named_fields() {
+    for sql in [
+        "create type Point as struct<x float64,y float64>; from one_row |> select new Point{y:1,x:2};",
+        "create function f(out g.Point) returns g.Point as (new g.Point {x:out.x,y:0});",
+        "create type P as struct<g.Point, key array<g.Point>>;",
+        "from one_row |> select struct {a:1, b: struct<x string> {x:'abc'}};",
+    ] {
+        let formatted = format(sql, Role::Script);
+        assert!(avenger_sql_syntax::parse(&formatted).ok(), "{formatted}");
+        assert_eq!(format(&formatted, Role::Script), formatted);
+        assert!(!formatted.contains(" :"), "{formatted}");
+    }
+}

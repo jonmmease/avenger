@@ -896,6 +896,7 @@ Expr =
 | ExtractExpr
 | ArrayExpr
 | StructExpr
+| BracedExpr
 | TupleExpr
 | ParenExpr
 | CallExpr
@@ -1042,7 +1043,11 @@ ArrayExpr =
 
 /// `STRUCT[<fields>](values)`
 StructExpr =
-  'struct' ('<' (StructField (',' StructField)* ','?)? '>')? '(' (AliasedExpr (',' AliasedExpr)* ','?)? ')'
+  'struct' ('<' (StructField (',' StructField)* ','?)? '>')? ('(' (AliasedExpr (',' AliasedExpr)* ','?)? ')' | BracedFields)
+
+BracedExpr = ('new' NamedType)? BracedFields
+BracedFields = '{' (BracedField (',' BracedField)* ','?)? '}'
+BracedField = Name ':' Expr
 
 /// `(a, b, ...)`, a tuple of two values or more.
 TupleExpr =

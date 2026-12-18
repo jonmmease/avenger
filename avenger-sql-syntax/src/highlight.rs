@@ -236,6 +236,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
             GENERIC_PARAM => NameRole::Type,
             LAMBDA_ARG | PARAMETER => NameRole::Parameter,
             DECLARE_STMT => NameRole::Variable,
+            BRACED_FIELD => NameRole::Field,
             OPTION_ENTRY => NameRole::Option,
             MEASURE => NameRole::Alias,
             PATTERN_DEFINITION => NameRole::PatternVariable,
