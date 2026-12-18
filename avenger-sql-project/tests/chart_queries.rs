@@ -8439,7 +8439,9 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
     let clock = ReplayClock::new(time(0));
     let (_root, project, _) = project_in(SessionContext::new_with_config(clock.config())).await;
     let sql = "IMPORT MODULE avenger.controls.fps;
-             FROM one_row |> SELECT layout(fps(id => 'left'),item(fps(id => 'right'),position=>'absolute',right=>8)) AS chart";
+             FROM one_row |> AGGREGATE mark_symbol(x => 1, controls => [
+                 fps(id => 'left'), item(fps(id => 'right'),position=>'absolute',right=>8)
+             ]) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let live = query.chart_graph().unwrap();
     let mut state = avenger_sql::bake::baked_session().unwrap().state();
@@ -8450,11 +8452,22 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
     for (graph, steps, interval) in [(&live, 30, 500), (&decoded, 45, 750)] {
         let check = |bytes: Vec<u8>, expected: &str| {
             let chart = Chart::from_bytes(bytes).unwrap();
-            let Some(Node::Layout(p)) = &chart.root().node else {
+            let Some(Node::Plot(p)) = &chart.root().node else {
                 panic!()
             };
-            assert_eq!(p.children.len(), 2);
-            for child in &p.children {
+            assert_eq!(p.guide_views.len(), 2);
+            assert_eq!(
+                p.guide_views[1]
+                    .guide
+                    .as_ref()
+                    .unwrap()
+                    .item
+                    .as_ref()
+                    .unwrap()
+                    .right,
+                "8px"
+            );
+            for child in &p.guide_views {
                 let Some(Node::Text(t)) = &child.node else {
                     panic!()
                 };
@@ -8614,53 +8627,59 @@ async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
     };
     use datafusion::arrow::util::display::array_value_to_string;
     let (_root, project) = one_partition().await;
-    let query = project
-        .run_chart(CHART, include_str!("../../examples/canvas/toolbar.av.sql"))
-        .await
-        .unwrap();
-    for graph in three_graphs(&[query]).await {
-        for frame in [35, 81] {
-            let values = [("frame".to_owned(), ScalarValue::Int64(Some(frame)))].into();
-            let batches = graph.run(&Default::default(), &values, None).await.unwrap();
-            let chart = Chart::from_bytes(chart_bytes(&batches[0])).unwrap();
-            let resolved = chart.resolve();
-            let tree = &resolved.tree;
-            let [bar, swatch] = tree.plots.as_slice() else {
-                panic!()
-            };
-            assert_eq!(swatch.host, Some(0));
-            let [view] = bar.plot.guide_views.as_slice() else {
-                panic!()
-            };
-            let Some(Node::Layout(row)) = &view.node else {
-                panic!()
-            };
-            assert!(matches!(row.children[1].node, Some(Node::Widget(_))));
-            let Some(Node::Text(label)) = &row.children[2].node else {
-                panic!()
-            };
-            assert_eq!(
-                array_value_to_string(chart.value(label.value.as_ref().unwrap()), 0).unwrap(),
-                frame.to_string()
-            );
-            for (layer, expected) in tree.layers.iter().zip([frame, 12]) {
-                let (_, width) = layer
-                    .mark
-                    .encodings()
-                    .find(|(c, _)| *c == Channel::Width)
-                    .unwrap();
-                let value = match width.kind.as_ref().unwrap() {
-                    Kind::DirectValue(v) => chart.value(v),
-                    Kind::DirectField(name) => layer.table.column_by_name(name).unwrap(),
-                    _ => panic!(),
+    let toolbar = include_str!("../../examples/canvas/toolbar.av.sql");
+    let floating = toolbar.replace("layout(", "item(layout(").replace(
+        "]\n       )",
+        "]\n       ), position => 'absolute', bottom => 12)",
+    );
+    assert_ne!(toolbar, floating);
+    for (sql, placed) in [(toolbar, false), (floating.as_str(), true)] {
+        let query = project.run_chart(CHART, sql).await.unwrap();
+        for graph in three_graphs(&[query]).await {
+            for frame in [35, 81] {
+                let values = [("frame".to_owned(), ScalarValue::Int64(Some(frame)))].into();
+                let batches = graph.run(&Default::default(), &values, None).await.unwrap();
+                let chart = Chart::from_bytes(chart_bytes(&batches[0])).unwrap();
+                let resolved = chart.resolve();
+                let tree = &resolved.tree;
+                let [bar, swatch] = tree.plots.as_slice() else {
+                    panic!()
+                };
+                assert_eq!(swatch.host, Some(0));
+                let [view] = bar.plot.guide_views.as_slice() else {
+                    panic!()
+                };
+                assert_eq!(view.guide.as_ref().unwrap().item.is_some(), placed);
+                let Some(Node::Layout(row)) = &view.node else {
+                    panic!()
+                };
+                assert!(matches!(row.children[1].node, Some(Node::Widget(_))));
+                let Some(Node::Text(label)) = &row.children[2].node else {
+                    panic!()
                 };
                 assert_eq!(
-                    array_value_to_string(value, 0)
-                        .unwrap()
-                        .parse::<f64>()
-                        .unwrap(),
-                    expected as f64
+                    array_value_to_string(chart.value(label.value.as_ref().unwrap()), 0).unwrap(),
+                    frame.to_string()
                 );
+                for (layer, expected) in tree.layers.iter().zip([frame, 12]) {
+                    let (_, width) = layer
+                        .mark
+                        .encodings()
+                        .find(|(c, _)| *c == Channel::Width)
+                        .unwrap();
+                    let value = match width.kind.as_ref().unwrap() {
+                        Kind::DirectValue(v) => chart.value(v),
+                        Kind::DirectField(name) => layer.table.column_by_name(name).unwrap(),
+                        _ => panic!(),
+                    };
+                    assert_eq!(
+                        array_value_to_string(value, 0)
+                            .unwrap()
+                            .parse::<f64>()
+                            .unwrap(),
+                        expected as f64
+                    );
+                }
             }
         }
     }
@@ -8708,5 +8727,58 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
             .scales
             .iter()
             .any(|g| g.channel == Channel::Size && g.members[0].fits));
+    }
+}
+
+#[tokio::test]
+async fn floating_badges_keep_facet_partitions_and_shared_sales_scale() {
+    use avenger_chart::{
+        proto::{node::Node, Channel},
+        Chart,
+    };
+    let (_root, project) = one_partition().await;
+    let sql = include_str!("../../examples/canvas/regions.av.sql");
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let resolved = chart.resolve();
+        let plots = &resolved.tree.plots;
+        assert_eq!(plots.len(), 2);
+        assert_ne!(plots[0].identity.panel_key(), plots[1].identity.panel_key());
+        let mut labels = Vec::new();
+        for plot in plots {
+            let [view] = plot.plot.guide_views.as_slice() else {
+                panic!()
+            };
+            assert_eq!(
+                view.guide
+                    .as_ref()
+                    .unwrap()
+                    .item
+                    .as_ref()
+                    .unwrap()
+                    .position_area,
+                "center"
+            );
+            let Some(Node::Text(t)) = &view.node else {
+                panic!()
+            };
+            labels.push(
+                datafusion::arrow::util::display::array_value_to_string(
+                    chart.value(t.value.as_ref().unwrap()),
+                    0,
+                )
+                .unwrap(),
+            );
+        }
+        labels.sort();
+        assert_eq!(labels, ["Peak 20", "Peak 200"]);
+        let groups: Vec<_> = resolved
+            .scales
+            .iter()
+            .filter(|g| g.channel == Channel::Y)
+            .collect();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members.len(), 2);
     }
 }

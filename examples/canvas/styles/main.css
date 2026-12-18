@@ -21,3 +21,25 @@ layout.dashboard > plot {
 }
 
 plot.field > plot-area { anchor-name: --field; }
+
+/* The same player returns to its guide slot on a narrow screen. */
+@container (width >= 600px) {
+  layout.transport[guide] {
+    position: absolute;
+    position-area: center;
+    top: 8px;
+    left: 12px;
+    right: 12px;
+    justify-self: stretch;
+    background: #f1f8f7;
+    border-radius: 6px;
+    padding: 6px;
+  }
+}
+
+/* The fitted field border can pass behind the meter as the canvas grows. */
+plot[type=canvas] > chart > text-box[role=fps][guide] {
+  background: #acdace;
+  color: #113c38;
+  font-weight: bold;
+}

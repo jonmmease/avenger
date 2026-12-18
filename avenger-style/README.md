@@ -116,6 +116,25 @@ The fields of the chart format follow the tree, so a field reads as a selector a
 
 An attribute selector on `mark[type]` or `scale[marks]` matches a node when it matches either form. `mark[type=bar]` selects the bars of Cartesian and polar plots, `mark[type=polar_bar]` selects the polar ones, and `mark[type^=polar_]` selects every mark of a polar plot. Either form gives the selector the same specificity.
 
+### Hosted controls
+
+Use the same positioning properties on a widget or on the root of a hosted view. For example, this rule moves a player into the chart on wide screens.
+
+```css
+@container (width >= 600px) {
+  layout.transport[guide] {
+    position: absolute;
+    position-area: center;
+    top: 8px;
+    left: 12px;
+    right: 12px;
+    justify-self: stretch;
+  }
+}
+```
+
+The default reference is the outer chart or local facet panel. With `position-area: center`, the control uses the drawing area and clips to it, including the fitted frame of a canvas. A missing or ambiguous anchor restores the normal slot. Shared widgets need a unique named anchor. Use `position: relative` to shift a control while keeping its space. Flex and grid item declarations on hosted roots have no effect on guide packing.
+
 ### Independent layouts
 
 A `layout` exposes its items directly, including nested layouts, text boxes, plots, compositions, widgets and reserved blanks. A direct item owns its title. A child selector can style the outer box, including its guides. Use `plot-area` to style the drawing surface separately.
