@@ -1626,3 +1626,18 @@ timestamp field to a date to count already grouped calendar dates. A string
 needs an explicit conversion to a date or timestamp before calling
 `daily_counts`. A list of keys must match the selected key column. Cast an
 empty list or a bare `NULL` if no other argument determines its type.
+
+### Calling a function
+
+Supply positional arguments before named ones. An ordinary parameter accepts
+its name with `=>`, including `SQRT(x => 4)`. A chained receiver fills the
+first position and a pipe `CALL` supplies the first table parameter. Neither
+can be supplied twice. Repeated arguments are positional. `CONCAT`,
+`ARRAY_CONCAT`, `COALESCE`, `GREATEST` and `LEAST` require at least one value.
+
+A default applies only to an omitted argument. A typed array keeps its
+element type. An inferred list of literals can take an element type from
+the other arguments. For example, `IFNULL([1], [1.5])` returns an
+`ARRAY<FLOAT64>`. Use an explicit cast to widen an `ARRAY<INT64>` column.
+The editor shows the declared signature while you type and can show the
+concrete parameter types once the call resolves.

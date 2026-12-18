@@ -277,11 +277,9 @@ impl Server {
         else {
             return answer(Value::Null);
         };
-        let units = |text: &str| match self.encoding {
-            Encoding::Utf8 => text.len() as u32,
-            Encoding::Utf16 => text.encode_utf16().count() as u32,
-            Encoding::Utf32 => text.chars().count() as u32,
-        };
+        // ParameterLabel offsets count UTF-16 units even when positions
+        // in the source document use a different encoding.
+        let units = |s: &str| s.encode_utf16().count() as u32;
         let signatures = (help.signatures.iter())
             .map(|signature| SignatureInformation {
                 label: signature.label.clone(),
@@ -290,10 +288,16 @@ impl Server {
                 parameters: Some(
                     (signature.parameters.iter())
                         .map(|parameter| ParameterInformation {
-                            label: ParameterLabel::LabelOffsets([
-                                units(&signature.label[..parameter.range.start]),
-                                units(&signature.label[..parameter.range.end]),
-                            ]),
+                            label: if self.label_offsets {
+                                ParameterLabel::LabelOffsets([
+                                    units(&signature.label[..parameter.range.start]),
+                                    units(&signature.label[..parameter.range.end]),
+                                ])
+                            } else {
+                                ParameterLabel::Simple(
+                                    signature.label[parameter.range.clone()].to_owned(),
+                                )
+                            },
                             documentation: (parameter.documentation.clone())
                                 .map(|text| Documentation::MarkupContent(markdown(text))),
                         })
@@ -305,7 +309,11 @@ impl Server {
         answer(SignatureHelp {
             signatures,
             active_signature: Some(help.active_signature as u32),
-            active_parameter: None,
+            active_parameter: (!self.per_signature_active)
+                .then(|| help.signatures.get(help.active_signature))
+                .flatten()
+                .and_then(|s| s.active_parameter)
+                .map(|i| i as u32),
         })
     }
 

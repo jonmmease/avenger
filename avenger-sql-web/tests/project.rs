@@ -143,6 +143,21 @@ async fn a_project_builds_its_charts_and_answers_an_editor() {
     assert!(references.iter().any(|found| found.path == CHART));
     assert!(references.iter().any(|found| found.definition));
 
+    let source="CREATE FUNCTION f(x STRING DEFAULT '⚽🦀', y INT64 DEFAULT 1 OPTIONS(description='The number.')) AS (y); FROM one_row |> SELECT f(y => 2) AS value";
+    project.set_text(CHART, source.into()).await.unwrap();
+    let at = source[..source.find("=> 2").unwrap() + 3]
+        .encode_utf16()
+        .count() as u32;
+    let help = project.signature_help(CHART, at).unwrap();
+    let form = &help.signatures[help.active_signature];
+    let parameter = &form.parameters[form.active_parameter.unwrap()];
+    assert_eq!(parameter.documentation.as_deref(), Some("The number."));
+    let units = form.label.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(
+        String::from_utf16(&units[parameter.start as usize..parameter.end as usize]).unwrap(),
+        "y: INT64 DEFAULT 1"
+    );
+
     // An alias renames at its definition and its use, and a one-line pipe formats onto lines.
     let aliased = "IMPORT MODULE sources.*; FROM sales |> SELECT region AS r, revenue \
                    |> AGGREGATE mark_bar(x => r, y => SUM(revenue)) AS chart";
