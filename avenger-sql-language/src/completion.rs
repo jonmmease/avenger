@@ -588,6 +588,7 @@ impl Document {
                             matches!(
                                 n.kind(),
                                 SyntaxKind::CREATE_TABLE_STMT
+                                    | SyntaxKind::CREATE_EVENT_STREAM_STMT
                                     | SyntaxKind::CREATE_EXTERNAL_TABLE_STMT
                                     | SyntaxKind::CREATE_VIEW_STMT
                                     | SyntaxKind::CREATE_FUNCTION_STMT
@@ -2087,7 +2088,7 @@ fn table_parameters(list: ast::ParamList, items: &mut Items) {
     for parameter in list.parameters() {
         if matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_))) {
             if let Some(name) = parameter.name().and_then(|n| n.text()) {
-                items.simple(name, CompletionKind::Table, None, rank::COLUMN);
+                items.simple(quote(&name), CompletionKind::Table, None, rank::COLUMN);
             }
         }
     }
