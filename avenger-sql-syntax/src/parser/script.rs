@@ -1124,6 +1124,7 @@ impl Parser<'_> {
     /// statements, each with its `;`, and `END`. The body holds the statements of a script, as the
     /// validation pass checks, in a module too.
     fn create_component(&mut self, tool: bool) {
+        self.generics();
         let noun = if tool { "tool" } else { "component" };
         let list = self.start();
         self.paren_list(|p| p.parameter(false), true);

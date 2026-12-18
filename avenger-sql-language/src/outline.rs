@@ -209,8 +209,16 @@ impl Document {
                     let Some(path) = create.name_path() else {
                         continue;
                     };
-                    let detail =
-                        (create.param_list()).map(|params| collapse(&params.syntax().to_string()));
+                    let detail = create.param_list().map(|params| {
+                        collapse(&format!(
+                            "{}{}",
+                            create
+                                .generic_list()
+                                .map(|g| g.syntax().to_string())
+                                .unwrap_or_default(),
+                            params.syntax()
+                        ))
+                    });
                     symbols.push(Symbol {
                         name: path_name(&path),
                         kind: SymbolKind::Component,

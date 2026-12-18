@@ -8,6 +8,8 @@
 //! target names the caller's variable. The view takes the place of each call of the instance, as
 //! a scalar subquery of one chart.
 
+use super::generic::{self, Evidence, Generics, Types};
+use crate::library::Ty;
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
 use datafusion::arrow::datatypes::DataType;
@@ -33,6 +35,7 @@ pub(crate) enum Mode {
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
+    pattern: Option<Ty>,
     pub definition: TextRange,
     pub name: String,
     pub mode: Mode,
@@ -67,6 +70,8 @@ pub(super) struct Target {
 /// A component or a tool of the script, by its `CREATE COMPONENT` or `CREATE TOOL`.
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
+    generics: Generics,
+    types: Types,
     /// The name as its `CREATE` writes it.
     pub name: String,
     /// Whether this definition is a tool (`CREATE ... TOOL`), which draws over a host plot in
@@ -738,6 +743,9 @@ impl super::Pass<'_> {
             return;
         };
         let name = names.join(".");
+        let Some(generics) = Generics::declare(self, create.generic_list()) else {
+            return;
+        };
         let is_tool = create.is_tool();
         let (title, noun) = match is_tool {
             true => ("Tool", "tool"),
@@ -951,6 +959,7 @@ impl super::Pass<'_> {
                 Some(avenger_sql_syntax::SyntaxKind::INOUT_KW) => Mode::InOut,
                 _ => Mode::In,
             };
+            let mut pattern = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
                 // The validation reports an `OUT` selection, and a selection without a mode is a
@@ -965,14 +974,18 @@ impl super::Pass<'_> {
                     continue;
                 }
                 Some(ast::ParamType::Type(_)) if selection => Some(DataType::Boolean),
-                Some(ast::ParamType::Type(ty)) => match crate::types::arrow_type(&ty) {
-                    Ok(ty) => Some(ty),
-                    Err(error) => {
-                        self.error(error.range, error.message);
+                Some(ast::ParamType::Type(ty)) => {
+                    let Some(t) = generics.pattern(self, &ty) else {
                         valid = false;
                         continue;
+                    };
+                    if generic::symbolic(&t) {
+                        pattern = Some(t);
+                        None
+                    } else {
+                        Some(t.arrow())
                     }
-                },
+                }
                 Some(ast::ParamType::AnyType(_)) => None,
                 // A table parameter is an error of the validation pass.
                 _ => return,
@@ -1022,6 +1035,7 @@ impl super::Pass<'_> {
                 None => None,
             };
             params.push(ComponentParam {
+                pattern,
                 definition: parameter
                     .name()
                     .expect("named parameter")
@@ -1037,6 +1051,12 @@ impl super::Pass<'_> {
             });
         }
         if !valid {
+            return;
+        }
+        if generics
+            .check_inputs(self, params.iter().filter_map(|p| p.pattern.as_ref()))
+            .is_none()
+        {
             return;
         }
         // A call names a component or tool of the scope, or this one, unless a function of the
@@ -1194,6 +1214,8 @@ impl super::Pass<'_> {
             return;
         }
         self.components.push(Component {
+            generics,
+            types: Types::new(),
             reads_rows: view_rows.is_some(),
             state_rows: state_rows.is_some(),
             name,
@@ -1708,6 +1730,91 @@ impl super::Pass<'_> {
         ok.then_some(args)
     }
 
+    fn specialize_head(
+        &mut self,
+        component: &mut Component,
+        args: &[Option<Argument>],
+        values: &mut [(String, datafusion::logical_expr::Expr)],
+        at: TextRange,
+    ) -> Option<()> {
+        let empty = datafusion::common::DFSchema::empty();
+        let scope = super::expr::Scope::constant(&empty, "a component argument");
+        let mut early = component.generics.needed(
+            component
+                .params
+                .iter()
+                .filter(|p| !p.row)
+                .filter_map(|p| p.pattern.as_ref()),
+        );
+        let mut evidence = Evidence::default();
+        for (p, arg) in component.params.iter_mut().zip(args) {
+            let (Some(pattern), Some((arg, _))) = (&p.pattern, arg) else {
+                continue;
+            };
+            if p.row {
+                continue;
+            }
+            if p.mode == Mode::In {
+                let (_, expr) = values.iter().find(|(n, _)| n == &p.name)?;
+                let input = self.call_input(expr, Some(arg), scope)?;
+                evidence.add(self, pattern, input, arg.range())?;
+            } else {
+                let Some((target, span)) = super::selection::single_name(arg) else {
+                    self.error(arg.range(), format!("Expected a variable for {}", p.name));
+                    return None;
+                };
+                // The normal target check records the use after inference.
+                let Some(var) = self
+                    .declared_variable(&target)
+                    .and_then(|name| self.variables.iter().find(|v| v.name == name))
+                else {
+                    self.error(span, format!("Unrecognized name: {target}"));
+                    return None;
+                };
+                let actual = Ty::of_arrow(&var.ty)?;
+                p.ty = Some(var.ty.clone());
+                evidence.observe(self, pattern, &actual, None, true, span)?;
+            }
+        }
+        let rows = component.generics.needed(
+            component
+                .params
+                .iter()
+                .filter(|p| p.row)
+                .filter_map(|p| p.pattern.as_ref()),
+        );
+        early.defer(&rows, &evidence);
+        component.types = early.resolve(self, &evidence, at)?;
+        for (p, arg) in component
+            .params
+            .iter_mut()
+            .zip(args)
+            .filter(|(p, _)| !p.row)
+        {
+            let Some(pattern) = &p.pattern else {
+                continue;
+            };
+            if generic::symbolic(&pattern.substitute(&component.types)) {
+                continue;
+            }
+            let t = generic::concrete(self, pattern, &component.types, at)?;
+            if let Some(actual) = &p.ty {
+                if !generic::same_type(&Ty::of_arrow(actual)?, &t) {
+                    self.error(at, format!("Target {} must have type {t}", p.name));
+                    return None;
+                }
+            } else {
+                p.ty = Some(t.arrow());
+            }
+            if p.mode == Mode::In {
+                let (_, value) = values.iter_mut().find(|(n, _)| n == &p.name)?;
+                *value =
+                    self.generic_value(value.clone(), &t, at, scope, arg.as_ref().map(|(s, _)| s))?;
+            }
+        }
+        Some(())
+    }
+
     /// The plans of the head of `instance`: the checks of its defining call, the bindings of its
     /// targets, and the instance's own variable of each `OUT` target that the call leaves out,
     /// which starts `NULL`.
@@ -1716,7 +1823,7 @@ impl super::Pass<'_> {
         let range = self.instances[instance].range();
         let call = self.instances[instance].call.clone();
         let id = self.instances[instance].id.clone();
-        let Some(component) = self.find_component(instance) else {
+        let Some(mut component) = self.find_component(instance) else {
             return Vec::new();
         };
         if let Some(parent) = self.instances[instance].parent {
@@ -1725,6 +1832,54 @@ impl super::Pass<'_> {
         let Some(args) = self.component_args(&component, &call) else {
             return Vec::new();
         };
+        // Account for all target markers even if another argument cannot be typed.
+        for (param, arg) in component.params.iter().zip(&args) {
+            if param.mode != Mode::In {
+                if let Some((value, marker)) = arg {
+                    self.target_marker(
+                        marker.as_ref(),
+                        value,
+                        &format!("{} {}", component.noun(), component.name),
+                    );
+                }
+            }
+        }
+        let early = if component.generics.is_empty() {
+            None
+        } else {
+            let Some(mut params) = self.instance_params(&component, &args) else {
+                if self.diagnostics.len() == errors {
+                    if let Some((param, _)) = component
+                        .params
+                        .iter()
+                        .zip(&args)
+                        .find(|(p, a)| p.mode == Mode::In && a.is_none() && p.default.is_none())
+                    {
+                        self.error(
+                            range,
+                            format!(
+                                "{} {} takes `{}`, a parameter without a DEFAULT",
+                                component.title(),
+                                component.name,
+                                param.name
+                            ),
+                        );
+                    } else {
+                        self.error(range, "Missing a component input");
+                    }
+                }
+                return Vec::new();
+            };
+            if self
+                .specialize_head(&mut component, &args, &mut params, range)
+                .is_none()
+            {
+                return Vec::new();
+            }
+            self.instances[instance].definition = Some(component.clone());
+            Some(params)
+        };
+
         let mut names = Vec::new();
         let mut plans = Vec::new();
         for (param, arg) in component.params.iter().zip(&args) {
@@ -1752,7 +1907,7 @@ impl super::Pass<'_> {
                 }
                 continue;
             }
-            let Some((value, marker)) = arg else {
+            let Some((value, _)) = arg else {
                 if param.mode == Mode::InOut {
                     self.error(
                         range,
@@ -1828,11 +1983,6 @@ impl super::Pass<'_> {
                 names.push((param.name.clone(), own));
                 continue;
             };
-            self.target_marker(
-                marker.as_ref(),
-                value,
-                &format!("{} {}", component.noun(), component.name),
-            );
             let Some((target, at)) = super::selection::single_name(value) else {
                 self.error(
                     value.syntax().text_range(),
@@ -1964,7 +2114,7 @@ impl super::Pass<'_> {
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
-        let Some(params) = self.instance_params(&component, &args) else {
+        let Some(params) = early.or_else(|| self.instance_params(&component, &args)) else {
             return plans;
         };
         // A call with an error binds nothing, so its body reports no errors of names it lacks.
@@ -2572,7 +2722,7 @@ impl super::Pass<'_> {
         definition: &Component,
         args: &[Option<Argument>],
         instance: usize,
-        bound: Vec<(String, datafusion::logical_expr::Expr)>,
+        mut bound: Vec<(String, datafusion::logical_expr::Expr)>,
         scope: super::expr::Scope,
         range: TextRange,
     ) -> Option<datafusion::logical_expr::Expr> {
@@ -2602,8 +2752,16 @@ impl super::Pass<'_> {
         let mut records = Vec::new();
         let mut made = Vec::new();
         let mut fields = Vec::new();
+        let mut evidence = Evidence::fixed(&definition.types);
         for (param, arg) in definition.params.iter().zip(args) {
             if !param.row {
+                if let (Some(pattern), Some((syntax, _))) = (&param.pattern, arg) {
+                    if param.mode == Mode::In && param.ty.is_none() {
+                        let (_, value) = bound.iter().find(|(n, _)| n == &param.name)?;
+                        let input = self.call_input(value, Some(syntax), arg_scope)?;
+                        evidence.add(self, pattern, input, syntax.range())?;
+                    }
+                }
                 continue;
             }
             // The head reported a row parameter that the call leaves out.
@@ -2624,6 +2782,21 @@ impl super::Pass<'_> {
             });
             made.extend((record >= first).then_some(record));
             records.push((param.name.clone(), record));
+            if let Some(t) = &param.pattern {
+                if param.column {
+                    let actual = if super::expr::is_chart_expr(&planned, arg_scope.schema) {
+                        Ty::Chart
+                    } else {
+                        Ty::of_arrow(&self.type_of(&planned, arg_scope)?)?
+                    };
+                    evidence.observe(self, t, &actual, None, true, value.range())?;
+                } else {
+                    let input = self.call_input(&planned, Some(value), arg_scope)?;
+                    evidence.add(self, t, input, value.range())?;
+                }
+                columns.push((param.name.clone(), planned));
+                continue;
+            }
             // A row argument of ANY TYPE keeps its own type.
             let Some(ty) = &param.ty else {
                 columns.push((param.name.clone(), planned));
@@ -2654,6 +2827,44 @@ impl super::Pass<'_> {
             }
             let planned = self.coerce_to(planned, &want, arg_scope)?;
             columns.push((param.name.clone(), planned));
+        }
+        if !definition.generics.is_empty() {
+            let types = definition.generics.resolve(self, &evidence, range)?;
+            let mut row_values = columns.iter_mut();
+            for (p, arg) in definition.params.iter().zip(args) {
+                let (_, value) = if p.row {
+                    row_values.next()?
+                } else if p.mode == Mode::In && p.ty.is_none() && p.pattern.is_some() {
+                    bound.iter_mut().find(|(n, _)| n == &p.name)?
+                } else {
+                    continue;
+                };
+                let Some(pattern) = &p.pattern else { continue };
+                let target = generic::concrete(self, pattern, &types, range)?;
+                if p.column
+                    && !generic::same_type(
+                        &if super::expr::is_chart_expr(value, arg_scope.schema) {
+                            Ty::Chart
+                        } else {
+                            Ty::of_arrow(&self.type_of(value, arg_scope)?)?
+                        },
+                        &target,
+                    )
+                {
+                    self.error(range, format!("Column {} must have type {target}", p.name));
+                    return None;
+                }
+                if !p.column {
+                    *value = self.generic_value(
+                        value.clone(),
+                        &target,
+                        range,
+                        arg_scope,
+                        arg.as_ref().map(|(s, _)| s),
+                    )?;
+                }
+            }
+            self.instances[instance].definition.as_mut()?.types = types;
         }
         self.bindings[instance].as_mut()?.fields = fields;
         if self.projects_input(instance) {

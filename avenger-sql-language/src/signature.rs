@@ -224,7 +224,7 @@ impl From<&ast::CreateFunctionStmt> for Header {
 impl From<&ast::CreateComponentStmt> for Header {
     fn from(create: &ast::CreateComponentStmt) -> Self {
         Header {
-            generics: None,
+            generics: create.generic_list(),
             path: create.path(),
             params: create.param_list(),
             returns: None,
