@@ -217,6 +217,35 @@ impl Document {
                 .filter_map(ast::GenericList::cast)
                 .find(|g| g.range().contains_range(renamed.range()));
             if let Some(list) = list {
+                // Capturing an alias in NEW can remove its link without adding
+                // a use of the renamed parameter in an unplanned branch.
+                let owner = list.syntax().parent().expect("generic owner").text_range();
+                for usage in &self.model().names {
+                    let Definition::TypeAlias {
+                        definition, item, ..
+                    } = &usage.definition
+                    else {
+                        continue;
+                    };
+                    let at = moved(usage.range);
+                    if !owner.contains_range(at) {
+                        continue;
+                    }
+                    let preserved = renamed_document.model().names.iter().any(|u| {
+                        let Definition::TypeAlias {
+                            definition: new,
+                            item: id,
+                            ..
+                        } = &u.definition
+                        else {
+                            return false;
+                        };
+                        u.range == at && *new == definition.map(moved) && item == id
+                    });
+                    if !preserved {
+                        return Err(format!("The rename to `{name}` hides a type alias"));
+                    }
+                }
                 let count = list
                     .generic_params()
                     .filter_map(|p| p.name()?.text())

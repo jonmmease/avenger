@@ -522,3 +522,23 @@ fn type_parameters_have_a_local_namespace() {
     assert_eq!(doc.rename(at, "ValueType").unwrap().len(), 3);
     assert!(doc.rename(at, "INT64").is_err());
 }
+
+#[test]
+fn generic_body_references_do_not_depend_on_calls_or_branch_selection() {
+    let sql = "CREATE TYPE Point AS STRUCT<x INT64>;
+        CREATE TABLE FUNCTION f<Item>(src ANY TABLE, v COLUMN<Item> OF src) AS (
+        FROM src |> IF Item IS ARRAY<Item> THEN (|> SELECT NEW Point{x:1} AS p)
+        ELSE (|> SELECT STRUCT<x Item>{x: CAST(v AS Item)} AS p, ARRAY<Item>[] AS a))";
+    for calls in [
+        "",
+        "; FROM penguins |> CALL f(species); FROM penguins |> CALL f(body_mass_g)",
+    ] {
+        let doc = document(&format!("{sql}{calls}"));
+        let at = find(&doc, "Item", 0);
+        for i in 1..7 {
+            assert_eq!(target(&doc, "Item", i), Some(("Item", usize::from(at))));
+        }
+        assert_eq!(doc.rename(at, "Other").unwrap().len(), 7);
+        assert!(doc.rename(at, "Point").is_err());
+    }
+}
