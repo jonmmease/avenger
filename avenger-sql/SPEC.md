@@ -37,7 +37,7 @@ FROM penguins
 - `CREATE VIEW v AS (query)` expands the query at each read. The optimizer can push a filter into a view. A materialized table holds all its rows outside the evictable query cache and stops that pushdown. Each table or view needs a distinct name. A view takes neither a column list nor a timer.
 - `CREATE TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
 - `CREATE EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO}` name a table of files for the statements that follow. An import may precede a `DECLARE` so its default can read an imported table.
-- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. Pass a relation with `TABLE name` or `(FROM ...)`, or use `|> CALL` to bind the first table parameter. `ANY TABLE` sees all columns. `TABLE<x INT64, y FLOAT64>` matches columns by name without regard to case, coerces compatible types and exposes just the declared columns in that order. A missing, ambiguous or incompatible column is an error. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
+- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, `TABLE<...>` or a table function selector or output name. A table function's body is a query. Pass a relation with `TABLE name` or `(FROM ...)`, or use `|> CALL` to bind the first table parameter. `ANY TABLE` sees all columns. `TABLE<x INT64, y FLOAT64>` matches columns by name without regard to case, coerces compatible types and exposes just the declared columns in that order. A missing, ambiguous or incompatible column is an error. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
 - `CREATE FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
@@ -953,6 +953,46 @@ FROM cells
 - `|> WITH RECURSIVE name AS (query)` lets each query of the clause read each name of the clause. A query that reads its own name is recursive: its last operator is `|> UNION {ALL | DISTINCT} (term)` with one argument, the term, which reads the name, and the operators before it don't. `WITH DEPTH` follows the query, as in `name AS (query) WITH DEPTH MAX 10`.
 - A recursion runs at most 500 runs after its input, and a row of one more run is an error. A recursion doesn't read a column of the query around it.
 
+## Table function parameters
+
+A table function can select fields by role. Here the same definition can summarize a different measure or group by a different set of columns on each call.
+
+```sql
+IMPORT MODULE fixture.*;
+CREATE TABLE FUNCTION summarize(
+    src ANY TABLE,
+    measure COLUMN<FLOAT64> OF src,
+    keys COLUMNS OF src DEFAULT []
+) AS (
+    FROM src
+    |> AGGREGATE SUM(measure) AS total GROUP BY keys
+);
+
+FROM sales |> CALL summarize(units, [region, month]);
+FROM summarize(keys => [region], measure => units, src => TABLE sales);
+```
+
+A pipe binds the first table parameter. In either call, positional arguments precede named arguments. A selector takes an unqualified identifier from the named relation. `COLUMNS` also accepts a list of identifiers, in order, with no repetitions. The optional type applies to each read. It leaves the source columns unchanged.
+
+Use `measure` or `COLUMN(measure)` to read the selected field. A qualified name such as `src.measure` always reads the literal field. `keys` or `COLUMNS(keys)` expands in `SELECT`, `GROUP BY`, `PARTITION BY` and `ORDER BY`. An empty list contributes no keys. Use the explicit spelling in `USING` and `SELECT * EXCEPT`. A selector follows a direct read through a rename. Dropping it and creating a new field with the same name makes the selector invalid.
+
+```sql
+IMPORT MODULE fixture.*;
+CREATE TABLE FUNCTION annotate(src ANY TABLE, flag COLUMN NAME DEFAULT NULL)
+RETURNS TABLE<src.*, COLUMN(flag) BOOL> AS (
+    FROM src
+    |> IF flag IS NOT NULL THEN (
+        |> EXTEND FALSE AS COLUMN(flag)
+    )
+);
+
+FROM sales |> CALL annotate(flag => imputed);
+```
+
+`COLUMN NAME` takes an output identifier or a nonempty string literal. A null default permits omission or an explicit `NULL`. Either choice omits the field from the result. A required name or a named default rejects `NULL`. Test presence in a pipe `IF`. A name cannot supply a runtime value.
+
+A leading `src.*` includes all visible input fields, even selected ones. `src.* EXCEPT (keys, measure)` omits the fields bound to those selectors. Each remaining field keeps its original type. Declare any additional columns after the star. `AS COLUMN(measure)` uses the name of a single input selector and `AS COLUMN(flag)` uses an output name. Result names must be unique.
+
 ## Choices of a pipeline
 
 Use `IF` to choose which operators the analyzer plans. Use `CASE` to choose a result when a query runs. In both forms the first true condition wins. False and null continue to the next condition. An omitted `ELSE` passes through the input, just like `ELSE ()`.
@@ -1136,7 +1176,8 @@ SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 
 CREATE TABLE samples (seq INT64, chance FLOAT64) AS (
     FROM avenger.previous.samples
-    |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'gap' |> SELECT seq, value.gap)
+    |> UNION ALL (FROM NEW_EVENTS(avenger.events)
+                  |> WHERE variable = 'gap' |> SELECT seq, value.gap)
     |> ORDER BY seq DESC |> LIMIT 3
 );
 FROM samples |> AGGREGATE COUNT(*) AS chances, AVG(chance) AS mean

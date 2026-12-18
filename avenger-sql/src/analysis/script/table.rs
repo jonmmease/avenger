@@ -239,6 +239,36 @@ impl Pass<'_> {
             Some(e) => vec![e.clone()],
             None => Vec::new(),
         };
+        if let Some(expr) = arg.filter(|_| self.inline_depth == 0 && self.module_context.is_empty())
+        {
+            let choices = rows
+                .columns
+                .iter()
+                .filter(|col| {
+                    !col.name.is_empty()
+                        && rows
+                            .columns
+                            .iter()
+                            .filter(|c| c.name.eq_ignore_ascii_case(&col.name))
+                            .count()
+                            == 1
+                        && selector.ty.as_ref().is_none_or(|want| {
+                            rows.ty(col)
+                                .as_ref()
+                                .and_then(Ty::of_arrow)
+                                .is_some_and(|found| coercion(&found, false, want).is_some())
+                        })
+                })
+                .map(|c| {
+                    let selected = members
+                        .iter()
+                        .find(|e| identifier(e).is_some_and(|n| n.eq_ignore_ascii_case(&c.name)))
+                        .map(|e| e.range());
+                    (Self::column_info(c, &rows.vars, rows.schema()), selected)
+                })
+                .collect();
+            self.model.selector_scopes.push((expr.range(), choices));
+        }
         let mut fields = Vec::new();
         for member in members {
             let at = member.range();
@@ -259,6 +289,8 @@ impl Pass<'_> {
                 self.error(at, format!("Ambiguous or repeated input column {name}"));
                 return None;
             }
+            let info = Self::column_info(col, &rows.vars, rows.schema());
+            self.use_name(at, Definition::Column(info));
             if let Some(want) = &selector.ty {
                 let Some(found) = rows.ty(col).as_ref().and_then(Ty::of_arrow) else {
                     self.error(at, format!("Unsupported selector type for column {name}"));

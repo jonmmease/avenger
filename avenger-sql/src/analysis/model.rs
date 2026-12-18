@@ -4,6 +4,9 @@
 use avenger_sql_syntax::{FunctionRole, Offset as TextSize, TextRange};
 use datafusion::arrow::datatypes::DataType;
 
+/// One candidate column and the range of the argument that already selects it.
+pub type SelectorColumn = (Column, Option<TextRange>);
+
 /// The semantic model of a script.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
@@ -18,6 +21,9 @@ pub struct Model {
     pub byte_masks: Vec<TextRange>,
     /// Element aliases and fields visible inside an ARRAY_SORT ordering clause.
     pub sort_scopes: Vec<(TextRange, Vec<Column>)>,
+    /// Columns available to a table selector, after the source and read type are known.
+    /// An output identifier has an empty scope, even in a pipe call.
+    pub selector_scopes: Vec<(TextRange, Vec<SelectorColumn>)>,
     /// Each string literal that a parameter takes as one value of a set.
     pub enum_values: Vec<EnumValue>,
     /// The range of each string literal that holds Typst markup: an argument, or an item of an

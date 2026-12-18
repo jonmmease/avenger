@@ -79,11 +79,26 @@ impl Document {
         let root = self.root();
         let (list, call) = call_at(&root, offset)?;
         let name = callee(&call)?;
-        let at = at(&list, offset);
+        let mut at = at(&list, offset);
         // A constructor of a chart's option comes before a temporary function of its name.
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
         if let (false, Some(header)) = (contextual, temporary_header(&root, &name, offset)) {
+            if call.kind() == SyntaxKind::PIPE_CALL {
+                let table = header.params.as_ref().and_then(|list| {
+                    list.parameters().position(|p| {
+                        matches!(
+                            p.param_type(),
+                            Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
+                        )
+                    })
+                });
+                if let (Some(slot), Some(index)) = (table, at.position.as_mut()) {
+                    if *index >= slot {
+                        *index += 1;
+                    }
+                }
+            }
             return Some(SignatureHelp {
                 signatures: vec![temporary_signature(&header, &at)],
                 active_signature: 0,
@@ -94,7 +109,6 @@ impl Document {
         let mut resolved = (self.model().calls.iter())
             .rfind(|form| form.range == call.text_range())
             .and_then(|form| form.index);
-        let mut at = at;
         // The ordering clause belongs to the array even when it is the receiver.
         if function.name == "ARRAY_SORT"
             && list.order_by().is_some_and(|o| o.range().start() <= offset)

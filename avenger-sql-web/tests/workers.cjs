@@ -64,6 +64,11 @@ async function check() {
       if (!completion?.items.some(item => item.label === "AIR_TIME")) throw Error("Lost schema");
       if (!(await project.language("diagnostics", probe)).length) throw Error("Lost changes");
 
+      const selector = "IMPORT MODULE sources.*; CREATE TABLE FUNCTION pick(src ANY TABLE, field COLUMN OF src) AS (FROM src |> SELECT field); FROM flights |> CALL pick(DISTANCE)";
+      await project.setText(probe, selector);
+      const fields = await project.language("completions", probe, selector.indexOf("DISTANCE"));
+      if (!fields.items.some(item => item.label === "AIR_TIME")) throw Error("Missing selector completion");
+
       await project.restartQuery();
       await project.setText(path, text.replace("DISTANCE", "AIR_TIME"));
       if (!(await project.charts(path))[0]?.length) throw Error("The next preview failed");
