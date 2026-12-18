@@ -665,6 +665,7 @@ impl Pass<'_> {
             ast::Expr::ExtractExpr(extract) => self.extract(extract, scope),
             ast::Expr::ArrayExpr(array) => self.array(array, scope),
             ast::Expr::StructExpr(structure) => self.structure(structure, scope),
+            ast::Expr::BracedExpr(b) => self.constructor(b, None, scope),
             ast::Expr::TupleExpr(tuple) => {
                 let values: Vec<Option<Expr>> = tuple
                     .exprs()
@@ -3029,7 +3030,7 @@ impl Pass<'_> {
 
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {
         let range = cast_expr.syntax().text_range();
-        let value = self.child(cast_expr.expr(), scope);
+
         let target = cast_expr.ty()?;
         if let Some(clause) = cast_expr.format_clause() {
             self.error(
@@ -3047,7 +3048,7 @@ impl Pass<'_> {
                 return None;
             }
         };
-        let value = value?;
+        let value = self.typed_child(&cast_expr.expr()?, Ty::of_arrow(&target).as_ref(), scope)?;
         let from = self.type_of(&value, scope)?;
         let target = Self::refine_interval(target, &from);
         let castable = match (Ty::of_arrow(&from), Ty::of_arrow(&target)) {
@@ -3148,7 +3149,7 @@ impl Pass<'_> {
 
     fn array(&mut self, array: &ast::ArrayExpr, scope: Scope) -> Option<Expr> {
         let range = array.syntax().text_range();
-        let elements: Vec<Option<Expr>> = array.exprs().map(|e| self.expr(&e, scope)).collect();
+
         let declared = match array.ty() {
             Some(ty) => match self.aliases.resolve(&ty) {
                 Ok(ty) => Some(Ty::of_arrow(&ty)?),
@@ -3159,7 +3160,10 @@ impl Pass<'_> {
             },
             None => None,
         };
-        let elements: Vec<Expr> = elements.into_iter().collect::<Option<_>>()?;
+        let elements: Vec<Expr> = array
+            .exprs()
+            .map(|e| self.typed_child(&e, declared.as_ref(), scope))
+            .collect::<Option<_>>()?;
         scope.schema?;
         let (elements, ty) = match declared {
             Some(ty) => {
@@ -3192,15 +3196,162 @@ impl Pass<'_> {
         Some(cast(make_array(elements), list))
     }
 
+    /// Only explicit construction sites can give bare braces a shape.
+    fn typed_child(&mut self, expr: &ast::Expr, target: Option<&Ty>, scope: Scope) -> Option<Expr> {
+        match unparen(expr.clone())? {
+            ast::Expr::BracedExpr(b) => self.constructor(&b, target, scope),
+            _ => self.expr(expr, scope),
+        }
+    }
+
+    fn constructor(
+        &mut self,
+        b: &ast::BracedExpr,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let fields = b.braced_fields()?;
+        if let Some(named) = b.named_type() {
+            let data = self
+                .aliases
+                .resolve(&ast::Type::NamedType(named.clone()))
+                .map_err(|e| self.error(e.range, e.message))
+                .ok()?;
+            let target = Ty::of_arrow(&data)?;
+            if !matches!(target, Ty::Struct(_)) {
+                self.error(
+                    named.range(),
+                    format!(
+                        "NEW requires a struct alias, but {} is {target}",
+                        named.syntax()
+                    ),
+                );
+                return None;
+            }
+            self.braced(&fields, Some(&target), false, scope)
+        } else if let Some(ty) = expected {
+            self.braced(&fields, Some(ty), false, scope)
+        } else {
+            self.error(b.range(),"Unable to infer a type for braced constructor. Use NEW with a struct alias or STRUCT");
+            None
+        }
+    }
+
+    fn braced(
+        &mut self,
+        fields: &ast::BracedFields,
+        expected: Option<&Ty>,
+        ordered: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let mut seen = std::collections::HashSet::new();
+        let mut inputs = Vec::new();
+        for field in fields.braced_fields() {
+            let key = field.name()?;
+            let name = key.text()?;
+            if !seen.insert(name.to_ascii_lowercase()) {
+                self.error(key.range(), format!("Duplicate field {name}"));
+                return None;
+            }
+            inputs.push((name, key.range(), field.expr()?));
+        }
+        let mut args = Vec::new();
+        if let Some(ty) = expected {
+            let Ty::Struct(shape) = ty else {
+                self.error(fields.range(), format!("Braces require a struct, got {ty}"));
+                return None;
+            };
+            let mut positions = std::collections::HashMap::new();
+            for (i, (name, _)) in shape.iter().enumerate() {
+                if name.is_empty() || positions.insert(name.to_ascii_lowercase(), i).is_some() {
+                    self.error(
+                        fields.range(),
+                        "A braced constructor requires unique named fields",
+                    );
+                    return None;
+                }
+            }
+            let mut values = vec![None; shape.len()];
+            for (index, (name, at, expr)) in inputs.into_iter().enumerate() {
+                let Some(&i) = positions.get(&name.to_ascii_lowercase()) else {
+                    self.error(at, format!("Unknown field {name} in {ty}"));
+                    return None;
+                };
+                if ordered && i != index {
+                    self.error(
+                        at,
+                        format!("Expected field {} in declaration order", shape[index].0),
+                    );
+                    return None;
+                }
+                values[i] = Some(expr);
+            }
+            if let Some(i) = values.iter().position(Option::is_none) {
+                self.error(
+                    fields
+                        .syntax()
+                        .last_token()
+                        .map_or(fields.range(), |t| t.text_range()),
+                    format!("Missing field {}", shape[i].0),
+                );
+                return None;
+            }
+            for ((name, target), expr) in shape.iter().zip(values) {
+                let expr = expr?;
+                let value = self.typed_child(&expr, Some(target), scope)?;
+                let (source, _) = self.observed(&value, scope)?;
+                let target = target.join_intervals(&[&source]);
+                if library::form::coercion(&source, matches!(value, Expr::Literal(..)), &target)
+                    .is_none()
+                {
+                    self.error(
+                        expr.range(),
+                        format!("Field {name} expects {target}, got {source}"),
+                    );
+                    return None;
+                }
+                args.extend([
+                    self.string_literal(name),
+                    self.coerce_to(value, &target, scope)?,
+                ]);
+            }
+        } else {
+            for (name, _, expr) in inputs {
+                args.extend([self.string_literal(&name), self.expr(&expr, scope)?]);
+            }
+        }
+        if args.is_empty() {
+            self.error(
+                fields.range(),
+                "A struct constructor needs at least one field",
+            );
+            return None;
+        }
+        Some(core::named_struct(args))
+    }
+
     fn structure(&mut self, structure: &ast::StructExpr, scope: Scope) -> Option<Expr> {
         let range = structure.syntax().text_range();
-        let declared: Vec<(Option<String>, Option<ast::Type>)> = structure
-            .struct_fields()
-            .map(|field| (field.name().and_then(|name| name.text()), field.ty()))
-            .collect();
+        let mut declared = Vec::new();
+        for field in structure.struct_fields() {
+            let data = self
+                .aliases
+                .resolve(&field.ty()?)
+                .map_err(|e| self.error(e.range, e.message))
+                .ok()?;
+            declared.push((
+                field.name().and_then(|n| n.text()).unwrap_or_default(),
+                Ty::of_arrow(&data)?,
+            ));
+        }
+        if let Some(fields) = structure.braced_fields() {
+            let target = structure.lt().map(|_| Ty::Struct(declared));
+            return self.braced(&fields, target.as_ref(), true, scope);
+        }
         let values: Vec<(Option<Expr>, String)> = structure
             .aliased_exprs()
-            .map(|aliased| {
+            .enumerate()
+            .map(|(index, aliased)| {
                 let name = match aliased.alias().and_then(|alias| alias.name()) {
                     Some(name) => name.text().unwrap_or_default(),
                     None => aliased
@@ -3208,7 +3359,12 @@ impl Pass<'_> {
                         .map(|expr| inferred_name(&expr))
                         .unwrap_or_default(),
                 };
-                (self.child(aliased.expr(), scope), name)
+                (
+                    aliased.expr().and_then(|e| {
+                        self.typed_child(&e, declared.get(index).map(|(_, ty)| ty), scope)
+                    }),
+                    name,
+                )
             })
             .collect();
         if !declared.is_empty() && declared.len() != values.len() {
@@ -3227,17 +3383,9 @@ impl Pass<'_> {
             let mut value = value?;
             let mut name = name;
             if let Some((declared_name, ty)) = declared.get(index) {
-                if let Some(declared_name) = declared_name {
+                if !declared_name.is_empty() {
                     name = declared_name.clone();
                 }
-                let ty = ty.as_ref()?;
-                let ty = match self.aliases.resolve(ty) {
-                    Ok(ty) => Ty::of_arrow(&ty)?,
-                    Err(error) => {
-                        self.error(error.range, error.message);
-                        return None;
-                    }
-                };
                 let ty = ty.join_intervals(&[&Ty::of_arrow(&self.type_of(&value, scope)?)?]);
                 value = self.coerce_to(value, &ty, scope)?;
             }
@@ -6269,6 +6417,8 @@ pub(super) fn inferred_list(expr: &ast::Expr) -> bool {
             Some(ast::Expr::ArrayExpr(a)) => a.ty().is_none() && a.exprs().all(literal),
             Some(ast::Expr::StructExpr(s)) => {
                 s.struct_fields().next().is_none()
+                    && s.braced_fields()
+                        .is_none_or(|b| b.braced_fields().all(|f| f.expr().is_some_and(literal)))
                     && s.aliased_exprs().all(|e| e.expr().is_some_and(literal))
             }
             Some(expr) => number_token(expr).is_some(),

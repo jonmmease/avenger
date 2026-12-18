@@ -262,7 +262,7 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     if p == K::AMP && matches!(pp, Some(K::ARG | K::NAMED_ARG)) {
         return false;
     }
-    if n == K::COLON && np == Some(K::GENERIC_PARAM) {
+    if n == K::COLON && matches!(np, Some(K::GENERIC_PARAM | K::BRACED_FIELD)) {
         return false;
     }
     let angled =
@@ -637,7 +637,8 @@ impl Formatter {
                     Doc::nest(self.step(), Doc::concat([Doc::Line, body])),
                 ]))
             }
-            K::ARRAY_EXPR
+            K::BRACED_FIELDS
+            | K::ARRAY_EXPR
             | K::STRUCT_EXPR
             | K::TUPLE_EXPR
             | K::IN_LIST
@@ -906,8 +907,9 @@ impl Formatter {
         let children = solid_children(node);
         let open = children
             .iter()
-            .position(|c| matches!(c.kind(), K::L_PAREN | K::L_BRACK));
-        let close = (children.iter()).rposition(|c| matches!(c.kind(), K::R_PAREN | K::R_BRACK));
+            .position(|c| matches!(c.kind(), K::L_PAREN | K::L_BRACK | K::L_BRACE));
+        let close = (children.iter())
+            .rposition(|c| matches!(c.kind(), K::R_PAREN | K::R_BRACK | K::R_BRACE));
         let (Some(open), Some(close)) = (open, close) else {
             return self.row(&children);
         };
@@ -998,7 +1000,15 @@ impl Formatter {
             }
             SyntaxElement::Node(_) => (None, self.element(close)),
         };
-        let list = list_of(self.element(open), items, clauses, tail, close, step);
+        let list = list_of(
+            self.element(open),
+            items,
+            clauses,
+            tail,
+            close,
+            step,
+            open.kind() == K::L_BRACE,
+        );
         match trailing {
             true => list.broken(),
             false => list,

@@ -1536,6 +1536,63 @@ The call `FROM sales |> CALL for_keys(region, ['West'])` uses the type of `regio
 
 A component or tool can link a writable target and its inputs, as in `echo<T>(INOUT v T, step T NOT AGGREGATE)`. The target fixes `T` for its instance. An integer target rejects a fractional step. A type used only by row parameters is inferred when the view receives its rows. Supply an early input for any type needed by private state. A row parameter with `COLUMN` keeps the caller’s field type.
 
+### Structural type aliases
+
+Use `CREATE TYPE` to give a concrete SQL type a local name. Put the definition before its
+first use. Like an import, a type can precede `DECLARE` in a script or a Quarto cell.
+
+```sql
+CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+CREATE TYPE Body AS STRUCT<position Vec2, velocity Vec2>;
+DECLARE ship Body DEFAULT NEW Body {
+    position: { x: 3, y: 4 },
+    velocity: { y: 1, x: 0 }
+};
+CREATE FUNCTION move(p Vec2, v Vec2) RETURNS Vec2 AS (
+    NEW Vec2 { x: p.x + v.x, y: p.y + v.y }
+);
+FROM one_row |> SELECT move(ship.position, ship.velocity) AS next_position;
+```
+
+In a module write `CREATE PUBLIC TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>` to share
+the name or `CREATE PRIVATE TYPE` to keep it local. Append
+`OPTIONS (description = 'A point in the plane')` to document a type. Module definitions
+can appear in any order. Cycles, duplicate definitions and built-in type names are errors.
+Aliases can refer to other aliases. All ordinary type restrictions still apply, including
+the restriction on arrays directly containing arrays.
+
+| Import | Type spelling |
+| --- | --- |
+| `IMPORT MODULE geometry` | `geometry.Vec2` |
+| `IMPORT MODULE geometry AS g` | `g.Vec2` |
+| `IMPORT MODULE geometry.Vec2` | `Vec2` |
+| `IMPORT MODULE geometry.Vec2 AS Point` | `Point` |
+| `IMPORT MODULE geometry.*` | `Vec2` |
+
+A public import can re-export a type. One member import can bind a type and a function
+of the same name. `NEW Vec2 { x: 1, y: 2 }` uses the type and `vec2(1, 2)` calls the
+function. An unqualified type parameter hides a local alias in its declaration. Use a
+qualified alias to refer to that concrete type.
+
+`NEW` accepts a struct alias with unique, named fields. Supply every field exactly once,
+in any order. A missing `y` produces `Missing field y`. Write `y: NULL` for a null value.
+Fields take their declared types and appear in declaration order. `STRUCT { x: 1, y: 2 }`
+infers two integer fields in source order. A typed `STRUCT<x INT64, y INT64> { x: 1, y: 2 }`
+requires declaration order. Use bare braces only for a typed field, a typed array element
+such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In a call
+or assignment, name the constructor explicitly.
+
+A type alias can stand anywhere its expansion can, including in a table schema, a generic
+bound or the right side of a pipe type test. A parameter declared `p Vec2` accepts a
+struct with integer coordinates by ordinary coercion. A bound `T: Vec2 | Vec3` can widen
+integer coordinates to the matching shape. Use `NEW Vec2` to supply the type explicitly. `T IS Vec2` also matches a separately named alias of the same
+shape. Field names match without regard to case and field order matters. Two equivalent
+alternatives in one bound produce a duplicate-bound error.
+
+See the [geometry module](../examples/sql-generics/modules/geometry.av.sql) and
+[the distance query](../examples/sql-generics/charts/distances.av.sql) for a table function
+that chooses a calculation by the selected column's type.
+
 ### Type bounds
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.

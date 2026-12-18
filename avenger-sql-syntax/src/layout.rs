@@ -271,6 +271,7 @@ pub fn list(
         None,
         Doc::text(close),
         step,
+        false,
     )
 }
 
@@ -284,11 +285,13 @@ pub fn list_of(
     tail: Option<Doc>,
     close: Doc,
     step: usize,
+    padded: bool,
 ) -> Doc {
     if items.is_empty() && clauses.is_empty() && tail.is_none() {
         return Doc::concat([open, close]);
     }
-    let mut inner = vec![Doc::SoftLine];
+    let edge = || if padded { Doc::Line } else { Doc::SoftLine };
+    let mut inner = vec![edge()];
     let count = items.len();
     for (index, item) in items.into_iter().enumerate() {
         if item.blank && index > 0 {
@@ -319,7 +322,7 @@ pub fn list_of(
     Doc::group(Doc::concat([
         open,
         Doc::nest(step, Doc::Concat(inner)),
-        Doc::SoftLine,
+        edge(),
         close,
     ]))
 }

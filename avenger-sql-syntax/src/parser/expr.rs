@@ -51,6 +51,7 @@ const EXPRESSION_WORDS: &[&str] = &[
     "EXISTS",
     "ARRAY",
     "STRUCT",
+    "NEW",
 ];
 
 /// An infix operator: a keyword, keywords in a sequence, or a token.
@@ -711,6 +712,11 @@ impl Parser<'_> {
                 self.bump();
                 Some(marker.complete(self, PARAM_EXPR))
             }
+            L_BRACE => {
+                let marker = self.start();
+                self.braced_fields();
+                Some(marker.complete(self, BRACED_EXPR))
+            }
             L_PAREN => Some(self.parenthesized()),
             L_BRACK => {
                 let marker = self.start();
@@ -827,6 +833,18 @@ impl Parser<'_> {
                 }
                 self.array_elements();
                 ARRAY_EXPR
+            }
+            "NEW" => {
+                self.bump_keyword();
+                let ty = self.start();
+                self.record(Expected::Type);
+                self.name_ref(NameRole::Type);
+                while self.eat(DOT) {
+                    self.name_ref(NameRole::Type);
+                }
+                ty.complete(self, NAMED_TYPE);
+                self.braced_fields();
+                BRACED_EXPR
             }
             "STRUCT" => {
                 self.struct_literal();
@@ -1167,6 +1185,10 @@ impl Parser<'_> {
         if self.eat(LT) {
             self.struct_fields();
         }
+        if self.current() == L_BRACE {
+            self.braced_fields();
+            return;
+        }
         self.paren_list(
             |p| {
                 let marker = p.start();
@@ -1181,6 +1203,26 @@ impl Parser<'_> {
             },
             true,
         );
+    }
+
+    fn braced_fields(&mut self) {
+        let fields = self.start();
+        if self.expect(L_BRACE, "`{`") {
+            if self.current() != R_BRACE {
+                self.comma_list_until(
+                    |p| {
+                        let field = p.start();
+                        if p.name(NameRole::Field) && p.expect(COLON, "`:`") {
+                            p.expr();
+                        }
+                        field.complete(p, BRACED_FIELD);
+                    },
+                    |p| p.current() == R_BRACE,
+                );
+            }
+            self.expect(R_BRACE, "`}`");
+        }
+        fields.complete(self, BRACED_FIELDS);
     }
 
     fn case(&mut self) {
