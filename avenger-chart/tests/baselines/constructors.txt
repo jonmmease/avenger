@@ -193,8 +193,10 @@ polar(start_angle, end_angle, inner_radius)
   start_angle: number
   end_angle: number
   inner_radius: number
-cartesian(aspect_ratio)
+cartesian(aspect_ratio, inset_x, inset_y)
   aspect_ratio: number
+  inset_x: number
+  inset_y: number
 canvas(view_box)
   view_box: array of number
 legend(display, type, title, labels, orient, background, border_color, border_radius, padding, wrap, columns, column_gap, row_gap, value_placement, swatches, ramp_thickness, ramp_margin, ramp_max_length, ticks, tick_length, tick_stroke, rule, rule_stroke, classes, id)
@@ -395,7 +397,7 @@ text_box(value, measure_over, min_width, syntax, format, text_align, font_family
   id: string
   role: string
   classes: array of string
-layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, max_width, max_height)
+layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, max_width, max_height, min_width, min_height, preferred_width, preferred_height)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
   attribution: attribution(...)
@@ -407,6 +409,10 @@ layer(chart, id, title, attribution, tools, resolve, width, height, classes, rol
   role: string
   max_width: number
   max_height: number
+  min_width: number
+  min_height: number
+  preferred_width: number
+  preferred_height: number
 hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes, role)
   id: string
   resolve: resolve(...)

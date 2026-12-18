@@ -367,6 +367,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("StringList", &["values"]),
     ("PartitionValue", &["column", "value"]),
     ("Canvas", &["view_box"]),
+    ("Cartesian", &["inset_x", "inset_y"]),
     ("CanvasPlot", &["options", "layers"]),
     ("CartesianPlot", &["options", "layers"]),
     ("GeoPlot", &["options", "layers"]),

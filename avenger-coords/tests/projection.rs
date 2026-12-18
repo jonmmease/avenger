@@ -30,6 +30,7 @@ fn cartesian_positions_are_pixels() {
     assert_eq!(cartesian.pixel([20.0, 30.0]), Some([20.0, 30.0]));
     // A pixel outside the rectangle has a position, which a tool clamps to the extent.
     assert_eq!(cartesian.position([-5.0, 130.0]), Some([-5.0, 130.0]));
+    assert_eq!(cartesian.pointer_position([-5., 130.]), Some([0., 100.]));
     assert_eq!(cartesian.extent(), [[0.0, 200.0], [0.0, 100.0]]);
     assert_eq!(cartesian.period(0), None);
     assert!(cartesian.is_linear());

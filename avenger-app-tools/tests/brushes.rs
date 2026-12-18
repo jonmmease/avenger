@@ -1086,6 +1086,30 @@ async fn an_aspect_keeps_the_shape_of_boxes() {
     drawn(&app, [80.0, 70.0, 60.0, 60.0]);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn moving_an_aspect_locked_box_from_the_margin_uses_the_inset_anchor() {
+    let brush = figure().aspect(Aspect::Ratio(1.)).coords(|s, _| {
+        let projection =
+            avenger_coords::CartesianProjection::new([200., 100.]).with_insets([7., 0.]);
+        Some(PlotCoords::new(
+            Arc::new(projection),
+            [
+                Some(s.x.clone().with_range_interval((7., 193.))),
+                Some(s.y.clone()),
+            ],
+        ))
+    });
+    let mut app = brushed(brush).await;
+    // The plot starts at x = 50. Grab the left edge from within its handle tolerance.
+    send(&mut app, drag([57., 70.], [97., 110.])).await;
+    let before = boxes(&app);
+    assert_eq!(before.len(), 1);
+    send(&mut app, drag([53., 90.], [52., 96.])).await;
+    let after = boxes(&app);
+    assert!((after[0][0] - before[0][0]).abs() < 1e-3);
+    assert!((after[0][1] - before[0][1] - 6.).abs() < 1e-3);
+}
+
 /// Instances from the app state apply at each click, so a change of the marks that the app draws
 /// needs no new brush.
 #[tokio::test(flavor = "current_thread")]

@@ -83,7 +83,7 @@ pub(crate) enum NodeKind {
     Leaf {
         aspect: Option<f32>,
         min_content_width: Option<f32>,
-        natural_aspect: bool,
+        natural_aspect: [bool; 2],
     },
     Flex(Box<FlexNode>),
     Grid(Box<GridNode>),

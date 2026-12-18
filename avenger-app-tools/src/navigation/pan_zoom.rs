@@ -485,7 +485,7 @@ where
         let Some(projection) = self.projection(app, key, area) else {
             return false;
         };
-        let Some(at) = position(&*projection, area, at) else {
+        let Some(at) = projection.pointer_position([at[0] - area.x, at[1] - area.y]) else {
             return false;
         };
         let extent = projection.extent();

@@ -745,7 +745,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 for node in self.tree.members(root) {
                     if let NodeKind::Leaf {
                         aspect: Some(ratio),
-                        natural_aspect: true,
+                        natural_aspect: [true, _],
                         ..
                     } = self.tree.nodes[node].kind
                     {
@@ -925,7 +925,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         if direction == H
             && let NodeKind::Leaf {
                 aspect: Some(ratio),
-                natural_aspect: true,
+                natural_aspect: [true, derive_height],
                 ..
             } = leaf.kind
         {
@@ -935,7 +935,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             // A fixed or capped height can limit the preferred width before
             // the first height pass. The parent can still stretch the leaf.
             let ratio = f64::from(ratio);
-            return intrinsic.map(|w| {
+            // With a preferred height and a free width, start from that
+            // height even when the host supplies neither dimension.
+            let width = if derive_height {
+                intrinsic
+            } else {
+                self.max_content_of(node, V)
+                    .map(|h| h * ratio)
+                    .or(intrinsic)
+            };
+            return width.map(|w| {
                 w.clamp(
                     f64::from(leaf.min.height) * ratio,
                     f64::from(leaf.max.height) * ratio,
@@ -965,10 +974,11 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             return None;
         };
         let [given_width, given_height] = self.given;
-        if direction != V
-            || given_height
-            || !(given_width || self.placements.is_some() || natural_aspect)
-        {
+        let derive_height = match natural_aspect {
+            [false, false] => given_width || self.placements.is_some(),
+            [_, height] => height,
+        };
+        if direction != V || given_height || !derive_height {
             return None;
         }
         let width = length(self.states[0].content[node]);
@@ -2566,7 +2576,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         for node in tree.members(root) {
             let NodeKind::Leaf {
                 aspect: Some(ratio),
-                natural_aspect: false,
+                natural_aspect: [false, false],
                 ..
             } = tree.nodes[node].kind
             else {

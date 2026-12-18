@@ -44,12 +44,43 @@ pub enum Direction {
     Reverse,
 }
 
+/// The usable interval along a screen axis, before scale direction.
+/// A positive inset that leaves no room collapses to the midpoint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelRange {
+    pub start: f64,
+    pub end: f64,
+    pub collapsed: bool,
+}
+
+impl PixelRange {
+    /// Inset a screen length equally from both ends.
+    pub fn new(length: f32, inset: f32) -> Self {
+        let length = f64::from(length);
+        let start = f64::from(inset).min(length * 0.5);
+        Self {
+            start,
+            end: length - start,
+            collapsed: inset > 0.0 && start * 2.0 >= length,
+        }
+    }
+
+    /// Apply the scale direction after reserving the margins.
+    pub fn directed(self, direction: Direction) -> (f64, f64) {
+        match direction {
+            Direction::Forward => (self.start, self.end),
+            Direction::Reverse => (self.end, self.start),
+        }
+    }
+}
+
 /// A scale whose domain fits the extent of its range, or keeps its configured domain.
 #[derive(Debug, Clone)]
 pub struct FittingScale {
     /// The scale as configured. Only [`FittingScale::at`] sets its range.
     scale: ConfiguredScale,
     direction: Direction,
+    inset: f32,
     /// The summary that the domain fits, with its options, or `None` for a configured domain.
     fit: Option<(DomainSummary, DomainOptions)>,
 }
@@ -71,7 +102,39 @@ impl FittingScale {
         Self {
             scale,
             direction: Direction::Forward,
+            inset: 0.,
             fit: Some((summary, options)),
+        }
+    }
+
+    /// Reserve pixels at both ends of a screen axis. Abstract extents passed
+    /// to `at` for domain inference are deliberately unaffected.
+    pub fn with_inset(self, inset: f32) -> Self {
+        Self { inset, ..self }
+    }
+
+    /// Space in pixels reserved at each end of the axis.
+    pub fn inset(&self) -> f32 {
+        self.inset
+    }
+
+    /// Usable pixels in an axis of the given length, before direction.
+    pub fn pixel_range(&self, length: f32) -> PixelRange {
+        PixelRange::new(length, self.inset)
+    }
+
+    /// Fit to a screen length, accounting for both end margins.
+    pub fn at_pixels(&self, length: f32) -> Result<ScaleAt, AvengerScaleError> {
+        let range = self.pixel_range(length);
+        self.at((range.start, range.end))
+    }
+
+    /// Hold a view's domain while preserving the axis direction and inset.
+    pub fn with_view(&self, view: &ConfiguredScale) -> Self {
+        Self {
+            scale: view.clone(),
+            fit: None,
+            ..*self
         }
     }
 
@@ -151,6 +214,7 @@ impl From<ConfiguredScale> for FittingScale {
         Self {
             scale,
             direction,
+            inset: 0.,
             fit: None,
         }
     }

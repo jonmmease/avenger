@@ -1489,3 +1489,69 @@ async fn absolute_plot_receives_clicks_in_the_space_between_its_marks() {
     assert!(click.mark_id.is_none());
     assert!(click.inverted_texts[0].is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inset_margins_keep_raw_pixels_but_report_the_nearest_endpoint() {
+    for reverse in [false, true] {
+        let layer = CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x(Encoding::scaled_field("weight")
+                .scale(Scale::explicit([0., 100.]).reverse(reverse))),
+        )
+        .id("rail");
+        let chart = Chart::builder(
+            Plot::cartesian(
+                CartesianPlot::new([layer])
+                    .options(Cartesian::builder().inset_x(7.))
+                    .no_guides(),
+            )
+            .width(100.),
+        )
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let [x, y, width, height] = app.state().plots()[0].rect;
+        assert_eq!(width, 100.);
+        for (px, value) in [(3., 0.), (50., 50.), (97., 100.)] {
+            send(&mut app, [moved([x + px, y + height / 2.])]).await;
+            let rows = events(&mut app);
+            let event = rows.last().unwrap();
+            assert_eq!(event.px, Some(f64::from(x + px)));
+            let expected = if reverse { 100. - value } else { value };
+            assert!((number(&event.inverted_texts, 0) - expected).abs() < 1e-10);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collapsed_inset_cancels_a_drag_until_the_next_press() {
+    let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight")).id("rail");
+    let plot = CartesianPlot::new([layer])
+        .options(Cartesian::builder().inset_x(7.))
+        .no_guides();
+    let mut app = capturing(Chart::builder(Plot::cartesian(plot)).build().unwrap()).await;
+    let resize = |w: f32| {
+        WindowEvent::WindowResize(avenger_eventstream::window::WindowResizeEvent {
+            size: [w + 10., 70.],
+        })
+    };
+    send(
+        &mut app,
+        [
+            resize(100.),
+            moved([55., 35.]),
+            mouse(ElementState::Pressed),
+            resize(14.),
+        ],
+    )
+    .await;
+    assert!(app.state().plots()[0].input_bounds().is_none());
+    send(&mut app, [moved([12., 35.]), mouse(ElementState::Released)]).await;
+    let rows = events(&mut app);
+    let press = rows.iter().find(|r| r.ty == types::MOUSE_DOWN).unwrap();
+    assert!(!press.inverted_texts.is_empty());
+    let release = rows.iter().find(|r| r.ty == types::MOUSE_UP).unwrap();
+    assert!(release.inverted_texts.is_empty());
+    send(&mut app, [resize(100.), moved([55., 35.])]).await;
+    assert!(!events(&mut app).last().unwrap().inverted_texts.is_empty());
+}
