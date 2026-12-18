@@ -205,7 +205,9 @@ fn entry<'a>(file: &'a Value, function: &str, argument: &str, language: &str) ->
 #[test]
 fn the_file_matches_the_library() {
     let library = Library::new();
-    let file = string_arguments(&library);
+    let mut file = string_arguments(&library);
+    // Building the CLI alongside SQL can enable serde_json's preserve_order feature.
+    file.sort_all_objects();
     let text = format!("{}\n", serde_json::to_string_pretty(&file).unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = root.join("tests/output/string-arguments.json");
