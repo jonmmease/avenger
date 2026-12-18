@@ -107,6 +107,10 @@ impl SharedNode {
 /// `input` as a shared node, whose references in a plan read one run of `input`.
 pub fn shared(input: LogicalPlan) -> LogicalPlan {
     let id = shared_id(&input);
+    shared_with_id(input, id)
+}
+
+fn shared_with_id(input: LogicalPlan, id: u64) -> LogicalPlan {
     let schema = Arc::clone(input.schema());
     LogicalPlan::Extension(Extension {
         node: Arc::new(SharedNode { id, input, schema }),
@@ -122,12 +126,68 @@ fn shared_id(input: &LogicalPlan) -> u64 {
         .exists(|node| Ok(node.expressions().iter().any(Expr::is_volatile)))
         .unwrap_or(true);
     if volatile {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        return VOLATILE | NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+        return unique_id();
     }
     let mut hasher = std::hash::DefaultHasher::new();
     input.hash(&mut hasher);
     hasher.finish() & !VOLATILE
+}
+
+/// IDs in the upper half are disjoint from stable plan hashes.
+fn unique_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    (1 << 63) | NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
+/// Count references after planning a SQL table function's active branches. A single
+/// reader can push predicates into its input. Repeated readers must see one evaluation.
+#[derive(Default)]
+pub struct TableArguments {
+    ids: HashSet<u64>,
+}
+
+impl TableArguments {
+    pub fn bind(&mut self, input: LogicalPlan) -> LogicalPlan {
+        let id = unique_id();
+        self.ids.insert(id);
+        shared_with_id(input, id)
+    }
+
+    pub fn finish(self, plan: LogicalPlan) -> Result<LogicalPlan> {
+        if self.ids.is_empty() {
+            return Ok(plan);
+        }
+        let mut counts = HashMap::<u64, usize>::new();
+        plan.apply_with_subqueries(|plan| {
+            if let Some(node) = as_shared(plan)
+                && self.ids.contains(&node.id)
+            {
+                *counts.entry(node.id).or_default() += 1;
+                return Ok(TreeNodeRecursion::Jump);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        let mut resolved = HashMap::new();
+        Ok(plan
+            .transform_down_with_subqueries(|plan| {
+                let Some(node) = as_shared(&plan).filter(|n| self.ids.contains(&n.id)) else {
+                    return Ok(Transformed::no(plan));
+                };
+                let input = resolved.entry(node.id).or_insert_with(|| {
+                    if counts[&node.id] > 1 {
+                        shared(node.input.clone())
+                    } else {
+                        node.input.clone()
+                    }
+                });
+                Ok(Transformed::new(
+                    input.clone(),
+                    true,
+                    TreeNodeRecursion::Jump,
+                ))
+            })?
+            .data)
+    }
 }
 
 /// The shared node of `plan`, when `plan` is one.
@@ -354,10 +414,36 @@ fn kept_columns(plan: &LogicalPlan) -> Result<HashMap<u64, BTreeSet<usize>>> {
                 .0 += 1;
         }
         for child in parent.inputs() {
-            let Some(node) = as_shared(child) else {
+            // A filter alone passes every column on. If the parent fixes demand,
+            // include its columns and the predicate before narrowing the producer.
+            let (input, predicate) = match child {
+                LogicalPlan::Filter(filter) => (filter.input.as_ref(), Some(&filter.predicate)),
+                _ => (child, None),
+            };
+            let Some(node) = as_shared(input) else {
                 continue;
             };
-            if let Some(columns) = columns_read(parent, child) {
+            if let Some(mut columns) = columns_read(parent, child) {
+                if let Some(predicate) = predicate {
+                    // Calls and placeholders can acquire column dependencies when a
+                    // host binds its filters (for example after a brush moves).
+                    if !local_columns(predicate)
+                        || predicate.exists(|e| {
+                            Ok(matches!(e, Expr::ScalarFunction(_) | Expr::Placeholder(_)))
+                        })?
+                    {
+                        continue;
+                    }
+                    let Some(extra) = predicate
+                        .column_refs()
+                        .into_iter()
+                        .map(|c| input.schema().maybe_index_of_column(c))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        continue;
+                    };
+                    columns.extend(extra);
+                }
                 let width = node.schema.fields().len();
                 let entry = nodes
                     .entry(node.id)
@@ -382,6 +468,22 @@ fn kept_columns(plan: &LogicalPlan) -> Result<HashMap<u64, BTreeSet<usize>>> {
         .collect())
 }
 
+// A correlated subquery can read its outer columns without listing them as
+// ordinary column references. Uncorrelated subqueries need no outer fields.
+fn local_columns(expr: &Expr) -> bool {
+    !expr
+        .exists(|e| {
+            Ok(match e {
+                Expr::ScalarSubquery(s) => !s.outer_ref_columns.is_empty(),
+                Expr::InSubquery(s) => !s.subquery.outer_ref_columns.is_empty(),
+                Expr::Exists(s) => !s.subquery.outer_ref_columns.is_empty(),
+                Expr::OuterReferenceColumn(..) => true,
+                _ => false,
+            })
+        })
+        .unwrap_or(true)
+}
+
 /// The columns of `child`, by position, that its reader `parent` reads, or `None` when the
 /// reader can read every column, such as a filter, which passes them all up.
 fn columns_read(parent: &LogicalPlan, child: &LogicalPlan) -> Option<BTreeSet<usize>> {
@@ -395,6 +497,9 @@ fn columns_read(parent: &LogicalPlan, child: &LogicalPlan) -> Option<BTreeSet<us
     let schema = child.schema();
     let mut columns = BTreeSet::new();
     for expr in exprs {
+        if !local_columns(expr) {
+            return None;
+        }
         for column in expr.column_refs() {
             columns.insert(schema.maybe_index_of_column(column)?);
         }

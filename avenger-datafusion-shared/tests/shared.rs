@@ -207,12 +207,12 @@ async fn a_shared_input_computes_the_columns_that_its_readers_read() -> Result<(
 }
 
 #[tokio::test]
-async fn a_reader_that_passes_its_columns_up_keeps_every_column() -> Result<()> {
+async fn a_filter_keeps_the_predicate_and_the_columns_its_parent_reads() -> Result<()> {
     use datafusion::optimizer::{OptimizerContext, OptimizerRule};
     use datafusion::prelude::{col, lit};
     let ctx = context().await?;
     let input = three_columns(&ctx).await?;
-    // A filter passes every column up, so the rule can't tell what the plan above it reads.
+    // The projection above the filter reads a. The filter itself needs b.
     let left = LogicalPlanBuilder::from(input.clone())
         .filter(col("b").gt(lit(2)))?
         .project(vec![col("a")])?
@@ -222,7 +222,9 @@ async fn a_reader_that_passes_its_columns_up_keeps_every_column() -> Result<()> 
         .build()?;
     let plan = LogicalPlanBuilder::from(left).cross_join(right)?.build()?;
     let pruned = PruneShared.rewrite(plan, &OptimizerContext::new())?;
-    assert!(!pruned.transformed, "{}", pruned.data.display_indent());
+    assert!(pruned.transformed, "{}", pruned.data.display_indent());
+    let (columns, _) = shared_columns(&ctx, pruned.data).await?;
+    assert!(columns.iter().all(|c| c == &["a", "b"]), "{columns:?}");
     Ok(())
 }
 
