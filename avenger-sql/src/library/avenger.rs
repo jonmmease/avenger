@@ -164,6 +164,12 @@ pub(super) fn functions() -> Vec<Function> {
         functions.push(transform.family(Family::Transform));
     }
     functions.push(selected());
+    functions.push(
+        Function::scalar("ARGUMENT_TITLE", "Returns the caller’s title for a component or tool parameter.")
+            .description("Pass a formal name without `&`, as in `COALESCE(label, ARGUMENT_TITLE(target))`. A direct forward keeps the original title. Literals and omitted arguments give NULL. A title reads no value from the target.")
+            .param("parameter", "A parameter declared by the enclosing component or tool.")
+            .form("(parameter: ANY) -> STRING", planned_by_the_pass),
+    );
     functions
 }
 

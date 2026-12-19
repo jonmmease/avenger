@@ -14,7 +14,9 @@ use avenger_sql::library::{reference, Accept, Arity, Form, FunctionKind, Library
 /// The functions of avenger, whose forms GoogleSQL doesn't have.
 fn is_avenger(name: &str) -> bool {
     // The geometry functions are avenger's: GoogleSQL's functions of their names take GEOGRAPHY.
-    name.chars().any(|c| c.is_ascii_lowercase()) || name.starts_with("ST_")
+    name.chars().any(|c| c.is_ascii_lowercase())
+        || name.starts_with("ST_")
+        || name == "ARGUMENT_TITLE"
 }
 
 #[test]

@@ -9380,3 +9380,92 @@ async fn floating_badges_keep_facet_partitions_and_shared_sales_scale() {
         assert_eq!(groups[0].members.len(), 2);
     }
 }
+
+#[tokio::test]
+async fn argument_title_survives_forwarding_and_baking_without_reading_the_target() {
+    let (root, mut project) = one_partition().await;
+    write(
+        root.path(),
+        "modules/captions.av.sql",
+        "MODULE captions;
+        CREATE PRIVATE COMPONENT badge(INOUT target BOOL) BEGIN
+            SET target = NOT target OPTIONS (every = 1000);
+            FROM one_row |> SELECT text_box(ARGUMENT_TITLE(target)) AS chart;
+        END;
+        CREATE PUBLIC COMPONENT settings(INOUT enabled BOOL) BEGIN
+            FROM one_row |> SELECT badge(&enabled) AS chart;
+        END;",
+    );
+    project.reload_all().await.unwrap();
+    let sql = "IMPORT MODULE captions;
+        DECLARE show_grid BOOL DEFAULT FALSE;
+        FROM one_row |> SELECT captions.settings(&show_grid) AS chart";
+    let queries = [project.run_chart(CHART, sql).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        assert!(
+            graph.variable_reads().is_empty(),
+            "{:?}",
+            graph.variable_reads()
+        );
+        for (at, value) in [(0, false), (1000, true), (2000, false)] {
+            tick(&graph, at).await;
+            assert_eq!(
+                scheduled(&graph, "show_grid"),
+                ScalarValue::Boolean(Some(value))
+            );
+            let output = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            assert_eq!(first_caption(&output[0]), "show_grid");
+        }
+    }
+}
+
+fn first_caption(output: &[RecordBatch]) -> String {
+    let chart = avenger_chart::Chart::from_bytes(chart_bytes(output)).unwrap();
+    let resolved = chart.resolve();
+    let label = resolved
+        .tree
+        .boxes
+        .iter()
+        .find_map(|b| {
+            let avenger_chart::proto::node::Node::Text(t) = b.node else {
+                return None;
+            };
+            Some(chart.value(t.value.as_ref().unwrap()))
+        })
+        .unwrap();
+    datafusion::arrow::util::display::array_value_to_string(label.as_ref(), 0).unwrap()
+}
+
+#[tokio::test]
+async fn argument_title_keeps_the_title_expression_dependency() {
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE avenger.controls.*;
+        DECLARE heading STRING DEFAULT 'Weight';
+        CREATE COMPONENT caption(v ANY TYPE) BEGIN
+            FROM one_row |> SELECT text_box(ARGUMENT_TITLE(v)) AS chart;
+        END;
+        FROM UNNEST([1,2,3]) AS mass |> AGGREGATE vconcat(
+            caption(x(mass, title => heading)), text_input(&heading)
+        ) AS chart";
+    let queries = [project.run_chart(CHART, sql).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        assert_eq!(
+            graph.variable_reads().into_iter().collect::<Vec<_>>(),
+            ["heading"]
+        );
+        for title in ["Mass (g)", "Body mass"] {
+            let edits = Overrides::from([(
+                "heading".to_owned(),
+                ScalarValue::Utf8View(Some(title.to_owned())),
+            )]);
+            let output = graph
+                .run(&Default::default(), &graph_values(&edits), None)
+                .await
+                .unwrap();
+            assert_eq!(first_caption(&output[0]), title);
+        }
+    }
+}

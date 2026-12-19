@@ -4370,3 +4370,174 @@ async fn a_hosted_component_changes_sides_with_the_container() {
         }
     }
 }
+
+async fn captions(sql: &str) -> Vec<String> {
+    let chart = chart(sql).await;
+    chart
+        .resolve()
+        .tree
+        .boxes
+        .iter()
+        .filter_map(|b| {
+            let avenger_chart::proto::node::Node::Text(text) = b.node else {
+                return None;
+            };
+            let value = chart.value(text.value.as_ref().unwrap());
+            Some(
+                datafusion::arrow::util::display::array_value_to_string(value.as_ref(), 0).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn argument_title_follows_targets_and_constants_through_wrappers() {
+    let sql = "DECLARE show_grid BOOL;
+    DECLARE label_text STRING;
+    CREATE COMPONENT badge(INOUT target BOOL, caption STRING DEFAULT 'default' NOT AGGREGATE)
+    BEGIN
+        SET target = NOT IFNULL(target, FALSE);
+        FROM one_row |> SELECT layout(
+            text_box(ARGUMENT_TITLE(`TARGET`)),
+            text_box(IFNULL(ARGUMENT_TITLE(caption), 'none'))) AS chart;
+    END;
+    CREATE COMPONENT nested(INOUT enabled BOOL, title STRING DEFAULT 'fallback' NOT AGGREGATE)
+    BEGIN FROM one_row |> SELECT badge(&enabled, title) AS chart; END;
+    CREATE COMPONENT settings(INOUT flag BOOL, label STRING DEFAULT NULL NOT AGGREGATE)
+    BEGIN FROM one_row |> SELECT nested(&flag, label) AS chart; END;
+    FROM one_row |> SELECT settings(&show_grid, label => label_text) AS chart";
+    assert_eq!(captions(sql).await, ["show_grid", "label_text"]);
+    for arg in ["", ", 'fixed'", ", NULL"] {
+        assert_eq!(
+            captions(&sql.replace(", label => label_text", arg)).await,
+            ["show_grid", "none"]
+        );
+    }
+    let plan = query_plan(sql, 0);
+    assert!(
+        !plan.contains("__var_") && !plan.contains("__set_"),
+        "{plan}"
+    );
+}
+
+#[tokio::test]
+async fn argument_title_uses_channel_records_without_scanning_group_rows() {
+    let definition = "CREATE COMPONENT badge<T>(v T) BEGIN
+        FROM one_row |> SELECT text_box(IFNULL(ARGUMENT_TITLE(v), 'none')) AS chart;
+    END;";
+    for (argument, title) in [
+        ("x", "x"),
+        ("x * 2", "x * 2"),
+        ("42", "none"),
+        ("CAST(NULL AS INT64)", "none"),
+        ("x(x, title => 'Explicit')", "Explicit"),
+        ("x(x, title => '')", ""),
+    ] {
+        let sql = format!("{definition} FROM t |> AGGREGATE badge({argument}) AS chart");
+        assert_eq!(captions(&sql).await, [title], "{argument}");
+    }
+    let sql = format!("CREATE TABLE known (mass INT64 OPTIONS (title = 'Mass (g)')) AS (FROM t |> SELECT x AS mass);
+        {definition}
+        CREATE COMPONENT wrapper(weight INT64 COLUMN) BEGIN
+            FROM GROUP ROWS |> AGGREGATE badge(weight) AS chart;
+        END;
+        FROM known |> AGGREGATE wrapper(mass) AS chart");
+    assert_eq!(captions(&sql).await, ["Mass (g)"]);
+    let errors = pass::errors(&format!(
+        "{definition} FROM t |> AGGREGATE badge(x(x, axis => axis(grid => TRUE))) AS chart"
+    ));
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("no `axis`")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn argument_title_is_available_to_state_before_the_view() {
+    let sql = "CREATE COMPONENT label(v INT64) BEGIN
+        DECLARE caption STRING;
+        SET caption = ARGUMENT_TITLE(v);
+        FROM one_row |> SELECT text_box(caption) AS chart;
+    END;
+    FROM t |> AGGREGATE label(x(x, title => 'Mass')) AS chart";
+    assert_eq!(captions(sql).await, ["Mass"]);
+}
+
+#[tokio::test]
+async fn argument_titles_are_local_to_projected_inputs() {
+    let sql = "CREATE COMPONENT label(v INT64) BEGIN
+        CREATE TABLE held AS (FROM GROUP ROWS |> SELECT ARGUMENT_TITLE(v) AS caption |> LIMIT 1);
+        FROM held |> SELECT text_box(caption) AS chart;
+    END;
+    FROM t |> AGGREGATE layout(
+        label(x(x, title => 'First')), label(x(x, title => 'Second'))) AS chart";
+    assert_eq!(captions(sql).await, ["First", "Second"]);
+}
+
+#[test]
+fn argument_title_only_accepts_a_bare_formal() {
+    for argument in [
+        "",
+        "a,a",
+        "'a'",
+        "a + 1",
+        "other",
+        "t.a",
+        "&a",
+        "*",
+        "DISTINCT a",
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT badge(a INT64 NOT AGGREGATE) BEGIN
+           FROM one_row |> SELECT text_box(ARGUMENT_TITLE({argument})) AS chart; END;"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|(m, _)| m.contains("ARGUMENT_TITLE")),
+            "{argument}: {errors:?}"
+        );
+    }
+    let errors = pass::errors("FROM t |> SELECT ARGUMENT_TITLE(x) AS title");
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("only available")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn argument_title_distinguishes_omitted_targets_and_selection_names() {
+    let sql = "DECLARE picked SELECTION;
+        CREATE COMPONENT badge(INOUT filter_set SELECTION, OUT count_value INT64) BEGIN
+            SET count_value = 1;
+            FROM one_row |> SELECT layout(
+                text_box(ARGUMENT_TITLE(filter_set)),
+                text_box(COALESCE(ARGUMENT_TITLE(count_value), 'anonymous'))) AS chart;
+        END;
+        FROM one_row |> SELECT badge(&picked) AS chart";
+    assert_eq!(captions(sql).await, ["picked", "anonymous"]);
+}
+
+#[tokio::test]
+async fn argument_title_in_a_child_argument_waits_for_its_parent() {
+    let sql = "CREATE COMPONENT label(caption STRING NOT AGGREGATE) BEGIN
+        FROM one_row |> SELECT text_box(caption) AS chart;
+    END;
+    CREATE COMPONENT outer_label(measure INT64) BEGIN
+        FROM one_row |> SELECT label(ARGUMENT_TITLE(measure)) AS chart;
+    END;
+    FROM t |> AGGREGATE outer_label(x) AS chart";
+    assert_eq!(captions(sql).await, ["x"]);
+}
+
+#[tokio::test]
+async fn argument_title_crosses_from_a_scalar_to_a_row_formal() {
+    let sql = "DECLARE quantity INT64 DEFAULT 3;
+        CREATE COMPONENT badge(v INT64) BEGIN
+            FROM one_row |> SELECT text_box(IFNULL(ARGUMENT_TITLE(v), 'none')) AS chart;
+        END;
+        CREATE COMPONENT outer_label(n INT64 DEFAULT 3 NOT AGGREGATE) BEGIN
+            FROM one_row |> AGGREGATE badge(n) AS chart;
+        END;
+        FROM one_row |> SELECT layout(outer_label(quantity), outer_label()) AS chart";
+    assert_eq!(captions(sql).await, ["quantity", "none"]);
+}
