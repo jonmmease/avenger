@@ -55,7 +55,7 @@ fn ends(low: f64, high: f64) -> ArrayRef {
 /// A plot of symbols with `id` and `partition` that declares `widget`.
 fn declaring_with(id: &str, partition: Vec<proto::PartitionValue>, widget: proto::Widget) -> Node {
     let mut node = plot_with(id, partition, vec![symbols(0)]);
-    plot_mut(&mut node).widgets = vec![widget];
+    plot_mut(&mut node).controls = vec![leaf(widget)];
     node
 }
 
@@ -139,7 +139,7 @@ fn a_widget_draws_in_one_place() {
     );
     invalid(
         with_filters(row, vec![ends(0.0, 5.0)]),
-        "root.concat.children[1].plot.widgets[0]",
+        "root.concat.children[1].plot.controls[0]",
         reason,
     );
     let row = concat(
@@ -152,7 +152,7 @@ fn a_widget_draws_in_one_place() {
     assert!(
         error.contains("root.concat.children[1].widget.widget")
             && error
-                .contains("the widget `magnitude` at `root.concat.children[0].plot.widgets[0]`")
+                .contains("the widget `magnitude` at `root.concat.children[0].plot.controls[0]`")
             && error.contains(reason),
         "{error}"
     );
@@ -166,7 +166,7 @@ fn the_copies_of_one_widget_agree() {
         let row = concat(proto::Direction::Row, vec![declaring(a), declaring(b)]);
         with_filters(row, values)
     };
-    let second = "root.concat.children[1].plot.widgets[0]";
+    let second = "root.concat.children[1].plot.controls[0]";
     let mut other_variable = explicit_slider(0);
     *target_mut(&mut other_variable) = "brush".to_string();
     let mut both = pair(explicit_slider(0), other_variable, vec![ends(0.0, 5.0)]);
@@ -279,7 +279,7 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
             declaring_with("magnitude", vec![], explicit_slider(0)),
             vec![ends(0.0, 5.0)],
         ),
-        "root.plot.widgets[0].id",
+        "root.plot.controls[0].id",
         "the id `magnitude` of the widget is the id of `root.plot`, and an id names one part",
     );
     let layer = CartesianLayer {
@@ -321,7 +321,7 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
     values.push(ends(0.0, 5.0));
     invalid(
         with_filters(grid, values),
-        "root.concat.children[0].plot.widgets[0].id",
+        "root.concat.children[0].plot.controls[0].id",
         "is the id of `root.concat.children[0].plot`",
     );
     // An axis.
@@ -331,10 +331,10 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
         ..Default::default()
     });
     let mut scatter = plot(vec![layer]);
-    plot_mut(&mut scatter).widgets = vec![explicit_slider(0)];
+    plot_mut(&mut scatter).controls = vec![leaf(explicit_slider(0))];
     invalid(
         with_filters(scatter, vec![ends(0.0, 5.0)]),
-        "root.plot.widgets[0].id",
+        "root.plot.controls[0].id",
         "is the id of `root.plot.cartesian.layers[0].symbol.x.axis`",
     );
     // A widget without an id takes the name of its variable, which the error says.
@@ -390,7 +390,7 @@ fn a_leaf_stands_beside_a_plot_with_a_widget_of_its_own() {
             ),
             (
                 WidgetSite::Plot(0),
-                "root.concat.children[1].plot.widgets[0]".to_string(),
+                "root.concat.children[1].plot.controls[0]".to_string(),
                 "root.concat.children[1].plot"
             ),
         ]
@@ -429,7 +429,7 @@ fn the_copies_agree_on_domain_kind_and_width() {
     );
     invalid(
         with_filters(row, vec![ends(0.0, 5.0)]),
-        "root.concat.children[1].plot.widgets[0]",
+        "root.concat.children[1].plot.controls[0]",
         "an explicit domain and a summary",
     );
     // The width of one copy is the width of the widget, and two widths are equal.
@@ -446,7 +446,7 @@ fn the_copies_agree_on_domain_kind_and_width() {
     assert_eq!(chart.resolve().widgets[0].widget.width, Some(200.0));
     invalid(
         pair(wide(240.0), wide(200.0)),
-        "root.concat.children[1].plot.widgets[0]",
+        "root.concat.children[1].plot.controls[0]",
         "set `widget.width` to different values",
     );
 }
@@ -508,7 +508,7 @@ fn the_widgets_of_a_variable_are_copies_of_one_widget() {
     assert_eq!(groups(&chart), [("level".to_string(), 2)]);
     invalid(
         panel(level_slider("level"), level_slider("threshold")),
-        "root.concat.children[1].plot.widgets[0].id",
+        "root.concat.children[1].plot.controls[0].id",
         "one widget sets a variable",
     );
 }

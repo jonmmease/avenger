@@ -48,6 +48,12 @@ pub fn widgets_alone<'a>(nodes: impl IntoIterator<Item = &'a proto::Node>) -> bo
     fn count(node: &proto::Node, leaves: &mut usize, plot: &mut bool) {
         match &node.node {
             Some(Node::Widget(_)) => *leaves += 1,
+            Some(Node::Component(component)) => {
+                component
+                    .children
+                    .iter()
+                    .for_each(|child| count(child, leaves, plot));
+            }
             Some(Node::Plot(_) | Node::Layout(_) | Node::Text(_)) => *plot = true,
             Some(Node::Concat(concat)) => {
                 (concat.children.iter()).for_each(|child| count(child, leaves, plot));
@@ -222,11 +228,11 @@ fn place(
         // A plot that fixes its size fixes its tracks, except in a cell of a wrap, whose sizes
         // come from the wrap.
         Some(Node::Plot(plot)) => {
-            for (i, view) in plot.guide_views.iter().enumerate() {
+            for (i, view) in plot.controls.iter().enumerate() {
                 *count += 1;
                 place(
                     view,
-                    &format!("{path}.plot.guide_views[{i}]"),
+                    &format!("{path}.plot.controls[{i}]"),
                     *count,
                     [0, 0],
                     extent(view),
@@ -304,6 +310,20 @@ fn place(
                 )?;
                 offset += child_extent[along];
             }
+        }
+        Some(Node::Component(component)) => {
+            *count += 1;
+            let child = &component.children[0];
+            place(
+                child,
+                &format!("{path}.component.children[0]"),
+                *count,
+                [0, 0],
+                extent(child),
+                false,
+                count,
+                tables,
+            )?;
         }
         Some(Node::Layout(proto::Layout { children, .. })) => {
             for (index, child) in children.iter().enumerate() {
@@ -384,15 +404,17 @@ pub(crate) fn matches(
         }
     }
     for projection in projections {
-        for along in [0, 1] {
-            matches.plots(
-                tree,
-                tables,
-                &projection.plots,
-                &projection.owner,
-                along,
-                "a projection",
-            )?;
+        for alignment in crate::resolve::alignments(tree, &projection.plots, &projection.owner) {
+            for along in [0, 1] {
+                matches.plots(
+                    tree,
+                    tables,
+                    &alignment.plots,
+                    &alignment.owner,
+                    along,
+                    "a projection",
+                )?;
+            }
         }
     }
     Ok(matches)

@@ -54,6 +54,7 @@ fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
         Some(Node::Plot(plot)) => infer_plot(plot, tables, values),
         Some(Node::Concat(proto::Concat { children, .. }))
         | Some(Node::Wrap(proto::Wrap { children, .. }))
+        | Some(Node::Component(proto::Component { children, .. }))
         | Some(Node::Layout(proto::Layout { children, .. })) => {
             for child in children {
                 self::node(child, tables, values);
@@ -199,10 +200,7 @@ fn scale_type(data_type: &DataType, channel: Channel, mark_type: MarkType) -> Op
 }
 
 fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef]) {
-    for guide in &mut plot.guides {
-        infer_plot(guide, tables, values);
-    }
-    for view in &mut plot.guide_views {
+    for view in &mut plot.controls {
         node(view, tables, values);
     }
     match plot.coord.as_mut() {

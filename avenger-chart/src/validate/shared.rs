@@ -31,7 +31,14 @@ impl Checker<'_> {
     /// alike, so the panels of a facet grid cannot disagree.
     fn facets(&self, node: &proto::Node, path: &str, tree: &Tree) -> Result<()> {
         let (kind, children, facet) = match node.node.as_ref() {
+            Some(Node::Plot(plot)) => {
+                for (index, control) in plot.controls.iter().enumerate() {
+                    self.facets(control, &format!("{path}.plot.controls[{index}]"), tree)?;
+                }
+                return Ok(());
+            }
             Some(Node::Concat(concat)) => ("concat", &concat.children, concat.facet.as_ref()),
+            Some(Node::Component(p)) => ("component", &p.children, None),
             Some(Node::Layout(p)) => ("layout", &p.children, None),
             Some(Node::Wrap(wrap)) => ("wrap", &wrap.children, wrap.facet.as_ref()),
             _ => return Ok(()),
@@ -49,6 +56,7 @@ impl Checker<'_> {
                 Some(Node::Plot(_)) => format!("{child_path}.plot"),
                 Some(Node::Concat(_)) => format!("{child_path}.concat"),
                 Some(Node::Wrap(_)) => format!("{child_path}.wrap"),
+                Some(Node::Component(_)) => format!("{child_path}.component"),
                 Some(Node::Layout(_)) => format!("{child_path}.layout"),
                 Some(Node::Text(_)) => format!("{child_path}.text"),
                 Some(Node::Widget(_)) => format!("{child_path}.widget"),
@@ -117,7 +125,7 @@ impl Checker<'_> {
         let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
         for declaration in &tree.widgets {
             for variable in declaration.widget.variable_names() {
-                let id = declaration.widget.id.as_str();
+                let id = declaration.writer.as_str();
                 match ids.get(variable) {
                     Some((known, first)) if *known != id => {
                         return Err(fail(

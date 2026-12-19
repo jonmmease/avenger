@@ -41,13 +41,8 @@ use crate::{
 pub(crate) fn widget_ids(chart: &mut Chart) {
     fn visit(node: &mut proto::Node) {
         match node.node.as_mut() {
-            Some(Node::Plot(plot)) => {
-                for widget in plot.widgets.iter_mut() {
-                    if widget.id.is_empty() {
-                        widget.id = widget.default_id().to_string();
-                    }
-                }
-            }
+            Some(Node::Plot(plot)) => plot.controls.iter_mut().for_each(visit),
+            Some(Node::Component(p)) => p.children.iter_mut().for_each(visit),
             Some(Node::Widget(leaf)) => {
                 if let Some(widget) = leaf.widget.as_mut().filter(|widget| widget.id.is_empty()) {
                     widget.id = widget.default_id().to_string();
@@ -135,6 +130,14 @@ fn local_node(node: &mut proto::Node, place: Place) {
         Node::Text(t) => distinct(&mut t.classes),
         Node::Empty(_) => {}
         Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
+        Node::Component(p) => {
+            if let Some(scope) = &mut p.scope {
+                distinct(&mut scope.classes);
+            }
+            for child in &mut p.children {
+                local_node(child, Place::Root);
+            }
+        }
         Node::Layout(p) => {
             distinct(&mut p.classes);
             for child in &mut p.children {
@@ -229,11 +232,8 @@ impl Hoist<'_> {
     fn plot(&mut self, plot: &mut proto::Plot, path: &str, parent: &BTreeMap<String, ArrayRef>) {
         let (declared, partition) = self.declare(path, parent);
         plot.partition = declared;
-        for (i, guide) in plot.guides.iter_mut().enumerate() {
-            self.plot(guide, &format!("{path}.guides[{i}]"), &partition);
-        }
-        for (i, view) in plot.guide_views.iter_mut().enumerate() {
-            self.node(view, &format!("{path}.guide_views[{i}]"), &partition);
+        for (i, view) in plot.controls.iter_mut().enumerate() {
+            self.node(view, &format!("{path}.controls[{i}]"), &partition);
         }
         let mut layer = |coord: &str, index: usize, values: &mut Vec<_>| {
             *values = self
@@ -273,6 +273,12 @@ impl Hoist<'_> {
             }
             // A widget leaf declares no partition values: its partition is its ancestors'.
             Node::Widget(_) => {}
+            Node::Component(p) => self.children(
+                &format!("{path}.component"),
+                &mut p.partition,
+                &mut p.children,
+                parent,
+            ),
             Node::Layout(p) => self.children(
                 &format!("{path}.layout"),
                 &mut p.partition,
@@ -345,9 +351,6 @@ fn encoding(encoding: &mut proto::Encoding) {
 fn widgets(widgets: &mut [proto::Widget]) {
     for widget in widgets {
         distinct(&mut widget.classes);
-        if let Some(item) = &mut widget.item {
-            distinct(&mut item.classes);
-        }
     }
 }
 
@@ -501,23 +504,12 @@ fn distinct(classes: &mut Vec<String>) {
 }
 
 fn local_plot(plot: &mut proto::Plot, place: Place) {
-    if let Some(item) = plot.guide.as_mut().and_then(|g| g.item.as_mut()) {
-        distinct(&mut item.classes);
-    }
-    // The implicit order consumes all widgets, then single plots, then views.
-    if plot.control_order.is_sorted() {
-        plot.control_order.clear();
-    }
-    for guide in &mut plot.guides {
-        local_plot(guide, Place::Root);
-    }
-
-    for view in &mut plot.guide_views {
+    for view in &mut plot.controls {
         local_node(view, Place::Root);
     }
     default_to_none(&mut plot.resolve);
     distinct(&mut plot.classes);
-    widgets(&mut plot.widgets);
+
     if place == Place::Cell {
         plot.width = None;
         plot.height = None;

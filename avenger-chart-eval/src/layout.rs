@@ -207,16 +207,6 @@ fn plot_align(style: &ComputedStyle) -> Position {
     }
 }
 
-/// The side of the host that the guide `guide` stands on, the bottom when its `orient` is unset.
-fn guide_side(guide: &proto::Guide) -> GuideSide {
-    match guide.orient() {
-        proto::Side::Top => GuideSide::Top,
-        proto::Side::Left => GuideSide::Left,
-        proto::Side::Right => GuideSide::Right,
-        _ => GuideSide::Bottom,
-    }
-}
-
 fn layout_side(side: GuideSide) -> Side {
     match side {
         GuideSide::Top => Side::Top,
@@ -396,6 +386,16 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
                 places.extend(tables.place(slot));
                 return;
             }
+            Some(Node::Component(c)) => {
+                let mut inner = &c.children[0];
+                while let Some(Node::Component(p)) = &inner.node {
+                    inner = &p.children[0];
+                }
+                if matches!(inner.node, Some(Node::Text(_) | Node::Layout(_))) {
+                    places.extend(tables.place(slot));
+                }
+                c.children.iter()
+            }
             Some(Node::Concat(concat)) => concat.children.iter(),
             Some(Node::Wrap(wrap)) => wrap.children.iter(),
             _ => return,
@@ -550,7 +550,7 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
         };
         let index: usize = step
             .strip_prefix(if kind == "plot" {
-                "guide_views["
+                "controls["
             } else {
                 "children["
             })?
@@ -559,8 +559,9 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
             .ok()?;
         node = match (&node.node, kind) {
             (Some(Node::Concat(concat)), "concat") => concat.children.get(index)?,
+            (Some(Node::Component(p)), "component") => p.children.get(index)?,
             (Some(Node::Layout(p)), "layout") => p.children.get(index)?,
-            (Some(Node::Plot(p)), "plot") => p.guide_views.get(index)?,
+            (Some(Node::Plot(p)), "plot") => p.controls.get(index)?,
             (Some(Node::Wrap(wrap)), "wrap") => wrap.children.get(index)?,
             _ => return None,
         };
@@ -823,6 +824,20 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
     item
 }
 
+fn border(style: &ComputedStyle) -> Edges {
+    let width = if style.keyword(Property::BorderStyle) == Some("none") {
+        0.
+    } else {
+        style_number(style, Property::BorderWidth)
+    };
+    Edges {
+        top: width,
+        bottom: width,
+        left: width,
+        right: width,
+    }
+}
+
 pub(crate) fn padding(style: &ComputedStyle) -> Edges {
     Edges {
         top: style_number(style, Property::PaddingTop),
@@ -890,6 +905,25 @@ impl Lowering<'_> {
         &self.styles[self.nodes.plot(path).plot]
     }
 
+    /// A chain of components inherits the sizing behavior of its in-flow view.
+    fn sizing_view<'n>(
+        &self,
+        mut node: &'n proto::Node,
+        mut path: String,
+        mut visit: impl FnMut(&str, &ComputedStyle),
+    ) -> (Option<&'n Node>, String) {
+        while let Some(Node::Component(c)) = &node.node {
+            node = &c.children[0];
+            path = node_path(node, &format!("{path}.children[0]"));
+            let style = &self.styles[self.nodes.items[&path]];
+            if style.is_hidden() || position::absolute(style) {
+                return (None, path);
+            }
+            visit(&path, style);
+        }
+        (node.node.as_ref(), path)
+    }
+
     /// The node in the slot `slot`, which is the root of its table when `table_root` holds.
     fn node(
         &self,
@@ -901,7 +935,11 @@ impl Lowering<'_> {
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
         let parent = ids.layer;
-        if item.is_some_and(|style| style.keyword(Property::Position) == Some("relative")) {
+        let outer = item.is_none()
+            && node.guide.is_none()
+            && matches!(node.node, Some(Node::Layout(_) | Node::Component(_)));
+        let placement = item.or_else(|| outer.then(|| self.plot_style(&path)));
+        if placement.is_some_and(|style| style.keyword(Property::Position) == Some("relative")) {
             ids.next_layer += 1;
             ids.layer = ids.next_layer;
         }
@@ -911,22 +949,35 @@ impl Lowering<'_> {
                 layout = layout.overlay(control);
             }
         }
-        let layout = if let Some(Node::Layout(group)) = &node.node {
+        let children = match &node.node {
+            Some(Node::Layout(p)) => Some(p.children.as_slice()),
+            Some(Node::Component(c)) => Some(c.children.as_slice()),
+            _ => None,
+        };
+        let layout = if let Some(children) = children {
             let style = self.plot_style(&path);
             if !style.is_hidden()
                 && (item.is_none() || style.keyword(Property::Position) != Some("static"))
             {
-                self.attach(layout, group, &path, ids)
+                self.attach(layout, children, &path, ids)
             } else {
                 layout
             }
         } else {
             layout
         };
+        let layout = if item.is_none()
+            && node.guide.is_none()
+            && matches!(node.node, Some(Node::Component(_)))
+        {
+            sized(layout, self.plot_style(&path), None)
+        } else {
+            layout
+        };
         ids.layer = parent;
         // Direct layout children get the offset on their outer sizing
         // wrapper so percentages resolve against the actual parent.
-        if item.is_none() && node.guide.is_none() && matches!(node.node, Some(Node::Layout(_))) {
+        if outer {
             position::relative(layout, self.plot_style(&path))
         } else {
             layout
@@ -961,6 +1012,59 @@ impl Lowering<'_> {
             }};
         }
         match node.node.as_ref().expect("a valid node has a kind") {
+            Node::Component(c) => {
+                let style = self.plot_style(&path);
+                if style.is_hidden() {
+                    return Leaf::new().into();
+                }
+                let child = &c.children[0];
+                let child_slot = format!("{path}.children[0]");
+                let item = &self.styles[self.nodes.items[&node_path(child, &child_slot)]];
+                // A hidden or positioned child contributes no dimensions to
+                // its wrapper, even when the child has a definite size.
+                let content = if item.is_hidden() || position::absolute(item) {
+                    Leaf::new().into()
+                } else {
+                    let child = self.node(child, &child_slot, true, Some(item), ids);
+                    position::relative(sized(child, item, None), item)
+                };
+                let grid = Grid::new([Track::auto()], [Track::auto()])
+                    .independent_cells()
+                    .id(ids.node(&path))
+                    .padding(padding(style))
+                    .border(border(style))
+                    .child(GridSlot::new(0, 0), content);
+                let fit: &[Direction] = if slot == "root" {
+                    let (inner, key) = self.sizing_view(node, path.clone(), |_, _| {});
+                    match inner {
+                        Some(Node::Text(_)) => &[Direction::Horizontal, Direction::Vertical],
+                        Some(Node::Widget(_)) => &[Direction::Vertical],
+                        Some(Node::Layout(_)) if !self.grids.contains_key(&key) => {
+                            if self.plot_style(&key).keyword(Property::FlexDirection)
+                                == Some("column")
+                            {
+                                &[Direction::Horizontal]
+                            } else {
+                                &[Direction::Vertical]
+                            }
+                        }
+                        _ => &[],
+                    }
+                } else {
+                    &[]
+                };
+                boxed!(
+                    grid,
+                    fit.iter().copied().filter(|dir| {
+                        let length = if *dir == Direction::Horizontal {
+                            Property::Width
+                        } else {
+                            Property::Height
+                        };
+                        style.number(length).is_none()
+                    })
+                )
+            }
             Node::Text(_) => {
                 if self.plot_style(&path).is_hidden() {
                     return Leaf::new().into();
@@ -976,6 +1080,8 @@ impl Lowering<'_> {
                 };
                 boxed!(
                     Leaf::new()
+                        .padding(padding(style))
+                        .border(border(style))
                         .id(ids.node(&path))
                         .min_width(minimum(size.width, Property::Width, Property::MaxWidth))
                         .min_height(minimum(size.height, Property::Height, Property::MaxHeight))
@@ -1003,6 +1109,7 @@ impl Lowering<'_> {
                             .independent_cells()
                             .id(ids.node(&path))
                             .padding(padding(style))
+                            .border(border(style))
                             .column_gap(Gap::new(style_number(style, Property::ColumnGap)))
                             .row_gap(Gap::new(style_number(style, Property::RowGap)))
                             .distribute(Direction::Horizontal, justify(Distribute::Stretch));
@@ -1031,6 +1138,7 @@ impl Lowering<'_> {
                 }
                 .id(ids.node(&path))
                 .padding(padding(style))
+                .border(border(style))
                 .column_gap(style_number(style, Property::ColumnGap))
                 .row_gap(style_number(style, Property::RowGap))
                 .align_items(alignment(style.keyword(Property::AlignItems)))
@@ -1770,8 +1878,16 @@ impl Lowering<'_> {
             .unwrap_or(self.natural[plot]);
         let mut intrinsic: [_; 2] =
             std::array::from_fn(|i| preferred[i].or(natural[i]).or(styled[i]));
-        if let Some(guide) = plot_ref.control {
-            let across = usize::from(!guide_side(guide).is_vertical());
+        if let Some(host) = plot_ref.host {
+            let outer = &self.resolved.tree.plots[host];
+            let index = plot_ref.control_index.expect("a hosted plot has a control");
+            let avenger_chart::resolve::ControlRef::View { node, slot, .. } =
+                &outer.controls[index]
+            else {
+                unreachable!("a plot belongs to a hosted view");
+            };
+            let control = node_path(node, slot);
+            let across = usize::from(!crate::guides::side(self.plot_style(&control)).is_vertical());
             intrinsic[across].get_or_insert(GUIDE_THICKNESS);
         }
         if intrinsic.iter().any(Option::is_some) {

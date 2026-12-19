@@ -66,11 +66,12 @@ impl GeoPlots {
         None
     }
 
-    pub(crate) fn view<'s>(
+    pub(crate) fn view(
         &self,
-        _state: &'s ProjectionState,
+        _state: &ProjectionState,
         _plot: usize,
-    ) -> Option<&'s ProjectionView> {
+        _size: [f32; 2],
+    ) -> Option<ProjectionView> {
         None
     }
 

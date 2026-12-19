@@ -1183,22 +1183,6 @@ fn step_number(step: &ArrayRef, data_type: &DataType) -> Option<f64> {
     Some((count * nanoseconds(step_unit) / unit).round().max(1.0))
 }
 
-/// The side of a widget: its declaration's, or the computed `orient` of its node.
-fn side_of(side: i32, style: &ComputedStyle) -> GuideSide {
-    match proto::Side::try_from(side).unwrap_or_default() {
-        proto::Side::Top => GuideSide::Top,
-        proto::Side::Bottom => GuideSide::Bottom,
-        proto::Side::Left => GuideSide::Left,
-        proto::Side::Right => GuideSide::Right,
-        _ => match style.keyword(Property::Orient) {
-            Some("bottom" | "bottom-left" | "bottom-right") => GuideSide::Bottom,
-            Some("left") => GuideSide::Left,
-            Some("right") => GuideSide::Right,
-            _ => GuideSide::Top,
-        },
-    }
-}
-
 /// The spec of `group`, or the reason that the widget does not draw. The extent of a slider or a
 /// range slider of a variable holds `held`, the value of its variable when the chart was
 /// installed or the host last set it, so a first value outside the domain has a place on the rail.
@@ -1372,7 +1356,7 @@ pub(crate) fn widgets(
             }
             (None, WidgetTarget::Modes, _) => Text::plain(""),
         };
-        let side = side_of(group.widget.orient, style);
+        let side = crate::guides::side(style);
         let evaluated = EvaluatedWidget {
             id: group.id.clone(),
             target: target.clone(),

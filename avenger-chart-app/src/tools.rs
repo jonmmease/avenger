@@ -342,7 +342,8 @@ fn settled_projection(state: &mut ChartAppState, identity: &Identity) {
     let mut projections = Vec::new();
     if let Some((index, _)) = navigation_of(state, identity) {
         let evaluator = &state.evaluator;
-        let shown = (evaluator.projection_view(index).cloned())
+        let shown = evaluator
+            .projection_view(index)
             .or_else(|| evaluator.home_projection(index));
         if let (Some(projection), Some(shown)) = (evaluator.projection_identity(index), shown) {
             projections.push((projection.clone(), shown));

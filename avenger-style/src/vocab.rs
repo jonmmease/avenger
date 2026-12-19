@@ -75,7 +75,7 @@ elements! {
 // pass text styles to their descendants and can occupy a layout item.
 macro_rules! with_views {
     ($($other:ident),* $(,)?) => {
-        &[Plot, Layout, TextBox, HConcat, VConcat, Wrap, FacetRow, FacetColumn,
+        &[Component, Plot, Layout, TextBox, HConcat, VConcat, Wrap, FacetRow, FacetColumn,
           FacetWrap, $($other,)*]
     };
 }
@@ -122,16 +122,18 @@ impl Element {
                 Sphere,
                 Graticule,
                 Widget,
-                Chart,
+                Layout,
+                TextBox,
+                Plot,
                 PlotArea,
             ],
-            Layout => with_views!(Widget, Empty, Component),
-            TextBox => &[Component],
-            HConcat | VConcat | Wrap => &[Title, Chart, Component, Widget, Axis, Legend, Scale],
+            Layout | Component => with_views!(Widget, Empty, Axis, Legend, Scale),
+            TextBox => &[],
+            HConcat | VConcat | Wrap => &[Title, Chart, Widget, Axis, Legend, Scale],
             FacetRow | FacetColumn | FacetWrap => {
-                &[Title, Chart, Component, Widget, Axis, Legend, Scale, Facet]
+                &[Title, Chart, Widget, Axis, Legend, Scale, Facet]
             }
-            Component | Tool => &[Component, Tool, Mark],
+            Tool => &[Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
             Level => &[Label],
@@ -154,7 +156,15 @@ impl Element {
     /// The names of the attributes that nodes of the element have.
     pub fn attributes(self) -> &'static [&'static str] {
         match self {
-            Element::Plot => &["type", "projection", "discrete", "role", "guide"],
+            Element::Plot => &[
+                "type",
+                "projection",
+                "discrete",
+                "role",
+                "guide",
+                "standalone",
+                "hosted-root",
+            ],
             Element::Layout | Element::TextBox => &["role", "guide"],
             Element::HConcat
             | Element::VConcat
@@ -167,8 +177,9 @@ impl Element {
             Element::Legend => &["type", "channel", "scale", "kind"],
             Element::Scale => &["type", "channel", "kind", "marks"],
             Element::Facet => &["type"],
-            Element::Widget => &["type"],
-            Element::Component | Element::Tool => &["type", "module"],
+            Element::Widget => &["type", "guide"],
+            Element::Component => &["type", "module", "guide"],
+            Element::Tool => &["type", "module"],
             _ => &[],
         }
     }

@@ -296,7 +296,7 @@ pub(crate) fn text_box(style: &ComputedStyle) -> TextBox {
     }
 }
 
-fn side(style: &ComputedStyle) -> GuideSide {
+pub(crate) fn side(style: &ComputedStyle) -> GuideSide {
     match style.keyword(Property::Orient) {
         Some("top" | "top-left" | "top-right") => GuideSide::Top,
         Some("left") => GuideSide::Left,
@@ -1675,11 +1675,13 @@ fn facets(
     node: &proto::Node,
     path: &str,
     slots: &mut Vec<FacetSlot>,
+    boundary: &str,
 ) -> Result<()> {
     use proto::node::Node;
     let (kind, children, facet) = match &node.node {
         Some(Node::Concat(concat)) => ("concat", &concat.children[..], concat.facet.as_ref()),
         Some(Node::Wrap(wrap)) => ("wrap", &wrap.children[..], wrap.facet.as_ref()),
+        Some(Node::Component(p)) => ("component", &p.children[..], None),
         Some(Node::Layout(p)) => ("layout", &p.children[..], None),
         _ => return Ok(()),
     };
@@ -1698,7 +1700,7 @@ fn facets(
                         guide,
                         host: path.clone(),
                         children: child_paths.clone(),
-                        name: facet.column.clone(),
+                        name: format!("{boundary}/{}", facet.column),
                         owner: String::new(),
                         wrap: false,
                     });
@@ -1721,7 +1723,13 @@ fn facets(
         }
     }
     for (index, child) in children.iter().enumerate() {
-        facets(inputs, child, &child_slot(index), slots)?;
+        let slot = child_slot(index);
+        let boundary = if matches!(kind, "component" | "layout") {
+            &slot
+        } else {
+            boundary
+        };
+        facets(inputs, child, &slot, slots, boundary)?;
     }
     Ok(())
 }
@@ -1735,6 +1743,7 @@ pub(crate) fn node_path(node: &proto::Node, slot: &str) -> String {
         Node::Wrap(_) => "wrap",
         Node::Empty(_) => "empty",
         Node::Widget(_) => "widget",
+        Node::Component(_) => "component",
         Node::Layout(_) => "layout",
         Node::Text(_) => "text",
     };
@@ -1815,6 +1824,7 @@ fn node_titles(
         Node::Plot(plot) => (plot.title.as_ref(), &[][..]),
         Node::Concat(concat) => (concat.title.as_ref(), &concat.children[..]),
         Node::Wrap(wrap) => (wrap.title.as_ref(), &wrap.children[..]),
+        Node::Component(p) => (None, &p.children[..]),
         Node::Layout(p) => (None, &p.children[..]),
         Node::Text(_) | Node::Empty(_) | Node::Widget(_) => return Ok(()),
     };
@@ -1879,9 +1889,6 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
     }
     let mut attributions = Vec::new();
     for (index, plot) in plots.iter_mut().enumerate() {
-        if tree.plots[index].host.is_some() {
-            continue;
-        }
         if let Some(attribution) = attribution(inputs, index)? {
             attributions.push(attribution);
             plot.attribution = Some(attributions.len() - 1);
@@ -1897,7 +1904,15 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
         &mut title_of,
     )?;
     let mut slots = Vec::new();
-    facets(inputs, inputs.chart.root(), "root", &mut slots)?;
+    facets(inputs, inputs.chart.root(), "root", &mut slots, "root")?;
+    for plot in &tree.plots {
+        for control in &plot.controls {
+            if let avenger_chart::resolve::ControlRef::View { slot, node, .. } = control {
+                facets(inputs, node, slot, &mut slots, slot)?;
+                node_titles(inputs, node, slot, &mut titles, &mut title_of)?;
+            }
+        }
+    }
     // The facets of a column collapse below the innermost node that holds them all.
     let mut owners: HashMap<String, String> = HashMap::new();
     for slot in slots.iter().filter(|slot| !slot.wrap) {

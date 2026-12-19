@@ -82,11 +82,17 @@ fn leaf(chart: &Chart) -> &proto::Widget {
 }
 
 /// The widgets of the plot at the root of `chart`.
-fn plot_widgets(chart: &Chart) -> &[proto::Widget] {
+fn plot_widgets(chart: &Chart) -> Vec<&proto::Widget> {
     let Some(Node::Plot(plot)) = &chart.root().node else {
         panic!("the root is a plot, not {:?}", chart.root().node)
     };
-    &plot.widgets
+    plot.controls
+        .iter()
+        .filter_map(|n| match &n.node {
+            Some(Node::Widget(w)) => w.widget.as_ref(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The domain of `widget`.
@@ -372,7 +378,7 @@ FROM penguins
         assert_eq!(widgets.len(), 1);
         assert_eq!(widgets[0].id, "mass");
         assert_eq!(widgets[0].variable(), Some("f"));
-        assert_eq!(explicit_values(&chart, &widgets[0]), ["2000.0", "7000.0"]);
+        assert_eq!(explicit_values(&chart, widgets[0]), ["2000.0", "7000.0"]);
         assert_eq!(chart.variables().len(), 1);
     }
     // A mark whose channels aggregate plans as a branch, beside the widgets of its controls, which
@@ -381,9 +387,9 @@ FROM penguins
     let widgets = plot_widgets(&chart);
     let keys: Vec<&str> = widgets.iter().map(|widget| widget.id.as_str()).collect();
     assert_eq!(keys, ["range_slider_1", "checkboxes_2"]);
-    assert_eq!(summary_values(&chart, &widgets[0]), ["2700.0", "6300.0"]);
+    assert_eq!(summary_values(&chart, widgets[0]), ["2700.0", "6300.0"]);
     assert_eq!(
-        summary_values(&chart, &widgets[1]),
+        summary_values(&chart, widgets[1]),
         ["Biscoe", "Dream", "Torgersen"]
     );
     // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
@@ -971,7 +977,8 @@ async fn a_variable_widget_composes_with_a_plot() {
 |> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [checkbox(&show_trend)]) AS chart"
     ))
     .await;
-    let [widget] = plot_widgets(&chart) else {
+    let widgets = plot_widgets(&chart);
+    let [widget] = widgets.as_slice() else {
         panic!("one widget of the plot")
     };
     assert_eq!(widget.variable(), Some("show_trend"));
@@ -1289,8 +1296,12 @@ fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
     fn walk(node: &proto::Node, plots: &mut Vec<Vec<String>>) {
         match &node.node {
             Some(Node::Plot(plot)) => plots.push(
-                plot.widgets
+                plot.controls
                     .iter()
+                    .filter_map(|n| match &n.node {
+                        Some(Node::Widget(w)) => w.widget.as_ref(),
+                        _ => None,
+                    })
                     .map(|widget| widget.id.clone())
                     .collect(),
             ),
@@ -1298,6 +1309,7 @@ fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
                 concat.children.iter().for_each(|child| walk(child, plots))
             }
             Some(Node::Wrap(wrap)) => wrap.children.iter().for_each(|child| walk(child, plots)),
+            Some(Node::Component(p)) => p.children.iter().for_each(|child| walk(child, plots)),
             Some(Node::Layout(p)) => p.children.iter().for_each(|child| walk(child, plots)),
             Some(Node::Text(_) | Node::Widget(_) | Node::Empty(_)) | None => {}
         }

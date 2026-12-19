@@ -6,14 +6,14 @@ package avenger.chart.v1;
 
 import "avenger/chart/v1/annotation.proto";
 import "avenger/chart/v1/element.proto";
-import "avenger/chart/v1/item.proto";
+
 import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/value.proto";
 
 // A widget edits a variable or changes the active modes.
 //
-// A chart declares a widget in one of two places. A plot declares a widget in `Plot.widgets`,
+// A chart declares a widget in one of two places. A plot declares a widget in `Plot.controls`,
 // which draws in the guide area of the plot, with its legends. A `WidgetNode` is a leaf of the
 // tree whose content is one widget, which draws in a cell of its own.
 //
@@ -51,8 +51,7 @@ message Widget {
   // width of its cell, and a widget in the guide area of a plot takes the preferred width of its
   // content.
   optional double width = 5;
-  // Optional placement when hosted on a plot. Widget leaves use Node.item.
-  LayoutItem item = 6;
+
   // The kind of the widget, with its options.
   oneof kind {
     option (avenger.chart.v1.required_oneof) = true;

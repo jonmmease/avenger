@@ -11,8 +11,8 @@ chart {
 }
 
 /* Texts take the color of the chart, the foreground. 1rem is 10px at a text scale of 1. */
-:is(chart, layout > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title { font-size: 1.3rem; font-weight: bold; offset: 10; }
-:is(chart, layout > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title > subtitle { font-size: 1.2rem; font-weight: normal; }
+:is(chart, :is(layout, component, plot) > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title { font-size: 1.3rem; font-weight: bold; offset: 10; }
+:is(chart, :is(layout, component, plot) > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title > subtitle { font-size: 1.2rem; font-weight: normal; }
 attribution { font-size: 1rem; }
 axis > title, legend > title, facet > title { font-size: 1.1rem; font-weight: bold; }
 /* The titles of guides stand apart from their labels: 2 on a continuous axis, 4 on a discrete
@@ -25,12 +25,8 @@ label { font-size: 1rem; }
 /* Legends stand apart from the axes of their plot and from each other, and a symbol legend of a
    continuous scale has about 5 entries. */
 legend { offset: 12; }
-/* Widgets stand above their plots, apart from them as legends are. Their texts take the widget's
-   font, and their rails and thumbs the widget's own paint. The instances of components in the
-   guide area of a plot stand apart from the plot and from each other as widgets do. */
-widget { orient: top; offset: 12; }
-component, layout[guide], text-box[guide] { offset: 12; }
-layout[guide] > component, text-box[guide] > component { offset: inherit; }
+/* Hosted controls share one default gap below the host. */
+widget[guide], component[guide], plot[guide], layout[guide], text-box[guide] { orient: bottom; offset: 12; }
 widget > label { font-size: inherit; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }
@@ -55,18 +51,18 @@ grid {
 plot > plot-area { contain-intrinsic-size: 200; }
 /* A single plot used as a guide fills its own line unless it requests a length.
    Its thickness comes from the guide, the plot's content or an explicit size. */
-plot[guide] > plot-area { contain-intrinsic-width: none; contain-intrinsic-height: none; }
+plot[guide] > plot-area, plot[hosted-root] > plot-area { contain-intrinsic-width: none; contain-intrinsic-height: none; }
 /* A Cartesian plot that is alone in its chart is taller in a wider host, about two thirds of its
    width and at most 450, where the host leaves its height free. A host that gives no width
    leaves it at 200, and a host that gives a height stretches it to that height. */
 @container (width >= 450px) {
-  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 300; }
+  plot[standalone][type=cartesian] > plot-area { contain-intrinsic-height: 300; }
 }
 @container (width >= 600px) {
-  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 375; }
+  plot[standalone][type=cartesian] > plot-area { contain-intrinsic-height: 375; }
 }
 @container (width >= 720px) {
-  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 450; }
+  plot[standalone][type=cartesian] > plot-area { contain-intrinsic-height: 450; }
 }
 scale:is([channel=x], [channel=y]):is([type=band], [type=point], [type=nested_band]) {
   step: 20;
@@ -110,9 +106,8 @@ axis:is([kind=categorical], [kind=ordinal]) > label { overlap: none; }
 axis[channel=x]:is([scale=band], [scale=point]) > label { angle: auto; }
 axis > level:last-of-type > label { angle: auto; }
 
-/* Marks: the accent, and the foreground for rules and texts. The marks of an instance of a
-   component or a tool are in its element, inside the plot. */
-plot > mark, :is(component, tool) > mark { color: env(accent, #4c78a8); }
+/* A plot holds marks directly or inside a tool. */
+plot > mark, tool > mark { color: env(accent, #4c78a8); }
 mark:is([type=rule], [type=text]) {
   color: env(foreground, contrast-color(env(background, white)));
 }

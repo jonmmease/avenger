@@ -36,7 +36,7 @@ fn nodes_with_one_id_have_different_partitions() {
 }
 
 #[test]
-fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
+fn a_tool_qualifies_its_layer_and_validates_its_scope() {
     let row = |first: &str, second: &str| {
         let layer = |component: &str| proto::CartesianLayer {
             id: "button".to_string(),
@@ -44,7 +44,6 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
                 true => vec![],
                 false => vec![proto::Scope {
                     id: component.to_string(),
-                    kind: proto::ScopeKind::Component as i32,
                     ..Default::default()
                 }],
             },
@@ -72,7 +71,6 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
         let bad = proto::CartesianLayer {
             scopes: vec![proto::Scope {
                 id: bad_id.to_string(),
-                kind: proto::ScopeKind::Tool as i32,
                 ..Default::default()
             }],
             ..symbols(0)
@@ -106,19 +104,6 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             },
         );
     }
-    let bad_kind = proto::CartesianLayer {
-        scopes: vec![proto::Scope {
-            id: "mean".to_string(),
-            kind: 99,
-            ..Default::default()
-        }],
-        ..symbols(0)
-    };
-    invalid(
-        parts(plot(vec![bad_kind]), vec![]),
-        "root.plot.cartesian.layers[0].scopes[0].kind",
-        "is not a value of `ScopeKind`",
-    );
 }
 
 #[test]
@@ -747,10 +732,10 @@ fn map_plots_that_share_a_projection_agree() {
     });
     let mut with_guide = row.clone();
     let children = &mut concat_mut(&mut with_guide).children;
-    let mut guide = plot_mut(&mut children[1]).clone();
+    let mut guide = children[1].clone();
     guide.guide = Some(proto::Guide::default());
     children[1] = map(proto::ProjectionType::Mercator);
-    plot_mut(&mut children[0]).guides.push(guide);
+    plot_mut(&mut children[0]).controls.push(guide);
     let chart = read(parts(with_guide, vec![])).unwrap();
     assert_eq!(chart.resolve().projections.len(), 2);
     invalid(

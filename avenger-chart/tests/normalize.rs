@@ -101,12 +101,12 @@ fn guide_plots_share_inherited_partition_values_with_their_host() {
         if redundant {
             layer_mut(&mut child, 0).partition = vec![value("species", 0)];
         }
-        let guide = plot_mut(&mut child);
+        let guide = &mut child;
         guide.guide = Some(proto::Guide {
             orient: proto::Side::Bottom as i32,
             ..Default::default()
         });
-        plot_mut(&mut host).guides.push(guide.clone());
+        plot_mut(&mut host).controls.push(child);
         parts(host, strings(&["Adelie"]))
     };
     same_chart(make(true), make(false));
@@ -312,7 +312,7 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
     };
     let root = |level: proto::Widget, filter: proto::Widget| {
         let mut scatter = plot(vec![symbols(0)]);
-        plot_mut(&mut scatter).widgets = vec![filter];
+        plot_mut(&mut scatter).controls = vec![leaf(filter)];
         row(vec![leaf(level), scatter])
     };
     let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));

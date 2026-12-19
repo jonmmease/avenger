@@ -53,33 +53,8 @@ impl Checker<'_> {
         )
     }
 
-    /// Checks the widgets that the plot at `path` declares, at most one for each id.
-    pub(super) fn widgets(&self, widgets: &[proto::Widget], path: &str) -> Result<()> {
-        for (index, declared) in widgets.iter().enumerate() {
-            let path = format!("{path}.widgets[{index}]");
-            if widgets[..index]
-                .iter()
-                .any(|earlier| earlier.id == declared.id)
-            {
-                return Err(fail(
-                    format!("{path}.id"),
-                    format!(
-                        "a plot declares the id `{}` of a widget at most once{}",
-                        declared.id,
-                        declared.default_id_hint()
-                    ),
-                ));
-            }
-            self.widget(declared, &path)?;
-        }
-        Ok(())
-    }
-
     /// Checks the widget `declared` at `path`.
     pub(super) fn widget(&self, declared: &proto::Widget, path: &str) -> Result<()> {
-        if let Some(item) = &declared.item {
-            item.check_hosted().map_err(|e| fail(path, e))?;
-        }
         classes(&declared.classes, path)?;
         title(declared.title.as_ref(), &format!("{path}.title"), false)?;
         positive(declared.width, &format!("{path}.width"))?;

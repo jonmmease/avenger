@@ -99,9 +99,8 @@ pub(crate) struct Component {
     /// `tools => [...]` on its host's scales without fitting them, rather than a component
     /// (`CREATE ... COMPONENT`), which draws in a cell of its own or in `controls => [...]`.
     pub is_tool: bool,
-    /// The side of the plot where a call of a component in `controls => [...]` draws, without an
-    /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
-    pub orient: String,
+    /// An explicit default side from OPTIONS. If absent, CSS chooses the side.
+    pub orient: Option<String>,
     pub inherit_scales: Vec<avenger_chart::proto::Channel>,
     /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
     /// so its body reads the rows of the keys while it has the focus.
@@ -1040,7 +1039,7 @@ impl super::Pass<'_> {
             return;
         }
         let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
-        let orient = orient.unwrap_or_else(|| "bottom".to_string());
+
         let Some(body) = create.component_body() else {
             return;
         };
@@ -2857,7 +2856,12 @@ impl super::Pass<'_> {
         let bindings = self.bindings[instance].as_ref()?;
         let options = bindings.options.clone();
         let args = bindings.args.clone();
-        let placement = guide.then(|| options.orient.unwrap_or_else(|| definition.orient.clone()));
+        let placement = guide.then(|| {
+            options
+                .orient
+                .or_else(|| definition.orient.clone())
+                .unwrap_or_else(|| "auto".into())
+        });
         self.instances[instance].statement = Some(self.statement);
         if !panel_columns.is_empty() {
             for (param, arg) in definition.params.iter().zip(&args) {
@@ -2914,12 +2918,13 @@ impl super::Pass<'_> {
             value?,
             Scope {
                 id: local,
-                kind: kind as i32,
+
                 type_name: definition.name.to_ascii_lowercase(),
                 module,
                 classes: options.classes,
                 panel_columns,
             },
+            kind,
             placement.as_deref(),
             &definition.inherit_scales,
             focus(&definition),

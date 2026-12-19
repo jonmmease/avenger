@@ -15,15 +15,10 @@ import "avenger/chart/v1/polar.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
 
-// An enclosing component or tool whose view holds a layer's mark. A layer's `scopes` list these
-// outermost first, as `range` then `lo` for a layer of `range`'s private part `lo`. The identity
-// of a layer with an id and scopes is the id qualified by its scope ids, as `range.lo.thumb`, and
-// a stylesheet selects each scope by its kind (`component` or `tool`) and id.
+// One component occurrence, or an enclosing tool on a layer.
 message Scope {
   // The instance id of the component or tool: not empty, and holds no whitespace and no dot.
   string id = 1;
-  // Whether the enclosing definition is a component or a tool.
-  ScopeKind kind = 2;
   // Facet columns that distinguish calls of this instance.
   repeated string panel_columns = 3;
   // SQL declaration name and defining module, independent of import aliases.
@@ -31,12 +26,6 @@ message Scope {
   optional string module = 5;
   // Authored tokens on this occurrence only.
   repeated string classes = 6;
-}
-
-// The kind of an enclosing scope on a layer.
-enum ScopeKind {
-  SCOPE_KIND_COMPONENT = 0;
-  SCOPE_KIND_TOOL = 1;
 }
 
 // A Cartesian plot: its options and its layers.
@@ -93,13 +82,10 @@ message CartesianLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
-  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
-  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
-  // `counter.button`, so two instances each hold their own mark of one id, and the events report
-  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
-  // and selects the layer by its own `id`.
+  // Tools around this mark, outermost first. The enclosing component nodes and
+  // these tool IDs qualify the mark ID for events. CSS uses local IDs.
   repeated Scope scopes = 9;
-  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // Whether the layer's encodings fit none of their scales: a layer of a tool
   // that draws over the plot of its host, whose marks stand on the host's scales and never
   // change them. Its values take no part in a domain, and the explicit domain of a scale that
   // it shares with other layers is theirs. A scale that only such layers encode fits their
@@ -110,12 +96,12 @@ message CartesianLayer {
   // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
   // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
   optional bool interactive = 21;
-  // Whether the instance of `component` takes the keyboard focus: a press on its marks gives it
+  // Whether the tool instance takes the keyboard focus: a press on its marks gives it
   // the focus, the Tab key moves the focus through the focusable instances of the chart, and the
   // events of the keys go to the instance that has the focus. Each layer of an instance has the
   // same value.
   bool focusable = 22;
-  // Whether the view of the focusable instance of `component` draws its own focus ring, so the
+  // Whether the focusable tool draws its own focus ring, so the
   // app draws no ring around the plots of the view while the instance has visible focus. Each
   // layer of an instance has the same value.
   bool own_focus_ring = 23;
@@ -204,13 +190,10 @@ message PolarLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
-  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
-  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
-  // `counter.button`, so two instances each hold their own mark of one id, and the events report
-  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
-  // and selects the layer by its own `id`.
+  // Tools around this mark, outermost first. The enclosing component nodes and
+  // these tool IDs qualify the mark ID for events. CSS uses local IDs.
   repeated Scope scopes = 9;
-  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // Whether the layer's encodings fit none of their scales: a layer of a tool
   // that draws over the plot of its host, whose marks stand on the host's scales and never
   // change them. Its values take no part in a domain, and the explicit domain of a scale that
   // it shares with other layers is theirs. A scale that only such layers encode fits their
@@ -275,13 +258,10 @@ message GeoLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
-  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
-  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
-  // `counter.button`, so two instances each hold their own mark of one id, and the events report
-  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
-  // and selects the layer by its own `id`.
+  // Tools around this mark, outermost first. The enclosing component nodes and
+  // these tool IDs qualify the mark ID for events. CSS uses local IDs.
   repeated Scope scopes = 9;
-  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // Whether the layer's encodings fit none of their scales: a layer of a tool
   // that draws over the plot of its host, whose marks stand on the host's scales and never
   // change them. Its values take no part in a domain, and the explicit domain of a scale that
   // it shares with other layers is theirs. A scale that only such layers encode fits their

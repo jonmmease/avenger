@@ -413,6 +413,73 @@ fn maps_of_one_family_share_one_projection() {
         let [_, _, width, height] = evaluated.plots[1].rect;
         [width, height]
     });
+
+    // Panning the narrower card uses its local pixels and moves both maps.
+    let card = |id, start| {
+        Chart::builder(plot(all.slice(start, 6)))
+            .build()
+            .unwrap()
+            .with_scope(id, avenger_chart::proto::ScopeKind::Component)
+    };
+    let chart =
+        Chart::builder(Concat::new(Direction::Row).children([card("first", 0), card("second", 6)]))
+            .build()
+            .unwrap();
+    let mut cards = avenger_chart_eval::ChartEvaluator::new(
+        chart.clone(),
+        cascade_with("component#second { padding: 30px; }"),
+        engine(),
+        avenger_chart_eval::Registry::new(),
+    )
+    .unwrap();
+    let size = host([640., 280.]);
+    let before = cards.evaluate(&size).unwrap();
+    let second_x = |chart: &EvaluatedChart| {
+        chart.plots[1]
+            .coords
+            .pixels([&numbers(&[0.]), &numbers(&[0.])])
+            .unwrap()[0]
+            .value(0)
+    };
+    assert_ne!(before.plots[0].rect[2], before.plots[1].rect[2]);
+    // Pressing on two cards without moving must leave both maps fitted.
+    cards.projection_view_mut(0).unwrap();
+    cards.projection_view_mut(1).unwrap();
+    cards.evaluate(&size).unwrap();
+    assert!(cards.projection_view(0).is_none());
+
+    let Some(avenger_chart_eval::ProjectionView::Geo(projection)) = cards.projection_view_mut(1)
+    else {
+        panic!("a shared map has a view");
+    };
+    projection.view.as_mut().unwrap().translate[0] += 12.;
+    let panned = projection.view.unwrap();
+    let after = cards.evaluate(&size).unwrap();
+    let Some(avenger_chart_eval::ProjectionView::Geo(local)) = cards.projection_view(1) else {
+        panic!("the second map reports its own view");
+    };
+    let local = local.view.unwrap();
+    assert!((local.translate[0] - panned.translate[0]).abs() < 1e-8);
+    assert!((local.scale - panned.scale).abs() < 1e-8);
+    assert!((second_x(&after) - second_x(&before) - 12.).abs() < 0.01);
+    assert!(origin(&after).0 > origin(&before).0);
+    assert_eq!(origin(&after), origin(&cards.evaluate(&size).unwrap()));
+
+    let mut eval = avenger_chart_eval::ChartEvaluator::new(
+        chart,
+        cascade_with("component#first { display: none; }"),
+        engine(),
+        avenger_chart_eval::Registry::new(),
+    )
+    .unwrap();
+    let shown = eval.evaluate(&host([640., 280.])).unwrap();
+    // A hidden lead keeps its index and cannot suppress the visible sibling.
+    assert!(shown.plots[0].layers.is_empty());
+    let [x, y] = shown.plots[1]
+        .coords
+        .pixels([&numbers(&[0.]), &numbers(&[0.])])
+        .unwrap();
+    assert!(x.value(0).is_finite() && y.value(0).is_finite());
 }
 
 #[test]

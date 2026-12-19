@@ -81,6 +81,7 @@ pub(crate) fn projected_control(value: Expr) -> Expr {
 pub(crate) fn component(
     value: Expr,
     scope: avenger_chart::proto::Scope,
+    kind: avenger_chart::proto::ScopeKind,
     guide: Option<&str>,
     inherit: &[avenger_chart::proto::Channel],
     focus: Focus,
@@ -97,6 +98,7 @@ pub(crate) fn component(
             .map(|c| c.field_name())
             .collect::<Vec<_>>()
             .join(",")),
+        lit(kind == avenger_chart::proto::ScopeKind::Tool),
     ])
 }
 
@@ -185,7 +187,7 @@ impl ScalarUDFImpl for Component {
             return match literal_str(&args, 1, "control kind")? {
                 "inline" => map_views(&args, true, |chart| {
                     chart
-                        .as_guide(avenger_chart::proto::Side::Bottom)
+                        .as_guide(avenger_chart::proto::Side::Unspecified)
                         .map_err(|e| exec_datafusion_err!("{e}"))
                 }),
                 "wrapped" => map_views(&args, true, Ok),
@@ -204,14 +206,22 @@ impl ScalarUDFImpl for Component {
         let id = &scope.id;
         let side = match literal_str(&args, 2, "guide side")? {
             "" => None,
+            "auto" => Some(avenger_chart::proto::Side::Unspecified),
             "top" => Some(avenger_chart::proto::Side::Top),
             "left" => Some(avenger_chart::proto::Side::Left),
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
         use avenger_chart::proto::ScopeKind;
-        let kind = ScopeKind::try_from(scope.kind)
-            .map_err(|_| exec_datafusion_err!("invalid component scope"))?;
+        let kind = match args.args.get(5) {
+            Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Boolean(Some(true)))) => {
+                ScopeKind::Tool
+            }
+            Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Boolean(Some(false)))) => {
+                ScopeKind::Component
+            }
+            _ => return Err(exec_datafusion_err!("invalid component scope")),
+        };
         let inherit = literal_str(&args, 4, "inherited channels")?
             .split_terminator(',')
             .map(|name| {
@@ -222,7 +232,14 @@ impl ScalarUDFImpl for Component {
             .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         map_views(&args, side.is_some(), |chart| {
-            let chart = chart.with_instance_scope(&scope);
+            if kind == ScopeKind::Tool
+                && !matches!(&chart.root().node, Some(avenger_chart::proto::node::Node::Plot(plot)) if plot.controls.is_empty())
+            {
+                return Err(exec_datafusion_err!(
+                    "a tool must return a plot without controls"
+                ));
+            }
+            let chart = chart.with_instance_scope(kind, &scope);
             let chart = match (kind, side) {
                 (ScopeKind::Tool, _) => chart.fitting_no_scale(),
                 (_, Some(side)) => chart
@@ -243,10 +260,7 @@ fn projected(chart: avenger_chart::Chart) -> Result<avenger_chart::Chart> {
     use avenger_chart::proto::node::Node;
     use datafusion::common::exec_datafusion_err;
     let root = chart.root();
-    if root.guide.is_some()
-        || matches!(root.node, Some(Node::Widget(_)))
-        || matches!(&root.node, Some(Node::Plot(p)) if p.guide.is_some())
-    {
+    if root.guide.is_some() || matches!(root.node, Some(Node::Widget(_))) {
         return Ok(chart);
     }
     Err(exec_datafusion_err!(

@@ -82,8 +82,8 @@ impl<'a> Scope<'a> {
 
     // Visit only the continuous layout tree of this containing block.
     // Child charts, repeated panels and positioned layouts have their own scope.
-    fn collect(&mut self, l: &'a Lowering, ids: &Ids, layout: &'a proto::Layout, path: &str) {
-        for (i, child) in layout.children.iter().enumerate() {
+    fn collect(&mut self, l: &'a Lowering, ids: &Ids, children: &'a [proto::Node], path: &str) {
+        for (i, child) in children.iter().enumerate() {
             let slot = format!("{path}.children[{i}]");
             let path = node_path(child, &slot);
             let node = l.nodes.items[&path];
@@ -101,9 +101,11 @@ impl<'a> Scope<'a> {
                     self.name(l.plot_area_style(index), id, Frame::Content);
                 }
             }
-            if let Some(Node::Layout(nested)) = &child.node {
-                if style.keyword(Property::Position) == Some("static") {
-                    self.collect(l, ids, nested, &path);
+            if style.keyword(Property::Position) == Some("static") {
+                match &child.node {
+                    Some(Node::Layout(p)) => self.collect(l, ids, &p.children, &path),
+                    Some(Node::Component(c)) => self.collect(l, ids, &c.children, &path),
+                    _ => {}
                 }
             }
         }
@@ -114,13 +116,13 @@ impl Lowering<'_> {
     pub(super) fn attach(
         &self,
         mut host: Layout<SlabId>,
-        layout: &proto::Layout,
+        children: &[proto::Node],
         path: &str,
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let mut scope = Scope::default();
         scope.name(self.plot_style(path), ids.nodes[path], Frame::Outer);
-        scope.collect(self, ids, layout, path);
+        scope.collect(self, ids, children, path);
         let parent = ids.layer;
         for (child, slot, node) in scope.attachments {
             let style = &self.styles[node];

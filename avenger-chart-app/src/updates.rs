@@ -130,28 +130,15 @@ struct Editor {
 
 impl Editors {
     fn next(chart: &Chart, previous: &Self, generation: u64) -> Self {
-        use avenger_chart::proto::{self, widget::Kind, TextInputUpdate};
+        use avenger_chart::proto::{widget::Kind, TextInputUpdate};
         if chart.variables().is_empty() {
             return Self::default();
         }
-        // Read only declarations, without resolving scales and layout on the
-        // sender's thread. Chart validation already checked copies agree.
-        fn visit(node: &proto::Node, widget: &mut impl FnMut(&proto::Widget)) {
-            use proto::node::Node;
-            match &node.node {
-                Some(Node::Widget(leaf)) => leaf.widget.iter().for_each(widget),
-                Some(Node::Plot(plot)) => plot.widgets.iter().for_each(widget),
-                Some(Node::Concat(c)) => c.children.iter().for_each(|n| visit(n, widget)),
-                Some(Node::Text(_)) => {}
-                Some(Node::Layout(p)) => p.children.iter().for_each(|n| visit(n, widget)),
-                Some(Node::Wrap(w)) => w.children.iter().for_each(|n| visit(n, widget)),
-                Some(Node::Empty(_)) | None => {}
-            }
-        }
         let mut editors = BTreeMap::new();
-        visit(chart.root(), &mut |widget| {
+        for declaration in chart.tree().widgets {
+            let widget = declaration.widget;
             let Some(Kind::TextInput(input)) = &widget.kind else {
-                return;
+                continue;
             };
             let binding = (
                 widget.variable().unwrap().to_owned(),
@@ -161,15 +148,15 @@ impl Editors {
             );
             let editor = previous
                 .0
-                .get(&widget.id)
+                .get(&declaration.id)
                 .filter(|old| old.binding == binding)
                 .cloned()
                 .unwrap_or(Editor {
                     binding,
                     generation,
                 });
-            editors.insert(widget.id.clone(), editor);
-        });
+            editors.insert(declaration.id, editor);
+        }
         Self(Arc::new(editors))
     }
 

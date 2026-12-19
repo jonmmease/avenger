@@ -57,47 +57,56 @@ impl Checker<'_> {
             }
             item.check().map_err(|e| fail(path, e))?;
         }
-        let view = node.node.as_ref().and_then(Node::view);
+
         if let Some(guide) = &node.guide {
             if !matches!(site, Site::Root | Site::Guide)
-                || !matches!(node.node, Some(Node::Layout(_) | Node::Text(_)))
+                || !matches!(
+                    node.node,
+                    Some(
+                        Node::Component(_)
+                            | Node::Plot(_)
+                            | Node::Layout(_)
+                            | Node::Text(_)
+                            | Node::Widget(_)
+                    )
+                )
             {
                 return Err(fail(
                     path,
-                    "guide placement requires a hosted layout or text box",
+                    "guide placement requires a hosted component, widget, layout, plot or text box",
                 ));
             }
-            if !guide.inherit_scales.is_empty() && view.is_none() {
-                return Err(fail(path, "only a component can inherit host scales"));
+            if !guide.inherit_scales.is_empty()
+                && !matches!(node.node, Some(Node::Component(_) | Node::Plot(_)))
+            {
+                return Err(fail(
+                    path,
+                    "only a component or plot can inherit host scales",
+                ));
             }
             check_guide(guide, path)?;
         } else if matches!(site, Site::Guide) {
             return Err(fail(path, "a hosted view needs a guide"));
         }
-        if scope.hosted
-            && !matches!(
-                node.node,
-                Some(
-                    Node::Layout(_)
-                        | Node::Text(_)
-                        | Node::Plot(_)
-                        | Node::Empty(_)
-                        | Node::Widget(_)
-                )
-            )
-        {
-            return Err(fail(
-                path,
-                "a hosted view contains only plots, widgets, text boxes and layouts",
-            ));
-        }
-        if let Some(view) = view {
-            scopes(&view.scopes, path)?;
-            if view.scopes.is_empty() || (view.own_focus_ring && !view.focusable) {
-                return Err(fail(path,"a component view needs a scope, and only a focusable view can draw its own ring"));
-            }
-        }
         match node.node.as_ref() {
+            Some(Node::Component(c)) => {
+                let path = &format!("{path}.component");
+                scopes(c.scope.as_slice(), path)?;
+                self.values.partition(&c.partition, path)?;
+                if c.scope.is_none() || c.children.len() != 1 || (c.own_focus_ring && !c.focusable)
+                {
+                    return Err(fail(
+                        path,
+                        "a component needs one child and a scope, and only a focusable component can draw its own ring",
+                    ));
+                }
+                self.node(
+                    &c.children[0],
+                    &format!("{path}.children[0]"),
+                    &scope.with(&c.partition, false),
+                    Site::Panel,
+                )
+            }
             Some(Node::Plot(plot)) => self.plot(plot, &format!("{path}.plot"), scope),
             Some(Node::Concat(concat)) => self.concat(concat, &format!("{path}.concat"), scope),
             Some(Node::Wrap(wrap)) => self.wrap(wrap, &format!("{path}.wrap"), scope),
@@ -152,12 +161,6 @@ impl Checker<'_> {
                 .partition(&empty.partition, &format!("{path}.empty")),
             Some(Node::Widget(leaf)) => {
                 let widget = leaf.widget.as_ref().expect(REQUIRED);
-                if widget.item.is_some() && !matches!(site, Site::Root) {
-                    return Err(fail(
-                        path,
-                        "a widget leaf takes placement on its layout item",
-                    ));
-                }
                 self.widget(widget, &format!("{path}.widget.widget"))
             }
             None => Err(fail(
@@ -243,46 +246,8 @@ impl Checker<'_> {
     }
 
     fn plot(&self, plot: &proto::Plot, path: &str, scope: &Scope) -> Result<()> {
-        if let Some(guide) = &plot.guide {
-            check_guide(guide, path)?;
-        }
-        if scope.hosted {
-            if !plot.guides.is_empty() || !plot.guide_views.is_empty() {
-                return Err(fail(path, "a guide has no guides of its own"));
-            }
-            if !plot.widgets.is_empty() {
-                return Err(fail(path, "a guide has no widgets of its own"));
-            }
-            if plot.title.is_some() {
-                return Err(fail(path, "a guide has no title of its own"));
-            }
-            if plot.attribution.is_some() {
-                return Err(fail(path, "a guide has no attribution of its own"));
-            }
-        }
-        if !plot.control_order.is_empty() {
-            let mut counts = [0usize; 3];
-            for kind in plot.controls() {
-                use proto::ControlKind::*;
-                counts[match kind {
-                    Widget => 0,
-                    Plot => 1,
-                    View => 2,
-                    Unspecified => return Err(fail(path, "unknown control kind")),
-                }] += 1;
-            }
-            if counts
-                != [
-                    plot.widgets.len(),
-                    plot.guides.len(),
-                    plot.guide_views.len(),
-                ]
-            {
-                return Err(fail(
-                    path,
-                    "control_order must include each widget and component exactly once",
-                ));
-            }
+        if scope.hosted && !plot.controls.is_empty() {
+            return Err(fail(path, "a hosted plot cannot have controls of its own"));
         }
         self.values.partition(&plot.partition, path)?;
         classes(&plot.classes, path)?;
@@ -482,7 +447,7 @@ impl Checker<'_> {
             overlay_roles(layer.overlay_roles(), &path)?;
             self.layer(*layer, table, &path)?;
         }
-        self.widgets(&plot.widgets, path)?;
+
         // The layers that draw rows, each with its table, which a tool of the plot acts on.
         let drawn: Vec<(LayerRef, &RecordBatch)> = (layers.iter().zip(&tables))
             .filter_map(|(layer, table)| Some((*layer, (*table)?)))
@@ -547,16 +512,37 @@ impl Checker<'_> {
         }
         let mut hosted = scope.clone();
         hosted.hosted = true;
-        for (index, view) in plot.guide_views.iter().enumerate() {
-            let path = format!("{path}.guide_views[{index}]");
-            self.node(view, &path, &hosted, Site::Guide)?;
-        }
-        for (index, guide) in plot.guides.iter().enumerate() {
-            let path = format!("{path}.guides[{index}]");
-            if guide.guide.is_none() {
-                return Err(fail(&path, "a guide of a plot has its `guide` set"));
+        let mut widgets = std::collections::HashSet::new();
+        for (index, view) in plot.controls.iter().enumerate() {
+            let path = format!("{path}.controls[{index}]");
+            if let Some(Node::Widget(leaf)) = &view.node {
+                let widget = leaf.widget.as_ref().expect(REQUIRED);
+                if !widgets.insert(&widget.id) {
+                    return Err(fail(
+                        format!("{path}.id"),
+                        format!(
+                            "a plot declares the id `{}` of a widget at most once{}",
+                            widget.id,
+                            widget.default_id_hint()
+                        ),
+                    ));
+                }
+                if view.item.is_some() {
+                    return Err(fail(&path, "a hosted item uses its guide for placement"));
+                }
+                if let Some(guide) = &view.guide {
+                    check_guide(guide, &path)?;
+                    if guide.orient != 0 {
+                        return Err(fail(&path, "set a widget's side on the widget"));
+                    }
+                    if !guide.inherit_scales.is_empty() {
+                        return Err(fail(&path, "a widget cannot inherit host scales"));
+                    }
+                }
+                self.widget(widget, &path)?;
+            } else {
+                self.node(view, &path, &hosted, Site::Guide)?;
             }
-            self.plot(guide, &path, &hosted)?;
         }
         Ok(())
     }

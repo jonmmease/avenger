@@ -10,6 +10,7 @@ avenger view choices.av.sql
 avenger view dashboard.av.sql
 avenger view playfield.av.sql
 avenger view regions.av.sql
+avenger view orders.av.sql
 ```
 
 Drag the rail to choose a frame. Click Reset or press Home while the player has focus to return to zero. End jumps to 100. Both player scripts import [the same component](modules/transport.av.sql). The first uses it as a chart. The second passes its call to `controls`. The `transport` class floats the player inside the axes at widths of 600 CSS pixels and up. Resize the chart to move the same controls below the plot. The component keeps the button at a fixed size, gives the rail the spare width, and reserves space for a three-digit value.
@@ -21,6 +22,8 @@ The [playfield](playfield.av.sql) pins its FPS meter eight pixels from the fitte
 In the choices example, click a square, its label or the gap between them. Each row has a single target. Its `item_id` key identifies the choice even after the items wrap. Resize the playfield to see the difference between canvas units in a view box and CSS pixels in the surrounding layout.
 
 In the [dashboard](dashboard.av.sql), select an origin and resize the window. The [stylesheet](styles/main.css) selects the container with `layout.dashboard` and places the checkboxes beside the plot in a two-column grid. Its direct children match `layout.dashboard > widget` and `layout.dashboard > plot`. Below 600 CSS pixels it switches to a flex column and puts the checkboxes above the plot. The selection stays in place. The SQL call leaves `display` unset so the stylesheet can choose the layout. Add `display => 'grid'` to `layout()` to keep the grid at both widths.
+
+In [orders and revenue](orders.av.sql), pan or zoom either card. Both cards show the same days. Each card fits that interval to its own drawing width. The [stylesheet](styles/main.css) gives revenue more padding. Remove `resolve => resolve(x => 'shared')` to navigate each plot independently.
 
 ## Follow a signal in Quarto 2
 

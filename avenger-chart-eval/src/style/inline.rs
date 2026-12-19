@@ -438,7 +438,7 @@ fn color(tree: &mut Styled, node: NodeId, property: Property, value: &str) {
     }
 }
 
-fn keyword(tree: &mut Styled, node: NodeId, property: Property, value: Option<&str>) {
+pub(super) fn keyword(tree: &mut Styled, node: NodeId, property: Property, value: Option<&str>) {
     if let Some(value) = value {
         set(tree, node, property, value);
     }
@@ -454,7 +454,7 @@ fn shown(tree: &mut Styled, node: NodeId, display: Option<bool>) {
     keyword(tree, node, Property::Display, display);
 }
 
-fn side(side: i32) -> Option<&'static str> {
+pub(super) fn side(side: i32) -> Option<&'static str> {
     match Side::try_from(side).ok()? {
         Side::Unspecified => None,
         Side::Top => Some("top"),
@@ -888,6 +888,7 @@ pub(crate) struct WidgetNodes {
 /// A `Widget` on its nodes: its width, whether its title shows and its font, and the fonts of the
 /// labels of its items and of its readout.
 pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Widget) {
+    keyword(tree, nodes.widget, Property::Orient, side(widget.orient));
     use proto::widget::Kind;
     // A leaf shares its style node with its outer item, which wins.
     if !tree

@@ -36,8 +36,9 @@ import "avenger/chart/v1/value.proto";
 // with a domain of another kind are a conflict, so a chart gives them independent scales, through
 // a resolve rule or different families.
 //
-// The plots whose layers share `x` or `y` get equal lengths along it, so a value lies as far from
-// the start of each plot. Plots of a shared `x` in different columns of a table each stand in one
+// Plots sharing x or y use one domain. A component starts a new alignment
+// group so its plots can use a different drawing length. Within one group,
+// plots of a shared `x` in different columns of a table each stand in one
 // column, and the columns have one size, and the rows of a shared `y` likewise. Plots that share
 // `x` and fix different widths, or share `y` and fix different heights, as `Plot.width`
 // describes, are a conflict, and a plot of the shared scale that fixes no length takes the fixed

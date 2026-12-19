@@ -301,7 +301,10 @@ fn a_bottom_legend_reflows_as_the_canvas_narrows() {
     );
     let layout: Layout<Id> = Leaf::new()
         .id("plot")
-        .min_size(Size::new(160.0, 120.0))
+        .content_bounds(
+            Size::new(160.0, 120.0),
+            Size::new(f32::INFINITY, f32::INFINITY),
+        )
         .slab(Side::Bottom, Slab::new().id("legend"))
         .into();
     let mut guides = Guides {
@@ -351,7 +354,10 @@ fn a_side_legend_with_fixed_columns_drops_its_extra_entries_below() {
     );
     let layout: Layout<Id> = Leaf::new()
         .id("plot")
-        .min_size(Size::new(220.0, 60.0))
+        .content_bounds(
+            Size::new(220.0, 60.0),
+            Size::new(f32::INFINITY, f32::INFINITY),
+        )
         .slab(Side::Right, Slab::new().id("legend"))
         .into();
     let mut guides = Guides {
@@ -361,6 +367,7 @@ fn a_side_legend_with_fixed_columns_drops_its_extra_entries_below() {
     let solution = measured.solution();
     let plot_rect: Rect = solution.region(&"plot").unwrap().content;
     let legend_slot = solution.region(&"legend").unwrap().content;
+    assert!(plot_rect.height >= 60.0);
     let extent = legend.extent(legend_slot.height);
     assert!(
         extent.overhang[1] > 0.0,
@@ -546,7 +553,10 @@ fn a_top_stack_wraps_into_rows_as_the_canvas_narrows() {
     let ids = ["legend 0", "legend 1", "legend 2"];
     let layout: Layout<Id> = Leaf::new()
         .id("plot")
-        .min_size(Size::new(160.0, 120.0))
+        .content_bounds(
+            Size::new(160.0, 120.0),
+            Size::new(f32::INFINITY, f32::INFINITY),
+        )
         .slab(Side::Top, Slab::new().min_height(8.0))
         .slab_stack(
             Side::Top,

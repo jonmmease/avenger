@@ -88,7 +88,8 @@ pub(crate) struct PlacedRegion<'a> {
     pub id: Option<SlabId>,
     pub path: (Option<usize>, &'a [avenger_layout::PathStep]),
     pub content: Rect,
-    pub outer: Rect,
+
+    pub boxed: Rect,
 }
 
 impl<'a> Placed<'a> {
@@ -159,7 +160,8 @@ impl<'a> Placed<'a> {
             id: r.id,
             path: (owner, &r.path),
             content: translate(r.content),
-            outer: translate(r.outer),
+
+            boxed: translate(r.boxed),
         })
     }
 }
@@ -178,6 +180,26 @@ struct Item {
     full: bool,
 }
 
+// The sizing wrapper around a plot contains its exported guides too.
+// A plot-area cap, by contrast, limits only the drawable content.
+fn remaining_length(
+    path: &str,
+    max: f32,
+    vertical: bool,
+    solution: &Solution<SlabId>,
+    ids: &Ids,
+) -> Option<f32> {
+    let id = ids.nodes.get(path)?;
+    let region = solution.region(id)?;
+    let rect = if matches!(id, SlabId::Plot(_)) {
+        region.outer
+    } else {
+        region.boxed
+    };
+    let used = if vertical { rect.height } else { rect.width };
+    Some((max - used).max(0.))
+}
+
 impl Lowering<'_> {
     pub(super) fn control_slabs(&self, path: &str, ids: &mut Ids) -> Vec<(Side, Hosted)> {
         let mut sides: Vec<(GuideSide, Vec<Item>)> = Vec::new();
@@ -194,12 +216,18 @@ impl Lowering<'_> {
         if let SlabId::Plot(index) = ids.nodes[path] {
             let host = &self.resolved.tree.plots[index];
             use avenger_chart::resolve::ControlRef;
-            for item in &host.controls {
-                let (side, node, offset_node, sizing) = match item {
-                    ControlRef::Widget(widget) => {
+            for (position, item) in host.controls.iter().enumerate() {
+                let (side, node, view) = match item {
+                    ControlRef::Widget(_) => {
                         if let Some(at) = held
                             .iter()
-                            .position(|&i| self.widgets[i].evaluated.id == widget.id)
+                            .position(|&i| {
+                                let group = &self.resolved.widgets[self.widgets[i].group];
+                                group.members.iter().any(|m| {
+                                    matches!(m.site, avenger_chart::resolve::WidgetSite::Plot(p) if p == index)
+                                        && m.index == position
+                                })
+                            })
                         {
                             let i = held.remove(at);
                             if let Some(entry) = self.hosted_widget(path, i, ids) {
@@ -208,33 +236,15 @@ impl Lowering<'_> {
                         }
                         continue;
                     }
-                    ControlRef::Plot(index) => {
-                        let index = *index;
-                        let guide = &self.resolved.tree.plots[index];
-                        let component = guide.layers.clone().find_map(|i| self.nodes.components[i]);
-                        (
-                            guide_side(guide.plot.guide.as_ref().expect("guide placement")),
-                            self.nodes.nodes[&guide.path].plot,
-                            component,
-                            Sizing::Plot(index, self.plot_area_style(index)),
-                        )
-                    }
                     ControlRef::View {
-                        node: view,
-                        slot,
-                        placement,
+                        node: view, slot, ..
                     } => {
                         let key = node_path(view, slot);
                         let nodes = &self.nodes.nodes[&key];
-                        let sizing = match view.node.as_ref() {
-                            Some(Node::Layout(p)) => Sizing::Layout(p, key),
-                            _ => Sizing::Intrinsic,
-                        };
                         (
-                            guide_side(placement),
+                            crate::guides::side(&self.styles[nodes.plot]),
                             nodes.plot,
-                            Some(nodes.component.unwrap_or(nodes.plot)),
-                            sizing,
+                            Some((*view, key)),
                         )
                     }
                 };
@@ -242,21 +252,24 @@ impl Lowering<'_> {
                 if style.is_hidden() {
                     continue;
                 }
-                let offset = offset_node
-                    .and_then(|node| self.styles[node].number(Property::Offset))
-                    .unwrap_or_default()
-                    .max(0.);
+                let offset = style.number(Property::Offset).unwrap_or_default().max(0.);
                 let anchor = self.control_anchor(path, style, None, ids);
                 let entry =
-                    self.hosted_item(path, style, side, offset, sizing, anchor, ids, |ids| {
-                        match item {
-                            ControlRef::Plot(i) => self.plot(*i, ids),
+                    self.hosted_item(
+                        path,
+                        style,
+                        side,
+                        offset,
+                        view,
+                        anchor,
+                        ids,
+                        |ids| match item {
                             ControlRef::View { node, slot, .. } => {
                                 self.node(node, slot, true, None, ids)
                             }
                             ControlRef::Widget(_) => unreachable!(),
-                        }
-                    });
+                        },
+                    );
                 if let Some(entry) = entry {
                     add(side, entry);
                 }
@@ -294,7 +307,7 @@ impl Lowering<'_> {
         style: &ComputedStyle,
         side: GuideSide,
         offset: f32,
-        sizing: Sizing,
+        view: Option<(&proto::Node, String)>,
         anchor: Option<(SlabId, avenger_layout::Frame)>,
         ids: &mut Ids,
         build: impl FnOnce(&mut Ids) -> Layout<SlabId>,
@@ -317,7 +330,7 @@ impl Lowering<'_> {
             side,
             offset,
         };
-        match self.control_item(control, sizing, style, ids) {
+        match self.control_item(control, view, style, ids) {
             Ok(entry) => Some(entry),
             Err(e) => {
                 ids.error.get_or_insert(e);
@@ -351,7 +364,7 @@ impl Lowering<'_> {
             style,
             widget.side,
             widget.offset,
-            Sizing::Widget,
+            None,
             anchor,
             ids,
             |ids| {
@@ -426,7 +439,19 @@ impl Lowering<'_> {
             let region = node.and_then(|id| solution.region(id));
             let size = |r: Rect| if vertical { r.height } else { r.width };
             // Plot limits apply inside the guides. Flex limits cap the whole slot.
-            let plot_spare = match (node, region) {
+            let mut inner_spare = f32::INFINITY;
+            let (inner, inner_key) = self.sizing_view(child, key, |path, style| {
+                if style.number(length).is_some() {
+                    inner_spare = 0.;
+                } else if let Some(remaining) = style
+                    .number(cap)
+                    .and_then(|max| remaining_length(path, max, vertical, solution, ids))
+                {
+                    inner_spare = inner_spare.min(remaining);
+                }
+            });
+            let inner_node = ids.nodes.get(&inner_key);
+            let plot_spare = match (inner_node, inner_node.and_then(|id| solution.region(id))) {
                 (Some(SlabId::Plot(index)), Some(r)) => {
                     let area = self.plot_area_style(*index);
                     if area.number(length).is_some() {
@@ -461,7 +486,9 @@ impl Lowering<'_> {
                 let available = item
                     .number(cap)
                     .map_or(f32::INFINITY, |max| (max - used).max(0.));
-                spare += available.min(plot_spare.unwrap_or(f32::INFINITY));
+                spare += available
+                    .min(inner_spare)
+                    .min(plot_spare.unwrap_or(f32::INFINITY));
             } else {
                 let align = item
                     .keyword(Property::AlignSelf)
@@ -473,16 +500,16 @@ impl Lowering<'_> {
                 let Some(region) = region else { continue };
                 // A stretched label or empty cell can fill the slot, but has no
                 // content that can use more length. Look through nested layouts.
-                let available = match &child.node {
+                let available = match inner {
                     Some(Node::Layout(nested)) => {
-                        self.growth_capacity(nested, &key, vertical, solution, ids)
+                        self.growth_capacity(nested, &inner_key, vertical, solution, ids)
                     }
                     _ => plot_spare.unwrap_or(0.),
                 };
                 let remaining = item
                     .number(cap)
                     .map_or(f32::INFINITY, |max| (max - size(region.slot)).max(0.));
-                spare = spare.max(available.min(remaining));
+                spare = spare.max(available.min(remaining).min(inner_spare));
             }
             if spare.is_infinite() {
                 break;
@@ -494,7 +521,7 @@ impl Lowering<'_> {
     fn control_item(
         &self,
         control: Control,
-        sizing: Sizing,
+        view: Option<(&proto::Node, String)>,
         style: &ComputedStyle,
         ids: &mut Ids,
     ) -> Result<Item, LayoutError> {
@@ -543,7 +570,35 @@ impl Lowering<'_> {
                 Property::ContainIntrinsicWidth,
             )
         };
-        let (fixed, full, grow, max) = if style.number(length).is_some() {
+        // The outer slot includes every wrapper. An inner cap limits the
+        // remaining growth after those wrappers and local guides are measured.
+        let mut fixed_length = style.number(length).is_some();
+        let mut has_min = style.number(minimum).is_some();
+        let mut limit = style.number(cap);
+        let sizing = if let Some((node, path)) = view {
+            let (inner, key) = self.sizing_view(node, path, |path, child| {
+                fixed_length |= child.number(length).is_some();
+                has_min |= child.number(minimum).is_some();
+                if let Some(remaining) = child
+                    .number(cap)
+                    .and_then(|max| remaining_length(path, max, vertical, natural.solution(), ids))
+                {
+                    let total = preferred + remaining;
+                    limit = Some(limit.map_or(total, |l| l.min(total)));
+                }
+            });
+            match inner {
+                Some(Node::Plot(_)) => match ids.nodes.get(&key) {
+                    Some(SlabId::Plot(i)) => Sizing::Plot(*i, self.plot_area_style(*i)),
+                    _ => Sizing::Intrinsic,
+                },
+                Some(Node::Layout(p)) => Sizing::Layout(p, key),
+                _ => Sizing::Intrinsic,
+            }
+        } else {
+            Sizing::Widget
+        };
+        let (fixed, full, grow, max) = if fixed_length {
             (true, false, false, None)
         } else {
             match sizing {
@@ -564,7 +619,7 @@ impl Lowering<'_> {
                     let full = !fixed
                         && area.number(hint).is_none()
                         && area.number(minimum).is_none()
-                        && style.number(minimum).is_none();
+                        && !has_min;
                     // Plot limits apply to the drawing area. The track also
                     // holds the axes, legends and overhang of its labels.
                     let max = area.number(cap).map(|cap| {
@@ -583,7 +638,7 @@ impl Lowering<'_> {
                 }
             }
         };
-        let max = match (max, style.number(cap)) {
+        let max = match (max, limit) {
             (Some(a), Some(b)) => Some(a.min(b).max(min)),
             (None, Some(b)) => Some(b.max(min)),
             (a, None) => a,

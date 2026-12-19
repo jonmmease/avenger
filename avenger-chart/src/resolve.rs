@@ -139,7 +139,6 @@ pub(crate) struct Ancestor<'a> {
 /// One item in a host's declaration order. Compound views share one slot.
 pub enum ControlRef<'a> {
     Widget(&'a proto::Widget),
-    Plot(usize),
     View {
         slot: String,
         node: &'a proto::Node,
@@ -152,6 +151,7 @@ pub struct PlotRef<'a> {
     /// Its path, such as `root.concat.children[1].plot`.
     pub path: String,
     pub plot: &'a proto::Plot,
+    pub components: Vec<&'a proto::Scope>,
     /// The kind of its coordinate system.
     pub kind: CoordKind,
     /// The name of its identity, or its path when it has no id. The plots of a chart have
@@ -165,11 +165,13 @@ pub struct PlotRef<'a> {
     pub layers: std::ops::Range<usize>,
     /// The concats and the wraps above the plot, from the root.
     pub(crate) ancestors: Vec<Ancestor<'a>>,
+    /// Scale sharing stops at the root of the hosted view.
+    sharing_start: usize,
     /// For a guide, the position of its host in the plots of the tree, the plot whose guide area
-    /// it draws in, as `Plot.guides` of the format describes.
+    /// it draws in, as `Plot.controls` of the format describes.
     pub host: Option<usize>,
-    /// Placement of the outer component, shared by every plot in its view.
-    pub control: Option<&'a proto::Guide>,
+    /// Index of this control in its host's ordered controls.
+    pub control_index: Option<usize>,
     pub controls: Vec<ControlRef<'a>>,
 }
 
@@ -186,7 +188,11 @@ impl PlotRef<'_> {
     /// A requested scale stays local when the host has no matching channel.
     pub(crate) fn scale_host(&self, tree: &Tree<'_>, channel: Channel) -> Option<usize> {
         let host = self.host?;
-        (self.control?.inherit_scales.contains(&(channel as i32))
+        let ControlRef::View { placement, .. } = &tree.plots[host].controls[self.control_index?]
+        else {
+            return None;
+        };
+        (placement.inherit_scales.contains(&(channel as i32))
             && tree.plots[host].layers.clone().any(|i| {
                 tree.layers[i]
                     .mark
@@ -270,7 +276,7 @@ pub struct LeafRef<'a> {
 /// Where a chart declares a widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WidgetSite {
-    /// A plot, by its position in `Tree::plots`, which declares the widget in `Plot.widgets`.
+    /// A plot, by its position in `Tree::plots`, which declares the widget in `Plot.controls`.
     Plot(usize),
     /// A widget leaf, by its position in `Tree::leaves`.
     Leaf(usize),
@@ -281,9 +287,13 @@ pub struct WidgetRef<'a> {
     pub site: WidgetSite,
     /// The position of the widget among the widgets of its plot, and 0 for a leaf.
     pub index: usize,
-    /// Its path, such as `root.plot.widgets[0]` or `root.concat.children[1].widget.widget`.
+    /// Its path, such as `root.plot.controls[0]` or `root.concat.children[1].widget.widget`.
     pub path: String,
     pub widget: &'a proto::Widget,
+    /// Physical widget identity for editor state and hit testing.
+    pub id: String,
+    /// Panels of one writer share its name, even when each draws a separate leaf.
+    pub(crate) writer: String,
 }
 
 /// A label or layout box in composition order. A focusable view can stand
@@ -291,6 +301,7 @@ pub struct WidgetRef<'a> {
 pub struct BoxRef<'a> {
     pub path: String,
     pub node: &'a Node,
+    pub components: Vec<&'a proto::Scope>,
     pub plots_before: usize,
     pub target: Option<usize>,
 }
@@ -370,7 +381,7 @@ impl<'a> Tree<'a> {
     pub fn widget_path(&self, site: WidgetSite, index: usize) -> String {
         match site {
             WidgetSite::Leaf(_) => format!("{}.widget", self.site_path(site)),
-            _ => format!("{}.widgets[{index}]", self.site_path(site)),
+            _ => format!("{}.controls[{index}]", self.site_path(site)),
         }
     }
 }
@@ -397,12 +408,48 @@ fn unique<'a>(identities: impl IntoIterator<Item = (&'a Identity, &'a str)>) -> 
 struct Walk<'a> {
     chart: &'a Chart,
     ancestors: Vec<Ancestor<'a>>,
-    control: Option<(usize, &'a proto::Guide)>,
-    target_keys: HashMap<&'a str, Vec<(String, arrow::datatypes::DataType)>>,
+    control: Option<(usize, usize)>,
+    target_keys: HashMap<String, Vec<(String, arrow::datatypes::DataType)>>,
     tree: Tree<'a>,
 }
 
 impl<'a> Walk<'a> {
+    fn components(&self) -> impl Iterator<Item = &'a proto::Scope> + '_ {
+        self.ancestors.iter().filter_map(|a| match a.node {
+            Node::Component(c) => c.scope.as_ref(),
+            _ => None,
+        })
+    }
+
+    fn qualify(&self, id: &str) -> String {
+        self.components()
+            .map(|c| c.id.as_str())
+            .chain((!id.is_empty()).then_some(id))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    fn widget_id(&self, id: &str, partition: &BTreeMap<String, ArrayRef>) -> String {
+        let panel: BTreeMap<_, _> = self
+            .components()
+            .flat_map(|scope| &scope.panel_columns)
+            .filter_map(|col| partition.get(col).map(|value| (col.clone(), value.clone())))
+            .collect();
+        if panel.is_empty() {
+            return id.to_owned();
+        }
+        // Widget state is keyed by a string. Preserve the typed panel key,
+        // including the distinction between null, strings and numbers.
+        use std::fmt::Write;
+        let mut key = id.to_owned();
+        key.push('[');
+        for b in Identity::given("", panel).panel_key() {
+            write!(key, "{b:02x}").unwrap();
+        }
+        key.push(']');
+        key
+    }
+
     /// `partition` with `values` added, failing for a column that it holds with another value.
     fn add(
         &self,
@@ -432,7 +479,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Visits `plot` at `path`, whose identities take the path `place`, with the partition of its
-    /// ancestors, and `host`, the position of the plot whose guide area it draws in for a guide,
+    /// ancestors,
     /// and returns the partitions of its layers.
     fn plot(
         &mut self,
@@ -440,26 +487,17 @@ impl<'a> Walk<'a> {
         path: String,
         place: String,
         inherited: &BTreeMap<String, ArrayRef>,
-        host: Option<usize>,
     ) -> Result<Vec<BTreeMap<String, ArrayRef>>> {
         let own = self.add(inherited, &plot.partition, &path)?;
         let kind = CoordKind::of(plot).expect("a valid plot has a coordinate system");
         let index = self.tree.plots.len();
         let start = self.tree.layers.len();
         let coord = kind.field();
-        for (position, widget) in plot.widgets.iter().enumerate() {
-            self.tree.widgets.push(WidgetRef {
-                site: WidgetSite::Plot(index),
-                index: position,
-                path: format!("{path}.widgets[{position}]"),
-                widget,
-            });
-        }
         let mut leaves = Vec::new();
         for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
             let layer_path = format!("{path}.{coord}.layers[{position}]");
             let partition = self.add(&own, layer.partition(), &layer_path)?;
-            let scope_path = layer.scope_path();
+            let scope_path = self.qualify(&layer.scope_path());
             let identity = Identity {
                 id: match (layer.id(), scope_path.as_str()) {
                     ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
@@ -500,7 +538,7 @@ impl<'a> Walk<'a> {
         let identity = Identity {
             id: match plot.id.as_str() {
                 "" => Id::Path(place.clone()),
-                id => Id::Given(id.to_string()),
+                id => Id::Given(self.qualify(id)),
             },
             partition: partition.clone(),
         };
@@ -508,55 +546,48 @@ impl<'a> Walk<'a> {
             name: identity.name(),
             path: path.clone(),
             plot,
+            components: self.components().collect(),
             kind,
             identity,
             partition: partition.clone(),
             layers: start..self.tree.layers.len(),
             ancestors: self.ancestors.clone(),
-            host: host.or_else(|| self.control.map(|c| c.0)),
-            controls: Vec::new(),
-            control: self
+            sharing_start: self
                 .control
-                .map(|c| c.1)
-                .or_else(|| host.and(plot.guide.as_ref())),
+                .map_or(0, |(host, _)| self.tree.plots[host].ancestors.len()),
+            host: self.control.map(|c| c.0),
+            control_index: self.control.map(|c| c.1),
+            controls: Vec::new(),
         });
-        let mut widgets = plot.widgets.iter();
-        let mut plots = plot.guides.iter().enumerate();
-        let mut views = plot.guide_views.iter().enumerate();
-        for kind in plot.controls() {
-            let control = match kind {
-                proto::ControlKind::Widget => ControlRef::Widget(widgets.next().unwrap()),
-                proto::ControlKind::Plot => {
-                    let (position, guide) = plots.next().unwrap();
-                    let child = self.tree.plots.len();
-                    self.plot(
-                        guide,
-                        format!("{path}.guides[{position}]"),
-                        format!("{place}.guides[{position}]"),
-                        &partition,
-                        Some(index),
-                    )?;
-                    ControlRef::Plot(child)
+        for (position, node) in plot.controls.iter().enumerate() {
+            let slot = format!("{path}.controls[{position}]");
+            let control = if let Some(Node::Widget(leaf)) = &node.node {
+                let widget = leaf.widget.as_ref().expect("validated widget");
+                let writer = self.qualify(&widget.id);
+                self.tree.widgets.push(WidgetRef {
+                    site: WidgetSite::Plot(index),
+                    index: position,
+                    path: slot,
+                    widget,
+                    id: self.widget_id(&writer, &partition),
+                    writer,
+                });
+                ControlRef::Widget(widget)
+            } else {
+                let placement = node.guide.as_ref().expect("validated control");
+                self.control = Some((index, position));
+                self.node(
+                    node,
+                    slot.clone(),
+                    format!("{place}.controls[{position}]"),
+                    &partition,
+                )?;
+                self.control = None;
+                ControlRef::View {
+                    slot,
+                    node,
+                    placement,
                 }
-                proto::ControlKind::View => {
-                    let (position, node) = views.next().unwrap();
-                    let placement = node.guide.as_ref().expect("validated control");
-                    let slot = format!("{path}.guide_views[{position}]");
-                    self.control = Some((index, placement));
-                    self.node(
-                        node,
-                        slot.clone(),
-                        format!("{place}.guide_views[{position}]"),
-                        &partition,
-                    )?;
-                    self.control = None;
-                    ControlRef::View {
-                        slot,
-                        node,
-                        placement,
-                    }
-                }
-                _ => unreachable!("validated control order"),
             };
             self.tree.plots[index].controls.push(control);
         }
@@ -578,7 +609,6 @@ impl<'a> Walk<'a> {
                 format!("{path}.plot"),
                 format!("{place}.plot"),
                 inherited,
-                None,
             ),
             Node::Empty(empty) => {
                 let path = format!("{path}.empty");
@@ -593,11 +623,14 @@ impl<'a> Walk<'a> {
                 let partition = inherited.clone();
                 self.tree.partitions.insert(path.clone(), partition.clone());
                 if let Some(widget) = &leaf.widget {
+                    let writer = self.qualify(&widget.id);
                     self.tree.widgets.push(WidgetRef {
                         site: WidgetSite::Leaf(self.tree.leaves.len()),
                         index: 0,
                         path: format!("{path}.widget"),
                         widget,
+                        id: self.widget_id(&writer, &partition),
+                        writer,
                     });
                 }
                 self.tree.leaves.push(LeafRef {
@@ -612,6 +645,7 @@ impl<'a> Walk<'a> {
                 self.tree.boxes.push(BoxRef {
                     path: path.clone(),
                     node: node.node.as_ref().unwrap(),
+                    components: self.components().collect(),
                     plots_before: self.tree.plots.len(),
                     target: None,
                 });
@@ -620,7 +654,7 @@ impl<'a> Walk<'a> {
                 if !text.id.is_empty() {
                     self.tree.nodes.push(NodeRef {
                         path,
-                        identity: Identity::given(text.id.clone(), partition.clone()),
+                        identity: Identity::given(self.qualify(&text.id), partition.clone()),
                     });
                 }
                 Ok(vec![partition])
@@ -631,6 +665,13 @@ impl<'a> Walk<'a> {
                         ("concat", &p.id, &p.children, &p.partition, p.facet.as_ref())
                     }
                     Node::Wrap(p) => ("wrap", &p.id, &p.children, &p.partition, p.facet.as_ref()),
+                    Node::Component(c) => (
+                        "component",
+                        &c.scope.as_ref().unwrap().id,
+                        &c.children,
+                        &c.partition,
+                        None,
+                    ),
                     Node::Layout(p) => ("layout", &p.id, &p.children, &p.partition, None),
                     _ => unreachable!(),
                 };
@@ -638,12 +679,13 @@ impl<'a> Walk<'a> {
                 let place = format!("{place}.{kind}");
                 let own = self.add(inherited, partition, &path)?;
                 let box_index = self.tree.boxes.len();
-                if container.view().is_some()
+                if matches!(container, Node::Component(_))
                     || matches!(container,Node::Layout(p) if p.interactive)
                 {
                     self.tree.boxes.push(BoxRef {
                         path: path.clone(),
                         node: container,
+                        components: self.components().collect(),
                         plots_before: self.tree.plots.len(),
                         target: None,
                     });
@@ -672,7 +714,7 @@ impl<'a> Walk<'a> {
                     if !facet.id.is_empty() {
                         self.tree.facets.push(NodeRef {
                             path: format!("{path}.facet"),
-                            identity: Identity::given(facet.id.clone(), partition.clone()),
+                            identity: Identity::given(self.qualify(&facet.id), partition.clone()),
                         });
                     }
                 }
@@ -693,7 +735,7 @@ impl<'a> Walk<'a> {
                             .collect::<Vec<_>>();
                         if self
                             .target_keys
-                            .insert(id, schema.clone())
+                            .insert(self.qualify(id), schema.clone())
                             .is_some_and(|old| old != schema)
                         {
                             return Err(ChartError::invalid(
@@ -706,7 +748,7 @@ impl<'a> Walk<'a> {
                     }
                     self.tree.nodes.push(NodeRef {
                         path,
-                        identity: Identity::given(id.clone(), partition),
+                        identity: Identity::given(self.qualify(id), partition),
                     });
                 }
                 Ok(leaves)
@@ -739,7 +781,9 @@ pub(crate) fn sharing(node: &Node, channel: Channel) -> Sharing {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
         Node::Plot(plot) => return rule(plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared),
-        Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
+        Node::Component(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => {
+            return Sharing::Shared
+        }
         Node::Layout(_) => return Sharing::Independent,
     };
     let default = match channel {
@@ -765,7 +809,9 @@ pub(crate) fn projection_sharing(node: &Node) -> Sharing {
     let (resolve, facet) = match node {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
-        Node::Plot(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
+        Node::Plot(_) | Node::Component(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => {
+            return Sharing::Shared
+        }
         Node::Layout(_) => return Sharing::Independent,
     };
     match Sharing::try_from(resolve.map_or(0, |resolve| resolve.projection)) {
@@ -791,17 +837,18 @@ pub fn scale_channel(channel: Channel) -> Channel {
 
 // A named family can join scales only inside the same direct child of a layout.
 fn family_scope<'a>(plot: &'a PlotRef) -> &'a str {
-    if plot.host.is_some() {
-        return &plot.path;
-    }
     let mut child = plot.path.as_str();
-    for ancestor in plot.ancestors.iter().rev() {
+    for ancestor in plot.ancestors[plot.sharing_start..].iter().rev() {
         if matches!(ancestor.node, Node::Layout(_)) {
             return child;
         }
         child = &ancestor.path;
     }
-    "root"
+    if plot.host.is_some() {
+        child
+    } else {
+        "root"
+    }
 }
 
 /// The path of the node at which the layer shares the scale of `channel`: its plot when the plot
@@ -812,11 +859,8 @@ fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
     if rule(plot.plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared) != Sharing::Shared {
         return &layer.path;
     }
-    if plot.host.is_some() {
-        return &plot.path;
-    }
     let mut scope = plot.path.as_str();
-    for ancestor in plot.ancestors.iter().rev() {
+    for ancestor in plot.ancestors[plot.sharing_start..].iter().rev() {
         if sharing(ancestor.node, channel) != Sharing::Shared {
             break;
         }
@@ -893,12 +937,36 @@ impl ScaleGroup {
         let partitions: Vec<BTreeMap<String, ArrayRef>> = (self.members.iter())
             .map(|member| tree.layers[member.layer].partition.clone())
             .collect();
-        Some(Identity::given(id, common(&partitions).unwrap_or_default()))
+        let plot = &tree.plots[tree.layers[self.lead().layer].plot];
+        // A shared guide belongs to the common enclosing instance. Changing
+        // which card leads the scale must not rename the guide.
+        let name = plot
+            .components
+            .iter()
+            .enumerate()
+            .take_while(|(depth, scope)| {
+                self.members.iter().all(|member| {
+                    let other = &tree.plots[tree.layers[member.layer].plot];
+                    other
+                        .components
+                        .get(*depth)
+                        .is_some_and(|s| s.id == scope.id)
+                })
+            })
+            .map(|(_, s)| s.id.as_str())
+            .chain([id])
+            .collect::<Vec<_>>()
+            .join(".");
+        Some(Identity::given(
+            name,
+            common(&partitions).unwrap_or_default(),
+        ))
     }
 
     /// The path of the axis or the legend of the first encoding that gives it its id, such as
     /// `root.plot.cartesian.layers[0].bar.x.axis`.
-    fn axis_or_legend_path(&self, tree: &Tree, id: &str) -> String {
+    fn axis_or_legend_path(&self, tree: &Tree) -> String {
+        let (id, _) = axis_or_legend_id(self.axis.as_ref(), self.legend.as_ref()).unwrap();
         (self.members.iter())
             .find_map(|member| {
                 let layer = &tree.layers[member.layer];
@@ -1183,7 +1251,12 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
         });
         let group = candidates.next().expect("host encoding has a scale");
         let reader = &tree.layers[layer];
-        let mut component = reader.layer.scope_path();
+        let mut component = tree.plots[reader.plot]
+            .components
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
         if component.is_empty() {
             component.clone_from(&reader.path);
         }
@@ -1213,15 +1286,53 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             .collect();
         plots.sort_unstable();
         plots.dedup();
-        group.alignments.push(Alignment {
-            owner: group.owner.clone(),
-            plots,
-        });
+        group.alignments = if matches!(group.channel, Channel::X | Channel::Y) {
+            alignments(tree, &plots, &group.owner)
+        } else {
+            vec![Alignment {
+                owner: group.owner.clone(),
+                plots,
+            }]
+        };
     }
     Ok(groups)
 }
 
-/// One projection: the geo plots that share it, which fit one view at one size, and its options.
+/// Component boxes contain independent tables. Within each table the
+/// innermost common concat or wrap owns track matching and axis collapse.
+pub(crate) fn alignments(tree: &Tree, plots: &[usize], owner: &str) -> Vec<Alignment> {
+    let mut sets = BTreeMap::<_, Vec<_>>::new();
+    for &index in plots {
+        let plot = &tree.plots[index];
+        let boundary = plot.ancestors.iter().rev().find(|a| {
+            matches!(a.node, Node::Component(_))
+                && (a.path == owner
+                    || a.path
+                        .strip_prefix(owner)
+                        .is_some_and(|rest| rest.starts_with('.')))
+        });
+        sets.entry(boundary.map(|a| &a.path))
+            .or_default()
+            .push(index);
+    }
+    sets.into_iter()
+        .map(|(boundary, plots)| {
+            let owner = if boundary.is_none() {
+                owner.to_owned()
+            } else {
+                plots
+                    .iter()
+                    .skip(1)
+                    .fold(tree.plots[plots[0]].path.clone(), |owner, &i| {
+                        common_path(&owner, &tree.plots[i].path)
+                    })
+            };
+            Alignment { owner, plots }
+        })
+        .collect()
+}
+
+/// Geo plots fitting the same data and sharing one navigable view.
 pub struct ProjectionGroup<'a> {
     /// The options of the first plot, whose projection, graticule, sphere, tiles, aspect, and
     /// navigation every plot of the group has.
@@ -1251,11 +1362,8 @@ pub(crate) fn projections<'a>(tree: &Tree<'a>) -> Result<Vec<ProjectionGroup<'a>
     let keys: Vec<Vec<(&str, &str)>> = (geo_plots.iter())
         .map(|plot| {
             let plot = &tree.plots[*plot];
-            if plot.host.is_some() {
-                return vec![("", plot.path.as_str())];
-            }
             let mut scope = plot.path.as_str();
-            for ancestor in plot.ancestors.iter().rev() {
+            for ancestor in plot.ancestors[plot.sharing_start..].iter().rev() {
                 if projection_sharing(ancestor.node) != Sharing::Shared {
                     break;
                 }
@@ -1360,7 +1468,7 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
     let guides: Vec<(Identity, String)> = (scales.iter())
         .filter_map(|group| {
             let identity = group.axis_or_legend_identity(&tree)?;
-            let path = group.axis_or_legend_path(&tree, identity.given_id()?);
+            let path = group.axis_or_legend_path(&tree);
             Some((identity, path))
         })
         .collect();
@@ -1375,22 +1483,22 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
     let widgets = widgets(chart, &tree)?;
     // The id of a widget is the id of no other part, whatever the partition of the part. The
     // declarations of one widget on several plots are one widget, so they are no conflict.
-    for group in &widgets {
+    for declaration in &tree.widgets {
         let mut parts = tree.identities().chain(
             guides
                 .iter()
                 .map(|(identity, path)| (identity, path.as_str())),
         );
-        let named = parts.find(|(identity, _)| identity.given_id() == Some(group.id.as_str()));
+        let named =
+            parts.find(|(identity, _)| identity.given_id() == Some(declaration.writer.as_str()));
         if let Some((_, path)) = named {
-            let member = &group.members[0];
             return Err(ChartError::invalid(
-                format!("{}.id", tree.widget_path(member.site, member.index)),
+                format!("{}.id", declaration.path),
                 format!(
                     "the id `{}` of the widget is the id of `{path}`, and an id names one part \
                      of a chart{}",
-                    group.id,
-                    group.widget.default_id_hint()
+                    declaration.writer,
+                    declaration.widget.default_id_hint()
                 ),
             ));
         }
@@ -1526,6 +1634,7 @@ pub struct WidgetGroup {
     /// The shared declaration. Members retain their own summaries so the
     /// evaluator can fit one domain over all copies.
     pub widget: proto::Widget,
+    pub item: Option<proto::LayoutItem>,
     /// The copies, in tree order.
     pub members: Vec<WidgetMember>,
     /// The path of the innermost node that holds every plot and leaf of the group, whose part
@@ -1579,6 +1688,13 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
     for declaration in &tree.widgets {
         let declared = declaration.widget;
         let site = declaration.site;
+        let item = match site {
+            WidgetSite::Plot(i) => tree.plots[i].plot.controls[declaration.index]
+                .guide
+                .as_ref()
+                .and_then(|g| g.item.as_ref()),
+            WidgetSite::Leaf(_) => None,
+        };
         let summary = match declared.domain() {
             Some(proto::widget_domain::Domain::Summary(summary)) => summary.values,
             _ => None,
@@ -1588,9 +1704,15 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
             index: declaration.index,
             summary,
         };
-        match group_of.get(declared.id.as_str()) {
+        match group_of.get(declaration.id.as_str()) {
             Some(&group) => {
                 let merged = &mut groups[group];
+                if merged.item.as_ref() != item {
+                    return Err(ChartError::invalid(
+                        &declaration.path,
+                        "shared widget declarations need the same placement",
+                    ));
+                }
                 let first = &merged.members[0];
                 let first_path = tree.widget_path(first.site, first.index);
                 // The plots of a widget hold it together, and a leaf holds it alone.
@@ -1638,10 +1760,11 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                 merged.members.push(member);
             }
             None => {
-                group_of.insert(declared.id.as_str(), groups.len());
+                group_of.insert(declaration.id.as_str(), groups.len());
                 groups.push(WidgetGroup {
-                    id: declared.id.clone(),
+                    id: declaration.id.clone(),
                     widget: declared.clone(),
+                    item: item.cloned(),
                     members: vec![member],
                     owner: tree.site_path(site).to_string(),
                 });

@@ -243,8 +243,12 @@ fn map(
         .title(title)
         .tools(tools())
         .widgets([
-            Widget::mode(ModeWidget::group("drag")).id("drag"),
-            Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
+            Widget::mode(ModeWidget::group("drag"))
+                .id("drag")
+                .orient(Side::Top),
+            Widget::mode(ModeWidget::toggle("tooltips"))
+                .id("tooltips")
+                .orient(Side::Top),
         ])
         .attribution(Attribution::builder().credits(["© OpenStreetMap contributors"]))
 }

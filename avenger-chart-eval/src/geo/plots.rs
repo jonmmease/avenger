@@ -81,6 +81,7 @@ pub(crate) struct ProjectionState {
 /// The view of a group of geo plots, such as a pan or a zoom: the projection that it shows, the
 /// size of the plots when it last showed, and the fitted view at that size. As the plots resize,
 /// the view keeps its rotation, and scales and moves with the fitted view.
+#[derive(Clone)]
 pub(crate) struct GeoView {
     view: ProjectionView,
     /// The fitted view of the plots when the view last showed, or `None` for a view that an
@@ -118,9 +119,15 @@ impl GeoView {
         if new == old {
             return;
         }
+        // Keep the press origin in the same coordinates as the displayed
+        // view. Changing cards alone must not count as navigation.
         let ProjectionView::Geo(projection) = &mut self.view;
-        if let Some(view) = &mut projection.view {
-            let ratio = new.scale / old.scale;
+        let ratio = new.scale / old.scale;
+        for view in projection.view.iter_mut().chain([&mut self.start.1]) {
+            if *view == old {
+                *view = new;
+                continue;
+            }
             view.scale *= ratio;
             view.translate = [0, 1].map(|axis| {
                 new.translate[axis] + (view.translate[axis] - old.translate[axis]) * ratio
@@ -308,7 +315,11 @@ impl GeoPlots {
     ) -> Option<&'s mut ProjectionView> {
         let index = self.group_of(plot)?;
         let view = match state.views.entry(index) {
-            std::collections::btree_map::Entry::Occupied(view) => view.into_mut(),
+            std::collections::btree_map::Entry::Occupied(view) => {
+                let view = view.into_mut();
+                view.resize(&self.groups[index].fit(size).ok()?.0);
+                view
+            }
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let (projection, _) = self.groups[index].fit(size).ok()?;
                 let fitted = projection.view?;
@@ -323,12 +334,16 @@ impl GeoPlots {
     }
 
     /// The view of the projection of the geo plot `plot` in `state`, when it has one.
-    pub(crate) fn view<'s>(
+    pub(crate) fn view(
         &self,
-        state: &'s ProjectionState,
+        state: &ProjectionState,
         plot: usize,
-    ) -> Option<&'s ProjectionView> {
-        Some(&state.views.get(&self.group_of(plot)?)?.view)
+        size: [f32; 2],
+    ) -> Option<ProjectionView> {
+        let index = self.group_of(plot)?;
+        let mut local = state.views.get(&index)?.clone();
+        local.resize(&self.groups[index].fit(size).ok()?.0);
+        Some(local.view)
     }
 
     /// Removes the view of the projection of the geo plot `plot` from `state`.
@@ -357,9 +372,8 @@ impl GeoPlots {
         })
     }
 
-    /// Each geo plot fitted at the size of its rectangle in `sizes`, by plot. The plots of a group
-    /// take one size, so the group fits one projection at the size of its first plot. A plot too
-    /// small for the inset fits its whole rectangle, with a warning.
+    /// Fit a shared geographic domain to each visible plot. Plots in
+    /// different component boxes can have different sizes and clip extents.
     pub(crate) fn fit(
         &self,
         sizes: &[Option<[f32; 2]>],
@@ -369,21 +383,34 @@ impl GeoPlots {
         state.views.retain(|_, view| view.moved());
         let mut fits = BTreeMap::new();
         for (index, group) in self.groups.iter().enumerate() {
-            let Some(first) = group.plots.first() else {
-                continue;
-            };
-            let Some(size) = sizes[*first] else {
-                continue;
-            };
-            let (fitted, fits_inset) = group.fit(size)?;
-            // A view shows in place of the fit, scaled and moved with the fit as the plots resize.
-            let shown = (state.views.get_mut(&index)).map(|view| {
-                view.resize(&fitted);
-                view.projection().clone()
-            });
+            let mut cached = None;
+            let mut first = true;
             for plot in &group.plots {
+                let Some(size) = sizes[*plot] else { continue };
+                // Adjacent coordinated plots usually have the same dimensions.
+                if cached
+                    .as_ref()
+                    .is_none_or(|(previous, _)| *previous != size)
+                {
+                    cached = Some((size, group.fit(size)?));
+                }
+                let (_, (fitted, fits_inset)) = cached.as_ref().unwrap();
+                // Keep the shared view in the first visible plot's coordinates.
+                // Adapting a second card must not repeatedly round-trip that view.
+                let shown = state.views.get_mut(&index).map(|view| {
+                    if first {
+                        view.resize(fitted);
+                    }
+                    if view.fitted == fitted.view {
+                        return view.projection().clone();
+                    }
+                    let mut local = view.clone();
+                    local.resize(fitted);
+                    local.projection().clone()
+                });
+                first = false;
                 let geo = &self.plots[plot];
-                if !fits_inset {
+                if !*fits_inset {
                     warnings.push(EvalWarning::Fit {
                         path: geo.path.clone(),
                         reason: "the plot is too small for its marks, so they reach past its edges"
@@ -392,7 +419,7 @@ impl GeoPlots {
                 }
                 // A view can show places past the plot, so the plot clips to its rectangle.
                 let clip = group.clipped || geo.rectangle || shown.is_some();
-                let mut projection = shown.clone().unwrap_or_else(|| fitted.clone());
+                let mut projection = shown.unwrap_or_else(|| fitted.clone());
                 if clip {
                     projection.clip_extent =
                         Some([[0.0, 0.0], [f64::from(size[0]), f64::from(size[1])]]);

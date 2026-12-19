@@ -875,7 +875,9 @@ FROM penguins |> WHERE body_mass_g > 4000
                          tools => [snap(body_mass_g, 4200)]) AS chart
 ```
 
-A `CREATE COMPONENT` view can stand alone or sit beside a plot. Pass a component call in `controls => [...]` on a mark or a `layer` to place its whole view on one side of the plot. The call's `orient` overrides `OPTIONS (orient = ...)` on the definition. The default is `'bottom'`. A hosted component can return a plot, a text box, or a `layout` or `layout_agg` of these views. A component cannot be a positional argument of `layer(...)`.
+Each `CREATE COMPONENT` call makes one box around the view it returns. Select the box with `component#orders` and its plot with `component#orders > plot`. The box owns its padding, border and background. Its child keeps its own ID, title, attribution and guides. The [orders and revenue example](../examples/canvas/orders.av.sql) uses `vconcat(..., resolve => resolve(x => 'shared'))` to synchronize the dates in two cards. Each card fits the shared domain to its own drawing width.
+
+Pass a component call in `controls => [...]` on a mark or a `layer` to place its entire view in one slot. It can return a plot, label, widget, layout, concat, wrap or facet. A component cannot be a positional argument of `layer(...)`. Use a tool to draw marks over the host plot.
 
 For a one-off group, pass a scalar `layout(...)` directly in `controls`. You can also pass a `text_box(...)` as a separate label. Each call occupies one slot below the plot. The [toolbar](../examples/canvas/toolbar.av.sql) puts a swatch, a slider and its readout in one slot.
 
@@ -899,7 +901,7 @@ FROM one_row
 
 The literal array takes direct calls to widgets, components, `layout` and `text_box`. Put marks or a `layer` inside a layout to give them independent coordinates and scales. To share coordinates with the host, put the marks in its `layer`. Each mark inside a layout aggregates the same group of input rows as the host. A scalar label can read a group key or an aggregate such as `COUNT(*)`.
 
-A hosted layout can contain nested layouts, labels, components, widgets and plots. A widget inside it occupies its own cell. Put a shared widget beside the group of panels instead of repeating the widget cell in every panel. A plot in a hosted view cannot have its own controls, title or attribution. An inline layout adds no component ID or keyboard focus stop. Its children keep their own IDs and bindings.
+A hosted layout can contain nested layouts, labels, components, widgets and plots. A widget inside it occupies its own cell. Put a shared widget beside the group of panels instead of repeating the widget cell in every panel. A plot in a hosted view can have its own title and attribution. It cannot host another set of controls. An inline layout adds no component ID or keyboard focus stop. Its children keep their own IDs and bindings.
 
 The [player component](../examples/canvas/modules/transport.av.sql) puts a reset button, slider and frame number in one row. The [standalone player](../examples/canvas/player.av.sql) selects `player(&frame, id => 'player')` as its chart. The [hosted player](../examples/canvas/hosted-player.av.sql) uses `controls => [player(&frame, id => 'player')]` on a bar chart.
 
@@ -943,7 +945,7 @@ FROM penguins
    ) AS chart
 ```
 
-- Each side keeps controls in call order. In CSS, `[guide=bottom]` selects a view on the bottom side. Use `layout[guide=bottom]`, `text-box[guide=bottom]` or `plot[guide=bottom]` to target a particular kind of view. The other values are `top`, `left` and `right`. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
+- Each side keeps controls in call order. Use `[guide]` to select a hosted root, for example `component[guide] { orient: left; }`. The default side is bottom. The call's `orient` overrides `OPTIONS (orient = ...)` on the definition. Both override a normal stylesheet declaration. An `!important` rule can override either. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
 - A layout occupies one slot. The host packs controls by minimum length, then shrinks them from their natural sizes or shares extra room among controls that can grow. Wrapping inside a slot uses the flex items' bases. Set `flex_wrap => 'wrap'` on the layout to enable it.
 - An empty result, such as `layout(NULL)` or a component returning `layout_agg` over no rows, takes no slot. A childless `layout()` still creates a box.
 - Wrap a widget, component, layout or label in one `item` to place the whole control. For example, `controls => [item(fps(id => 'meter'), position => 'absolute', position_area => 'center', top => 8, right => 8)]` puts the meter inside the drawing area. An absolute child within a layout leaves the group itself in its slot.
@@ -968,7 +970,7 @@ A stylesheet can select a component or tool by its declaration name (`type`) and
 - The body of a focusable instance reads the key rows of `avenger.events` only while it has the focus, and its own `focus` and `blur` rows, whose `mark_id` is its `id`. A `focus` row from the Tab key has the `key` `Tab`.
 - The body of an instance without the option reads no key row and no `focus` or `blur` row, and a test of `type` against one of their types is an error, with a help that adds the option.
 - An instance is one stop of the Tab key, also when its view holds several plots.
-- While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws one focus ring around the outer box of a layout, or around each plot in other views. The selectors `component:focus-visible` and `tool:focus-visible` style the ring with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
+- While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws one focus ring around the component box or a ring around each plot of a tool. The selectors `component:focus-visible` and `tool:focus-visible` style the ring with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
 
 A module holds `CREATE PUBLIC COMPONENT`, `CREATE PRIVATE COMPONENT`, `CREATE PUBLIC TOOL`, and `CREATE PRIVATE TOOL`. A script calls a public component or tool through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component or tool reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 

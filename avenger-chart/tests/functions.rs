@@ -582,6 +582,7 @@ fn cells(chart: &Chart, node: &proto::Node, column: &str) -> Vec<(Option<String>
                 Some(proto::node::Node::Concat(concat)) => (&concat.partition, false),
                 Some(proto::node::Node::Wrap(wrap)) => (&wrap.partition, false),
                 Some(proto::node::Node::Empty(empty)) => (&empty.partition, true),
+                Some(proto::node::Node::Component(p)) => (&p.partition, false),
                 Some(proto::node::Node::Layout(p)) => (&p.partition, false),
                 Some(proto::node::Node::Text(p)) => (&p.partition, false),
                 Some(proto::node::Node::Widget(_)) | None => panic!("a node with a partition"),
@@ -1338,7 +1339,9 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
         let Some(proto::node::Node::Plot(plot)) = &chart.root().node else {
             panic!("the root is a plot")
         };
-        let keys: Vec<&str> = plot.widgets.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(plot.controls.len(), 1);
+        let tree = chart.resolve();
+        let keys: Vec<&str> = tree.tree.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(keys, ["low"]);
         assert_eq!(chart.variables().len(), 1);
     }

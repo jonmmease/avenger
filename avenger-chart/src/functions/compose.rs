@@ -203,10 +203,13 @@ impl Composition {
                 for (index, chart) in charts.iter().enumerate() {
                     match root(chart) {
                         _ if chart.root().guide.is_some() => continue,
-                        Some(Node::Plot(plot)) if plot.guide.is_some() => continue,
+
                         Some(Node::Plot(plot)) => {
                             plots += 1;
-                            widgets.extend(&plot.widgets);
+                            widgets.extend(plot.controls.iter().filter_map(|n| match &n.node {
+                                Some(Node::Widget(w)) => w.widget.as_ref(),
+                                _ => None,
+                            }));
                         }
                         Some(Node::Widget(leaf)) => widgets.extend(&leaf.widget),
                         other => {
@@ -474,6 +477,7 @@ fn member(node: Option<&Node>) -> &'static str {
         Some(Node::Plot(_)) => "plot",
         Some(Node::Concat(_)) => "concat",
         Some(Node::Wrap(_)) => "wrap",
+        Some(Node::Component(_)) => "component",
         Some(Node::Layout(_)) => "layout",
         Some(Node::Text(_)) => "text",
         Some(Node::Empty(_)) => "empty node",
@@ -652,6 +656,7 @@ fn partition_value(node: &proto::Node, column: &str, values: &[ArrayRef]) -> Opt
         Node::Plot(plot) => &plot.partition,
         Node::Concat(concat) => &concat.partition,
         Node::Wrap(wrap) => &wrap.partition,
+        Node::Component(n) => &n.partition,
         Node::Layout(n) => &n.partition,
         Node::Text(n) => &n.partition,
         Node::Empty(empty) => &empty.partition,
@@ -668,6 +673,7 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
         Node::Plot(plot) => &mut plot.partition,
         Node::Concat(concat) => &mut concat.partition,
         Node::Wrap(wrap) => &mut wrap.partition,
+        Node::Component(n) => &mut n.partition,
         Node::Layout(n) => &mut n.partition,
         Node::Text(n) => &mut n.partition,
         Node::Empty(empty) => &mut empty.partition,

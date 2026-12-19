@@ -625,10 +625,12 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     .build()
     .unwrap();
     let plot = root_plot(&chart);
-    let keys: Vec<&str> = plot
+    let resolved = chart.resolve();
+    let keys: Vec<&str> = resolved
+        .tree
         .widgets
         .iter()
-        .map(|widget| widget.id.as_str())
+        .map(|w| w.id.as_str())
         .collect();
     assert_eq!(keys, ["leaf", "plot", "last"]);
     assert_eq!(layers(plot).len(), 1);
@@ -640,7 +642,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     let chart = Chart::builder(scatter().overlay([panel.clone()]))
         .build()
         .unwrap();
-    assert_eq!(root_plot(&chart).widgets.len(), 1);
+    assert_eq!(root_plot(&chart).controls.len(), 1);
 
     // An overlay of leaves alone has no plot.
     fails(
@@ -673,9 +675,9 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
     .unwrap();
     let plot = root_plot(&chart);
     assert_eq!(layers(plot).len(), 1);
-    assert_eq!(plot.guides.len(), 1);
+    assert_eq!(plot.controls.len(), 1);
     assert_eq!(
-        plot.guides[0].guide.as_ref().map(|guide| guide.orient()),
+        plot.controls[0].guide.as_ref().map(|guide| guide.orient()),
         Some(proto::Side::Top)
     );
     let resolved = chart.resolve();
@@ -684,7 +686,7 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
         .collect();
     assert_eq!(
         plots,
-        [("root.plot", None), ("root.plot.guides[0]", Some(0))]
+        [("root.plot", None), ("root.plot.controls[0].plot", Some(0))]
     );
     let hosts: Vec<usize> = (resolved.tree.layers.iter())
         .map(|layer| layer.plot)
@@ -704,51 +706,40 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
     else {
         panic!("the root is a plot");
     };
-    plot.control_order = vec![proto::ControlKind::View as i32];
-    fails(
-        Chart::from_parts(message.clone(), tables.clone(), values.clone()),
-        "root.plot",
-        "control_order",
-    );
-    let Some(node::Node::Plot(plot)) = message.root.as_mut().and_then(|root| root.node.as_mut())
-    else {
-        unreachable!()
-    };
-    plot.control_order.clear();
-    plot.guides[0].guide = None;
+    plot.controls[0].guide = None;
     fails(
         Chart::from_parts(message, tables.clone(), values.clone()),
-        "root.plot.guides[0]",
-        "a guide of a plot has its `guide` set",
+        "root.plot.controls[0]",
+        "a hosted view needs a guide",
     );
     let (mut message, tables, values) = chart.into_parts();
     let Some(node::Node::Plot(plot)) = message.root.as_mut().and_then(|root| root.node.as_mut())
     else {
         panic!("the root is a plot");
     };
-    let nested = plot.guides[0].clone();
-    plot.guides[0].guides.push(nested);
+    let nested = plot.controls[0].clone();
+    let Some(node::Node::Plot(inner)) = &mut plot.controls[0].node else {
+        panic!()
+    };
+    inner.controls.push(nested);
     fails(
         Chart::from_parts(message, tables, values),
-        "root.plot.guides[0]",
-        "a guide has no guides of its own",
+        "root.plot.controls[0].plot",
+        "a hosted plot cannot have controls of its own",
     );
 
-    // A guide holds no title or widgets of its own.
+    // A control keeps its own title.
     let titled = Chart::builder(scatter().title("Guide Title"))
         .build()
         .unwrap()
         .as_guide(proto::Side::Bottom)
         .unwrap();
-    fails(
-        Chart::builder(Plot::overlay([
-            NodeBuilder::from(scatter()),
-            NodeBuilder::from(titled),
-        ]))
-        .build(),
-        "root.plot.guides[0]",
-        "a guide has no title of its own",
-    );
+    Chart::builder(Plot::overlay([
+        NodeBuilder::from(scatter()),
+        NodeBuilder::from(titled),
+    ]))
+    .build()
+    .unwrap();
 }
 
 /// A widget leaf has no partition, and a plot that overlays two plots that each declare an id
@@ -781,7 +772,7 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
         Chart::builder(Plot::overlay([scatter(), scatter()]))
             .variables(filters())
             .build(),
-        "root.plot.widgets[1].id",
+        "root.plot.controls[1].id",
         "a plot declares the id `magnitude` of a widget at most once",
     );
 }
@@ -1009,8 +1000,13 @@ fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
     ]))
     .build()
     .unwrap();
-    let ids: Vec<&str> = (chart.resolve().tree.plots.iter())
-        .map(|plot| plot.plot.id.as_str())
+    let resolved = chart.resolve();
+    assert!(resolved.tree.plots.iter().all(|p| p.plot.id == "panel"));
+    let ids: Vec<&str> = resolved
+        .tree
+        .plots
+        .iter()
+        .map(|p| p.name.as_str())
         .collect();
     assert_eq!(ids, ["one.panel", "two.panel"]);
 }
@@ -1035,50 +1031,19 @@ fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_par
     .with_scope("range", proto::ScopeKind::Component)
     .focusable();
     let resolved = chart.resolve();
-    type LayerScopes<'a> = (Vec<(&'a str, proto::ScopeKind)>, bool, bool);
-    let layers: Vec<LayerScopes<'_>> = (resolved.tree.layers.iter())
-        .map(|layer| {
-            let layer = &layer.layer;
-            let scopes = (layer.scopes().iter())
-                .map(|scope| {
-                    (
-                        scope.id.as_str(),
-                        proto::ScopeKind::try_from(scope.kind).unwrap(),
-                    )
-                })
-                .collect();
-            (scopes, layer.focusable(), layer.own_focus_ring())
-        })
-        .collect();
-    assert_eq!(
-        layers,
-        [
-            (
-                vec![
-                    ("range", proto::ScopeKind::Component),
-                    ("lo", proto::ScopeKind::Component),
-                ],
-                true,
-                false,
-            ),
-            (
-                vec![
-                    ("range", proto::ScopeKind::Component),
-                    ("hint", proto::ScopeKind::Tool),
-                ],
-                true,
-                false,
-            ),
-        ]
+    let plots = &resolved.tree.plots;
+    assert_eq!(plots[0].name, "range.lo.panel");
+    assert_eq!(plots[1].name, "range.panel");
+    assert_eq!(plots[0].components.len(), 2);
+    assert!(resolved.tree.layers[0].layer.scopes().is_empty());
+    assert_eq!(resolved.tree.layers[1].layer.scopes()[0].id, "hint");
+    assert!(
+        matches!(resolved.tree.boxes[0].node,node::Node::Component(c) if c.focusable && !c.own_focus_ring)
     );
-    let ids: Vec<&str> = (resolved.tree.plots.iter())
-        .map(|plot| plot.plot.id.as_str())
-        .collect();
-    assert_eq!(ids, ["range.lo.panel", "range.hint.panel"]);
 }
 
 #[test]
-fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
+fn a_scoped_view_infers_child_scales_through_the_component() {
     use proto::{Layout, ScopeKind, Side};
     let scatter = || {
         Plot::cartesian([CartesianLayer::symbol(
@@ -1103,10 +1068,10 @@ fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
     let Some(node::Node::Plot(root)) = message.root.as_mut().unwrap().node.as_mut() else {
         unreachable!()
     };
-    let placement = root.guide_views[0].guide.take().unwrap();
+    let placement = root.controls[0].guide.take().unwrap();
     fails(
         Chart::from_parts(message, tables, values),
-        "root.plot.guide_views[0]",
+        "root.plot.controls[0]",
         "a hosted view needs a guide",
     );
     let (mut message, tables, values) = view.clone().into_parts();
@@ -1117,7 +1082,7 @@ fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
     fails(
         Chart::from_parts(message, tables, values),
         "root.layout.children[0]",
-        "guide placement requires a hosted layout or text box",
+        "guide placement requires a hosted component, widget, layout, plot or text box",
     );
     let view = view.with_scope("picker", ScopeKind::Component);
     assert!(view
@@ -1131,8 +1096,10 @@ fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
     let Some(node::Node::Plot(root)) = message.root.as_mut().unwrap().node.as_mut() else {
         unreachable!()
     };
-    root.control_order = vec![proto::ControlKind::View as i32];
-    let Some(node::Node::Layout(row)) = root.guide_views[0].node.as_mut() else {
+    let Some(node::Node::Component(c)) = root.controls[0].node.as_mut() else {
+        panic!()
+    };
+    let Some(node::Node::Layout(row)) = c.children[0].node.as_mut() else {
         unreachable!()
     };
     let Some(node::Node::Plot(child)) = row.children[0].node.as_mut() else {

@@ -1656,7 +1656,7 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
         let cap = if vertical { "max-height" } else { "max-width" };
         let length = if vertical { "height" } else { "width" };
         let track = if vertical { "rows" } else { "columns" };
-        let growth = "layout.player[guide] > plot {flex-grow:1}";
+        let growth = "component[guide] > layout.player > plot {flex-grow:1}";
         let cross = if vertical { "row" } else { "column" };
         let stretch = format!(".buttons {{flex-direction:{cross};align-items:stretch}}");
         let grid = format!(".player {{ display:grid;grid-template-{track}:1fr }}");
@@ -1874,7 +1874,7 @@ fn a_guide_uses_the_plot_areas_computed_preferred_length_and_thickness() {
         .build()
         .unwrap();
     let css =
-        ".rail[guide=bottom] > plot-area { contain-intrinsic-width: 120px; contain-intrinsic-height: 26px; }";
+        ".rail[guide] > plot-area { contain-intrinsic-width: 120px; contain-intrinsic-height: 26px; }";
     let evaluate = |css: &str| {
         let mut eval =
             ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new())
@@ -1884,9 +1884,10 @@ fn a_guide_uses_the_plot_areas_computed_preferred_length_and_thickness() {
     let result = evaluate(css);
     let first = result.plots[1].rect;
     let second = result.plots[2].rect;
-    assert_eq!(&first[2..], &[206., 26.]);
+    // The controls share the line after one 12px gap.
+    assert_eq!(&first[2..], &[200., 26.]);
     assert_eq!(first[1], second[1]);
-    assert_eq!(second[0] - first[0], 206.);
+    assert_eq!(second[0] - first[0], 212.);
     // Outer limits govern packing even when the plot area has no width hint.
     let area = ".rail > plot-area {height:26px}";
     let capped = evaluate(&format!("{area} .rail {{max-width:180px}}"));
@@ -1926,19 +1927,70 @@ fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
     let first = out.plots[1].rect;
     let second = out.plots[2].rect;
     assert_eq!(first[2], 240.);
-    assert_eq!(second[0], first[0] + first[2]);
-    assert_eq!(second[2], 360.);
+    assert_eq!(second[0], first[0] + first[2] + 12.);
+    assert_eq!(second[2], 348.);
+
+    // A fixed inner plot uses one compact slot even when wrapped twice.
+    let wrapped = Chart::builder(rail())
+        .build()
+        .unwrap()
+        .with_scope("inner", avenger_chart::proto::ScopeKind::Component)
+        .with_scope("outer", avenger_chart::proto::ScopeKind::Component)
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let row = Chart::builder(plot().overlay([wrapped, make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        row,
+        cascade_with("component#inner > plot { width: 120px; }"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let out = eval.evaluate(&host([600., 220.])).unwrap();
+    assert_eq!(out.plots[1].rect[2], 120.);
+    assert_eq!(out.plots[2].rect[2], 468.);
+
+    // A flexible component in a toolbar can grow only as far as its child.
+    let inner = Chart::builder(rail())
+        .build()
+        .unwrap()
+        .with_scope("fixed", avenger_chart::proto::ScopeKind::Component);
+    let toolbar = Chart::builder(avenger_chart::proto::Layout::builder().children([inner]))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let row = Chart::builder(plot().overlay([toolbar, make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    for (bound, width) in [("width:120px", 120.), ("max-width:180px", 180.)] {
+        let css = format!("component#fixed {{flex-grow:1}} component#fixed > plot {{{bound}}}");
+        let mut eval =
+            ChartEvaluator::new(row.clone(), cascade_with(&css), engine(), Registry::new())
+                .unwrap();
+        let out = eval.evaluate(&host([600., 220.])).unwrap();
+        assert_eq!(out.plots[1].rect[2], width, "{bound}");
+        assert_eq!(out.plots[2].rect[2], 588. - width, "{bound}");
+    }
 
     // The cap is on the drawing area. The local legend takes a separate share.
-    let with_legend = Plot::cartesian([CartesianLayer::symbol(
-        cars_dataset(),
-        SymbolMark::builder()
-            .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
-    )])
-    .preferred_width(160.)
-    .max_width(160.)
-    .height(90.);
-    let chart = Chart::builder(plot().overlay([make(with_legend), make(rail())]))
+    let with_legend = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder()
+                .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
+        )])
+        .preferred_width(160.)
+        .max_width(160.)
+        .height(90.)
+    };
+    let chart = Chart::builder(plot().overlay([make(with_legend()), make(rail())]))
         .padding_left(0.)
         .padding_right(0.)
         .build()
@@ -1947,6 +1999,28 @@ fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
     assert_eq!(out.plots[1].rect[2], 160.);
     assert!(out.plots[2].rect[0] > 160.);
     assert_eq!(count(&chart, [600., 300.], "Source"), 1);
+
+    // A CSS cap on the whole plot includes that same legend.
+    let wrapped = Chart::builder(with_legend().max_width(350.))
+        .build()
+        .unwrap()
+        .with_scope("capped", avenger_chart::proto::ScopeKind::Component)
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let chart = Chart::builder(plot().overlay([wrapped, make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with("component#capped > plot { max-width: 290px }"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let out = eval.evaluate(&host([760., 300.])).unwrap();
+    assert_eq!(out.plots[2].rect[2], 458.);
 }
 
 #[test]
@@ -2210,4 +2284,31 @@ fn hosted_badges_follow_the_plot_inside_its_guides() {
             assert!((rect[1] - (y + 4.)).abs() < 0.01);
         }
     }
+}
+
+#[test]
+fn shared_x_collapses_axes_inside_each_card() {
+    use avenger_chart::proto::ScopeKind;
+    let plot = |y: &str| {
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y(y),
+        )])
+    };
+    let column = || Concat::new(Direction::Column).resolve(Resolve::builder().x(Sharing::Shared));
+    let pair = Chart::builder(column().children([plot("mpg"), plot("horsepower")]))
+        .build()
+        .unwrap()
+        .with_scope("pair", ScopeKind::Component);
+    let single = Chart::builder(plot("mpg"))
+        .build()
+        .unwrap()
+        .with_scope("single", ScopeKind::Component);
+    let chart = Chart::builder(column().children([pair, single]))
+        .build()
+        .unwrap();
+    let size = [420., 720.];
+    let out = evaluate(&chart, size);
+    assert_eq!(out.plots[0].rect[2], out.plots[1].rect[2]);
+    assert_eq!(count(&chart, size, "weight"), 2);
 }

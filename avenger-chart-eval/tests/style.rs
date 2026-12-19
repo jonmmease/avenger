@@ -434,19 +434,17 @@ fn stylesheets_select_the_marks_of_an_instance_of_a_component_by_its_id() {
         let layer =
             CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
                 .id("button");
-        match component.is_empty() {
-            true => layer,
-            false => layer.scopes([avenger_chart::proto::Scope::builder()
-                .id(component)
-                .kind(avenger_chart::proto::ScopeKind::Component)]),
+        let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
+        if component.is_empty() {
+            chart
+        } else {
+            chart.with_scope(component, avenger_chart::proto::ScopeKind::Component)
         }
     };
-    // Two instances of one component, each with its mark `button`, beside a mark of the script
-    // with the same id.
     let chart = Chart::builder(Concat::new(Direction::Row).children([
-        NodeBuilder::from(Plot::cartesian([button("first")])),
-        Plot::cartesian([button("second")]).into(),
-        Plot::cartesian([button("")]).into(),
+        button("first"),
+        button("second"),
+        button(""),
     ]))
     .build()
     .unwrap();
@@ -1929,29 +1927,27 @@ fn the_caps_and_joins_of_shapes_take_their_mark_styles() {
 
 #[test]
 fn stylesheets_select_the_marks_of_a_private_part_of_an_instance_under_its_instance() {
-    let button = |scopes: &[&str]| {
-        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
-            .id("button")
-            .scopes(scopes.iter().map(|id| {
-                avenger_chart::proto::Scope::builder()
-                    .id(*id)
-                    .kind(avenger_chart::proto::ScopeKind::Component)
-            }))
+    use avenger_chart::proto::ScopeKind;
+    let button = |id: &str| {
+        let layer =
+            CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+                .id("button");
+        Chart::builder(Plot::cartesian([layer]))
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
     };
-    // The instance `range` with the parts `lo` and `hi`, each with its mark `button`.
-    let chart = Chart::builder(Concat::new(Direction::Row).children([
-        NodeBuilder::from(Plot::cartesian([button(&["range", "lo"])])),
-        Plot::cartesian([button(&["range", "hi"])]).into(),
-    ]))
-    .build()
-    .unwrap();
+    let chart = Chart::builder(Concat::new(Direction::Row).children([button("lo"), button("hi")]))
+        .build()
+        .unwrap()
+        .with_scope("range", ScopeKind::Component);
     let css = "component#range component#lo mark#button { opacity: 0.25; } component#range mark#button { stroke-width: 7px; } component#range > mark { fill-opacity: 0.1; }";
     let mut evaluator = evaluator(chart, cascade(css));
     let tree = evaluator.style_tree();
     let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
         .map(|node| tree.node(node).id.clone().unwrap_or_default())
         .collect();
-    assert_eq!(components, ["range", "lo", "range", "hi"]);
+    assert_eq!(components, ["range", "lo", "hi"]);
     let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
         .filter(|node| tree.node(*node).attribute_str("store").is_none())
         .collect();
@@ -1973,18 +1969,21 @@ fn a_text_box_keeps_its_private_component_scopes() {
     let chart = Chart::builder(TextBox::new("Ready"))
         .build()
         .unwrap()
-        .with_instance_scope(&avenger_chart::proto::Scope {
-            id: "label".into(),
-            type_name: "badge".into(),
-            classes: vec!["Status".into()],
-            module: Some("team.ui".into()),
-            ..Default::default()
-        })
+        .with_instance_scope(
+            ScopeKind::Component,
+            &avenger_chart::proto::Scope {
+                id: "label".into(),
+                type_name: "badge".into(),
+                classes: vec!["Status".into()],
+                module: Some("team.ui".into()),
+                ..Default::default()
+            },
+        )
         .with_scope("player", ScopeKind::Component);
     let mut eval = evaluator(
         chart,
         cascade(
-            r#"text-box > component#player > component#label.Status[type=badge][module="team.ui"] { offset: 7px; }"#,
+            r#"component#player > component#label.Status[type=badge][module="team.ui"] { offset: 7px; }"#,
         ),
     );
     let nodes = nodes_of(eval.style_tree(), Element::Component);
@@ -1996,27 +1995,24 @@ fn a_text_box_keeps_its_private_component_scopes() {
 #[test]
 fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_components() {
     use avenger_chart::proto::{Scope, ScopeKind};
-    let scoped = |id: &str, scopes: &[(&str, ScopeKind)]| {
+    let scoped = |id: &str, scopes: &[&str]| {
         CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
             .id(id)
-            .scopes(scopes.iter().map(|(scope_id, kind)| {
+            .scopes(scopes.iter().map(|id| {
                 Scope::builder()
-                    .id(*scope_id)
-                    .kind(*kind)
+                    .id(*id)
                     .type_name("brush")
                     .classes(["accent"])
             }))
     };
     let chart = Chart::builder(Plot::cartesian([
-        scoped("rule", &[("mean", ScopeKind::Tool)]),
-        scoped("rule", &[("panel", ScopeKind::Component)]),
-        scoped(
-            "dot",
-            &[("panel", ScopeKind::Component), ("hint", ScopeKind::Tool)],
-        ),
+        scoped("rule", &["mean"]),
+        scoped("rule", &[]),
+        scoped("dot", &["hint"]),
     ]))
     .build()
-    .unwrap();
+    .unwrap()
+    .with_scope("panel", ScopeKind::Component);
     let css = "\
         tool#mean.accent[type=brush] mark#rule { opacity: 0.25; }\n\
         component#mean mark#rule { opacity: 0.9; }\n\
@@ -2060,14 +2056,11 @@ fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
         SymbolMark::builder().x("flipper").y("mass"),
     )]);
     let guide_layer =
-        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).scopes([
-            avenger_chart::proto::Scope::builder()
-                .id("scrub")
-                .kind(avenger_chart::proto::ScopeKind::Component),
-        ]);
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
     let guide = Chart::builder(Plot::cartesian([guide_layer]).height(24.0))
         .build()
         .unwrap()
+        .with_scope("scrub", avenger_chart::proto::ScopeKind::Component)
         .as_guide(avenger_chart::proto::Side::Bottom)
         .unwrap();
     let chart = Chart::builder(Plot::overlay([
@@ -2113,14 +2106,11 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
     )])
     .classes(["host"]);
     let guide_layer =
-        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).scopes([
-            avenger_chart::proto::Scope::builder()
-                .id("play")
-                .kind(avenger_chart::proto::ScopeKind::Component),
-        ]);
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
     let guide = Chart::builder(Plot::cartesian([guide_layer]).role("playback").height(24.0))
         .build()
         .unwrap()
+        .with_scope("play", avenger_chart::proto::ScopeKind::Component)
         .as_guide(avenger_chart::proto::Side::Bottom)
         .unwrap();
     let chart = Chart::builder(Plot::overlay([
