@@ -547,7 +547,12 @@ impl Pass<'_> {
             .is_none()
             .then(|| self.next_id(spec.name, range));
         let id = call.id.or_else(|| generated.clone());
-        self.owner_id(list, id.as_deref(), Owner::Widget, range);
+        let owner = if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
+            Owner::Component
+        } else {
+            Owner::Widget
+        };
+        self.owner_id(list, id.as_deref(), owner, range);
         let kind = spec.kind;
         let Some((name, at)) = call.target else {
             return generated;
@@ -672,7 +677,9 @@ impl Pass<'_> {
             let earlier = ids[..index].iter().find(|earlier| {
                 use Owner::*;
                 match (earlier.owner, later.owner) {
-                    (Set, _)
+                    (Component, Component | Tool)
+                    | (Tool, Component)
+                    | (Set, _)
                     | (_, Set)
                     | (Widget, Component | Tool | Widget)
                     | (Component | Tool, Widget) => earlier.id.eq_ignore_ascii_case(&later.id),
@@ -681,12 +688,15 @@ impl Pass<'_> {
                 }
             });
             if let Some(earlier) = earlier {
-                if earlier.owner == Owner::Widget && later.owner == Owner::Widget {
+                if earlier.owner == later.owner
+                    && matches!(later.owner, Owner::Widget | Owner::Component)
+                {
                     let (at, message) = self.check_span(
                         later.instance,
                         later.at,
                         format!(
-                            "The widget ID `{}` is already declared in this scope",
+                            "The {} ID `{}` is already declared in this scope",
+                            earlier.owner.name(),
                             earlier.id
                         ),
                     );

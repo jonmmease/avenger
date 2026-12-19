@@ -20,6 +20,8 @@ enum Focus {
   FOCUS_NONE = 0;
   FOCUS_RING = 1;
   FOCUS_OWN_RING = 2;
+  // The component owns the outline. Its single editor handles keyboard input.
+  FOCUS_DELEGATED = 3;
 }
 
 // One component occurrence, or an enclosing tool on a layer.

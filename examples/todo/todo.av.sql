@@ -174,15 +174,14 @@ FROM (
     |> SELECT part, task_id
     |> UNION ALL (
         FROM one_row
-        |> AGGREGATE text_input(
+        |> SELECT text_input(
             &submitted_text,
             id => 'editor',
             update => 'submit',
             submissions => &submissions,
             initial_text => seed,
             autofocus => TRUE,
-            title => FALSE,
-            width => 240,
+            title => '',
            ) AS part
         |> WHERE editing IS NOT NULL
         |> EXTEND editing AS task_id
@@ -193,15 +192,14 @@ FROM (
 |> SELECT pos, hconcat(toggle_cell, part, remove_cell, gap => 4, tracks => [28, 240, 28]) AS item
 |> UNION ALL (
     FROM one_row
-    |> AGGREGATE text_input(
+    |> SELECT text_input(
         &new_text,
         submissions => &adds,
         id => 'add',
         update => 'submit',
         clear_on_submit => TRUE,
         placeholder => 'Add a task',
-        title => FALSE,
-        width => 304,
+        title => '',
        ) AS item
     |> EXTEND 0 AS pos
     |> SELECT pos, item

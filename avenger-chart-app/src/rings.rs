@@ -103,7 +103,14 @@ impl ToolHandler<ChartAppState, Drawn> for Moves {
 /// The rings of `state`: around each plot that holds a layer with a ring of the instance that has
 /// visible focus.
 fn rings(state: &ChartAppState) -> Vec<Ring> {
-    let Some(KeyboardFocus::Instance(id)) = state.keyboard.as_ref().filter(|_| state.visible)
+    let Some(id) = state
+        .keyboard
+        .as_ref()
+        .filter(|f| match f {
+            KeyboardFocus::Instance(_) => state.visible,
+            KeyboardFocus::Widget(f) => f.visible,
+        })
+        .and_then(|f| f.owner(state))
     else {
         return Vec::new();
     };

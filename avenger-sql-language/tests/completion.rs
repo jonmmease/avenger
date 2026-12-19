@@ -1215,7 +1215,7 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     );
     // Outside `tools => [...]`, components complete and tools do not.
     let (found, _) = components("FROM penguins |> AGGREGATE $0 AS chart");
-    assert_eq!(found, ["tally"]);
+    assert_eq!(found, ["tally", "text_input"]);
     // Inside `tools => [...]`, SQL tools complete alongside built-in tool constructors, and
     // components do not leak.
     let (found, completions) = components(
@@ -1227,7 +1227,7 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     let (found, completions) = components(
         "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [$0]) AS chart",
     );
-    assert_eq!(found, ["tally"]);
+    assert_eq!(found, ["tally", "text_input"]);
     assert!(item(&completions, "text_input").is_some());
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
@@ -1280,9 +1280,12 @@ fn selection_targets_complete_in_assignments_and_calls() {
 }
 #[test]
 fn text_input_offers_named_outputs_but_no_column() {
-    let (values,_) = complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE text_input(&q, submissions => &$0) AS chart");
+    let (values,_) = complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, submissions => &$0) AS chart");
     assert!(item(&values, "attempts").is_some());
-    let (items,_)=complete("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE text_input(&q, $0) AS chart");
+    assert!(item(&values, "q").is_none());
+    let (targets,_)=complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM one_row |> SELECT text_input(&$0) AS chart");
+    assert!(item(&targets, "q").is_some() && item(&targets, "attempts").is_none());
+    let (items,_)=complete("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, $0) AS chart");
     assert_eq!(
         item(&items, "submissions").unwrap().insert,
         "submissions => &"

@@ -117,6 +117,13 @@ pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
                 Expr::Placeholder(placeholder) => {
                     ids.insert(placeholder.id.clone());
                 }
+                Expr::ScalarFunction(call) if call.func.name() == super::text_input::NAME => {
+                    // Both targets initialize the view. Only the options read variables.
+                    for arg in call.args.iter().skip(2) {
+                        collect(arg, ids);
+                    }
+                    return Ok(TreeNodeRecursion::Jump);
+                }
                 Expr::AggregateFunction(call) => {
                     let params = &call.params;
                     let inner: &dyn std::any::Any = call.func.inner().as_ref();
@@ -372,24 +379,6 @@ fn bind(
         }
         None => return plan_err!("{name}() requires a variable target"),
     };
-    // positional() fills omitted arguments with untyped NULL. A supplied
-    // STRING expression can fold to a typed null after variable binding.
-    for (param, expr) in spec.params.iter().zip(&options) {
-        if param.name == "initial_text" {
-            if let Expr::Literal(value, _) = expr {
-                if !matches!(value, ScalarValue::Null)
-                    && value
-                        .try_as_str()
-                        .flatten()
-                        .is_none_or(|s| s.contains(['\r', '\n']))
-                {
-                    return plan_err!(
-                        "{name}(): initial_text must be a non-null single-line STRING"
-                    );
-                }
-            }
-        }
-    }
     let options = constants(name, "an option", options)?;
     widget.options(&options).map_err(failed)?;
     let template = widget.bind(FORMAT_SYNTAXES).map_err(failed)?;

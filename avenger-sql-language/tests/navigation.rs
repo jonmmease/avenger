@@ -391,7 +391,7 @@ FROM one_row |> SELECT panel(&t) AS chart";
 fn text_input_output_references_rename_with_the_counter() {
     let text = "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
         IMPORT MODULE avenger.controls.*;
-        FROM penguins |> AGGREGATE text_input(&guess, submissions => &attempts) AS controls;
+        FROM penguins |> SELECT text_input(&guess, submissions => &attempts) AS controls;
         FROM penguins |> SELECT attempts";
     let doc = document(text);
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());

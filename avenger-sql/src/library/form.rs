@@ -677,6 +677,11 @@ impl Signature {
         use super::inference::{bounded, infer};
         let mut by_var = BTreeMap::new();
         for (index, observed) in args {
+            // A writable argument carries the binding name and value together.
+            // The binding checks the declared type without coercing the struct.
+            if self.args[*index].writes {
+                continue;
+            }
             match (&self.args[*index].accept, observed) {
                 (Accept::Part(_), Observed::Part(_)) => {}
                 (Accept::OneOf(_), Observed::Value(_)) => {}
@@ -715,6 +720,9 @@ impl Signature {
 
     /// The type that the argument at `index` coerces to under `resolution`.
     pub(crate) fn arg_type(&self, index: usize, resolution: &Resolution) -> Option<Ty> {
+        if self.args[index].writes {
+            return Some(Ty::Any);
+        }
         match &self.args[index].accept {
             Accept::Value(ty) | Accept::Const(ty) => Some(ty.substitute(&resolution.vars)),
             Accept::OneOf(_) => Some(Ty::String),

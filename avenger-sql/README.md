@@ -288,7 +288,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 ### Text input
 
-Use `text_input(&search, placeholder => 'Find a movie')` for a live filter. Use `text_input(&guess, update => 'submit', submissions => &attempts)` to publish on Enter. The optional count starts at zero and changes even when the text repeats. See the [SQL contract](SPEC.md#text-input) and the [example](../examples/text-input/fields.av.sql).
+Import `avenger.controls.text_input` and declare `search STRING DEFAULT ''`. Use `FROM one_row |> SELECT text_input(&search, placeholder => 'Find a movie') AS chart` for a live filter. The scalar component uses the native single-line editor. Give it a literal ID, a class or a plain title. Use `title => ''` to hide the caption. Size the component with CSS or `item()`. Use `text_input(&guess, update => 'submit', submissions => &attempts)` to publish on Enter. The optional count starts at zero and changes even when the text repeats. See the [SQL contract](SPEC.md#text-input) and the [example](../examples/text-input/fields.av.sql).
 
 ## Event streams
 

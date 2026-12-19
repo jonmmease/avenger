@@ -15,6 +15,26 @@ use crate::{
     },
 };
 
+// A delegated scope presents one focus stop. Allow a caption and layout
+// frames, but reject nested owners, plots, and ambiguous editors.
+fn delegated_editors(node: &proto::Node) -> Option<usize> {
+    match node.node.as_ref()? {
+        Node::Text(_) => Some(0),
+        Node::Layout(layout) if !layout.interactive() => {
+            layout.children.iter().map(delegated_editors).sum()
+        }
+        Node::Widget(leaf)
+            if matches!(
+                leaf.widget.as_ref()?.kind,
+                Some(proto::widget::Kind::TextInput(_))
+            ) =>
+        {
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
 /// What a node inherits from its ancestors: the columns of their partitions, and whether the node
 /// is a cell of a wrap.
 #[derive(Clone, Default)]
@@ -92,6 +112,16 @@ impl Checker<'_> {
             Some(Node::Component(c)) => {
                 let path = &format!("{path}.component");
                 scopes(c.scope.as_slice(), path)?;
+                if c.scope.as_ref().is_some_and(|s| {
+                    s.focus() == proto::Focus::Delegated
+                        && (!s.activation_keys.is_empty()
+                            || c.children.first().and_then(delegated_editors) != Some(1))
+                }) {
+                    return Err(fail(
+                        path,
+                        "delegated focus needs exactly one text input and no other controls",
+                    ));
+                }
                 self.values.partition(&c.partition, path)?;
                 if c.scope.is_none() || c.children.len() != 1 {
                     return Err(fail(path, "a component needs one child and a scope"));
@@ -424,6 +454,13 @@ impl Checker<'_> {
                 ));
             }
             scopes(layer.scopes(), &path)?;
+            if layer
+                .scopes()
+                .iter()
+                .any(|s| s.focus() == proto::Focus::Delegated)
+            {
+                return Err(fail(&path, "a layer cannot delegate keyboard focus"));
+            }
             classes(layer.classes(), &path)?;
             role(layer.role(), &path)?;
             overlay_roles(layer.overlay_roles(), &path)?;

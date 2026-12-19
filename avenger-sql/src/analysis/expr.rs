@@ -4208,12 +4208,13 @@ impl Pass<'_> {
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
-        let widget = if function.family == library::Family::Widget {
+        let widget = if builtin_used.is_some_and(|b| b.is_widget()) {
             avenger_chart::functions::widget(fname)
         } else {
             None
         };
         let mut widget_call = super::selection_checks::WidgetCall::default();
+        let mut editor_scope = None;
         // Tools and controls attached to a mark or a layer.
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
         let is_plot_host = function.family == library::Family::Mark || is_layer;
@@ -4805,12 +4806,6 @@ impl Pass<'_> {
                             if widget_call.id.as_deref() == Some(".") {
                                 self.error(value.syntax().text_range(), "the id `.` names the enclosing component and cannot name a widget");
                             }
-                            if widget_call.id.is_none() && fname == "text_input" {
-                                self.error(
-                                    value.syntax().text_range(),
-                                    "text_input needs a constant string id to identify the variables it sets",
-                                );
-                            }
                         } else if let Expr::Literal(lit, _) = &expr {
                             if lit.is_null()
                                 || lit
@@ -4881,7 +4876,24 @@ impl Pass<'_> {
         }
         // Bind the variable and supply a stable widget id when the call omits it.
         if let Some(spec) = widget {
+            let explicit = widget_call.id.clone();
             let generated = self.widget_writes(list.as_ref(), spec, widget_call, range);
+            if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
+                let options = self.bind_options(None, call)?;
+                let hosted =
+                    super::component::in_host_array(call, library::avenger::CONTROLS, self.library);
+                editor_scope = Some((
+                    avenger_chart::proto::Scope {
+                        id: explicit.or_else(|| generated.clone())?,
+                        focus: avenger_chart::proto::Focus::Delegated as i32,
+                        type_name: spec.name.into(),
+                        module: Some("avenger.controls".into()),
+                        classes: options.classes,
+                        ..Default::default()
+                    },
+                    hosted.then(|| options.orient.unwrap_or_else(|| "auto".into())),
+                ));
+            }
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
@@ -5324,6 +5336,16 @@ impl Pass<'_> {
             (filter, condition) => filter.or(condition),
         };
         match planned {
+            Planned::Scalar(expr) if editor_scope.is_some() => {
+                let (scope, guide) = editor_scope?;
+                Some(library::subquery::component(
+                    expr,
+                    scope,
+                    avenger_chart::proto::ScopeKind::Component,
+                    guide.as_deref(),
+                    &[],
+                ))
+            }
             Planned::Scalar(expr) => match fills {
                 // A constructor one level down, in the parameter's own constructor.
                 Some(fills) => self.wrap(expr, &fills, argument.as_ref(), range, schema),

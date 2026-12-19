@@ -555,10 +555,23 @@ impl Document {
         let place = before
             .as_ref()
             .and_then(|token| self.model().place_at(token.text_range().start()));
-        let widget = before
-            .as_ref()
-            .and_then(|token| self.argument_list(token))
-            .is_some_and(|(_, function)| function.family == Family::Widget);
+        let binding = before.as_ref().and_then(|token| {
+            let (list, function) = self.argument_list(token)?;
+            if function.family == Family::Widget {
+                return Some("ANY");
+            }
+            if function.name != "text_input" || token.text() != "&" {
+                return None;
+            }
+            let output = list.arguments().any(|arg| {
+                arg.syntax().text_range().contains_range(token.text_range())
+                    && arg
+                        .label()
+                        .and_then(|n| n.text())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("submissions"))
+            });
+            Some(if output { "INT64" } else { "STRING" })
+        });
         let mut expression = false;
         let mut names = false;
         let mut tables = false;
@@ -646,7 +659,7 @@ impl Document {
                 }
                 Expected::Name(NameRole::Function(FunctionRole::Table)) => table_functions = true,
                 Expected::Name(NameRole::Variable) => {
-                    self.variables(&root, start, widget, &mut items)
+                    self.variables(&root, start, binding, &mut items)
                 }
                 Expected::Name(NameRole::Parameter) => {
                     if let Some(before) = &before {
@@ -782,7 +795,7 @@ impl Document {
                 self.columns(scope, expected, calls, &mut items);
             }
             if calls {
-                self.variables(&root, start, widget, &mut items);
+                self.variables(&root, start, binding, &mut items);
                 let chart = before
                     .as_ref()
                     .is_some_and(|before| self.in_chart_call(before));
@@ -1228,12 +1241,18 @@ impl Document {
     }
 
     /// The variables of the `DECLARE`s before `start`.
-    fn variables(&self, root: &SyntaxNode, start: Offset, widget: bool, items: &mut Items) {
+    fn variables(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        binding: Option<&str>,
+        items: &mut Items,
+    ) {
         for stmt in statements(root).filter(|stmt| before_statement(&self.text, stmt, start)) {
             let ast::Stmt::DeclareStmt(declare) = stmt else {
                 continue;
             };
-            if widget
+            if binding.is_some()
                 && declare.ty().is_some_and(|ty| {
                     ty.syntax()
                         .text()
@@ -1257,6 +1276,11 @@ impl Document {
                         _ => None,
                     })
                 });
+                if binding.is_some_and(|want| {
+                    want != "ANY" && ty.as_ref().is_some_and(|ty| !ty.eq_ignore_ascii_case(want))
+                }) {
+                    continue;
+                }
                 items.push(CompletionItem {
                     filter: None,
                     sort: sort(rank::VARIABLE, &text),
@@ -1435,13 +1459,11 @@ impl Document {
         // [...]`, only tools (offered by `array_elements`) belong, not components.
         if host_array != Some(HostArray::Tools) {
             let rows = place.is_some_and(|place| place.aggregates);
-            if rows {
-                for (name, builtin, function) in self.imported_builtins() {
-                    if builtin.is_widget() {
-                        let mut renamed = function.clone();
-                        renamed.name = name;
-                        items.push(self.function_item(&renamed));
-                    }
+            for (name, builtin, function) in self.imported_builtins() {
+                if builtin.is_widget() && (rows || function.family == Family::Component) {
+                    let mut renamed = function.clone();
+                    renamed.name = name;
+                    items.push(self.function_item(&renamed));
                 }
             }
             for create in temporary_components(&self.text, root, start) {

@@ -315,10 +315,12 @@ fn a_column_parameter_keeps_its_modifier_in_signature_help() {
 }
 #[test]
 fn text_input_signature_marks_both_writable_arguments() {
-    let help=help("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE text_input(&q, submissions => $0) AS chart").unwrap();
+    let help=help("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, submissions => $0) AS chart").unwrap();
     let signature = &help.signatures[help.active_signature];
     assert!(
-        signature.label.contains("&target")
+        signature.label.contains("&target: STRING")
+            && signature.label.contains("submissions => &INT64")
+            && !signature.label.contains("width")
             && !signature.label.contains("column")
             && signature.label.contains("initial_text")
             && signature.label.contains("autofocus"),

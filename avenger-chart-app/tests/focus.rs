@@ -813,6 +813,77 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
     );
 }
 
+fn editor() -> Chart {
+    use avenger_chart::proto::{FlexDirection, Focus, Layout, Scope, ScopeKind, TextBox};
+    let line = Widget::text_input(TextInputWidget::new("query")).id("line");
+    Chart::builder(
+        Layout::builder()
+            .flex_direction(FlexDirection::Column)
+            .children([
+                NodeBuilder::from(TextBox::new("Search")),
+                WidgetNode::new(line).into(),
+            ]),
+    )
+    .variables([Variable::new("query", "initial")])
+    .build()
+    .unwrap()
+    .with_instance_scope(
+        ScopeKind::Component,
+        &Scope {
+            id: "field".into(),
+            focus: Focus::Delegated as i32,
+            ..Default::default()
+        },
+    )
+    .with_scope("form", ScopeKind::Component)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_input_delegates_one_stop_and_keeps_the_public_focus_id() {
+    let sibling = instance(cars(), "next", true);
+    let (mut app, updates, _) = app(column([editor(), sibling.clone()])).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let owner = Some("form.field");
+    let field = &app.state().widgets()[0];
+    assert_eq!(field.id, "form.field.line");
+    let [x, y, _, _] = field.rect;
+    let caption = [x + 6., y - 6.];
+    assert_eq!(
+        moves(&mut app, [tab()]).await.last(),
+        Some(&row(types::FOCUS, owner, owner))
+    );
+    assert!(app.text_entry().is_some());
+    assert_eq!(rings(&app).len(), 1);
+    assert!(rings(&app)[0][1] < caption[1]);
+    let rows = moves(&mut app, [tab()]).await;
+    assert_eq!(
+        rows.last(),
+        Some(&row(types::FOCUS, Some("next"), Some("next")))
+    );
+    assert!(app.text_entry().is_none());
+    let rows = moves(
+        &mut app,
+        [
+            moved(caption),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert_eq!(rows.last(), Some(&row(types::FOCUS, owner, owner)));
+    assert!(app.text_entry().is_some());
+    assert!(rings(&app).is_empty());
+    updates.send(sibling);
+    refresh_until(&mut app, |app| app.state().widgets().is_empty()).await;
+    let rows = app.state_mut().take_events();
+    assert!(
+        rows.iter()
+            .any(|e| e.ty == types::BLUR && e.mark_id.as_deref() == owner),
+        "{rows:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn layout_component_has_one_focus_ring_without_a_plot() {
     use avenger_chart::proto::{Layout, ScopeKind, TextBox};
