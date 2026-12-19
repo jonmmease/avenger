@@ -9,7 +9,7 @@ CREATE PRIVATE COMPONENT knob(
     high FLOAT64 NOT AGGREGATE,
     label STRING NOT AGGREGATE
 )
-OPTIONS (focusable = TRUE)
+OPTIONS (focusable = TRUE, activation_keys = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'])
 BEGIN
     DECLARE amount FLOAT64;
     CREATE EVENT STREAM actions AS (
@@ -37,12 +37,12 @@ BEGIN
             fill_opacity => 0, id => 'body'),
         mark_rect(
             x => value(0), x2 => value(0.15), y => value(0), y2 => value(1),
-            fill => '#808590', fill_opacity => 0.15, stroke => '#999ea8', id => 'down'),
+            role => 'step', stroke => '#999ea8', id => 'down'),
         mark_text(x => value(0.075), y => value(0.5), text => '−', size => 16, interactive => FALSE),
         mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown), size => 13, interactive => FALSE),
         mark_rect(
             x => value(0.85), x2 => value(1), y => value(0), y2 => value(1),
-            fill => '#808590', fill_opacity => 0.15, stroke => '#999ea8', id => 'up'),
+            role => 'step', stroke => '#999ea8', id => 'up'),
         mark_text(x => value(0.925), y => value(0.5), text => '+', size => 16, interactive => FALSE),
         width => 240,
         height => 32,
