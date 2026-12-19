@@ -254,10 +254,22 @@ impl Pass<'_> {
         let exprs: Vec<Expr> = (plan.schema().columns().into_iter())
             .map(|column| match before.contains(&column) {
                 true => Expr::Column(column),
-                false => when(matched.clone(), Expr::Column(column.clone()))
-                    .end()
-                    .expect("a CASE")
-                    .alias_qualified(column.relation.clone(), column.name.clone()),
+                false => {
+                    let value = when(matched.clone(), Expr::Column(column.clone()))
+                        .end()
+                        .expect("a CASE");
+                    // A `CASE` gives a value without the extension of a geometry.
+                    let geometry = (datafusion::common::ExprSchema::field_from_column(
+                        plan.schema().as_ref(),
+                        &column,
+                    ))
+                    .is_ok_and(|field| crate::library::form::is_geometry(field));
+                    match geometry {
+                        true => crate::library::form::as_geometry(value),
+                        false => value,
+                    }
+                    .alias_qualified(column.relation.clone(), column.name.clone())
+                }
             })
             .collect();
         match LogicalPlanBuilder::from(plan)

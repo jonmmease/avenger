@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use datafusion::{
-    arrow::array::{Array, ArrayRef, AsArray, BinaryViewBuilder},
+    arrow::{
+        array::{Array, ArrayRef, AsArray, BinaryViewBuilder},
+        datatypes::DataType,
+    },
     common::Result,
 };
 
@@ -179,4 +182,85 @@ pub(super) fn st_geomfromwkb_of(arrays: &[ArrayRef], rows: usize) -> Result<Arra
         super::checked(bytes)?;
         Ok(Some(bytes.into()))
     })
+}
+
+/// The point at a distance from a point: in the direction of an azimuth, or past a second
+/// point in the direction from the first to the second.
+pub(super) fn st_project(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let towards = arrays[1].data_type() == &DataType::BinaryView;
+    let mut out = BinaryViewBuilder::with_capacity(rows);
+    let mut result = Vec::new();
+    let point = |bytes: &[u8]| -> Result<Shape> {
+        let shape = Shape::of(bytes)?;
+        match shape.kind == POINT {
+            true => Ok(shape),
+            false => value_err!("ST_Project takes points"),
+        }
+    };
+    for i in 0..rows {
+        let (Some(from), Some(distance)) = (
+            bytes(&arrays[0], i),
+            number(&arrays[2 - usize::from(!towards)], i),
+        ) else {
+            out.append_null();
+            continue;
+        };
+        let projected = match towards {
+            false => {
+                let Some(azimuth) = number(&arrays[2], i) else {
+                    out.append_null();
+                    continue;
+                };
+                let mut from = point(from)?;
+                if !(distance.is_finite() && azimuth.is_finite()) {
+                    return value_err!(
+                        "ST_Project takes a distance and an azimuth that are numbers"
+                    );
+                }
+                if let Body::Coords(numbers) = &mut from.body {
+                    if let [x, y, ..] = numbers.as_mut_slice() {
+                        *x += distance * azimuth.sin();
+                        *y += distance * azimuth.cos();
+                    }
+                }
+                from
+            }
+            true => {
+                let Some(to) = bytes(&arrays[1], i) else {
+                    out.append_null();
+                    continue;
+                };
+                let (from, mut to) = (point(from)?, point(to)?);
+                if !distance.is_finite() {
+                    return value_err!("ST_Project takes a distance that is a number");
+                }
+                if (from.z, from.m) != (to.z, to.m) {
+                    return value_err!("ST_Project takes points of the same dimensions");
+                }
+                if let (Body::Coords(start), Body::Coords(end)) = (&from.body, &mut to.body) {
+                    if start.is_empty() {
+                        end.clear();
+                    }
+                    if let ([x0, y0, ..], [x1, y1, ..]) = (start.as_slice(), end.as_slice()) {
+                        // Each number of the point goes on at its rate between the two points.
+                        let length = (x1 - x0).hypot(y1 - y0);
+                        if length > 0.0 {
+                            for (end, start) in end.iter_mut().zip(start) {
+                                *end += (*end - start) * (distance / length);
+                            }
+                        }
+                    }
+                }
+                to
+            }
+        };
+        if projected.is_empty() {
+            out.append_null();
+            continue;
+        }
+        result.clear();
+        projected.write(&mut result);
+        out.append_value(&result);
+    }
+    Ok(Arc::new(out.finish()))
 }

@@ -327,8 +327,12 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_Union(a, b)`, `ST_Difference(a, b)`, `ST_SymDifference(a, b)` | The area of two polygons together, of the first only, and of one only |
 | `ST_IsValid(geometry)`, `ST_IsSimple(geometry)`, `ST_IsRing(line)` | Whether a geometry is well formed, does not meet itself, and is a closed simple line |
 | `ST_LineInterpolatePoint(line, fraction)`, `ST_LineLocatePoint(line, point)` | The point at a fraction of the length of a line, and the fraction at the point nearest to a point |
+| `ST_ShortestLine(a, b)`, `ST_ClosestPoint(a, b)` | The shortest line between two geometries, and the point of the first that is nearest to the second |
+| `ST_Project(point, distance, azimuth)`, `ST_Project(point, towards, distance)` | The point at a distance from a point, in the direction of an azimuth or past a second point |
+| `ST_Split(geometry, blade)` | The pieces of a line or of a polygon that another geometry cuts, as a collection |
+| `ST_Dump(geometry)` | The points, the lines and the polygons of a geometry, as an array of a `path` and a `geom` for each |
 
-The results of `ST_Intersection`, the hulls, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference` and `ST_SymDifference` take polygons, and another geometry with points is an error. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
+The results of `ST_Intersection`, the hulls, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference` and `ST_SymDifference` take polygons, and another geometry with points is an error. The nearest functions and the pieces of a polygon that `ST_Split` cuts have an x and a y only. To read the parts of a geometry as rows, write `CROSS JOIN UNNEST(ST_Dump(g)) AS part`, and read `part.path` and `part.geom`. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
 
 ```sql
 FROM UNNEST([1.0, 3.0, 9.0]) AS x

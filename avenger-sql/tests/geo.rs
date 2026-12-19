@@ -517,6 +517,49 @@ fn same_shape(a: &str, b: &str) -> bool {
         })
 }
 
+/// Whether two well-known texts of collections have the same pieces: the same lines, and
+/// polygons of the same regions, where the points of a ring can differ.
+fn same_pieces(a: &str, b: &str) -> bool {
+    use geo::{Area, BooleanOps};
+    use geo_types::{Geometry, GeometryCollection, Polygon};
+    use std::str::FromStr;
+    use wkt::ToWkt;
+
+    if [a, b].iter().any(|text| text.contains("EMPTY")) {
+        return a == b;
+    }
+    let split = |text: &str| -> (Vec<Polygon>, String) {
+        let geometry = wkt::Wkt::<f64>::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let Ok(Geometry::GeometryCollection(parts)) = Geometry::try_from(geometry) else {
+            panic!("{text}");
+        };
+        let (mut polygons, mut others) = (Vec::new(), Vec::new());
+        for part in parts {
+            match part {
+                Geometry::Polygon(polygon) => polygons.push(polygon),
+                other => others.push(other),
+            }
+        }
+        let others = Geometry::GeometryCollection(GeometryCollection(others));
+        (polygons, others.wkt_string())
+    };
+    let ((polygons_a, others_a), (mut polygons_b, others_b)) = (split(a), split(b));
+    if polygons_a.len() != polygons_b.len() || !same_shape(&others_a, &others_b) {
+        return false;
+    }
+    polygons_a.iter().all(|polygon| {
+        let same =
+            |other: &Polygon| polygon.xor(other).unsigned_area() <= 1e-6 * polygon.unsigned_area();
+        match polygons_b.iter().position(same) {
+            Some(i) => {
+                polygons_b.swap_remove(i);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 #[tokio::test]
 async fn the_functions_give_the_values_of_postgis() {
     // The intersection of two geometries with a Z has an x and a y only, where PostGIS gives a Z
@@ -525,6 +568,12 @@ async fn the_functions_give_the_values_of_postgis() {
         "ST_AsText(ST_Intersection(ST_GeomFromText('LINESTRING Z (0 0 0,2 2 4)'), \
          ST_GeomFromText('LINESTRING(0 2,2 0)')))",
         "POINT(1 1)",
+    ),
+    // A line that another line cuts keeps its M, where PostGIS gives pieces without it.
+    (
+        "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING ZM(0 0 0 10,4 0 8 20)'), \
+         ST_GeomFromText('LINESTRING(2 -1,2 1)')))",
+        "GEOMETRYCOLLECTION ZM (LINESTRING ZM (0 0 0 10,2 0 4 15),LINESTRING ZM (2 0 4 15,4 0 8 20))",
     )];
     let mut failures = Vec::new();
     let lines = include_str!("data/postgis_geometry.tsv").lines();
@@ -565,6 +614,7 @@ async fn the_functions_give_the_values_of_postgis() {
                 _ => text == want,
             },
             "shape" => same_shape(text, want),
+            "pieces" => same_pieces(text, want),
             _ => false,
         };
         if !same {
@@ -910,4 +960,208 @@ async fn a_null_argument_gives_a_null_before_an_error_of_the_other_geometry() {
         row,
         ["TRUE", "TRUE", "TRUE", "TRUE", "TRUE", "'POLYGON EMPTY'"]
     );
+}
+
+/// The rows of the result of the script `text`, each value as a literal.
+async fn all_rows(text: &str) -> Vec<Vec<String>> {
+    let batches = pass::run(text)
+        .await
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    let rows = batches.iter().flat_map(|batch| {
+        (0..batch.num_rows()).map(|row| {
+            (batch.columns().iter())
+                .map(|column| pass::values::literal(column, row))
+                .collect()
+        })
+    });
+    rows.collect()
+}
+
+#[tokio::test]
+async fn a_cut_takes_a_line_or_a_polygon_and_what_can_cut_it() {
+    let square = "ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')";
+    let line = "ST_GeomFromText('LINESTRING(0 0,4 0)')";
+    for (call, words) in [
+        (format!("ST_Split(ST_Point(1, 1), {line})"), "not a point"),
+        (
+            format!("ST_Split({square}, ST_Point(1, 1))"),
+            "a line to cut a polygon",
+        ),
+        (
+            format!("ST_Split({square}, {square})"),
+            "a line to cut a polygon",
+        ),
+        (
+            format!("ST_Split({line}, ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 0))'))"),
+            "no collection",
+        ),
+        (
+            format!("ST_Split({line}, ST_GeomFromText('LINESTRING(1 0,2 0)'))"),
+            "shares no length",
+        ),
+        (
+            format!("ST_Split(ST_MakeLine(ST_Point(0, 0), ST_Point(CAST('inf' AS FLOAT64), 0)), {line})"),
+            "NaN or infinite",
+        ),
+    ] {
+        let message = run_error(&format!("ST_AsText({call})")).await;
+        assert!(message.contains(words), "{call}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_or_a_far_line_cuts_a_small_polygon_at_its_points() {
+    let square = "ST_GeomFromText('POLYGON((0.1 0.1,1.1 0.1,1.1 1.1,0.1 1.1,0.1 0.1))')";
+    let halves = "GEOMETRYCOLLECTION(POLYGON((0.1 0.1,1.1 0.1,1.1 0.6,0.1 0.6,0.1 0.1)),\
+                  POLYGON((0.1 0.6,1.1 0.6,1.1 1.1,0.1 1.1,0.1 0.6)))";
+    for blade in [
+        "LINESTRING(-1e9 0.6,1e9 0.6)",
+        "MULTILINESTRING((-7 0.6,9 0.6),(1e9 1e9,2e9 2e9))",
+    ] {
+        let row = first_row(&format!(
+            "FROM one |> SELECT ST_AsText(ST_Split({square}, ST_GeomFromText('{blade}')))"
+        ))
+        .await;
+        let found = row[0].trim_matches('\'');
+        assert!(same_pieces(found, halves), "{blade}: {found}");
+        // Each point of a piece is a point of the polygon or a point where the line meets it.
+        let numbers = found.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        let numbers: Vec<&str> = numbers.filter(|number| !number.is_empty()).collect();
+        assert!(
+            numbers.iter().all(|n| ["0.1", "0.6", "1.1"].contains(n)),
+            "{found}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_nearest_point_of_geometries_that_meet_is_in_both() {
+    for (a, b) in [
+        (
+            "POLYGON((0 0,4 0,4 4,0 4,0 0))",
+            "POLYGON((2 2,6 2,6 6,2 6,2 2))",
+        ),
+        ("LINESTRING(0.1 0.3,4.7 3.9)", "LINESTRING(0.2 4.1,3.3 0.7)"),
+        (
+            "POLYGON((0 0,10 0,10 10,0 10,0 0))",
+            "POLYGON((4 4,6 4,6 6,4 6,4 4))",
+        ),
+        (
+            "POLYGON((0 4,10 4,10 6,0 6,0 4))",
+            "POLYGON((4 0,6 0,6 10,4 10,4 0))",
+        ),
+        (
+            "MULTIPOINT((50 50),(1 1))",
+            "POLYGON((0 0,4 0,4 4,0 4,0 0))",
+        ),
+    ] {
+        let (a, b) = (
+            format!("ST_GeomFromText('{a}')"),
+            format!("ST_GeomFromText('{b}')"),
+        );
+        let row = first_row(&format!(
+            "FROM one |> SELECT ST_Distance(ST_ClosestPoint({a}, {b}), {a}) <= 1e-12,
+               ST_Distance(ST_ClosestPoint({a}, {b}), {b}) <= 1e-12,
+               ST_Length(ST_ShortestLine({a}, {b})) = 0,
+               ST_Length(ST_ShortestLine({b}, {a})) = 0"
+        ))
+        .await;
+        assert!(row.iter().all(|v| v == "TRUE"), "{a} {b}: {row:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_parts_of_a_geometry_are_rows_with_geometries() {
+    let table = "FROM UNNEST([ST_GeomFromText('MULTIPOINT((1 2),(3 4))'), \
+                 ST_GeomFromText('POINT EMPTY'), CAST(NULL AS GEOMETRY)]) AS g WITH OFFSET AS i";
+    let rows = all_rows(&format!(
+        "{table} |> CROSS JOIN UNNEST(ST_Dump(g)) AS part
+         |> SELECT i, ST_AsText(part.geom) AS point |> ORDER BY i, point"
+    ))
+    .await;
+    assert_eq!(rows, [["0", "'POINT(1 2)'"], ["0", "'POINT(3 4)'"]]);
+    // A row without parts stays in a left join, and the geometry of a part stays a geometry.
+    let rows = all_rows(&format!(
+        "{table} |> LEFT JOIN UNNEST(ST_Dump(g)) AS part
+         |> SELECT i, ST_AsText(part.geom) AS point |> ORDER BY i, point"
+    ))
+    .await;
+    assert_eq!(
+        rows,
+        [
+            ["0", "'POINT(1 2)'"],
+            ["0", "'POINT(3 4)'"],
+            ["1", "NULL"],
+            ["2", "NULL"]
+        ]
+    );
+    let rows = all_rows(&format!(
+        "{table} |> CROSS JOIN UNNEST(ST_Dump(g)) AS part |> SELECT part.*
+         |> SELECT ST_AsText(geom) AS point |> ORDER BY point"
+    ))
+    .await;
+    assert_eq!(rows, [["'POINT(1 2)'"], ["'POINT(3 4)'"]]);
+    let row = first_row(
+        "FROM one |> SELECT ST_Dump(CAST(NULL AS GEOMETRY)) IS NULL,
+           ARRAY_LENGTH(ST_Dump(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))",
+    )
+    .await;
+    assert_eq!(row, ["TRUE", "0"]);
+}
+
+#[tokio::test]
+async fn the_pieces_of_a_cut_are_rows() {
+    let rows = all_rows(
+        "FROM UNNEST(ST_Dump(ST_Split(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'),
+           ST_GeomFromText('LINESTRING(2 -1,2 5)')))) AS piece
+         |> SELECT ST_Area(piece.geom) AS area, ST_X(ST_Centroid(piece.geom)) AS x
+         |> ORDER BY x",
+    )
+    .await;
+    assert_eq!(rows, [["8.0", "1.0"], ["8.0", "3.0"]]);
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_cut_or_of_a_nearest_point_gives_a_null() {
+    let null = "CAST(NULL AS GEOMETRY)";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Split(ST_Point(1, 1), {null}) IS NULL,
+           ST_Split({null}, ST_Point(1, 1)) IS NULL,
+           ST_ShortestLine({null}, ST_Point(1, 1)) IS NULL,
+           ST_ClosestPoint(ST_Point(1, 1), {null}) IS NULL,
+           ST_Project(ST_GeomFromText('LINESTRING(0 0,1 1)'), CAST(NULL AS FLOAT64), 0) IS NULL,
+           ST_Project(ST_GeomFromText('LINESTRING(0 0,1 1)'), {null}, 1) IS NULL,
+           ST_Project(ST_Point(1, 1), 1, CAST(NULL AS FLOAT64)) IS NULL"
+    ))
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+#[tokio::test]
+async fn a_projected_point_takes_numbers_and_points_of_the_same_dimensions() {
+    for (call, words) in [
+        (
+            "ST_Project(ST_Point(1, 1), CAST('NaN' AS FLOAT64), 0)",
+            "numbers",
+        ),
+        (
+            "ST_Project(ST_Point(1, 1), 1, CAST('inf' AS FLOAT64))",
+            "numbers",
+        ),
+        (
+            "ST_Project(ST_Point(1, 1), ST_Point(2, 2), CAST('inf' AS FLOAT64))",
+            "a number",
+        ),
+        (
+            "ST_Project(ST_GeomFromText('POINT Z(0 0 1)'), ST_GeomFromText('POINT M(3 4 9)'), 5)",
+            "same dimensions",
+        ),
+        (
+            "ST_ShortestLine(ST_MakeLine(ST_Point(0, 0), ST_Point(CAST('inf' AS FLOAT64), 0)), ST_Point(1, 1))",
+            "NaN or infinite",
+        ),
+    ] {
+        let message = run_error(&format!("ST_AsText({call})")).await;
+        assert!(message.contains(words), "{call}: {message}");
+    }
 }

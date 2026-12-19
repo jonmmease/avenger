@@ -17,6 +17,8 @@ const GI: &[DataType] = &[B, I];
 const GF: &[DataType] = &[B, F];
 const GFI: &[DataType] = &[B, F, I];
 const GFT: &[DataType] = &[B, F, T];
+const GFF: &[DataType] = &[B, F, F];
+const GGF: &[DataType] = &[B, B, F];
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -200,5 +202,37 @@ pub(super) fn functions() -> Vec<Function> {
             .param("point", "The point.")
             .form("(line: GEOMETRY, point: GEOMETRY) -> FLOAT64", call("$st_linelocatepoint", GG))
             .example("ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), ST_Point(5, 2))", "0.75"),
+        Function::scalar("ST_ShortestLine", "Returns the shortest line between two geometries.")
+            .description("The line goes from the point of the first geometry that is nearest to the second, to the point of the second that is nearest to the first. Geometries that meet give a line of no length at a point that both have. When several pairs of points are equally near, the line is one of them. Returns `NULL` when a geometry has no points. The function reads the x and the y of the points, and the line has an x and a y only.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_shortestline", GG))
+            .example("ST_AsText(ST_ShortestLine(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(5, 1)))", "'LINESTRING(2 1,5 1)'"),
+        Function::scalar("ST_ClosestPoint", "Returns the point of a geometry that is nearest to another geometry.")
+            .description("The point is the first point of `ST_ShortestLine(a, b)`. Returns `NULL` when a geometry has no points. The point has an x and a y only.")
+            .param("a", "The geometry of the point.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_closestpoint", GG))
+            .example("ST_AsText(ST_ClosestPoint(ST_GeomFromText('LINESTRING(0 0,4 0)'), ST_Point(1, 3)))", "'POINT(1 0)'"),
+        Function::scalar("ST_Project", "Returns the point at a distance from a point, in a direction.")
+            .description("The direction is an azimuth, or the direction from the point to a second point. With a second point, the distance starts at the second point, and a Z and an M go on at their rate between the two points. Two equal points give that point. A negative distance goes the other way. The result keeps the Z and the M of its start. Returns `NULL` for a point without coordinates. A geometry that is not a point is an error, and so are two points of different dimensions.")
+            .param("point", "The start point.")
+            .param("distance", "The distance from the start.")
+            .param("azimuth", "The direction in radians, clockwise from the positive y direction, as `ST_Azimuth` gives it.")
+            .param("towards", "The point that gives the direction, and from which the distance starts.")
+            .form("(point: GEOMETRY, distance: FLOAT64, azimuth: FLOAT64) -> GEOMETRY", call("$st_project", GFF))
+            .form("(point: GEOMETRY, towards: GEOMETRY, distance: FLOAT64) -> GEOMETRY", call("$st_project", GGF))
+            .example("ST_AsText(ST_Project(ST_Point(1, 1), 2, 0))", "'POINT(1 3)'"),
+        Function::scalar("ST_Split", "Returns the pieces of a line or of a polygon that another geometry cuts.")
+            .description("The result is a collection of the pieces, or of the geometry alone when nothing cuts it. A point, a line or the rings of a polygon cut a line, at each point where they meet it. A line cuts a polygon where it goes from one side of the polygon to another. Each part of a multi geometry or of a collection is cut. A piece of a line keeps the Z and the M of the line. The pieces of a polygon that is cut have an x and a y only, and then so has each piece of the result. A point to cut is an error, and so are a collection that cuts, a point or a polygon that cuts a polygon, and a line that cuts a line and shares a length with it.")
+            .param("geometry", "The line or the polygon to cut.")
+            .param("blade", "The geometry that cuts.")
+            .form("(geometry: GEOMETRY, blade: GEOMETRY) -> GEOMETRY", call("$st_split", GG))
+            .example("ST_AsText(ST_Split(ST_GeomFromText('LINESTRING(0 0,4 0)'), ST_Point(1, 0)))", "'GEOMETRYCOLLECTION(LINESTRING(0 0,1 0),LINESTRING(1 0,4 0))'"),
+        Function::scalar("ST_Dump", "Returns the points, the lines and the polygons of a geometry, each with its place.")
+            .description("The result is an array with a `path` and a `geom` for each part. To read the parts as rows, write `CROSS JOIN UNNEST(ST_Dump(g)) AS part`. The path of a part is its place in each multi geometry and collection that holds it, from 1 and from the outside in. A geometry that is one point, line or polygon gives itself with an empty path. A geometry without points gives an empty array.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> ARRAY<STRUCT<path ARRAY<INT64>, geom GEOMETRY>>", call("$st_dump", G))
+            .example("FROM UNNEST([ST_GeomFromText('MULTIPOINT((1 2),(3 4))')]) AS g |> CROSS JOIN UNNEST(ST_Dump(g)) AS part |> SELECT part.path[OFFSET(0)] AS place, ST_AsText(part.geom) AS point", "place | point\n1 | 'POINT(1 2)'\n2 | 'POINT(3 4)'"),
     ]
 }

@@ -22,13 +22,16 @@ mod build;
 mod check;
 mod declarations;
 mod derive;
+mod dump;
 mod edit;
 mod intersection;
 mod kernel;
 mod lines;
+mod nearest;
 mod relate;
 mod relations;
 mod shape;
+mod split;
 mod text;
 mod wkb;
 
