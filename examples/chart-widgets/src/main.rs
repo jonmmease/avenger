@@ -1,6 +1,6 @@
 //! Movies filtered by three independent variables. The host translates each edit
-//! into the active clauses of an intersecting selection. Each enable checkbox
-//! suspends its filter without losing edits. Run with `--svg PATH` for a still.
+//! into the active clauses of an intersecting selection. The Filters list lets
+//! you suspend filters without losing edits. Run with `--svg PATH` for a still.
 
 use std::{
     collections::BTreeMap,
@@ -170,15 +170,15 @@ fn chart(movies: &RecordBatch) -> Chart {
         .id("movies")
         .tools([ToolBuilder::from(tooltip())])
         .widgets(sliders(movies));
-    let enable = |name: &str, title: &str| {
-        WidgetNode::new(Widget::checkbox(CheckboxWidget::new(name)).title(title))
-    };
-    let panel = Concat::new(Direction::Column).children([
-        enable("use_years", "Filter years"),
-        enable("use_rating", "Filter rating"),
-        enable("use_genres", "Filter genres"),
-        WidgetNode::new(genres()),
-    ]);
+    let filters = ["years", "rating", "genres"];
+    let enabled = Widget::checkboxes(CheckboxesWidget::new(
+        "enabled",
+        WidgetDomain::explicit(filters),
+    ))
+    .width(GENRES_WIDTH)
+    .title("Filters");
+    let panel = Concat::new(Direction::Column)
+        .children([WidgetNode::new(enabled), WidgetNode::new(genres())]);
     let row = Concat::new(Direction::Row).children([NodeBuilder::from(plot), panel.into()]);
     let years = DataType::Struct(
         ["low", "high"]
@@ -205,9 +205,7 @@ fn chart(movies: &RecordBatch) -> Chart {
                     1,
                 )),
             ),
-            Variable::new("use_years", true),
-            Variable::new("use_rating", true),
-            Variable::new("use_genres", true),
+            Variable::new("enabled", filters),
         ])
         .selections([
             Selection::new(FILTER, SelectionResolution::Intersect).external_owners([
@@ -280,10 +278,12 @@ fn describe(condition: &Condition) -> String {
 /// Every report contains only the variables that changed. Recompute the whole
 /// selection from our snapshot so disabling one filter leaves the others alone.
 fn filters(values: &BTreeMap<String, ArrayRef>) -> Vec<FilterClause> {
+    let enabled = values["enabled"].as_list::<i32>().value(0);
+    let enabled = enabled.as_string::<i32>();
     let active = |key: &str| {
         values
             .get(key)
-            .filter(|v| !v.is_null(0) && values[&format!("use_{key}")].as_boolean().value(0))
+            .filter(|v| !v.is_null(0) && enabled.iter().any(|item| item == Some(key)))
     };
     let range = |column: &str, low: f64, high: Option<f64>| Condition::Range {
         column: column.into(),
