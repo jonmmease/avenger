@@ -27,6 +27,10 @@ impl Lower for Arg {
             items.map(|x| x.map(|v| v.0)).collect::<Result<_>>()?,
         )))
     }
+    fn bytes(bytes: &[u8]) -> Result<Self> {
+        // Wasmtime's values have no list of bytes, so each byte is still a value of its own.
+        Ok(Self(Val::List(bytes.iter().map(|b| Val::U8(*b)).collect())))
+    }
     fn record(fields: impl Iterator<Item = Result<(String, Self)>>) -> Result<Self> {
         Ok(Self(Val::Record(
             fields
@@ -71,6 +75,17 @@ impl Lift for View<'_> {
                 .ok_or_else(|| error("invalid list index")),
             _ => Err(error("expected list")),
         }
+    }
+    fn bytes(&self) -> Result<Vec<u8>> {
+        let Val::List(items) = self.0 else {
+            return Err(error("expected list"));
+        };
+        (items.iter())
+            .map(|item| match item {
+                Val::U8(x) => Ok(*x),
+                _ => Err(error("unexpected scalar type")),
+            })
+            .collect()
     }
     fn field(&self, i: usize, name: &str) -> Result<Self> {
         match self.0 {

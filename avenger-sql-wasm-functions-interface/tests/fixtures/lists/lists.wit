@@ -1,0 +1,34 @@
+package avenger:lists;
+
+/// Each `reverse-` function returns its list in the opposite order.
+world lists {
+    record three {
+        numbers: list<f64>,
+        texts: list<option<string>>,
+        counts: list<u32>,
+    }
+    /// Each of its three lists in the opposite order.
+    export spread: func(numbers: list<f64>, texts: list<option<string>>, counts: list<u32>) -> result<three, string>;
+    export reverse-bools: func(x: list<bool>) -> result<list<bool>, string>;
+    export reverse-maybe-bools: func(x: list<option<bool>>) -> result<list<option<bool>>, string>;
+    export reverse-u8s: func(x: list<u8>) -> result<list<u8>, string>;
+    export reverse-maybe-u8s: func(x: list<option<u8>>) -> result<list<option<u8>>, string>;
+    export reverse-u32s: func(x: list<u32>) -> result<list<u32>, string>;
+    export reverse-maybe-u32s: func(x: list<option<u32>>) -> result<list<option<u32>>, string>;
+    export reverse-u64s: func(x: list<u64>) -> result<list<u64>, string>;
+    export reverse-maybe-u64s: func(x: list<option<u64>>) -> result<list<option<u64>>, string>;
+    export reverse-s32s: func(x: list<s32>) -> result<list<s32>, string>;
+    export reverse-maybe-s32s: func(x: list<option<s32>>) -> result<list<option<s32>>, string>;
+    export reverse-s64s: func(x: list<s64>) -> result<list<s64>, string>;
+    export reverse-maybe-s64s: func(x: list<option<s64>>) -> result<list<option<s64>>, string>;
+    export reverse-f64s: func(x: list<f64>) -> result<list<f64>, string>;
+    export reverse-maybe-f64s: func(x: list<option<f64>>) -> result<list<option<f64>>, string>;
+    export reverse-texts: func(x: list<string>) -> result<list<string>, string>;
+    export reverse-maybe-texts: func(x: list<option<string>>) -> result<list<option<string>>, string>;
+    export reverse-rows: func(x: list<list<u8>>) -> result<list<list<u8>>, string>;
+    export reverse-maybe-rows: func(x: list<option<list<u8>>>) -> result<list<option<list<u8>>>, string>;
+    /// The lengths of the present rows of `rows`, each plus its number in `add`.
+    export lengths: func(rows: list<option<list<u8>>>, add: list<option<s64>>) -> result<list<option<s64>>, string>;
+    /// An error with the number of rows.
+    export fail: func(x: list<option<f64>>) -> result<list<option<f64>>, string>;
+}

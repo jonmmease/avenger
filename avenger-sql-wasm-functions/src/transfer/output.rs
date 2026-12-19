@@ -97,10 +97,8 @@ fn cell<V: Lift>(s: &S, t: &T, v: &V, c: &mut Cost) -> Result<ScalarValue> {
             )
         }
         (S::Bytes, T::List(_)) => {
-            let n = v.length()?;
-            c.slots(n)?;
-            let b = (0..n).map(|i| byte(&v.item(i)?)).collect::<Result<_>>()?;
-            Ok(ScalarValue::Binary(Some(b)))
+            c.slots(v.length()?)?;
+            Ok(ScalarValue::Binary(Some(v.bytes()?)))
         }
         (S::Struct(fields), T::Record(w)) => {
             let mut b = ScalarStructBuilder::new();

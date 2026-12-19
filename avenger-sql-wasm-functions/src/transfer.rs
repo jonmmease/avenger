@@ -55,8 +55,15 @@ pub trait Lower: Sized {
     fn optional(v: Option<Self>) -> Self;
     fn list(element: &T, items: impl ExactSizeIterator<Item = Result<Self>>) -> Result<Self>;
     fn record(fields: impl Iterator<Item = Result<(String, Self)>>) -> Result<Self>;
+    /// A list of the bytes `bytes`. A host that can copy them at once does so here.
+    fn bytes(bytes: &[u8]) -> Result<Self> {
+        Self::list(&T::U8, bytes.iter().map(|b| Ok(Self::atom(Atom::U8(*b)))))
+    }
 }
 impl Lower for () {
+    fn bytes(_: &[u8]) -> Result<()> {
+        Ok(())
+    }
     fn atom(_: Atom<'_>) {}
     fn optional(_: Option<Self>) {}
     fn list(_: &T, mut items: impl ExactSizeIterator<Item = Result<Self>>) -> Result<()> {
@@ -73,6 +80,15 @@ pub trait Lift: Sized + Clone {
     fn length(&self) -> Result<usize>;
     fn item(&self, i: usize) -> Result<Self>;
     fn field(&self, i: usize, name: &str) -> Result<Self>;
+    /// The bytes of a list of bytes. A host that can copy them at once does so here.
+    fn bytes(&self) -> Result<Vec<u8>> {
+        (0..self.length()?)
+            .map(|i| match self.item(i)?.atom(&T::U8)? {
+                ScalarValue::UInt8(Some(x)) => Ok(x),
+                _ => Err(invalid()),
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
