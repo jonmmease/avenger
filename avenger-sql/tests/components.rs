@@ -3533,6 +3533,27 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
 }
 
 #[tokio::test]
+async fn each_panel_owns_the_widget_on_its_component_plot() {
+    let cards = chart(
+        "IMPORT MODULE avenger.controls.checkbox;
+        CREATE COMPONENT card(v INT64)
+        BEGIN
+            DECLARE enabled BOOL DEFAULT TRUE;
+            FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v, controls => [
+                checkbox(&enabled, id => 'switch')
+            ]) AS chart;
+        END;
+        FROM t |> EXTEND MOD(x, 2) AS k
+        |> AGGREGATE card(x, id => 'card') AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart, k) AS chart",
+    )
+    .await;
+    let resolved = cards.resolve();
+    assert_eq!(resolved.widgets.len(), 2);
+    assert_ne!(resolved.widgets[0].id, resolved.widgets[1].id);
+}
+
+#[tokio::test]
 async fn an_inline_toolbar_is_one_view_on_a_mark_or_a_layer() {
     let toolbar = include_str!("../../examples/canvas/toolbar.av.sql");
     for sql in [

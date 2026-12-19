@@ -569,7 +569,7 @@ impl<'a> Walk<'a> {
                     index: position,
                     path: slot,
                     widget,
-                    id: writer.clone(),
+                    id: self.widget_id(&writer, &partition),
                     writer,
                 });
                 ControlRef::Widget(widget)
