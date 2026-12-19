@@ -146,8 +146,10 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         subquery::STRUCT_EQUAL.clone(),
         subquery::STRUCT_SAME.clone(),
         subquery::COMPONENT.clone(),
+        super::geo::GEOMETRY_OF_WKB.clone(),
     ]
     .into_iter()
+    .chain(super::geo::kernels())
     .chain(super::generate::functions())
     .chain(super::numeric::functions())
     .chain([true, false].map(super::bucket::udf))

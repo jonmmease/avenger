@@ -6,7 +6,11 @@ description = "GoogleSQL pipe queries that build avenger charts, planned onto Da
 readme = "README.md"
 
 [dependencies]
+geo = { workspace = true }
+geo-traits = { workspace = true }
+geo-types = { workspace = true }
 wkb = { workspace = true }
+wkt = { workspace = true }
 avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface" }
 num-bigint = "0.4"
 num-traits = "0.2"

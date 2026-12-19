@@ -404,3 +404,188 @@ async fn a_canvas_shape_takes_a_constant_geometry() {
         assert_eq!(geometry.metadata()["ARROW:extension:name"], "geoarrow.wkb");
     }
 }
+
+/// The pieces of the geometry of well-known text, in an order that does not depend on how the
+/// text orders them: each point, line and ring as its coordinates, a line from its lesser end
+/// and a ring from its least point in one direction, with the dimension of the piece.
+fn pieces(text: &str) -> Vec<(u8, Vec<Vec<[f64; 2]>>)> {
+    use geo_types::{Geometry, LineString};
+    use std::str::FromStr;
+
+    fn order(a: &[f64; 2], b: &[f64; 2]) -> std::cmp::Ordering {
+        a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+    }
+    fn orders(a: &[[f64; 2]], b: &[[f64; 2]]) -> std::cmp::Ordering {
+        (a.iter().zip(b).map(|(a, b)| order(a, b)))
+            .find(|order| order.is_ne())
+            .unwrap_or(a.len().cmp(&b.len()))
+    }
+    fn line(line: &LineString) -> Vec<[f64; 2]> {
+        let mut coords: Vec<[f64; 2]> = line.0.iter().map(|c| [c.x, c.y]).collect();
+        if order(&coords[0], &coords[coords.len() - 1]).is_gt() {
+            coords.reverse();
+        }
+        coords
+    }
+    fn ring(ring: &LineString) -> Vec<[f64; 2]> {
+        let mut coords: Vec<[f64; 2]> = ring.0.iter().map(|c| [c.x, c.y]).collect();
+        coords.pop();
+        let twice: f64 = (0..coords.len())
+            .map(|i| {
+                let (a, b) = (coords[i], coords[(i + 1) % coords.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        if twice < 0.0 {
+            coords.reverse();
+        }
+        let least = (0..coords.len())
+            .min_by(|a, b| order(&coords[*a], &coords[*b]))
+            .unwrap();
+        coords.rotate_left(least);
+        coords
+    }
+    fn add(geometry: &Geometry, pieces: &mut Vec<(u8, Vec<Vec<[f64; 2]>>)>) {
+        match geometry {
+            Geometry::Point(point) => pieces.push((0, vec![vec![[point.x(), point.y()]]])),
+            Geometry::LineString(l) => pieces.push((1, vec![line(l)])),
+            Geometry::Polygon(polygon) => {
+                let mut holes: Vec<_> = polygon.interiors().iter().map(ring).collect();
+                holes.sort_by(|a, b| orders(a, b));
+                let mut rings = vec![ring(polygon.exterior())];
+                rings.extend(holes);
+                pieces.push((2, rings));
+            }
+            Geometry::MultiPoint(points) => {
+                (points.iter()).for_each(|point| add(&Geometry::Point(*point), pieces))
+            }
+            Geometry::MultiLineString(lines) => {
+                (lines.iter()).for_each(|line| add(&Geometry::LineString(line.clone()), pieces))
+            }
+            Geometry::MultiPolygon(polygons) => (polygons.iter())
+                .for_each(|polygon| add(&Geometry::Polygon(polygon.clone()), pieces)),
+            Geometry::GeometryCollection(parts) => parts.iter().for_each(|part| add(part, pieces)),
+            other => panic!("{other:?}"),
+        }
+    }
+    let geometry = wkt::Wkt::<f64>::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    let geometry = Geometry::try_from(geometry).unwrap_or_else(|e| panic!("{text}: {e}"));
+    let mut pieces = Vec::new();
+    add(&geometry, &mut pieces);
+    pieces.sort_by(|a, b| {
+        (a.0.cmp(&b.0)).then_with(|| {
+            (a.1.iter().zip(&b.1).map(|(a, b)| orders(a, b)))
+                .find(|order| order.is_ne())
+                .unwrap_or(a.1.len().cmp(&b.1.len()))
+        })
+    });
+    pieces
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Whether two well-known texts are the same geometry: the same type and the same pieces, in
+/// any order and from any start, with numbers that differ by rounding.
+fn same_shape(a: &str, b: &str) -> bool {
+    if a.contains("EMPTY") || b.contains("EMPTY") {
+        return a == b;
+    }
+    let name = |text: &str| text.split('(').next().unwrap().trim().to_string();
+    let (pieces_a, pieces_b) = (pieces(a), pieces(b));
+    name(a) == name(b)
+        && pieces_a.len() == pieces_b.len()
+        && pieces_a.iter().zip(&pieces_b).all(|(a, b)| {
+            a.0 == b.0
+                && a.1.len() == b.1.len()
+                && a.1.iter().zip(&b.1).all(|(a, b)| {
+                    a.len() == b.len()
+                        && (a.iter().zip(b)).all(|(a, b)| close(a[0], b[0]) && close(a[1], b[1]))
+                })
+        })
+}
+
+#[tokio::test]
+async fn the_functions_give_the_values_of_postgis() {
+    // The intersection of two geometries with a Z has an x and a y only, where PostGIS gives a Z
+    // from the Z of the geometries.
+    let differences = [(
+        "ST_AsText(ST_Intersection(ST_GeomFromText('LINESTRING Z (0 0 0,2 2 4)'), \
+         ST_GeomFromText('LINESTRING(0 2,2 0)')))",
+        "POINT(1 1)",
+    )];
+    let mut failures = Vec::new();
+    let lines = include_str!("data/postgis_geometry.tsv").lines();
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [kind, expression, postgis] = fields[..] else {
+            panic!("{line}");
+        };
+        let want = match differences.iter().find(|(e, _)| *e == expression) {
+            Some((_, ours)) => ours,
+            None => postgis,
+        };
+        let found = pass::value(expression).await;
+        let found = match (kind, found) {
+            ("error", Err(_)) => continue,
+            (_, Ok(array)) => pass::values::literal(&array, 0),
+            (_, Err(errors)) => {
+                failures.push(format!(
+                    "{expression}: PostGIS {want}, avenger-sql {errors:?}"
+                ));
+                continue;
+            }
+        };
+        let text = found.trim_matches('\'');
+        let same = match kind {
+            "text" | "bool" => text == want,
+            "number" => match (text.parse::<f64>(), want.parse::<f64>()) {
+                (Ok(a), Ok(b)) => close(a, b),
+                _ => text == want,
+            },
+            "shape" => same_shape(text, want),
+            _ => false,
+        };
+        if !same {
+            failures.push(format!("{expression}: PostGIS {want}, avenger-sql {found}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn a_null_argument_gives_a_null() {
+    let row = first_row(
+        "FROM one |> SELECT ST_AsText(ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Area(ST_GeomFromWKB(CAST(NULL AS BYTES))) IS NULL,
+         ST_Point(1, CAST(NULL AS FLOAT64)) IS NULL,
+         ST_Intersection(ST_Point(1, 1), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Intersects(ST_GeomFromText(CAST(NULL AS STRING)), ST_Point(1, 1)) IS NULL,
+         ST_Translate(ST_Point(1, 1), CAST(NULL AS FLOAT64), 0) IS NULL",
+    )
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+#[tokio::test]
+async fn text_with_a_reference_system_is_an_error() {
+    let found = pass::value("ST_AsText(ST_GeomFromText('SRID=4326;POINT(1 2)'))").await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("SRID"), "{text}");
+}
+
+#[tokio::test]
+async fn an_origin_that_is_not_a_point_is_an_error() {
+    for call in [
+        "ST_Scale(ST_Point(2, 3), ST_Point(2, 2), ",
+        "ST_Rotate(ST_Point(2, 3), 1, ",
+    ] {
+        let found = pass::value(&format!(
+            "ST_AsText({call}ST_GeomFromText('LINESTRING(0 0,1 1)')))"
+        ))
+        .await;
+        let text = format!("{:?}", found.unwrap_err());
+        assert!(text.contains("point"), "{text}");
+    }
+}

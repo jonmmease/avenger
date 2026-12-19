@@ -1569,6 +1569,9 @@ dependencies = [
  "datafusion",
  "farmhash2",
  "futures",
+ "geo",
+ "geo-traits",
+ "geo-types",
  "glob",
  "num-bigint 0.4.6",
  "num-traits",
@@ -1580,6 +1583,7 @@ dependencies = [
  "tokio",
  "url",
  "wkb",
+ "wkt",
 ]
 
 [[package]]
