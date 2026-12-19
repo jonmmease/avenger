@@ -260,6 +260,15 @@
           "name": "title"
         }
       ],
+      "function": "mark_canvas_shape"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
       "function": "mark_canvas_symbol"
     },
     {
@@ -658,6 +667,10 @@
         },
         {
           "argument": "title",
+          "function": "mark_canvas_shape"
+        },
+        {
+          "argument": "title",
           "function": "mark_canvas_symbol"
         },
         {
@@ -967,6 +980,10 @@
         {
           "argument": "title",
           "function": "mark_canvas_rule"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_shape"
         },
         {
           "argument": "title",

@@ -3,6 +3,8 @@
 
 mod pass;
 
+use avenger_chart::{charts_from_arrow, proto::node, Chart, Decode, LayerRef};
+
 use std::sync::Arc;
 
 use arrow::{
@@ -342,4 +344,63 @@ async fn a_result_of_a_script_names_its_geometry() {
         schema.field(0).metadata()["ARROW:extension:name"],
         "geoarrow.wkb"
     );
+}
+
+/// The chart of the one row of the script `text`.
+async fn chart(text: &str) -> Chart {
+    let batches = pass::run(text)
+        .await
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    let column = batches[0].column_by_name("chart").expect("a chart column");
+    (charts_from_arrow(column, Decode::Auto).unwrap().remove(0)).expect("a chart")
+}
+
+#[tokio::test]
+async fn a_canvas_shape_takes_the_geometry_of_a_function() {
+    let chart = chart(&format!(
+        "FROM UNNEST(['{}', '{}']) AS h \
+         |> AGGREGATE mark_canvas_shape(\
+              geometry => ST_GeomFromWKB(FROM_HEX(h)), \
+              coord => canvas(view_box => [240, 120])) AS chart",
+        wkb(10.0, 20.0),
+        wkb(50.0, 20.0),
+    ))
+    .await;
+    let Some(node::Node::Plot(plot)) = &chart.root().node else {
+        panic!("the root is a plot")
+    };
+    let layer = LayerRef::of(plot).remove(0);
+    assert_eq!(layer.mark().unwrap().name(), "shape");
+    let table = chart.table(layer.table().expect("the layer has a table"));
+    assert_eq!(table.num_rows(), 2);
+    let schema = table.schema();
+    let extension = &schema.field(0).metadata()["ARROW:extension:name"];
+    assert_eq!(extension, "geoarrow.wkb");
+}
+
+#[tokio::test]
+async fn a_canvas_shape_takes_a_constant_geometry() {
+    // A constant is a column of the mark's table, one geometry for each row of the query.
+    let chart = chart(&format!(
+        "DECLARE outline GEOMETRY DEFAULT {g}; \
+         FROM UNNEST([1, 2, 3]) AS n \
+         |> AGGREGATE layer(\
+              mark_canvas_shape(geometry => {g}, coord => canvas(view_box => [240, 120])), \
+              mark_canvas_shape(geometry => outline, coord => canvas(view_box => [240, 120]))) \
+            AS chart",
+        g = point(3.0, 4.0),
+    ))
+    .await;
+    let Some(node::Node::Plot(plot)) = &chart.root().node else {
+        panic!("the root is a plot")
+    };
+    for layer in LayerRef::of(plot) {
+        let table = chart.table(layer.table().expect("the layer has a table"));
+        assert_eq!(table.num_rows(), 3);
+        let schema = table.schema();
+        let geometry = (schema.fields().iter())
+            .find(|field| field.metadata().contains_key("ARROW:extension:name"))
+            .expect("a geometry column");
+        assert_eq!(geometry.metadata()["ARROW:extension:name"], "geoarrow.wkb");
+    }
 }

@@ -452,10 +452,11 @@ async fn every_mark_builds_a_chart_of_its_channels() {
     let names: Vec<&str> = marks().iter().map(|mark| mark.name).collect();
     assert!(names.contains(&"mark_bar") && names.contains(&"mark_polar_bar"));
     assert!(names.contains(&"mark_geo_shape") && names.contains(&"mark_geo_symbol"));
-    // A geo mark needs `coord`, which the tests of the constructors give.
+    // A geo mark needs `coord`, which the tests of the constructors give, and a canvas shape
+    // needs a GeoArrow column, which its own test gives.
     for name in names
         .into_iter()
-        .filter(|name| !name.starts_with("mark_geo_"))
+        .filter(|name| !name.starts_with("mark_geo_") && *name != "mark_canvas_shape")
     {
         // The required channels take strings, which every one of them takes, and the positions
         // are numbers, or the categories that a rect spans the bands of.
@@ -867,4 +868,33 @@ async fn a_misplaced_inset_points_to_the_cartesian_options() {
             "{message}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_canvas_shape_takes_a_geoarrow_column() {
+    // One point at (3, 4) as little-endian WKB, in a column whose field names `geoarrow.wkb`.
+    let mut point = vec![1u8, 1, 0, 0, 0];
+    point.extend(3.0f64.to_le_bytes());
+    point.extend(4.0f64.to_le_bytes());
+    let field = Field::new("geometry", DataType::Binary, true).with_metadata(
+        [(
+            "ARROW:extension:name".to_string(),
+            "geoarrow.wkb".to_string(),
+        )]
+        .into(),
+    );
+    let schema = Arc::new(Schema::new(vec![field]));
+    let column = Arc::new(arrow::array::BinaryArray::from_vec(vec![point.as_slice()]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+    let ctx = session();
+    let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+    ctx.register_table("shapes", Arc::new(table)).unwrap();
+    let query = "FROM shapes |> AGGREGATE mark_canvas_shape(\
+                 geometry => geometry, coord => canvas(view_box => [240, 120])) AS chart";
+    let batches = (mounted::sql(&ctx, query).await.unwrap().collect().await).unwrap();
+    let column = batches[0].column_by_name("chart").expect("a chart column");
+    let chart = (charts_from_arrow(column, Decode::Auto).unwrap().remove(0)).expect("a chart");
+    let layer = layer(&chart);
+    assert_eq!(layer.kind(), avenger_chart::CoordKind::Canvas);
+    assert_eq!(layer.mark().unwrap().name(), "shape");
 }

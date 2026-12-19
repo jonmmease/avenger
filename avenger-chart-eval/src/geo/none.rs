@@ -16,6 +16,15 @@ use crate::{
     EvalWarning,
 };
 
+/// A canvas shape reads GeoArrow geometry, which the `geo` feature brings.
+pub(crate) fn canvas_shapes(
+    _rows: &LayerRows,
+    _scale: f64,
+    _translate: [f64; 2],
+) -> Result<Vec<Drawn>> {
+    Err(crate::EvalError::Unsupported("a canvas shape without the `geo` feature".into()).into())
+}
+
 /// No geo plots.
 pub(crate) struct GeoPlots;
 

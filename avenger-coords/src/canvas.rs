@@ -48,6 +48,16 @@ impl CanvasProjection {
         (self.offset, self.size)
     }
 
+    /// The scale and the translation that take logical positions to positions relative to the
+    /// drawing group, without narrowing: `local` of a position is its value times the scale plus
+    /// the translation.
+    pub fn affine(&self) -> (f64, [f64; 2]) {
+        (
+            self.scale,
+            [-self.view[0] * self.scale, -self.view[1] * self.scale],
+        )
+    }
+
     /// Position relative to the drawing group. Its origin already includes the gutters.
     pub fn local(&self, axis: usize, value: f64) -> f32 {
         ((value - self.view[axis]) * self.scale) as f32

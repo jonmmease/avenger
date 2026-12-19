@@ -1191,6 +1191,12 @@ pub(crate) fn canvas(rows: &LayerRows, mark: &proto::canvas_layer::Mark) -> Resu
         Mark::Path(_) => paths(rows)?,
         // The image loader needs the final size when it requests a URL.
         Mark::Image(_) => return images(rows),
+        // The geometry and the lengths of a shape scale together, where the pass below scales the
+        // outlines of paths and leaves the places of symbols.
+        Mark::Shape(_) => {
+            let (scale, translate) = fit.affine();
+            return crate::geo::canvas_shapes(rows, scale, translate);
+        }
         Mark::Rect(_) => {
             let axis_span = |first, second, extent, axis: usize| -> Result<_> {
                 let Some(lengths) = rows.numbers(extent)? else {

@@ -147,6 +147,7 @@ message CanvasLayer {
     TextMark text = 17;
     ImageMark image = 18;
     PathMark path = 19;
+    CanvasShapeMark shape = 24;
   }
   bool fits_no_scale = 20;
   optional bool interactive = 21;
