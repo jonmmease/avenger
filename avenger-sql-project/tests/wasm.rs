@@ -10,6 +10,10 @@ fn policy() -> Policy {
     ))
 }
 async fn project(wasm: bool, js: bool) -> LoadedProject {
+    project_in(SessionContext::new_with_config(config(wasm, js))).await
+}
+
+fn config(wasm: bool, js: bool) -> SessionConfig {
     let mut config = SessionConfig::new();
     if wasm {
         config.set_extension(Arc::new(policy()));
@@ -17,6 +21,10 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
     if js {
         config.set_extension(Arc::new(avenger_sql_js_functions_quickjs::policy()));
     }
+    config
+}
+
+async fn project_in(ctx: SessionContext) -> LoadedProject {
     let files = FileSource::embedded(
         "test",
         [
@@ -45,12 +53,188 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
     )
     .await
     .unwrap();
-    LoadedProject::load(
-        ProjectFiles::open(files).await.unwrap(),
-        SessionContext::new_with_config(config),
+    LoadedProject::load(ProjectFiles::open(files).await.unwrap(), ctx)
+        .await
+        .unwrap()
+}
+
+/// A rule of the physical optimizer that counts the plans that it gets and changes nothing.
+#[derive(Debug, Default)]
+struct Counted(std::sync::atomic::AtomicUsize);
+
+impl datafusion::physical_optimizer::PhysicalOptimizerRule for Counted {
+    fn optimize(
+        &self,
+        plan: Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+        _config: &datafusion::common::config::ConfigOptions,
+    ) -> datafusion::common::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(plan)
+    }
+
+    fn name(&self) -> &str {
+        "counted"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// A project with both grants in a session that counts its physical plans.
+async fn counting() -> (LoadedProject, Arc<Counted>) {
+    let counted = Arc::new(Counted::default());
+    let state = datafusion::execution::session_state::SessionStateBuilder::new()
+        .with_config(config(true, true))
+        .with_default_features()
+        .with_physical_optimizer_rule(counted.clone())
+        .build();
+    (
+        project_in(SessionContext::new_with_state(state)).await,
+        counted,
     )
-    .await
-    .unwrap()
+}
+
+/// A chart of `y` over a slider of `factor`, after the functions `sq` and `inc`.
+fn chart_of(y: &str) -> String {
+    format!(
+        r#"DECLARE factor INT64 DEFAULT 2;
+    IMPORT MODULE avenger.controls.slider;
+    {SCALAR}
+    CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
+    FROM UNNEST([1,2,3]) AS x
+    |> EXTEND {y} AS y
+    |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+    )
+}
+
+fn factor(value: i64) -> std::collections::BTreeMap<String, datafusion::common::ScalarValue> {
+    [("factor".to_owned(), value.into())].into()
+}
+
+#[tokio::test]
+async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
+    use std::{collections::BTreeMap, sync::atomic::Ordering};
+    for y in [
+        "sq(CAST(x*factor AS FLOAT64))",
+        "inc(CAST(x*factor AS FLOAT64))",
+        "inc(sq(CAST(x*factor AS FLOAT64)))",
+    ] {
+        let sql = chart_of(y);
+        let (p, counted) = counting().await;
+        let live = (p.run_chart("live", &sql).await.unwrap())
+            .chart_graph()
+            .unwrap();
+        let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+        let three = live.run(&BTreeMap::new(), &factor(3), None).await.unwrap();
+        assert_ne!(two, three, "{y}");
+        // Each value of the variable has its plan by now, and a later run with it plans nothing.
+        let planned = counted.0.load(Ordering::SeqCst);
+        assert!(planned > 0, "{y}");
+        for (value, rows) in [(2, &two), (3, &three), (2, &two)] {
+            let again = live.run(&BTreeMap::new(), &factor(value), None).await;
+            assert_eq!(&again.unwrap(), rows, "{y}");
+        }
+        assert_eq!(counted.0.load(Ordering::SeqCst), planned, "{y}");
+        assert!(live.fallbacks().is_empty(), "{y}: {:?}", live.fallbacks());
+    }
+}
+
+#[tokio::test]
+async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_value() {
+    use std::collections::BTreeMap;
+    let sql = r#"DECLARE factor INT64 DEFAULT 2;
+    IMPORT MODULE avenger.controls.slider;
+    CREATE FUNCTION ahead(xs INT64, step INT64 NOT AGGREGATE) OVER w
+        RETURNS INT64 LANGUAGE js AS r"""
+          return xs.toArray().map((_, i) => i + Number(step) < xs.length ? xs.get(i + Number(step)) : null);
+        """;
+    CREATE TABLE shifted AS (
+        FROM UNNEST([1,2,3,4]) AS x
+        |> EXTEND COALESCE(ahead(x, factor) OVER (ORDER BY x), 0) AS y);
+    FROM shifted
+    |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#;
+    let p = project(true, true).await;
+    let live = (p.run_chart("live", sql).await.unwrap())
+        .chart_graph()
+        .unwrap();
+    let one = live.run(&BTreeMap::new(), &factor(1), None).await.unwrap();
+    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    assert_ne!(one, two);
+    let again = live.run(&BTreeMap::new(), &factor(1), None).await.unwrap();
+    assert_eq!(again, one);
+    assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
+}
+
+#[tokio::test]
+async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
+    use std::{collections::BTreeMap, sync::atomic::Ordering};
+    let sql = r#"DECLARE factor INT64 DEFAULT 2;
+    IMPORT MODULE avenger.controls.slider;
+    CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
+        'if (x > 8) throw new Error("too large"); return x';
+    CREATE TABLE scaled AS (
+        FROM UNNEST([1,2,3]) AS x
+        |> EXTEND small(CAST(x*factor AS FLOAT64)) AS y);
+    FROM scaled
+    |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#;
+    let (p, counted) = counting().await;
+    let live = (p.run_chart("live", sql).await.unwrap())
+        .chart_graph()
+        .unwrap();
+    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("function threw an exception"), "{error}");
+    // The node of the call has its plan by now. A failure of the call is the error of its run,
+    // which plans nothing to call it again, and the node goes on with its plan.
+    let planned = counted.0.load(Ordering::SeqCst);
+    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("function threw an exception"), "{error}");
+    assert_eq!(counted.0.load(Ordering::SeqCst), planned);
+    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    assert_eq!(again, two);
+    assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
+}
+
+#[tokio::test]
+async fn a_session_without_the_grant_denies_a_call_that_no_row_reaches() {
+    use std::collections::BTreeMap;
+    let sql = chart_of("inc(CAST(x*factor AS FLOAT64))")
+        .replace("|> EXTEND", "|> WHERE x > 10 * factor\n    |> EXTEND");
+    let p = project(true, false).await;
+    let live = (p.run_chart("live", &sql).await.unwrap()).chart_graph();
+    let error = match live {
+        Ok(live) => live.run(&BTreeMap::new(), &factor(2), None).await.map(drop),
+        Err(error) => Err(error),
+    };
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.contains("JavaScript execution is disabled for inc"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_registration_stops_a_planned_call() {
+    use std::collections::BTreeMap;
+    let p = project(true, true).await;
+    let sql = chart_of("sq(CAST(x*factor AS FLOAT64))");
+    let live = p
+        .run_chart("live", &sql)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    live.close_wasm();
+    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("Wasm registration expired"), "{error}");
 }
 
 const SCALAR: &str =

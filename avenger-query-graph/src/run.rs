@@ -357,10 +357,7 @@ fn job_plan(
     inputs: &Inputs,
     state: &SessionState,
 ) -> Result<Plan> {
-    if !prepared::prepares(node)
-        || avenger_sql_js_functions::contains_js(&node.plan)?
-        || avenger_sql_wasm_functions::contains_wasm(&node.plan)?
-    {
+    if !prepared::prepares(node) {
         return Ok(Plan::Optimized(direct(node, columns, inputs, state)?));
     }
     match prepared::prepared(node, columns, inputs, state) {
@@ -604,21 +601,36 @@ pub(crate) async fn fresh(
     );
     #[cfg(not(target_arch = "wasm32"))]
     if guests.0 || guests.1 {
-        // A synchronous UDF may wait on the interpreter. Keep the coordinator
-        // available to drop the run guard even with a current-thread Tokio host.
-        let slot = avenger_sql_external_functions::admit(guests.0, guests.1).await;
         let state = state.clone();
-        return tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            runtime.block_on(physical_batches(plan, &state))
+        return on_guest_thread(guests.0, guests.1, move || async move {
+            physical_batches(plan, &state).await
         })
-        .await
-        .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?;
+        .await;
     }
     physical_batches(plan, state).await
+}
+
+/// The result of `work`, the execution of a plan with JavaScript calls (`js`), Wasm calls
+/// (`wasm`), or both, on a blocking thread with its own runtime, once the guests admit it. A
+/// synchronous call may wait on its interpreter, so the coordinator stays free to drop the
+/// guard of the run, even on a current-thread host.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn on_guest_thread<T, F, Fut>(js: bool, wasm: bool, work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let slot = avenger_sql_external_functions::admit(js, wasm).await;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(work())
+    })
+    .await
+    .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?
 }
 
 async fn physical_batches(

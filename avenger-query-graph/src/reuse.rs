@@ -71,6 +71,62 @@ struct Reused {
     plan: Arc<Reusable>,
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
+    guests: Guests,
+}
+
+/// The cells through which the Wasm and the JavaScript calls of a reused plan read the run that
+/// executes it, each present when the plan has calls of its kind. A run fills them before it
+/// executes the plan, so no call reads the budget of a run that ended.
+#[derive(Clone, Default)]
+struct Guests {
+    wasm: Option<avenger_sql_wasm_functions::RunCell>,
+    javascript: Option<avenger_sql_js_functions::OperationCell>,
+}
+
+impl Guests {
+    /// The cells of the calls of `plan`, and `state` with them in its config, where the planner
+    /// binds each call to its cell.
+    fn of(plan: &LogicalPlan, state: &SessionState) -> Result<(Self, Option<SessionState>)> {
+        let guests = Self {
+            wasm: avenger_sql_wasm_functions::contains_wasm(plan)?.then(Default::default),
+            javascript: avenger_sql_js_functions::contains_js(plan)?.then(Default::default),
+        };
+        if guests.wasm.is_none() && guests.javascript.is_none() {
+            return Ok((guests, None));
+        }
+        let mut state = state.clone();
+        if let Some(cell) = &guests.wasm {
+            state.config_mut().set_extension(Arc::new(cell.clone()));
+        }
+        if let Some(cell) = &guests.javascript {
+            state.config_mut().set_extension(Arc::new(cell.clone()));
+        }
+        Ok((guests, Some(state)))
+    }
+
+    /// Give the calls the run of `state`. A session that does not allow the calls is an error.
+    fn fill(&self, state: &SessionState) -> Result<()> {
+        if let Some(cell) = &self.wasm {
+            cell.fill(state.config())?;
+        }
+        if let Some(cell) = &self.javascript {
+            cell.fill(state.config())?;
+        }
+        Ok(())
+    }
+
+    fn any(&self) -> bool {
+        self.wasm.is_some() || self.javascript.is_some()
+    }
+
+    fn clear(&self) {
+        if let Some(cell) = &self.wasm {
+            cell.clear();
+        }
+        if let Some(cell) = &self.javascript {
+            cell.clear();
+        }
+    }
 }
 
 /// The physical plans that a node reuses for one of its prepared plans, the latest used last.
@@ -99,7 +155,7 @@ impl Reuses {
     /// the oldest use when the node keeps [`ENTRIES`] of them. The run executes a plan that it
     /// does not keep, when an overlapping run kept a plan of the same key first or every kept plan
     /// is in use.
-    fn keep(&self, reused: Reused) -> Usage {
+    fn keep(&self, reused: Reused) -> Arc<Usage> {
         let using = reused.plan.take().expect("a new plan that no run uses");
         let usage = Usage::of(&reused, using);
         let mut plans = lock(&self.plans);
@@ -118,32 +174,36 @@ impl Reuses {
 }
 
 enum Found {
-    Free(Usage),
+    Free(Arc<Usage>),
     /// The plan of the key is in a run's use.
     Busy,
     Missing,
 }
 
 /// A run's use of a reused plan. When it drops, after the execution, an error, or the stop of
-/// the run's task, it empties the plan's slots, and then frees the plan for the next run.
+/// the run's task, it empties the plan's slots and the cells of its guests, and then frees the
+/// plan for the next run. The thread that executes a plan with guest calls shares the use, so
+/// the plan stays in use until that thread ends, also when the run's task stops first.
 struct Usage {
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
+    guests: Guests,
     using: Reusing,
 }
 
 impl Usage {
-    fn of(reused: &Reused, using: Reusing) -> Self {
-        Self {
+    fn of(reused: &Reused, using: Reusing) -> Arc<Self> {
+        Arc::new(Self {
             cells: reused.cells.clone(),
             slots: reused.slots.clone(),
+            guests: reused.guests.clone(),
             using,
-        }
+        })
     }
 
     /// The batches of the plan for `values` and the cuts' `results`.
     async fn execute(
-        &self,
+        self: &Arc<Self>,
         values: &HashMap<String, ScalarAndMetadata>,
         results: &[Option<Arc<Kept>>],
         state: &SessionState,
@@ -157,12 +217,23 @@ impl Usage {
         for (slot, result) in self.slots.iter().zip(results) {
             *lock(slot) = result.clone();
         }
-        self.using.collect(state.task_ctx()).await
+        let context = state.task_ctx();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.guests.any() {
+            let usage = self.clone();
+            let (javascript, wasm) = (self.guests.javascript.is_some(), self.guests.wasm.is_some());
+            return crate::run::on_guest_thread(javascript, wasm, move || async move {
+                usage.using.collect(context).await
+            })
+            .await;
+        }
+        self.using.collect(context).await
     }
 }
 
 impl Drop for Usage {
     fn drop(&mut self) {
+        self.guests.clear();
         for slot in &self.slots {
             lock(slot).take();
         }
@@ -178,7 +249,8 @@ impl Drop for Usage {
 /// A plan that fails to build or to execute where the plan that the run binds does not makes
 /// the node fall back: it plans at each run from then on, and the graph reports the error in its
 /// fallbacks. An error of the bound plan too is the error of the run, and the node goes on
-/// reusing its plans.
+/// reusing its plans. A plan with Wasm or JavaScript calls that fails to execute is not planned
+/// again to compare: its error is the error of the run, and the node goes on reusing its plans.
 pub(crate) async fn reused(
     prepared: Prepared,
     results: &[Option<Arc<Kept>>],
@@ -216,8 +288,16 @@ pub(crate) async fn reused(
             }
         },
     };
+    // The plan that this run binds reports a session that does not allow its calls, also when
+    // no row reaches them.
+    if usage.guests.fill(state).is_err() {
+        drop(usage);
+        return fresh(prepared.bind()?, results, state).await;
+    }
     match usage.execute(&prepared.values, results, state).await {
         Ok(batches) => Ok((usage.using.physical().clone(), batches)),
+        // A second execution would call a guest again after its failure.
+        Err(error) if usage.guests.any() => Err(error),
         Err(error) => {
             drop(usage);
             let computed = fresh(prepared.bind()?, results, state).await?;
@@ -376,6 +456,8 @@ async fn build(
         })?
         .data;
     count_work!(physical);
+    let (guests, bound) = Guests::of(&plan, state)?;
+    let state = bound.as_ref().unwrap_or(state);
     let physical = state
         .query_planner()
         .create_physical_plan(&plan, state)
@@ -388,6 +470,7 @@ async fn build(
         plan: Reusable::new(physical),
         cells,
         slots,
+        guests,
     })
 }
 

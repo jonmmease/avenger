@@ -57,7 +57,8 @@ fn clock_placeholder(name: &str) -> Option<&'static str> {
 pub(crate) struct Binding {
     /// The parameters that a run binds before the optimizer: those in a call of an aggregate
     /// or of a window function that rewrites its call in the optimizer, where it can need its
-    /// arguments as literals.
+    /// arguments as literals, and those in an argument that a Wasm or a JavaScript function
+    /// takes as a constant, which the planner reads.
     early: BTreeSet<String>,
     /// Whether the node prepares its plan. A node that calls a stable function other than a
     /// session-clock function does not, because the optimizer folds the call to its value for one
@@ -75,6 +76,11 @@ impl Binding {
                 expr.apply(|expr| {
                     if rewrites(expr) {
                         placeholders(expr, &mut early);
+                    }
+                    for constant in (avenger_sql_wasm_functions::constant_arguments(expr).iter())
+                        .chain(&avenger_sql_js_functions::constant_arguments(expr))
+                    {
+                        placeholders(constant, &mut early);
                     }
                     if let Expr::ScalarFunction(call) = expr {
                         let stable = call.func.signature().volatility == Volatility::Stable;
