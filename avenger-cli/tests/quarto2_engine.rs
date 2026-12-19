@@ -1258,7 +1258,7 @@ fn rows_of(bytes: &[u8]) -> String {
 
 /// A page follows each kind of widget with the value that the widget reports. The values are
 /// those of the chart's evaluator, as a page's view reports them for a gesture: a number, a
-/// struct of two numbers, a list of the checked items, an item, and a Boolean. For each, the
+/// struct of two numbers, and a list of the checked items. For each, the
 /// file of the document's graph builds the charts of a render of the document whose `DEFAULT`
 /// is that value.
 #[test]
@@ -1294,8 +1294,6 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
             2,
             "['Europe', 'USA']",
         ),
-        ("cyl", WidgetValue::Item(Some(1)), 3, "4"),
-        ("by_origin", WidgetValue::Item(Some(0)), 4, "FALSE"),
     ];
     for (name, value, place, default) in gestures {
         let evaluated = evaluator.evaluate(&host).unwrap();
@@ -1325,6 +1323,37 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
             chart(&started[1]),
             "`{name}` = {reported:?}"
         );
+    }
+
+    // Radio is a SQL component. Its keys reach the page through the event stream.
+    use avenger_chart::events::{frame, types, Event};
+    for (id, place, default) in [("cyl", 3, "3"), ("by_origin", 4, "FALSE")] {
+        let graph = graph_of(&root, &widgets_document(first));
+        block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
+        let event = Event {
+            ty: types::KEY_PRESS.into(),
+            key: Some("ArrowRight".into()),
+            focused: Some(id.into()),
+            ..Default::default()
+        };
+        assert!(block(graph.update(
+            vec![frame(&[event])],
+            None,
+            false,
+            &Default::default(),
+            &Default::default()
+        )));
+        let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
+        let mut defaults = first;
+        defaults[place] = default;
+        let expected = graph_of(&root, &widgets_document(defaults));
+        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new(), None));
+        assert_eq!(
+            rows_of(&chart(&ran[1])),
+            rows_of(&chart(&expected[1])),
+            "{id}"
+        );
+        assert_ne!(chart(&ran[1]), chart(&started[1]), "{id}");
     }
 }
 

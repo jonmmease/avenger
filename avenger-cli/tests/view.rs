@@ -935,8 +935,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
 }
 
 /// The value of each kind of widget, as a window's chart reports it, runs the chart with it: the
-/// struct of a range slider, the list of a check box list, the item of a radio group and the
-/// `NULL` of its clearing item, and a Boolean choice.
+/// struct of a range slider, and the list of a check box list.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     use avenger_chart_eval::WidgetValue;
@@ -945,21 +944,15 @@ async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     let text = format!(
         "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
 DECLARE origins ARRAY<STRING> DEFAULT ['Europe', 'Japan', 'USA'];
-DECLARE cyl INT64;
-DECLARE heavy BOOL DEFAULT FALSE;
 IMPORT MODULE avenger.controls.*;
 {rows_of}
 |> AGGREGATE vconcat(
     range_slider(&power, Horsepower, id => 'power'),
     checkboxes(&origins, Origin, id => 'origins'),
-    radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),
-    radio(&heavy, domain => [FALSE, TRUE], id => 'heavy'),
    ) AS controls;
 FROM vega_datasets.cars
 |> WHERE Horsepower BETWEEN power.low AND power.high
 |> WHERE Origin IN UNNEST(origins)
-|> WHERE cyl IS NULL OR Cylinders = cyl
-|> WHERE NOT heavy OR Weight_in_lbs > 2500
 |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 "
     );
@@ -989,17 +982,15 @@ FROM vega_datasets.cars
     };
     let power = "Horsepower BETWEEN 100 AND 150";
     let origin = "Origin IN ('Japan', 'USA')";
-    let four = "Cylinders = 4";
-    let weight = "Weight_in_lbs > 2500";
     let (mut session, first) = Session::open_single(&path).await.unwrap();
     // A row without a horsepower is not between the ends, and every other row shows.
     assert_eq!(
         rows(&first).await,
         count(vec!["Horsepower IS NOT NULL"]).await
     );
-    let (_, controls) = Session::open_single(&format!("{path}:6")).await.unwrap();
+    let (_, controls) = Session::open_single(&format!("{path}:4")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
-    // The items of a domain are in ascending order: Europe, Japan, USA, and 3, 4, 5, 6, 8.
+    // The items of a domain are in ascending order: Europe, Japan, USA.
     let steps = [
         ("power", WidgetValue::Range([100.0, 150.0]), vec![power]),
         (
@@ -1007,17 +998,6 @@ FROM vega_datasets.cars
             WidgetValue::Items(vec![1, 2]),
             vec![power, origin],
         ),
-        (
-            "heavy",
-            WidgetValue::Item(Some(1)),
-            vec![power, origin, weight],
-        ),
-        (
-            "cyl",
-            WidgetValue::Item(Some(1)),
-            vec![power, origin, weight, four],
-        ),
-        ("cyl", WidgetValue::Item(None), vec![power, origin, weight]),
     ];
     let mut counts = Vec::new();
     for (key, value, filters) in steps {
@@ -1029,11 +1009,7 @@ FROM vega_datasets.cars
         counts.push(found);
     }
     // Each widget changed the rows.
-    assert!(
-        counts[0] > counts[1] && counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0,
-        "{counts:?}"
-    );
-    assert_eq!(counts[4], counts[2]);
+    assert!(counts[0] > counts[1] && counts[1] > 0, "{counts:?}");
 }
 
 /// An edit of the `DECLARE` of a variable that a widget set leaves the widget's value in another

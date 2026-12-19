@@ -1612,10 +1612,10 @@ CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
     FROM one_row |> AGGREGATE text_input(&n, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
-    DECLARE flag BOOL DEFAULT FALSE;
+    DECLARE flag STRING DEFAULT 'off';
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [radio(&flag, domain => [FALSE, TRUE], id => 'same')],
+        controls => [text_input(&flag, id => 'same')],
     ) AS chart;
 END;
 "
@@ -3651,14 +3651,14 @@ async fn an_inline_box_only_disappears_when_all_its_children_do() {
 async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     use avenger_chart::resolve::ControlRef;
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE b BOOL DEFAULT TRUE;
-        DECLARE enabled BOOL DEFAULT TRUE;
+        DECLARE b STRING DEFAULT 'on';
+        DECLARE enabled STRING DEFAULT 'on';
         CREATE COMPONENT chip()
         OPTIONS (focusable = TRUE)
         BEGIN FROM one_row |> SELECT text_box('Go') AS chart; END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
-            layout(chip(id => 'inside'), radio(&b, domain => [FALSE, TRUE], id => 'leaf')),
-            radio(&enabled, domain => [FALSE, TRUE], id => 'sibling'),
+            layout(chip(id => 'inside'), text_input(&b, id => 'leaf')),
+            text_input(&enabled, id => 'sibling'),
             chip(id => 'outside')
         ]) AS chart";
     let result = chart(sql).await;
@@ -3707,10 +3707,10 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
             && check.type_name == "checkbox" && check.focusable()
     )));
 
-    let repeated = "IMPORT MODULE avenger.controls.radio;
-        DECLARE b BOOL DEFAULT TRUE;
+    let repeated = "IMPORT MODULE avenger.controls.text_input;
+        DECLARE b STRING DEFAULT 'on';
         FROM t |> EXTEND MOD(x,2) AS k
-        |> AGGREGATE mark_symbol(x => x, controls => [layout(radio(&b, domain => [FALSE, TRUE], id => 'leaf'))]) AS chart GROUP BY k
+        |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(&b, id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
     let error = pass::run(repeated).await.unwrap_err().join(" ");
     assert!(error.contains("would draw twice"), "{error}");
@@ -3719,12 +3719,12 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
 #[tokio::test]
 async fn each_panel_owns_the_widget_on_its_component_plot() {
     let cards = chart(
-        "IMPORT MODULE avenger.controls.radio;
+        "IMPORT MODULE avenger.controls.text_input;
         CREATE COMPONENT card(v INT64)
         BEGIN
-            DECLARE enabled BOOL DEFAULT TRUE;
+            DECLARE enabled STRING DEFAULT 'on';
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v, controls => [
-                radio(&enabled, domain => [FALSE, TRUE], id => 'switch')
+                text_input(&enabled, id => 'switch')
             ]) AS chart;
         END;
         FROM t |> EXTEND MOD(x, 2) AS k

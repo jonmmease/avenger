@@ -840,7 +840,6 @@ DECLARE f SELECTION;
 SET f = IF(enabled AND minimum IS NOT NULL, body_mass_g >= minimum, NULL) OPTIONS (id = 'cutoff');
 FROM penguins |> WHERE f
 |> AGGREGATE slider(&minimum, body_mass_g) AS chart";
-    assert!(warnings("DECLARE active BOOL; FROM penguins |> WHERE active |> AGGREGATE radio(&active, domain => [FALSE, TRUE]) AS chart").is_empty());
     for text in [direct, indirect] {
         let found = warnings(text);
         assert_eq!(found.len(), 1, "{text}: {found:?}");

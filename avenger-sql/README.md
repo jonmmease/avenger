@@ -201,6 +201,20 @@ Click the box or label, or Tab to the control and release Space to toggle it. Es
 
 The plain-text `label` defaults to `ARGUMENT_TITLE(target)`, so forwarding the variable through a wrapper preserves `show_grid`. Use `label => 'Show grid'` to change it or `label => ''` to hide it. When migrating a call, replace `title` with `label` and move sizing to the parent layout, for example `item(checkbox(&show_grid), align_self => 'stretch')` in a column. A hosted checkbox fits in `controls => [checkbox(&show_grid)]`. Use `component[module="avenger.controls"][type=checkbox]` in CSS. Its marks have the roles `checkbox-box`, `checkbox-checked` and `checkbox-checkmark`.
 
+The [species picker](../examples/quarto-events/charts/species_radio.av.sql) uses the SQL component `radio`. It reads the rows of an `AGGREGATE`. Pass a column for distinct non-null choices in ascending order, or set `sort => 'descending'` to reverse them. For a fixed list, use `domain` on `one_row`. An explicit list overrides the column, skips nulls and keeps the first occurrence of each value.
+
+```sql
+IMPORT MODULE avenger.controls.radio;
+DECLARE species STRING;
+FROM one_row
+|> AGGREGATE radio(&species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
+                    clear_label => 'All', title => 'Species') AS control
+```
+
+Click a circle or label, or Tab to the group and use the arrow keys. Right and Down move forward. Left and Up move back. Both directions wrap. The optional first choice `clear_label` sets the variable to NULL. If the selected value disappears, the variable keeps its value and no choice appears selected. The next arrow starts at the first or last choice. Use a separate query for rows filtered by the variable so the control has an independent input.
+
+The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
+
 Native widgets such as `range_slider` and `checkboxes` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
@@ -228,7 +242,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 [Two independent filters in a Quarto report](../examples/selection-set/reports/filters.av.qmd) shows how to combine a range with a category list.
 
-- Without `domain`, a widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a radio group or a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
+- Without `domain`, a native widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
 - Each variable has a single writer. A typed variable used by a slider, range slider, radio group, checkbox list or checkbox can start at `NULL`. A widget displays its initial state without assigning a value. For checkbox lists `NULL` and the empty list look alike, but a filter using `IN UNNEST` can distinguish them.
 - [Widget options and types](SPEC.md#widgets) covers domains, clearing filters and combining selection writers.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.

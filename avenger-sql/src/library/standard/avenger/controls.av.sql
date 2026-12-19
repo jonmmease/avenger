@@ -64,6 +64,90 @@ BEGIN
   ) AS chart;
 END;
 
+CREATE PUBLIC COMPONENT radio<T>(
+  INOUT target T OPTIONS (description = 'Variable that holds the selected value. A clear item writes NULL.'),
+  col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
+  sort STRING DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  clear_label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Label of the optional first item that clears the variable.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text above the choices. Defaults to the variable name. An empty string hides it.')
+)
+OPTIONS (
+  focusable = TRUE,
+  description = 'Choose one item with a click or the arrow keys. Use radio(&kind, species) or radio(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
+)
+BEGIN
+  DECLARE choices ARRAY<T>;
+  SET choices = ARRAY_CONCAT(
+    IF(clear_label IS NULL, ARRAY<T>[], ARRAY<T>[NULL]),
+    CASE
+      WHEN domain IS NOT NULL THEN ARRAY_DISTINCT(ARRAY_FILTER(domain, v -> v IS NOT NULL))
+      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
+        FROM GROUP ROWS
+        |> WHERE col IS NOT NULL
+        |> SELECT DISTINCT col
+        |> ORDER BY IF(sort = 'descending', col, NULL) DESC, col
+      )
+      ELSE ERROR('radio sort must be ascending or descending')
+    END
+  );
+
+  -- A position can change while an event is in flight. Match its SQL literal
+  -- too, so a stale click cannot pick a different value. Unlike the value
+  -- itself, the literal of the clear item is a non-null key.
+  CREATE EVENT STREAM actions AS (
+    FROM avenger.events
+    |> WHERE (type = 'click' AND button = 'left' AND mark_id = 'option')
+       OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'))
+    |> SELECT type, key, keys.option.pos AS idx, keys.option.token AS token
+  );
+
+  -- Apply every action in order. If the selection disappears, keep it until
+  -- the next arrow starts at the first or last visible item.
+  SET target = ARRAY(
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq
+    |> SELECT STRUCT(type, key, idx, token)
+  ).ARRAY_REDUCE(target, (held, action) -> CASE
+    WHEN ARRAY_LENGTH(choices) = 0 THEN held
+    WHEN action.type = 'click' THEN
+      IF(action.idx < ARRAY_LENGTH(choices)
+         AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)]) = action.token,
+         choices[SAFE_OFFSET(action.idx)], held)
+    ELSE WITH(
+      n AS ARRAY_LENGTH(choices),
+      pos AS IF(held IS NULL AND clear_label IS NOT NULL, 0, ARRAY_OFFSET(choices, held)),
+      choices[OFFSET(IF(action.key IN ('ArrowRight', 'ArrowDown'),
+        MOD(IFNULL(pos, -1) + 1, n), MOD(IFNULL(pos, 0) + n - 1, n)))]
+    )
+  END);
+
+  FROM UNNEST(choices) AS choice WITH OFFSET AS pos
+  |> EXTEND FORMAT('%T', choice) AS token
+  |> AGGREGATE layout(
+    layer(
+      mark_canvas_rect(x => 1, y => 1, width => 12, height => 12, corner_radius => 6,
+        role => 'radio-ring', interactive => FALSE, coord => canvas(view_box => [14, 14])),
+      IF(choice IS NOT DISTINCT FROM target,
+        mark_canvas_rect(x => 4, y => 4, width => 6, height => 6, corner_radius => 3,
+          role => 'radio-dot', interactive => FALSE, coord => canvas(view_box => [14, 14])), NULL)
+    ),
+    text_box(IFNULL(CAST(choice AS STRING), clear_label), syntax => 'plain'),
+    align_items => 'center', gap => 6, id => 'option', classes => ['radio-option'],
+    keys => ['pos', 'token'], interactive => TRUE
+  ) AS item GROUP BY choice, pos, token
+  |> AGGREGATE layout(
+    IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
+       text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain'), NULL),
+    layout_agg(item, flex_wrap => 'wrap', gap => 10 ORDER BY pos),
+    flex_direction => 'column', gap => 6
+  ) AS chart;
+END;
+
 CREATE PUBLIC COMPONENT playback(
   INOUT v FLOAT64
     OPTIONS (description = 'The current value on the timeline. Starts from the caller variable `DEFAULT`, or the start of the domain when `NULL`.'),

@@ -940,7 +940,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         .as_deref()
         .unwrap()
         .contains("## `slider`"));
-    for name in ["range_slider", "radio", "checkboxes", "text_input"] {
+    for name in ["range_slider", "checkboxes", "text_input"] {
         assert!(item(&completions, name).is_some(), "{name}");
     }
     // A widget's options complete by name, after its target and its column.
@@ -1229,7 +1229,7 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     );
     assert_eq!(found, ["tally"]);
     assert!(item(&completions, "slider").is_some());
-    assert!(item(&completions, "radio").is_some());
+    assert!(item(&completions, "checkboxes").is_some());
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
     assert!(item(&completions, "item").is_some());

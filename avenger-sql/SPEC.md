@@ -625,6 +625,20 @@ Click the box or label, or Tab to the control and release Space to toggle it. Es
 
 The plain-text `label` defaults to `ARGUMENT_TITLE(target)`, so forwarding the variable through a wrapper preserves `show_grid`. Use `label => 'Show grid'` to change it or `label => ''` to hide it. When migrating a call, replace `title` with `label` and move sizing to the parent layout, for example `item(checkbox(&show_grid), align_self => 'stretch')` in a column. A hosted checkbox fits in `controls => [checkbox(&show_grid)]`. Use `component[module="avenger.controls"][type=checkbox]` in CSS. Its marks have the roles `checkbox-box`, `checkbox-checked` and `checkbox-checkmark`.
 
+The [species picker](../examples/quarto-events/charts/species_radio.av.sql) uses the SQL component `radio`. It reads the rows of an `AGGREGATE`. Pass a column for distinct non-null choices in ascending order, or set `sort => 'descending'` to reverse them. For a fixed list, use `domain` on `one_row`. An explicit list overrides the column, skips nulls and keeps the first occurrence of each value.
+
+```sql
+IMPORT MODULE avenger.controls.radio;
+DECLARE species STRING;
+FROM one_row
+|> AGGREGATE radio(&species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
+                    clear_label => 'All', title => 'Species') AS control
+```
+
+Click a circle or label, or Tab to the group and use the arrow keys. Right and Down move forward. Left and Up move back. Both directions wrap. The optional first choice `clear_label` sets the variable to NULL. If the selected value disappears, the variable keeps its value and no choice appears selected. The next arrow starts at the first or last choice. Use a separate query for rows filtered by the variable so the control has an independent input.
+
+The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
+
 Native widgets such as `range_slider` and `checkboxes` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
@@ -663,9 +677,9 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration and specifying `DEFAULT NULL` have the same effect. A refit can move a thumb without assigning a value. Escape during a drag restores the original value, including `NULL`. Text input has separate initialization rules below.
 
 - Give sliders, radio groups and checkbox lists either a column expression to summarize or a `domain`. Checkboxes for a single Boolean and text inputs take neither.
-- The domain of a widget follows the domain of a scale. Without `domain`, the widget fits its domain to the rows of its `AGGREGATE`: the least and the greatest value of its column for a slider or a range slider, and the distinct values of its column for a radio group or a check box list. `zero`, `nice`, `pin`, and `domain_empty` change the fit of a slider, and `sort` the order of items, with the values and the constructors that they take in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
+- The domain of a native widget follows the domain of a scale. Without `domain`, the widget fits its domain to the rows of its `AGGREGATE`: the least and the greatest value of its column for a slider or a range slider, and the distinct values of its column for a check box list. `zero`, `nice`, `pin`, and `domain_empty` change the fit of a slider, and `sort` the order of items, with the values and the constructors that they take in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
 - Fit controls over stable input rows. Filtering their input with the same variable can shrink their domain. Analysis warns about direct filters and filters through a selection written from that variable. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
-- Native widgets accept `title`, `width`, `orient` and `classes`. Sliders also take `step` and `readout`. Radio groups and checkbox lists take `labels`, and `radio` accepts `clear_label` for the item that sets the variable to NULL. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
+- Native widgets accept `title`, `width`, `orient` and `classes`. Sliders also take `step` and `readout`, and checkbox lists take `labels`. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - Use `id` to style a widget, for example `#mass_control`. An omitted ID is generated in script order, as for a mark.
 - Declare each widget ID once across the script, including its Quarto cells. To control two charts, put one slider in a sidebar or beside the plots in a `vconcat`. Both queries can read the variable it sets.
 - Use `IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)` for a checkbox list. After a user unchecks the last item, the empty array matches no rows. Selecting every known item still excludes unknown items. A radio clear item sets its variable to `NULL`.
@@ -825,7 +839,7 @@ The caption displays **Mass (g)**. Row arguments use the same title as a mark ch
 
 `FROM GROUP ROWS` sees the rows that reach the calling `AGGREGATE` after filtering. Each row contains only the row arguments under their parameter names, with the declared conversions applied. A grouped call has a separate input and private state for each panel. A caller can leave an existing panel empty. Use ordinary SQL empty-input rules, for example `COUNT(*)` gives zero. Keep scalar outputs private when a grouped call would give the same variable multiple writers.
 
-The [species picker](../examples/quarto-events/charts/species_radio.av.sql) computes the visible choices when its mass filter changes. Its input stream carries clicks and keystrokes. Each action uses the current choices, so a click on a species that has disappeared can be ignored. Key presses can reuse the list without scanning the source again.
+The [species picker](../examples/quarto-events/charts/species_radio.av.sql) calls [radio](src/library/standard/avenger/controls.av.sql), which computes the visible choices when its mass filter changes. Its input stream carries clicks and keystrokes. Each action uses the current choices, so a click on a species that has disappeared can be ignored. Key presses can reuse the list without scanning the source again.
 
 ```sql
 IMPORT MODULE fixture.*;
