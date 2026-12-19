@@ -940,13 +940,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         .as_deref()
         .unwrap()
         .contains("## `slider`"));
-    for name in [
-        "range_slider",
-        "radio",
-        "checkboxes",
-        "checkbox",
-        "text_input",
-    ] {
+    for name in ["range_slider", "radio", "checkboxes", "text_input"] {
         assert!(item(&completions, name).is_some(), "{name}");
     }
     // A widget's options complete by name, after its target and its column.

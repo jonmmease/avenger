@@ -2,10 +2,6 @@
 IMPORT MODULE avenger.controls.*;
 DECLARE origins ARRAY<STRING>;
 DECLARE enabled BOOL DEFAULT TRUE;
-DECLARE chosen SELECTION;
-
-SET chosen = IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)
-  OPTIONS (id = 'origin_filter');
 
 -- A small sample of the Vega cars dataset, with weight in pounds.
 FROM UNNEST([
@@ -25,7 +21,7 @@ FROM UNNEST([
 ])
 |> AGGREGATE layout(
      layout(
-       checkbox(&enabled, title => 'Filter by origin'),
+       checkbox(&enabled, label => 'Filter by origin'),
        checkboxes(&origins, origin, title => 'Origin'),
        flex_direction => 'column'
      ),
@@ -35,7 +31,8 @@ FROM UNNEST([
        y => y(mpg, title => 'Miles per gallon', scale => scale(zero => FALSE)),
        color => color(origin, legend => legend(orient => 'bottom')),
        size => 72,
-       opacity => IF(chosen, value(1.0), value(0.12))
+       opacity => value(IF(enabled AND origins IS NOT NULL AND origin NOT IN UNNEST(origins),
+                           0.12, 1.0))
      ),
      classes => ['dashboard']
    ) AS chart;

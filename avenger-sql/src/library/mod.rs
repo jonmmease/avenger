@@ -1343,7 +1343,7 @@ impl Function {
         }
         if self.family == Family::Widget {
             // An option of another kind of widget, such as the `step` of a slider.
-            let takers: Vec<String> = (avenger_chart::functions::widgets().iter())
+            let takers: Vec<String> = avenger::widget_specs()
                 .filter(|widget| {
                     (widget.params.iter()).any(|param| param.name.eq_ignore_ascii_case(name))
                 })
@@ -1836,7 +1836,7 @@ pub struct Library {
     /// The operators, by their names in GoogleSQL's resolved tree, such as `$add`.
     operators: HashMap<String, Function>,
     /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
-    /// `checkbox`), exported by `avenger.controls` and reached only through an import, in
+    /// `text_input`), exported by `avenger.controls` and reached only through an import, in
     /// declaration order.
     widgets: Vec<Function>,
     widget_index: HashMap<String, usize>,
@@ -2020,7 +2020,7 @@ impl Library {
     }
 
     /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
-    /// `checkbox`), in declaration order.
+    /// `text_input`), in declaration order.
     pub fn widgets(&self) -> impl Iterator<Item = &Function> {
         self.widgets.iter()
     }

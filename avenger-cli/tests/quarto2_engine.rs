@@ -1135,7 +1135,7 @@ fn widgets_document(defaults: [&str; 5]) -> String {
            range_slider(&power, Horsepower, id => 'power'),\n\
            checkboxes(&origins, Origin, id => 'origins'),\n\
            radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
-           checkbox(&by_origin, id => 'by_origin')) AS controls\n\
+           radio(&by_origin, domain => [FALSE, TRUE], id => 'by_origin')) AS controls\n\
          ```\n\n\
          ```{{avenger-sql}}\n\
          FROM vega_datasets.cars\n\
@@ -1295,7 +1295,7 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
             "['Europe', 'USA']",
         ),
         ("cyl", WidgetValue::Item(Some(1)), 3, "4"),
-        ("by_origin", WidgetValue::Checked(false), 4, "FALSE"),
+        ("by_origin", WidgetValue::Item(Some(0)), 4, "FALSE"),
     ];
     for (name, value, place, default) in gestures {
         let evaluated = evaluator.evaluate(&host).unwrap();

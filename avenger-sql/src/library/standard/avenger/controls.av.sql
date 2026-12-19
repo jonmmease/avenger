@@ -1,5 +1,67 @@
 MODULE avenger.controls OPTIONS (description = 'Interactive controls that draw in `controls => [...]` or beside a chart, such as playback scrubbers.');
 
+CREATE PUBLIC COMPONENT checkbox(
+  INOUT target BOOL
+    OPTIONS (description = 'The Boolean to toggle. NULL looks unchecked until the first edit.'),
+  label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text beside the box. Defaults to the caller’s variable name. An empty string hides the label.')
+)
+OPTIONS (
+  focusable = TRUE,
+  activation_keys = ['Space'],
+  description = 'Toggle a Boolean by clicking the box or label, or by pressing and releasing Space. Use FROM one_row |> SELECT checkbox(&enabled) for a standalone control.'
+)
+BEGIN
+  -- Capture can deliver a release outside the row. Only a click completes it.
+  -- Keep cancellation rows in each stream so they break a partial match.
+  CREATE EVENT STREAM clicks AS (
+    FROM avenger.events
+    |> WHERE type IN ('blur', 'reload', 'mouse_cancel')
+      OR (type = 'key_press' AND key = 'Escape')
+      OR (type IN ('mouse_down', 'mouse_up', 'click') AND button = 'left')
+    |> MATCH_RECOGNIZE(
+      MEASURES FIRST(type) AS source
+      PATTERN (press lift tap)
+      DEFINE press AS type = 'mouse_down' AND mark_id = 'row',
+        lift AS type = 'mouse_up',
+        tap AS type = 'click' AND mark_id = 'row'
+    )
+  );
+  CREATE EVENT STREAM spaces AS (
+    FROM avenger.events
+    |> WHERE type IN ('blur', 'reload', 'mouse_cancel')
+      OR (type = 'key_press' AND key IN ('Escape', 'Space'))
+      OR (type = 'key_release' AND key = 'Space')
+    |> MATCH_RECOGNIZE(
+      MEASURES FIRST(type) AS source
+      PATTERN (press+ lift)
+      DEFINE press AS type = 'key_press' AND key = 'Space',
+        lift AS type = 'key_release'
+    )
+  );
+  CREATE EVENT STREAM activations AS (FROM MERGE_EVENTS(clicks, spaces));
+
+  -- Two edits of NULL leave FALSE. No edit preserves NULL.
+  SET target = (
+    FROM NEW_EVENTS(activations) |> AGGREGATE COUNT(*) AS n
+    |> SELECT IF(n = 0, target, IFNULL(target, FALSE) != (MOD(n, 2) = 1))
+  );
+
+  FROM one_row
+  |> AGGREGATE layout(
+    layer(
+      mark_canvas_rect(x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
+        role => IF(target, 'checkbox-checked', 'checkbox-box'),
+        interactive => FALSE, coord => canvas(view_box => [14, 14])),
+      IF(target, mark_canvas_path(path => 'M3 7 L6 10 L11 4', role => 'checkbox-checkmark',
+          interactive => FALSE, coord => canvas(view_box => [14, 14])), NULL)
+    ),
+    IF(COALESCE(label, ARGUMENT_TITLE(target)) != '',
+       text_box(COALESCE(label, ARGUMENT_TITLE(target)), syntax => 'plain'), NULL),
+    align_items => 'center', gap => 6, id => 'row', interactive => TRUE
+  ) AS chart;
+END;
+
 CREATE PUBLIC COMPONENT playback(
   INOUT v FLOAT64
     OPTIONS (description = 'The current value on the timeline. Starts from the caller variable `DEFAULT`, or the start of the domain when `NULL`.'),

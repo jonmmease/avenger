@@ -25,6 +25,16 @@ CREATE FUNCTION covered_fraction(
 OPTIONS (entry_point = 'avenger:geometry/metrics#covered-fraction')
 AS FILE 'functions/geometry.wasm';
 
+FROM one_row
+|> AGGREGATE hconcat(
+    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)', width => 250),
+    checkbox(&east_west, label => 'East–west'),
+    checkbox(&north_south, label => 'North–south')
+) AS controls
+```
+
+```{avenger-sql}
+#| echo: false
 CREATE TABLE stops AS (
     FROM UNNEST([30000, 90000, 150000, 210000, 270000, 330000]) AS x
     |> WHERE east_west
@@ -54,16 +64,6 @@ CREATE TABLE districts AS (
     |> SELECT x0, x1, y0, y1, covered_fraction(boundary, mask) AS fraction
 );
 
-FROM one_row
-|> AGGREGATE hconcat(
-    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)', width => 250),
-    checkbox(&east_west, title => 'East–west'),
-    checkbox(&north_south, title => 'North–south')
-) AS controls
-```
-
-```{avenger-sql}
-#| echo: false
 FROM (
     FROM districts
     |> AGGREGATE mark_rect(

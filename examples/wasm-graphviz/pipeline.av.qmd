@@ -8,12 +8,18 @@ Each line connects a prerequisite above to a step below. Select a step to see it
 #| echo: false
 IMPORT MODULE avenger.controls.*;
 DECLARE enabled BOOL DEFAULT TRUE;
-DECLARE focus STRING;
+DECLARE focus STRING DEFAULT 'Release';
 
 CREATE FUNCTION dot_layout(ids STRING, parents ARRAY<STRING>) OVER w
 RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm OPTIONS (instance = 'fresh')
 AS FILE 'functions/graphviz.wasm';
 
+FROM one_row
+|> SELECT checkbox(&enabled, label => 'Require Check before Release') AS control
+```
+
+```{avenger-sql}
+#| echo: false
 CREATE TABLE positions AS (
     FROM UNNEST([
         STRUCT('Source' AS id, ARRAY<STRING>[] AS parents),
@@ -29,18 +35,12 @@ CREATE TABLE positions AS (
 );
 
 SET focus = IFNULL((
-    FROM avenger.events
+    FROM NEW_EVENTS(avenger.events)
     |> WHERE type = 'click' AND mark_id = 'steps'
     |> ORDER BY seq DESC |> LIMIT 1
     |> SELECT keys.steps.id
-), 'Release');
+), focus);
 
-FROM UNNEST([1]) AS one
-|> AGGREGATE checkbox(&enabled, title => 'Require Check before Release') AS control
-```
-
-```{avenger-sql}
-#| echo: false
 CREATE TABLE edges AS (
     FROM positions AS dst
     |> CROSS JOIN UNNEST(dst.parents) AS parent

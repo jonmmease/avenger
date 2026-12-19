@@ -1559,45 +1559,42 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
     };
     for (index, graph) in graphs(&p, &text).await.into_iter().enumerate() {
         let mut vars = Map::new();
-        for (edits, expected, owners) in [
+        use avenger_chart::events::{frame, Event};
+        graph.run(&Map::new(), &vars, None).await.unwrap();
+        for (gates, edits, expected, owners) in [
             (
-                vec![("use_price", true.into()), ("use_origin", true.into())],
+                vec!["price_gate", "origin_gate"],
+                vec![],
                 vec![10, 40, 100],
                 vec![],
             ),
             (
-                vec![
-                    ("prices", range(20.)),
-                    ("use_origin", false.into()),
-                    ("origins", list(vec!["USA"])),
-                ],
+                vec!["origin_gate"],
+                vec![("prices", range(20.)), ("origins", list(vec!["USA"]))],
                 vec![40, 100],
                 vec!["price_filter"],
             ),
             (
-                vec![
-                    ("use_origin", true.into()),
-                    ("origins", list(vec!["Japan"])),
-                ],
+                vec!["origin_gate"],
+                vec![("origins", list(vec!["Japan"]))],
                 vec![40],
                 vec!["price_filter", "origin_filter"],
             ),
             (
-                vec![("use_price", false.into()), ("origins", list(vec![]))],
+                vec!["price_gate"],
+                vec![("origins", list(vec![]))],
                 vec![],
                 vec!["origin_filter"],
             ),
             (
-                vec![("use_origin", false.into()), ("prices", range(50.))],
+                vec!["origin_gate"],
+                vec![("prices", range(50.))],
                 vec![10, 40, 100],
                 vec![],
             ),
+            (vec!["price_gate"], vec![], vec![100], vec!["price_filter"]),
             (
-                vec![("use_price", true.into())],
-                vec![100],
-                vec!["price_filter"],
-            ),
-            (
+                vec![],
                 vec![("prices", range(10.))],
                 vec![10, 40, 100],
                 vec!["price_filter"],
@@ -1608,6 +1605,23 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                     .into_iter()
                     .map(|(name, value)| (name.to_string(), value)),
             );
+            let clicks = gates
+                .into_iter()
+                .flat_map(|gate| {
+                    ["mouse_down", "mouse_up", "click"].map(|ty| Event {
+                        ty: ty.into(),
+                        button: Some("left".into()),
+                        mark_id: Some(format!("{gate}.row")),
+                        ..Default::default()
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !clicks.is_empty() {
+                graph
+                    .update(vec![frame(&clicks)], None, false, &Map::new(), &vars)
+                    .await
+                    .unwrap();
+            }
             let run = graph.run_candidate(&Map::new(), &vars, None).await.unwrap();
             assert_eq!(
                 result_ids(&run.batches[2]),
@@ -1639,8 +1653,8 @@ async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
     DECLARE enabled BOOL DEFAULT TRUE;
     DECLARE unrelated INT64 DEFAULT 1;
     DECLARE picked SELECTION OPTIONS (resolution = 'global');
-    SET picked = IF(enabled, x >= minimum, NULL) OPTIONS (id = 'cutoff');
     FROM one_row |> AGGREGATE layout(slider(&minimum,domain => [0,700]),checkbox(&enabled),slider(&unrelated,domain => [0,10])) AS controls;
+    SET picked = IF(enabled, x >= minimum, NULL) OPTIONS (id = 'cutoff');
     FROM UNNEST([400,500,600]) AS x |> WHERE picked |> SELECT x,unrelated |> ORDER BY x";
     for graph in graphs(&p, text).await {
         let native = Map::from([("picked".to_string(), vec![brush("native", "x", 400)])]);
@@ -1652,7 +1666,6 @@ async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
         ] {
             let vars = Map::from([
                 ("minimum".into(), ScalarValue::Int64(Some(minimum))),
-                ("enabled".into(), true.into()),
                 ("unrelated".into(), ScalarValue::Int64(Some(other))),
             ]);
             let run = graph.run_candidate(input, &vars, None).await.unwrap();

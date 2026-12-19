@@ -21,6 +21,17 @@ CREATE TABLE cars AS (
   |> SELECT price, origin
 );
 
+FROM cars
+|> AGGREGATE layout(
+     checkbox(&use_price, id => 'price_gate', label => 'Filter by price'),
+     range_slider(&prices, price, title => 'Price'),
+     checkbox(&use_origin, id => 'origin_gate', label => 'Filter by origin'),
+     checkboxes(&origins, origin, title => 'Origin'),
+     flex_direction => 'column'
+   ) AS panel;
+```
+
+```{avenger-sql}
 SET filters = IF(
   use_price AND prices IS NOT NULL,
   price BETWEEN prices.low AND prices.high,
@@ -33,17 +44,6 @@ SET filters = IF(
   NULL
 ) OPTIONS (id = 'origin_filter');
 
-FROM cars
-|> AGGREGATE layout(
-     checkbox(&use_price, title => 'Filter by price'),
-     range_slider(&prices, price, title => 'Price'),
-     checkbox(&use_origin, title => 'Filter by origin'),
-     checkboxes(&origins, origin, title => 'Origin'),
-     flex_direction => 'column'
-   ) AS panel;
-```
-
-```{avenger-sql}
 FROM cars
 |> WHERE filters
 |> AGGREGATE mark_bar(x => origin, y => price) AS chart

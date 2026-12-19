@@ -271,7 +271,7 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
         range_slider(&power, Horsepower, readout => '%d'),
         checkboxes(&origins, Origin),
         radio(&cyl, Cylinders, clear_label => 'All'),
-        checkbox(&heavy, title => 'Heavy cars'),
+        checkbox(&heavy, label => 'Heavy cars'),
     ),
     mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
    ) AS chart

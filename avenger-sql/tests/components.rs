@@ -1592,7 +1592,7 @@ CREATE PUBLIC COMPONENT bad_id() BEGIN
     DECLARE flag BOOL DEFAULT FALSE;
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [checkbox(&flag, id => 'same')],
+        controls => [radio(&flag, domain => [FALSE, TRUE], id => 'same')],
     ) AS chart;
 END;
 "
@@ -3634,8 +3634,8 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
         OPTIONS (focusable = TRUE)
         BEGIN FROM one_row |> SELECT text_box('Go') AS chart; END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
-            layout(chip(id => 'inside'), checkbox(&b, id => 'leaf')),
-            checkbox(&enabled, id => 'sibling'),
+            layout(chip(id => 'inside'), radio(&b, domain => [FALSE, TRUE], id => 'leaf')),
+            radio(&enabled, domain => [FALSE, TRUE], id => 'sibling'),
             chip(id => 'outside')
         ]) AS chart";
     let result = chart(sql).await;
@@ -3670,7 +3670,7 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
         DECLARE enabled BOOL DEFAULT TRUE;
         CREATE COMPONENT switches(INOUT flag BOOL)
         BEGIN
-            FROM one_row |> AGGREGATE layout(checkbox(&flag, id => 'check')) AS chart;
+            FROM one_row |> SELECT layout(checkbox(&flag, id => 'check')) AS chart;
         END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
             switches(&enabled, id => 'group')
@@ -3678,12 +3678,12 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     )
     .await;
     let grouped = grouped.resolve();
-    assert_eq!(grouped.widgets[0].id, "group.check");
+    assert!(grouped.widgets.is_empty());
 
-    let repeated = "IMPORT MODULE avenger.controls.checkbox;
+    let repeated = "IMPORT MODULE avenger.controls.radio;
         DECLARE b BOOL DEFAULT TRUE;
         FROM t |> EXTEND MOD(x,2) AS k
-        |> AGGREGATE mark_symbol(x => x, controls => [layout(checkbox(&b, id => 'leaf'))]) AS chart GROUP BY k
+        |> AGGREGATE mark_symbol(x => x, controls => [layout(radio(&b, domain => [FALSE, TRUE], id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
     let error = pass::run(repeated).await.unwrap_err().join(" ");
     assert!(error.contains("would draw twice"), "{error}");
@@ -3692,12 +3692,12 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
 #[tokio::test]
 async fn each_panel_owns_the_widget_on_its_component_plot() {
     let cards = chart(
-        "IMPORT MODULE avenger.controls.checkbox;
+        "IMPORT MODULE avenger.controls.radio;
         CREATE COMPONENT card(v INT64)
         BEGIN
             DECLARE enabled BOOL DEFAULT TRUE;
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v, controls => [
-                checkbox(&enabled, id => 'switch')
+                radio(&enabled, domain => [FALSE, TRUE], id => 'switch')
             ]) AS chart;
         END;
         FROM t |> EXTEND MOD(x, 2) AS k
@@ -4538,4 +4538,67 @@ async fn argument_title_crosses_from_a_scalar_to_a_row_formal() {
         let query = sql.replace("badge(n)", &format!("badge({value})"));
         assert_eq!(captions(&query).await, ["quantity", "none"], "{value}");
     }
+}
+
+#[tokio::test]
+async fn checkbox_labels_and_private_focus_owners_survive_forwarding() {
+    let sql = "IMPORT MODULE avenger.controls AS c;
+        DECLARE show_grid BOOL;
+        DECLARE dots BOOL DEFAULT TRUE;
+        DECLARE lines BOOL DEFAULT FALSE;
+        DECLARE band BOOL;
+        CREATE COMPONENT settings(INOUT enabled BOOL)
+        BEGIN
+            FROM one_row |> SELECT c.checkbox(target => &enabled, id => 'flag') AS chart;
+        END;
+        FROM one_row |> SELECT layout(
+            settings(&show_grid),
+            c.checkbox(&dots, label => ''),
+            c.checkbox(&lines, label => 'A_b *C*', classes => ['gate']),
+            c.checkbox(&band, label => NULL)
+        ) AS chart";
+    assert_eq!(captions(sql).await, ["show_grid", "A_b *C*", "band"]);
+    let result = chart(sql).await;
+    assert!(result.resolve().widgets.is_empty());
+}
+
+#[test]
+fn checkbox_accepts_one_boolean_writer_and_standard_component_options() {
+    for call in [
+        "checkbox(&number)",
+        "checkbox(&flag, title => 'Title')",
+        "checkbox(&flag, width => 120)",
+        "checkbox(&flag, id => 'x.y')",
+        "layout(checkbox(&flag), checkbox(&flag))",
+        "layout(checkbox(&flag, id => 'a'), checkbox(&other, id => 'a'))",
+    ] {
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.*;
+            DECLARE flag, other BOOL; DECLARE number INT64;
+            FROM one_row |> SELECT {call} AS chart"
+        );
+        assert!(!pass::errors(&sql).is_empty(), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn checkbox_beside_a_facet_has_one_shared_writer() {
+    let sql = "IMPORT MODULE avenger.controls.*;
+        DECLARE enabled BOOL;
+        FROM t |> EXTEND MOD(x, 2) AS k
+        |> AGGREGATE mark_symbol(x => x) AS p GROUP BY k
+        |> AGGREGATE vconcat(checkbox(&enabled), facet_wrap(p, k)) AS chart";
+    assert_eq!(captions(sql).await, ["enabled"]);
+    let repeated = "IMPORT MODULE avenger.controls.*;
+        DECLARE flag BOOL;
+        FROM t |> EXTEND MOD(x,2) AS k
+        |> AGGREGATE mark_symbol(x => x, controls => [checkbox(&flag)]) AS p GROUP BY k
+        |> AGGREGATE facet_wrap(p,k) AS chart";
+    let errors = pass::errors(repeated);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("scalar target is shared")),
+        "{errors:?}"
+    );
 }
