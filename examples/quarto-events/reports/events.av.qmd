@@ -213,14 +213,7 @@ FROM penguins
 
 ## Components that share a part
 
-The module `steppers` holds a private component, `knob`, a value that a minus and a plus button
-step, and two public components built from it: `stepper`, one knob, and `range_stepper`, two
-knobs for the ends of a range. The script calls the public components, and each instance holds
-knobs of its own, with their own state. While the range has the focus, the arrow keys step the
-knob that the reader clicked last: a knob counts the keys pressed after a click on its own
-buttons, since a click on the other knob has no `mark_id` in its body, and the view of
-`range_stepper` gives the lower knob the keys before any click by an argument. The Tab key stops
-once at each instance, and its focus ring goes around the plots of both knobs.
+The `steppers` module builds `stepper` from one private knob and `range_stepper` from two. Press Tab to focus each end of the range in turn. Use the arrow keys to change the focused value, or click its minus or plus button. Each knob gets its own focus ring and handles its own keys.
 
 ```{avenger-sql}
 DECLARE lightest FLOAT64;
@@ -250,6 +243,7 @@ it, drag a handle to resize it, and press the Delete or Backspace key to remove 
 rectangles are a tool, `box_annotator`, whose `INOUT` target holds them as an array of
 structs, so the rest of the script reads them, as the count under the image does.
 
+The image uses `interactive => FALSE` so a press on the background focuses the annotation tool.
 The tool attaches to its plot through `tools => [...]`, so its marks stand on
 the image's scales and fit none of them. Its body reads the events of its instance: `mark_id` is
 the id of one of its own marks, or `NULL` on the image, and `inverted.rects` is the pointer in
@@ -452,6 +446,7 @@ FROM UNNEST(
         x2 => 800,
         y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
         y2 => 600,
+        interactive => FALSE,
         tools => [box_annotator(&regions, id => 'notes')],
         width => 640,
         height => 480,

@@ -334,6 +334,7 @@ fn the_tooltip_follows_the_pointer_over_current_trees() {
     assert_eq!(tree.iter().count(), 0);
 
     let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key: Key::Character('a'),
         state: ElementState::Pressed,
         text: None,

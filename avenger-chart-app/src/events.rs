@@ -56,8 +56,10 @@ pub(crate) struct Capture {
     visible: BTreeSet<String>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
-    /// The keyboard focus after the last inputs, before the widgets tool moves it for the next.
-    seen: Option<Option<KeyboardFocus>>,
+    /// Native callbacks can move focus before the input row is captured.
+    pub(crate) widget: Option<Option<avenger_widgets::WidgetFocus>>,
+    /// Keys pressed since the current owner took focus.
+    held: std::collections::HashSet<Key>,
 }
 
 impl Capture {
@@ -107,13 +109,33 @@ impl Capture {
         });
     }
 
-    /// A chart update can move or remove the focused widget between inputs.
-    pub(crate) fn sync_focus(&mut self, focus: &Option<KeyboardFocus>) {
-        if self.seen.as_ref().is_some_and(|old| old != focus) {
-            self.composing = false;
+    // The character reported for a key can change if Shift is released first.
+    fn held_key(key: Key) -> Key {
+        match key {
+            Key::Character(c) => Key::Character(c.to_ascii_lowercase()),
+            _ => key,
         }
-        if let Some(seen) = &mut self.seen {
-            seen.clone_from(focus);
+    }
+
+    pub(crate) fn canceled(&self, key: Key) -> bool {
+        !self.held.contains(&Self::held_key(key))
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.composing = false;
+        self.held.clear();
+    }
+
+    fn key(&mut self, event: &SceneGraphEvent) -> bool {
+        match event {
+            SceneGraphEvent::KeyPress(p) if p.traverses_focus() => false,
+            SceneGraphEvent::KeyPress(p) if p.repeat => self.canceled(p.key),
+            SceneGraphEvent::KeyPress(p) => {
+                self.held.insert(Self::held_key(p.key));
+                false
+            }
+            SceneGraphEvent::KeyRelease(p) => !self.held.remove(&Self::held_key(p.key)),
+            _ => false,
         }
     }
 
@@ -136,6 +158,8 @@ impl Capture {
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
                 && last.panel == row.panel
+                && last.focused == row.focused
+                && last.focus_panel == row.focus_panel
                 && last.tool_recipients == row.tool_recipients
         }) {
             match row.ty.as_str() {
@@ -163,6 +187,9 @@ impl Capture {
 /// the focus, while the host asks for the rows. The plots of `state` are those that the inputs
 /// met, since the scenes rebuild after.
 pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
+    // Native dispatch precedes capture. Its focus request belongs to this window input
+    // only, including when an IME consumes the key or a blur first cancels a press.
+    let mut pending = state.capture.widget.take();
     let (Some(scene), Some(tree)) = (inputs.scene(CHART_SCENE), inputs.tree(CHART_SCENE)) else {
         return;
     };
@@ -177,25 +204,9 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     };
     let others = inputs.inputs.iter().filter(|input| !click(input));
     let mut released = false;
-    // The focus after the last capture, before the widgets tool moved it for these inputs.
-    let seen = state.capture.seen.take();
-    // An instance whose focus the widgets tool took for a widget before this capture, whose
-    // `blur` row follows the press on the widget.
-    let mut taken = match seen.clone().flatten() {
-        Some(KeyboardFocus::Instance(id))
-            if state.keyboard.as_ref() != Some(&KeyboardFocus::Instance(id.clone())) =>
-        {
-            Some(id)
-        }
-        _ => None,
-    };
-    // The focus before each input: the widgets tool moved the focus for the inputs before this
-    // capture, so it is the focus after the last capture until a press or a key moves it.
-    let mut before = match &seen {
-        Some(focus) => focus.clone(),
-        None => state.keyboard.clone(),
-    };
-    for input in others.chain(inputs.inputs.iter().filter(click)) {
+    let mut ordered = others.chain(inputs.inputs.iter().filter(click)).peekable();
+    while let Some(input) = ordered.next() {
+        let before = state.keyboard.as_ref();
         match &input.event {
             SceneGraphEvent::CursorLeft => state.capture.over = false,
             SceneGraphEvent::MouseDown(_) => {
@@ -221,6 +232,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         let on_widget =
             widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
         let capture = &mut state.capture;
+        let mut ime = false;
         match &input.event {
             SceneGraphEvent::Composing(event) => {
                 capture.composing = !event.text.is_empty() && editing;
@@ -229,7 +241,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             | SceneGraphEvent::Paste(_)
             | SceneGraphEvent::MouseDown(_)
             | SceneGraphEvent::WindowFocused(false) => capture.composing = false,
-            SceneGraphEvent::KeyPress(key) if key.key == Key::Named(NamedKey::Tab) => {
+            SceneGraphEvent::KeyPress(key) if key.traverses_focus() => {
                 capture.composing = false;
             }
             SceneGraphEvent::KeyPress(key)
@@ -239,26 +251,28 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             {
                 // Candidate acceptance/cancellation belongs to the IME. The
                 // editor ignores it too. Do not deliver a second action to SQL.
-                continue;
+                ime = true;
             }
             _ => {}
         }
-        let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
-        if state.capture.on {
+        let canceled = state.capture.key(&input.event);
+        let focused = before.and_then(|focus| focus.occurrence(state));
+        if state.capture.on && !ime {
             if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time, on_widget) {
                 // A key row holds the domains of every plot of the instance that has the focus,
                 // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
-                if let (true, Some(KeyboardFocus::Instance(id))) = (key, &before) {
-                    row.focus_panel = id.panel.clone();
+                row.focused = focused.map(|id| id.id.clone());
+                row.focus_panel = focused.and_then(|id| id.panel.clone());
+                row.canceled_key = canceled;
+                if let (true, Some(KeyboardFocus::Instance(id))) = (key, before) {
                     row.domain_marks.clear();
                     row.domain_texts.clear();
+                    let boxes = focus::boxes(state, id).collect::<Vec<_>>();
                     let layers = |plot: &&EvaluatedPlot| {
-                        id.panel
-                            .as_ref()
-                            .is_none_or(|key| plot.identity.panel_key() == *key)
-                            && (plot.layers.iter())
-                                .any(|layer| !layer.suppressed && layer.component == id.id)
+                        plot.input_bounds().is_some()
+                            && (boxes.iter().any(|b| within(&plot.path, &b.path))
+                                || plot.focus_tools.iter().any(|t| &t.owner == id))
                     };
                     for plot in state.plots.iter().filter(layers) {
                         let (marks, texts) = domains(plot);
@@ -300,26 +314,23 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     _ => Some(&state.capture.visible),
                 };
                 row.tool_recipients = Some(recipients.into_iter().flatten().cloned().collect());
-                row.focused = focused;
                 state.capture.push(row);
             }
         }
-        if on_widget && matches!(input.event, SceneGraphEvent::MouseDown(_)) {
-            if let Some(id) = taken.take() {
-                focus_row(state, types::BLUR, id, None, inputs.time);
-            }
-        }
-        if let SceneGraphEvent::KeyPress(press) = &input.event {
-            if press.key == Key::Named(NamedKey::Tab)
-                && matches!(state.keyboard, Some(KeyboardFocus::Widget(_)))
-            {
-                if let Some(id) = taken.take() {
-                    focus_row(state, types::BLUR, id, None, inputs.time);
-                }
-            }
-        }
+        let widget = if ordered.peek().is_none()
+            || matches!(
+                input.event,
+                SceneGraphEvent::MouseDown(_) | SceneGraphEvent::KeyPress(_)
+            ) {
+            pending.take().map(|w| w.map(KeyboardFocus::Widget))
+        } else {
+            None
+        };
         let (next, key) = match &input.event {
-            SceneGraphEvent::MouseDown(down) if !on_widget => {
+            SceneGraphEvent::MouseDown(_) if on_widget || matches!(widget, Some(Some(_))) => {
+                (Some(widget.flatten()), None)
+            }
+            SceneGraphEvent::MouseDown(down) => {
                 let hit =
                     (input.marks.get(scene).and_then(Option::as_ref)).map(|hit| hit.name.as_str());
                 let (plot, button) = targets(state, down.position, hit);
@@ -333,31 +344,37 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                         .filter(|parent| within(path, &parent.path))
                         .find_map(focus::component)
                 };
-                let focused = if let Some(button) = button {
-                    ancestor(&button.path)
-                } else if let Some(index) = plot {
-                    focus::instance_at(&state.plots, hit, plot)
-                        .or_else(|| ancestor(&state.plots[index].path))
-                } else {
-                    state
-                        .boxes
-                        .iter()
-                        .filter(|b| b.contains(down.position))
-                        .filter_map(|b| focus::component(b).map(|id| (b.order, id)))
-                        .max_by_key(|(order, _)| *order)
-                        .map(|(_, id)| id)
-                };
-                match focused {
-                    Some(id) => (Some(Some(KeyboardFocus::Instance(id))), None),
-                    None => (Some(None), None),
-                }
+                // A positioned label can sit over its host without having a mark.
+                let label = state
+                    .boxes
+                    .iter()
+                    .filter(|b| b.component.is_some() && b.contains(down.position))
+                    .max_by_key(|b| (b.order, b.traversal));
+                let plot = plot.map(|i| &state.plots[i]);
+                let target = button
+                    .map(|b| (&b.path, b.order))
+                    .or_else(|| plot.map(|p| (&p.path, p.order)));
+                let label = label.filter(|b| {
+                    target.is_none_or(|(path, order)| within(&b.path, path) || b.order > order)
+                });
+                let focused = label.and_then(focus::component).or_else(|| {
+                    if let Some(button) = button {
+                        return ancestor(&button.path);
+                    }
+                    let p = plot?;
+                    focus::instance_at(p, hit).or_else(|| ancestor(&p.path))
+                });
+                (Some(focused.map(KeyboardFocus::Instance)), None)
             }
-            SceneGraphEvent::KeyPress(press) if press.key == Key::Named(NamedKey::Tab) => {
-                let next = tab(state, before.as_ref(), !press.modifiers.shift);
-                (next, Some("Tab".to_string()))
+            SceneGraphEvent::KeyPress(press) if press.traverses_focus() => {
+                let next = match focus::next(state, !press.modifiers.shift) {
+                    Some(KeyboardFocus::Widget(_)) => widget.flatten(),
+                    other => other.cloned(),
+                };
+                (Some(next), Some("Tab".to_string()))
             }
             SceneGraphEvent::WindowFocused(false) => (Some(None), None),
-            _ => (None, None),
+            _ => (widget, None),
         };
         // A press hides the focus, on the instance that has it too.
         if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
@@ -368,83 +385,39 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         }
         // A key shows the focus that a press gave, so the instance has its ring.
         if let SceneGraphEvent::KeyPress(press) = &input.event {
-            if matches!(state.keyboard, Some(KeyboardFocus::Instance(_))) {
+            if !canceled && matches!(state.keyboard, Some(KeyboardFocus::Instance(_))) {
                 state.visible |= avenger_widgets::shows_focus(&press.key);
             }
         }
-        if matches!(
-            input.event,
-            SceneGraphEvent::MouseDown(_)
-                | SceneGraphEvent::KeyPress(_)
-                | SceneGraphEvent::WindowFocused(false)
-        ) {
-            before = state.keyboard.clone();
-        }
-    }
-    if let Some(id) = taken {
-        focus_row(state, types::BLUR, id, None, inputs.time);
     }
     if released {
         state.capture.press = None;
     }
-    state.capture.seen = Some(state.keyboard.clone());
 }
 
-/// The move of the Tab key from `before`, the focus before the key, through the stops of the
-/// instances, forward or back: `None` for a key that the widgets keep, and `Some(None)` for a key
-/// past the end of the cycle, which ends the focus. When Shift+Tab leaves the first widget and
-/// the chart has focusable instances, focus moves to the last instance.
-fn tab(
-    state: &ChartAppState,
-    before: Option<&KeyboardFocus>,
-    forward: bool,
-) -> Option<Option<KeyboardFocus>> {
-    if matches!(state.keyboard, Some(KeyboardFocus::Widget(_))) {
-        return None;
-    }
-    let stops = &state.stops;
-    let current = match before.cloned() {
-        Some(KeyboardFocus::Widget(_)) => {
-            if !forward && !stops.is_empty() {
-                return Some(Some(KeyboardFocus::Instance(stops.last().unwrap().clone())));
-            }
-            return None;
-        }
-        Some(KeyboardFocus::Instance(id)) => stops.iter().position(|stop| *stop == id),
-        None if stops.is_empty() => return None,
-        None => None,
-    };
-    let next = match (current, forward) {
-        (None, true) => Some(0),
-        (None, false) => stops.len().checked_sub(1),
-        (Some(at), true) => Some(at + 1).filter(|next| *next < stops.len()),
-        (Some(at), false) => at.checked_sub(1),
-    };
-    Some(next.map(|next| KeyboardFocus::Instance(stops[next].clone())))
-}
-
-/// Moves the focus of the instances to `next`, with a `blur` row for the instance that loses it
-/// and a `focus` row for the instance that takes it, whose `key` is `key`. A focus of a widget,
-/// which the widgets tool moves, stays where `next` takes nothing from an instance.
+/// Log the two sides of a handoff only after the triggering input.
 pub(crate) fn move_focus(
     state: &mut ChartAppState,
     next: Option<KeyboardFocus>,
     key: Option<String>,
     ts: i64,
 ) {
+    let old = std::mem::replace(&mut state.keyboard, next);
+    if old
+        .as_ref()
+        .zip(state.keyboard.as_ref())
+        .is_some_and(|(a, b)| a.same(b))
+        || (old.is_none() && state.keyboard.is_none())
+    {
+        return;
+    }
+    state.capture.disarm();
     let instance = |focus: &Option<KeyboardFocus>| match focus {
         Some(KeyboardFocus::Instance(id)) => Some(id.clone()),
         _ => None,
     };
-    let before = instance(&state.keyboard);
-    let after = instance(&next);
-    if before == after {
-        return;
-    }
-    // A press beside every instance takes the focus from an instance, not from a widget.
-    if next.is_some() || before.is_some() {
-        state.keyboard = next;
-    }
+    let before = instance(&old);
+    let after = instance(&state.keyboard);
     if let Some(id) = before {
         focus_row(state, types::BLUR, id, None, ts);
     }
@@ -464,15 +437,16 @@ fn focus_row(
     ts: i64,
 ) {
     if state.capture.on {
-        let focused = focus::focused_id(state);
+        let focused = state.keyboard.as_ref().and_then(|f| f.occurrence(state));
         state.capture.push(Event {
             ts,
             ty: ty.to_string(),
             key,
             mark_id: Some(id.id),
-            focus_panel: id.panel,
+            panel: id.panel,
+            focus_panel: focused.and_then(|f| f.panel.clone()),
             tool_recipients: Some(state.capture.visible.iter().cloned().collect()),
-            focused,
+            focused: focused.map(|f| f.id.clone()),
             ..Default::default()
         });
     }
@@ -701,7 +675,11 @@ fn row(
         return Some((event, None));
     }
     let id = |identity: &avenger_chart::resolve::Identity| identity.given_id().map(String::from);
-    event.panel = Some(plot.identity.panel_key());
+    event.panel = Some(
+        plot.panel
+            .clone()
+            .unwrap_or_else(|| plot.identity.panel_key()),
+    );
     event.plot_marks = plot
         .layers
         .iter()

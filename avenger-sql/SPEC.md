@@ -629,7 +629,7 @@ FROM penguins
 
 In submit mode, `initial_text => edit_title` loads a private draft when the field appears. Supply a non-null, single-line `STRING`, including `''` for an empty draft. The expression may read a variable and must be independent of the input rows. Opening a field leaves its variable and counter alone. Recomputing the initial text, moving the field or switching focus preserves the draft. Escape restores the initial text until an accepted submission or an external change to the bound variable replaces it. Removing and reopening the field starts a fresh draft.
 
-`autofocus => TRUE` asks to focus a newly mounted field and select its contents. When a chart update adds the field, the chart must have keyboard focus in its host and no other widget in the chart may have focus. The first eligible field in Tab order wins. Any chart update can add a field, including a scheduled query or a variable change. The initial load, a redraw of an existing field, and returning focus to the chart do not trigger autofocus. Wait for the field to appear before typing. Input received while a query is still preparing goes to the current view.
+`autofocus => TRUE` asks to focus a newly mounted field and select its contents. When a chart update adds the field, the chart must have keyboard focus in its host and no component, tool or widget may still hold focus. The first eligible field in Tab order wins. Any chart update can add a field, including a scheduled query or a variable change. The initial load, a redraw of an existing field, and returning focus to the chart do not trigger autofocus. Wait for the field to appear before typing. Input received while a query is still preparing goes to the current view.
 
 `submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The widget supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
 
@@ -975,27 +975,30 @@ FROM penguins
 
 A stylesheet can select a component or tool by its declaration name (`type`) and the module that defines it (`module`). Both attributes use ASCII lowercase. A script-local declaration has no `module` attribute. Importing `team.ui.Badge` as `tag` still matches `component[module="team.ui"][type=badge]`. These attributes and classes belong to the instance. Use a descendant selector such as `tool.accent mark#rule` to style its marks.
 
-`OPTIONS (focusable = TRUE)` makes an instance take the keyboard focus. The Tab key moves the focus through the focusable instances of a chart in the order of its composition, a press in the plot of an instance gives it the focus, and a press beside every instance or on a widget, or the Tab key past the last instance, takes it away:
+`OPTIONS (focusable = TRUE)` gives each instance a keyboard stop. Tab visits components, tools and native widgets in composition order. A focusable parent precedes its children. Shift+Tab visits the same stops in reverse. A shared widget appears once at its first declaration. CSS placement and reflow leave that order unchanged. Hidden, disabled, fully clipped and zero-size controls have no stop.
 
-- The body of a focusable instance reads the key rows of `avenger.events` only while it has the focus, and its own `focus` and `blur` rows, whose `mark_id` is its `id`. A `focus` row from the Tab key has the `key` `Tab`.
+- A press focuses the deepest eligible owner of the target, including marks and labels in private parts. On empty plot space a single eligible tool takes focus. With zero or several eligible tools the nearest focusable containing component takes focus, or focus clears. A press outside a control clears focus. Escape cancels the current gesture and retains focus.
+- Only the focused body receives keyboard rows. It receives its own `focus` and `blur` transitions with `mark_id = '.'`. A focus row from Tab retains `key = 'Tab'`. On a handoff the outgoing body receives blur before the incoming body receives focus. A held key cannot transfer its repeat or release to the next control.
+- A body sees `focused = '.'` for itself. On ordinary rows it sees an immediate part or widget by its local ID and a deeper descendant by the immediate part ID. Other owners, including another panel of the same call, appear as `NULL`. The script sees the public instance ID even when focus moves between private parts. Both transitions remain observable.
+- A key row carries the domains of the visible plots inside its owner, including private parts. For example, the parent can read the x domain of its low knob’s points with ``domain.`lo.points`.x``. Pointer position and inversion still refer to the pointer target.
 - The body of an instance without the option reads no key row and no `focus` or `blur` row, and a test of `type` against one of their types is an error, with a help that adds the option.
 - An instance is one stop of the Tab key, also when its view holds several plots.
 - While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws one focus ring around the component box or a ring around each plot of a tool. The selectors `component:focus-visible` and `tool:focus-visible` style the ring with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
 
 A module holds `CREATE PUBLIC COMPONENT`, `CREATE PRIVATE COMPONENT`, `CREATE PUBLIC TOOL`, and `CREATE PRIVATE TOOL`. A script calls a public component or tool through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component or tool reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 
-The view of a component calls other components, whose instances are private parts of the instance that runs the view. Each instance has its own parts, with their own state, and the script, its events, the Tab key, and the focus ring see only the outer instance:
+The view of a component can call other components. Each private part has its own state and can receive focus independently. Here Tab visits the two knobs inside a passive wrapper.
 
 ```sql
 DECLARE low FLOAT64;
 DECLARE high FLOAT64;
 
-CREATE COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
+CREATE COMPONENT knob(OUT v FLOAT64)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET v = IFNULL(v, 0) + (
         FROM NEW_EVENTS(avenger.events)
-        |> WHERE (type = 'click' AND mark_id = 'thumb') OR (active AND type = 'key_press')
+        |> WHERE (type = 'click' AND mark_id = 'thumb') OR (type = 'key_release' AND key = 'Space')
         |> AGGREGATE COUNT(*)
     );
     FROM one_row
@@ -1003,10 +1006,9 @@ BEGIN
 END;
 
 CREATE COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
-OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
-    |> SELECT hconcat(knob(&lo, TRUE, id => 'lo'), knob(&hi, FALSE, id => 'hi')) AS chart;
+    |> SELECT hconcat(knob(&lo, id => 'lo'), knob(&hi, id => 'hi')) AS chart;
 END;
 
 FROM one_row
@@ -1019,8 +1021,8 @@ FROM one_row
 - A part's id is its own `id`, or `{component}_{n}` counted among the calls of the view. In the chart, its marks have its id after its instance's, as `r.lo.thumb` for an instance `r` of `span`.
 - Each body reads the `mark_id` of its own marks by their ids and of each part as the part's id, so a click on `r.lo.thumb` is on `thumb` in the body of `knob`, on `lo` in the body of `span`, and on `r` in the script. A part's id that the id of a mark of the view also takes is an error.
 - `exclude => 'r'` in the script skips the clauses of every selection writer of `r` and of its parts, and the body of `span` skips those of one part by the part's id, as `exclude => 'lo'`.
-- A focusable part reads the keys while the instance of the script that holds it has the focus, and the view gates which part acts through an argument, as `active` above. A focusable part of an instance without `focusable = TRUE` is an error, and a part's `focus_ring` has no effect.
-- A part's `component` or `tool` stands under its instance's, so `component#r component#lo mark#thumb` selects the `thumb` of one part and `component#r mark#thumb` selects the `thumb` of each. The outline and (for a component) the `offset` of the outer instance apply to the plots of its parts.
+- When focus moves from `lo` to `hi`, the script sees `blur` and `focus` with `mark_id = 'r'` and `focused = 'r'`. In `lo`, the blur has `mark_id = '.'` and `focused IS NULL`. In `hi`, both fields of the focus row are `'.'`.
+- A part's `component` or `tool` stands under its instance's, so `component#r component#lo mark#thumb` selects the `thumb` of one part and `component#r mark#thumb` selects the `thumb` of each. Each focusable part styles its own outline.
 - A component that calls itself, directly or through other components, is an error at the call that closes the cycle. A control part in `controls => [...]` of a view that draws as a control itself is an error, since a control holds no controls.
 - The view of a module's component calls the components of its module, its private ones too, and those that the module's imports bind, so the public components of a module can share private parts.
 
@@ -1368,7 +1370,7 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
 ```
 
-- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, `reload`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. `focused` is the `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a `focus` or a `blur` row, or `NULL`.
+- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, `reload`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. The name in `focused` identifies the owner before the event, or after the move on a `focus` or `blur` row, subject to the reader's scope. On these transition rows `mark_id` names the owner gaining or losing focus.
 - After `py`, `wheel_x` and `wheel_y` are the horizontal and vertical amounts of a `mouse_wheel` row in notches, as `FLOAT64`. One line or 100 logical pixels is one notch. Positive amounts move content right and down respectively. Both values are present, including zero for a stationary axis. Other rows have `NULL` in both columns. A pinch on a page gives vertical travel of one notch for each factor of 1.2 by which the fingers spread. The amounts have no navigation limit.
 - Consecutive wheel rows of one chart with the same `shift`, `alt`, `ctrl` and `meta` combine until the host takes the rows. The row holds the sum on each axis, even when it is zero, and `consumed` is true if any input was consumed. All other input fields come from the latest row. An intervening move or any other row starts a new run. The log gives each combined row one `seq`. A native window takes rows once per frame. A browser can take rows after each input, so row counts can differ for the same travel.
 - A mark with an `id` has a field of its name in three struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.

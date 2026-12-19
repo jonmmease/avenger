@@ -148,6 +148,7 @@ pub enum ControlRef<'a> {
 
 /// A plot of a chart, by its place in the tree.
 pub struct PlotRef<'a> {
+    pub traversal: usize,
     /// Its path, such as `root.concat.children[1].plot`.
     pub path: String,
     pub plot: &'a proto::Plot,
@@ -284,6 +285,8 @@ pub enum WidgetSite {
 
 /// A declaration of a widget: a widget of a plot or of a leaf.
 pub struct WidgetRef<'a> {
+    pub traversal: usize,
+    pub panel: Option<Vec<u8>>,
     pub site: WidgetSite,
     /// The position of the widget among the widgets of its plot, and 0 for a leaf.
     pub index: usize,
@@ -296,13 +299,43 @@ pub struct WidgetRef<'a> {
     pub(crate) writer: String,
 }
 
+/// A logical control. Only the columns of repeated calls identify an occurrence.
+/// Facets inside a call add plot partitions without adding controls.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Occurrence {
+    pub id: String,
+    pub panel: Option<Vec<u8>>,
+}
+
+impl Occurrence {
+    pub fn of<'a>(
+        scopes: impl Iterator<Item = &'a proto::Scope> + Clone,
+        partition: &BTreeMap<String, ArrayRef>,
+    ) -> Self {
+        let panel = scope_panel(scopes.clone(), partition);
+        let id = scopes.map(|s| s.id.as_str()).collect::<Vec<_>>().join(".");
+        Self { id, panel }
+    }
+}
+
+pub fn scope_panel<'a>(
+    scopes: impl Iterator<Item = &'a proto::Scope>,
+    partition: &BTreeMap<String, ArrayRef>,
+) -> Option<Vec<u8>> {
+    let panel: BTreeMap<_, _> = scopes
+        .flat_map(|s| &s.panel_columns)
+        .filter_map(|col| partition.get(col).map(|v| (col.clone(), v.clone())))
+        .collect();
+    (!panel.is_empty()).then(|| Identity::given("", panel).panel_key())
+}
+
 /// A label or layout box in composition order. A focusable view can stand
 /// before the first plot, between plots or after the last one.
 pub struct BoxRef<'a> {
     pub path: String,
     pub node: &'a Node,
     pub components: Vec<&'a proto::Scope>,
-    pub plots_before: usize,
+    pub traversal: usize,
     pub target: Option<usize>,
 }
 
@@ -429,21 +462,21 @@ impl<'a> Walk<'a> {
             .join(".")
     }
 
-    fn widget_id(&self, id: &str, partition: &BTreeMap<String, ArrayRef>) -> String {
-        let panel: BTreeMap<_, _> = self
-            .components()
-            .flat_map(|scope| &scope.panel_columns)
-            .filter_map(|col| partition.get(col).map(|value| (col.clone(), value.clone())))
-            .collect();
-        if panel.is_empty() {
+    // All three kinds of node share one pre-order, independent of their paint order.
+    fn traversal(&self) -> usize {
+        self.tree.plots.len() + self.tree.boxes.len() + self.tree.widgets.len()
+    }
+
+    fn widget_id(id: &str, panel: Option<&[u8]>) -> String {
+        let Some(panel) = panel else {
             return id.to_owned();
-        }
+        };
         // Widget state is keyed by a string. Preserve the typed panel key,
         // including the distinction between null, strings and numbers.
         use std::fmt::Write;
         let mut key = id.to_owned();
         key.push('[');
-        for b in Identity::given("", panel).panel_key() {
+        for b in panel {
             write!(key, "{b:02x}").unwrap();
         }
         key.push(']');
@@ -543,6 +576,7 @@ impl<'a> Walk<'a> {
             partition: partition.clone(),
         };
         self.tree.plots.push(PlotRef {
+            traversal: self.traversal(),
             name: identity.name(),
             path: path.clone(),
             plot,
@@ -564,12 +598,15 @@ impl<'a> Walk<'a> {
             let control = if let Some(Node::Widget(leaf)) = &node.node {
                 let widget = leaf.widget.as_ref().expect("validated widget");
                 let writer = self.qualify(&widget.id);
+                let panel = scope_panel(self.components(), &partition);
                 self.tree.widgets.push(WidgetRef {
                     site: WidgetSite::Plot(index),
                     index: position,
                     path: slot,
                     widget,
-                    id: self.widget_id(&writer, &partition),
+                    id: Self::widget_id(&writer, panel.as_deref()),
+                    traversal: self.traversal(),
+                    panel,
                     writer,
                 });
                 ControlRef::Widget(widget)
@@ -624,12 +661,15 @@ impl<'a> Walk<'a> {
                 self.tree.partitions.insert(path.clone(), partition.clone());
                 if let Some(widget) = &leaf.widget {
                     let writer = self.qualify(&widget.id);
+                    let panel = scope_panel(self.components(), &partition);
                     self.tree.widgets.push(WidgetRef {
                         site: WidgetSite::Leaf(self.tree.leaves.len()),
                         index: 0,
                         path: format!("{path}.widget"),
                         widget,
-                        id: self.widget_id(&writer, &partition),
+                        id: Self::widget_id(&writer, panel.as_deref()),
+                        traversal: self.traversal(),
+                        panel,
                         writer,
                     });
                 }
@@ -646,7 +686,7 @@ impl<'a> Walk<'a> {
                     path: path.clone(),
                     node: node.node.as_ref().unwrap(),
                     components: self.components().collect(),
-                    plots_before: self.tree.plots.len(),
+                    traversal: self.traversal(),
                     target: None,
                 });
                 let partition = self.add(inherited, &text.partition, &path)?;
@@ -686,7 +726,7 @@ impl<'a> Walk<'a> {
                         path: path.clone(),
                         node: container,
                         components: self.components().collect(),
-                        plots_before: self.tree.plots.len(),
+                        traversal: self.traversal(),
                         target: None,
                     });
                 }
@@ -1629,6 +1669,8 @@ fn check_alignment(tree: &Tree, group: &ScaleGroup, alignment: &Alignment) -> Re
 /// One widget: the declarations of one id, as `Widget` describes, and the declaration that
 /// merges theirs.
 pub struct WidgetGroup {
+    pub occurrence: Occurrence,
+    pub traversal: usize,
     /// The id of the widget.
     pub id: String,
     /// The shared declaration. Members retain their own summaries so the
@@ -1762,6 +1804,11 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
             None => {
                 group_of.insert(declaration.id.as_str(), groups.len());
                 groups.push(WidgetGroup {
+                    traversal: declaration.traversal,
+                    occurrence: Occurrence {
+                        id: declaration.writer.clone(),
+                        panel: declaration.panel.clone(),
+                    },
                     id: declaration.id.clone(),
                     widget: declared.clone(),
                     item: item.cloned(),

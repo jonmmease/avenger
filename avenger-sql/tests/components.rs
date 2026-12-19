@@ -1769,7 +1769,7 @@ async fn a_focusable_component_has_one_ring_unless_it_draws_its_own() {
 }
 
 #[tokio::test]
-async fn focus_and_blur_rows_expose_instance_mark_id_inside_component_body() {
+async fn a_focus_transition_names_the_current_body_with_a_dot() {
     use avenger_chart::events::{types, Event};
     let text = "\
 DECLARE seen STRING;
@@ -1786,20 +1786,100 @@ BEGIN
   FROM one_row |> AGGREGATE mark_text(text => IFNULL(last_focus_mark, 'none'), id => 'label') AS chart;
 END;
 FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
-    let events = [Event {
-        ty: types::FOCUS.to_string(),
-        mark_id: Some("my_watch".to_string()),
-        focused: Some("my_watch".to_string()),
+    for ty in [types::FOCUS, types::BLUR] {
+        let events = [Event {
+            ty: ty.to_string(),
+            mark_id: Some("my_watch".to_string()),
+            focused: (ty == types::FOCUS).then(|| "my_watch".to_string()),
+            ..Event::default()
+        }];
+        let batches = pass::run_delivery(text, &events).await;
+        let chart = &charts_of(&batches)[0];
+        assert!(
+            tables(chart).iter().any(|t| t.contains("| . ")),
+            "{:?}",
+            tables(chart)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_parent_reads_relative_domains_even_when_the_parts_can_take_focus() {
+    use avenger_chart::events::{types, Event};
+    let sql = "
+DECLARE seen STRING;
+CREATE COMPONENT point_view() OPTIONS (focusable = TRUE)
+BEGIN
+  FROM UNNEST([1.0, 2.0]) AS v |> AGGREGATE mark_symbol(x => v, id => 'points') AS chart;
+END;
+CREATE COMPONENT pair(OUT result STRING) OPTIONS (focusable = TRUE)
+BEGIN
+  SET result = (
+    FROM NEW_EVENTS(avenger.events)
+    |> WHERE type = 'key_press'
+    |> LIMIT 1
+    |> SELECT FORMAT('ends %.0f %.0f', domain.`lo.points`.x[OFFSET(0)], domain.`hi.points`.x[OFFSET(1)])
+  );
+  FROM one_row |> AGGREGATE hconcat(point_view(id => 'lo'), point_view(id => 'hi'),
+    mark_text(text => IFNULL(result, 'none'))) AS chart;
+END;
+FROM one_row |> SELECT pair(&seen, id => 'range') AS chart";
+    let outer =
+        format!("{sql}; FROM NEW_EVENTS(avenger.events) |> SELECT domain.`range.lo.points`.x");
+    let error = pass::run(&outer).await.unwrap_err().join(" ");
+    assert!(error.contains("private mark"), "{error}");
+    let event = Event {
+        ty: types::KEY_PRESS.into(),
+        focused: Some("range".into()),
+        domain_marks: vec![
+            Some("range.lo.points".into()),
+            Some("range.hi.points".into()),
+        ],
+        domain_texts: vec![
+            Some(vec![Some("12".into()), Some("24".into())]),
+            None,
+            Some(vec![Some("55".into()), Some("66".into())]),
+            None,
+        ],
         ..Event::default()
-    }];
-    let batches = pass::run_delivery(text, &events).await;
-    let charts = charts_of(&batches);
-    assert_eq!(charts.len(), 1);
-    assert!(
-        tables(&charts[0]).iter().any(|t| t.contains("my_watch")),
-        "{:#?}",
-        tables(&charts[0])
-    );
+    };
+    let batches = pass::run_delivery(sql, &[event]).await;
+    let table = tables(&charts_of(&batches)[0]);
+    assert!(table.iter().any(|t| t.contains("ends 12 66")), "{table:?}");
+}
+
+#[tokio::test]
+async fn focused_distinguishes_self_from_a_part_with_the_same_name_as_the_caller() {
+    use avenger_chart::events::{types, Event};
+    for caller in ["lo", "other"] {
+        let sql = format!(
+            "
+DECLARE seen STRING;
+CREATE COMPONENT button() OPTIONS (focusable = TRUE)
+BEGIN
+  FROM one_row |> SELECT text_box('button') AS chart;
+END;
+CREATE COMPONENT pair(OUT result STRING) OPTIONS (focusable = TRUE)
+BEGIN
+  SET result = (FROM NEW_EVENTS(avenger.events)
+    |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq));
+  FROM one_row |> AGGREGATE hconcat(button(id => 'lo'), button(id => 'long'),
+    mark_text(text => IFNULL(result, 'none'))) AS chart;
+END;
+FROM one_row |> SELECT pair(&seen, id => '{caller}') AS chart"
+        );
+        let events = ["", ".lo", ".long.gain", ".gain"].map(|suffix| Event {
+            ty: types::CURSOR_MOVED.into(),
+            focused: Some(format!("{caller}{suffix}")),
+            ..Event::default()
+        });
+        let batches = pass::run_delivery(&sql, &events).await;
+        let table = tables(&charts_of(&batches)[0]);
+        assert!(
+            table.iter().any(|t| t.contains("./lo/long/gain")),
+            "{table:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1966,11 +2046,6 @@ fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
         (
             format!("{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x', id => 'a', controls => [knob(1, id => 'a')]) AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart"),
             "In c: the id `a` names a mark of the view of component c and this instance of component knob, which its events would not tell apart",
-            "c(id => 'one')",
-        ),
-        (
-            "CREATE COMPONENT keys() OPTIONS (focusable = TRUE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'k') AS chart; END;\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT keys() AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart".to_string(),
-            "In c: Component keys takes the keyboard focus, and reads the keys while component c has it, which takes no focus",
             "c(id => 'one')",
         ),
         (
@@ -2519,7 +2594,11 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
                         .map(|s| (s.id.as_str(), ScopeKind::Tool)),
                 )
                 .collect();
-            (layer.identity.name(), scopes, layer.layer.focusable())
+            (
+                layer.identity.name(),
+                scopes,
+                layer.layer.scopes().iter().any(|s| s.focusable()),
+            )
         })
         .collect();
     assert_eq!(
@@ -3566,7 +3645,7 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     let Some(avenger_chart::proto::node::Node::Component(scope)) = &child.node else {
         panic!()
     };
-    assert!(scope.focusable);
+    assert!(scope.scope.as_ref().unwrap().focusable());
     assert_eq!(scope.scope.as_ref().unwrap().id, "inside");
     let grouped = chart(
         "IMPORT MODULE avenger.controls.checkbox;

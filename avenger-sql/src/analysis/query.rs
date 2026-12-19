@@ -818,9 +818,9 @@ impl Pass<'_> {
             .map(|col| {
                 let logged = Expr::Column(col.column.clone());
                 match col.name.as_str() {
-                    events::MARK_ID if !self.instances.is_empty() => self
-                        .instance_mark_id(logged, &qualifier)
-                        .alias_qualified(Some(qualifier.clone()), events::MARK_ID),
+                    events::MARK_ID | events::FOCUSED if !self.instances.is_empty() => self
+                        .event_name(logged, &qualifier, col.name == events::FOCUSED)
+                        .alias_qualified(Some(qualifier.clone()), col.name.clone()),
                     events::VARIABLE if self.instance.is_some() => self
                         .instance_variable_names(logged)
                         .alias_qualified(Some(qualifier.clone()), events::VARIABLE),
@@ -957,85 +957,80 @@ impl Pass<'_> {
         target.clone().is_null().and(allowed).or(target.eq(key))
     }
 
-    /// The filter of the rows of the keys and of the focus of a read of the events in a body: a
-    /// focusable instance reads the rows of the keys while it has the focus, and its own `focus`
-    /// and `blur` rows, and another instance reads none of them. A focusable part of an instance
-    /// reads them while the instance of the script that holds it has the focus, which its parent
-    /// gates by the arguments of its call. The script reads every row.
+    /// Route on the qualified occurrence before projecting names into the reader's scope.
     fn instance_key_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
         use avenger_chart::events::{self, types};
         let instance = &self.instances[self.instance?];
-        let root = &self.instances[self.root_instance(self.instance?)];
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         let of = |names: &[&str], negated: bool| {
             let names = names.iter().map(|name| lit(*name)).collect();
             log(events::TYPE).in_list(names, negated)
         };
         let others = of(&super::component::KEYBOARD_TYPES, true);
-        let focusable = (instance.definition.as_ref()).is_some_and(|component| component.focusable);
+        let focusable = instance
+            .definition
+            .as_ref()
+            .is_some_and(|component| component.focus != avenger_chart::proto::Focus::None);
         if !focusable {
             return Some(others);
         }
-        let id = lit(root.id.clone());
+        let id = lit(instance.id.clone());
         let keys = of(&[types::KEY_PRESS, types::KEY_RELEASE], false)
+            .and(log(events::CANCELED_KEY).is_false())
             .and(log(events::FOCUSED).eq(id.clone()));
         let focus = of(&[types::FOCUS, types::BLUR], false).and(log(events::MARK_ID).eq(id));
-        Some(others.or(self.local_event(qualifier, events::FOCUS_PANEL, keys.or(focus))))
+        Some(
+            others
+                .or(self.local_event(qualifier, events::FOCUS_PANEL, keys))
+                .or(self.local_event(qualifier, events::PANEL, focus)),
+        )
     }
 
-    /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
-    /// instance qualified by the instance: in a body, the instance's own ids of its marks, the
-    /// local id of a private part of the instance for a mark of the part's view, the root
-    /// instance's id for `focus` and `blur` rows, and `NULL` for another mark, and in the script,
-    /// the id of the instance for a mark of its view.
-    fn instance_mark_id(
+    /// The script sees the public root. A body sees itself as '.', an immediate
+    /// part by its local name, and its own marks and widgets by their declared IDs.
+    fn event_name(
         &self,
         logged: Expr,
         qualifier: &datafusion::common::TableReference,
+        focused: bool,
     ) -> Expr {
-        use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
-        let of = |id: &str| {
-            self.local_event(
-                qualifier,
-                avenger_chart::events::PANEL,
-                starts_with(logged.clone(), lit(format!("{id}."))),
-            )
+        use avenger_chart::events::{self, types};
+        use datafusion::functions::expr_fn::{starts_with, substr};
+        let panel = if focused {
+            events::FOCUS_PANEL
+        } else {
+            events::PANEL
         };
-        match self.instance {
-            Some(instance) => {
-                let id = &self.instances[instance].id;
-                let root_id = &self.instances[self.root_instance(instance)].id;
-                let start = lit(id.chars().count() as i64 + 2);
-                // The parts first, whose ids start with the instance's.
-                let mut arms: Vec<(Expr, Expr)> = (self.instances.iter())
-                    .filter(|part| part.parent == Some(instance))
-                    .map(|part| (of(&part.id), lit(part.local.clone())))
-                    .collect();
-                arms.push((of(id), substr(logged.clone(), start)));
-                arms.push((logged.clone().eq(lit(root_id.clone())), logged.clone()));
-                let mut arms = arms.into_iter();
-                let (when, then) = arms.next().expect("the instance's own arm");
-                let mut case = datafusion::logical_expr::when(when, then);
-                for (when, then) in arms {
-                    case.when(when, then);
-                }
-                case.end().unwrap_or(logged)
+        let inside = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
+        let matches = |id: &str| logged.clone().eq(lit(id.to_owned())).or(inside(id));
+        let Some(instance) = self.instance else {
+            let mut roots = self.instances.iter().filter(|part| part.parent.is_none());
+            let Some(first) = roots.next() else {
+                return logged;
+            };
+            let mut case =
+                datafusion::logical_expr::when(matches(&first.id), lit(first.id.clone()));
+            for root in roots {
+                case.when(matches(&root.id), lit(root.id.clone()));
             }
-            None => {
-                let mut ids = (self.instances.iter())
-                    .filter(|instance| instance.parent.is_none())
-                    .map(|instance| &instance.id);
-                let Some(first) = ids.next() else {
-                    return logged;
-                };
-                let case = (ids.fold(
-                    datafusion::logical_expr::when(of(first), lit(first.clone())),
-                    |mut case, id| case.when(of(id), lit(id.clone())),
-                ))
-                .otherwise(logged.clone());
-                case.unwrap_or(logged)
-            }
+            return case
+                .otherwise(logged.clone())
+                .expect("event names are strings");
+        };
+        let id = &self.instances[instance].id;
+        let local = |expr| self.local_event(qualifier, panel, expr);
+        let mut own = logged.clone().eq(lit(id.clone()));
+        if !focused {
+            let ty = Expr::Column(Column::new(Some(qualifier.clone()), events::TYPE));
+            own = own.and(ty.in_list(vec![lit(types::FOCUS), lit(types::BLUR)], false));
         }
+        let mut case = datafusion::logical_expr::when(local(own), lit("."));
+        for part in self.instances.iter().filter(|p| p.parent == Some(instance)) {
+            case.when(local(matches(&part.id)), lit(part.local.clone()));
+        }
+        let start = lit(id.chars().count() as i64 + 2);
+        case.when(local(inside(id)), substr(logged, start));
+        case.end().expect("event names are strings")
     }
 
     /// The rows of the table of `INFORMATION_SCHEMA` at `names`, a path whose name before the

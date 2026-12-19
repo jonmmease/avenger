@@ -1,51 +1,32 @@
 MODULE steppers;
 
--- A value that a click on the minus or the plus button steps from `start`, held between `low`
--- and `high` at every step. The arrow keys step it while the instance that holds it has the focus
--- and the last click inside the instance was on this knob, or before any click inside it when
--- `active`. A click on a sibling part arrives while the instance has the focus with `mark_id` NULL,
--- whereas clicks outside the instance carry another `focused` id or NULL. The public components of
--- the module call it, and the script calls none.
+-- Each knob handles its own buttons and receives arrow keys while focused.
 CREATE PRIVATE COMPONENT knob(
     OUT v FLOAT64,
     start FLOAT64 NOT AGGREGATE,
     step FLOAT64 NOT AGGREGATE,
     low FLOAT64 NOT AGGREGATE,
     high FLOAT64 NOT AGGREGATE,
-    label STRING NOT AGGREGATE,
-    active BOOL DEFAULT TRUE NOT AGGREGATE,
-    shared BOOL DEFAULT FALSE NOT AGGREGATE
+    label STRING NOT AGGREGATE
 )
 OPTIONS (focusable = TRUE)
 BEGIN
     DECLARE amount FLOAT64;
-    DECLARE current_knob BOOL;
-    DECLARE host_id STRING;
     CREATE EVENT STREAM actions AS (
         FROM avenger.events
-        |> WHERE type IN ('click', 'focus')
+        |> WHERE (type = 'click' AND mark_id IN ('up', 'down'))
           OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
-        |> SELECT type AS kind, mark_id AS mark, focused AS who,
-            CASE
-              WHEN type = 'click' AND mark_id = 'up' THEN 1
-              WHEN type = 'click' AND mark_id = 'down' THEN -1
-              WHEN type = 'key_press' AND key IN ('ArrowRight', 'ArrowUp') THEN 1
-              WHEN type = 'key_press' THEN -1
-              ELSE 0
-            END AS delta
+        |> SELECT CASE
+            WHEN type = 'click' THEN IF(mark_id = 'up', 1, -1)
+            WHEN key IN ('ArrowRight', 'ArrowUp') THEN 1
+            ELSE -1
+        END AS delta
     );
-    SET (amount, current_knob, host_id) = ARRAY(
-        FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT STRUCT(kind, mark, who, delta)
+    SET amount = ARRAY(
+        FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT delta
     ).ARRAY_REDUCE(
-        STRUCT(GREATEST(low, LEAST(high, IFNULL(amount, start))) AS pos,
-            IFNULL(current_knob, active) AS chosen, host_id AS host),
-        (s, e) -> STRUCT(
-            IF((e.kind = 'click' AND e.mark IS NOT NULL) OR (e.kind = 'key_press' AND s.chosen),
-                GREATEST(low, LEAST(high, s.pos + e.delta * step)), s.pos),
-            CASE WHEN e.kind = 'click' AND e.mark IS NOT NULL THEN TRUE
-                 WHEN shared AND e.kind = 'click' AND e.who = s.host THEN FALSE
-                 ELSE s.chosen END,
-            IF(e.kind IN ('key_press', 'focus'), e.who, s.host))
+        GREATEST(low, LEAST(high, IFNULL(amount, start))),
+        (pos, delta) -> GREATEST(low, LEAST(high, pos + delta * step))
     );
     SET v = amount;
     FROM one_row
@@ -77,13 +58,11 @@ CREATE PUBLIC COMPONENT stepper(
     high FLOAT64 NOT AGGREGATE,
     label STRING NOT AGGREGATE
 )
-OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row |> SELECT knob(&v, start, step, low, high, label) AS chart;
 END;
 
--- A range, as two knobs: the arrow keys step the knob that the reader clicked last, and the lower
--- one before any click, which `active` gives it.
+-- Tab visits each end of the range.
 CREATE PUBLIC COMPONENT range_stepper(
     OUT lo FLOAT64,
     OUT hi FLOAT64,
@@ -93,11 +72,10 @@ CREATE PUBLIC COMPONENT range_stepper(
     lo_label STRING NOT AGGREGATE,
     hi_label STRING NOT AGGREGATE
 )
-OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
     |> SELECT vconcat(
-        knob(&lo, low, step, low, high, lo_label, TRUE, TRUE, id => 'lo'),
-        knob(&hi, high, step, low, high, hi_label, FALSE, TRUE, id => 'hi'),
+        knob(&lo, low, step, low, high, lo_label, id => 'lo'),
+        knob(&hi, high, step, low, high, hi_label, id => 'hi'),
     ) AS chart;
 END;
