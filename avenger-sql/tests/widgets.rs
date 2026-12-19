@@ -1761,3 +1761,11 @@ async fn interval_widget_domains_and_steps_must_be_exact() {
         assert!(error.contains("whole number of milliseconds"), "{error}");
     }
 }
+
+#[tokio::test]
+async fn a_widget_cannot_take_the_self_name() {
+    let sql = "DECLARE enabled BOOL DEFAULT TRUE;
+        FROM one_row |> AGGREGATE checkbox(&enabled, id => '.') AS chart";
+    let error = pass::run(&with_imports(sql)).await.unwrap_err().join(" ");
+    assert!(error.contains("cannot name a widget"), "{error}");
+}

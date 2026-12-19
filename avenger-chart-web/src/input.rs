@@ -122,6 +122,7 @@ pub fn key(key: &str, state: ElementState) -> Option<WindowEvent> {
         _ => None,
     };
     Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key,
         state,
         text,
@@ -236,7 +237,11 @@ impl Touches {
         if self.tap.is_some_and(|(tap, _)| tap == id) {
             self.tap = None;
         }
-        self.end(id)
+        if self.end(id).is_empty() {
+            Vec::new()
+        } else {
+            vec![WindowEvent::MouseCancel]
+        }
     }
 
     /// Removes the finger `id`, and ends the drag of two fingers when it was one of them.

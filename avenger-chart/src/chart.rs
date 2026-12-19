@@ -142,7 +142,7 @@ impl Chart {
     /// however a host shows it, as its image does, since its modes change only by a widget or by
     /// its host.
     pub fn is_interactive(&self) -> bool {
-        node_is_interactive(self.root(), true)
+        node_is_interactive(self.root())
     }
 
     /// The selections of the chart, in the order of their names.
@@ -211,27 +211,26 @@ impl Chart {
     }
 
     /// A component owns one focus stop around its box. A tool draws in its host plot.
-    pub fn focusable(mut self) -> Self {
-        if let Some(proto::node::Node::Component(c)) =
-            self.message.root.as_mut().and_then(|r| r.node.as_mut())
-        {
-            c.focusable = true;
-        } else {
-            self.each_plot(false, &mut |plot| {
-                each_layer!(plot, |layer| layer.focusable = true)
-            });
-        }
-        self
+    pub fn focusable(self) -> Self {
+        self.with_focus(proto::Focus::Ring)
     }
 
-    pub fn own_focus_ring(mut self) -> Self {
+    pub fn own_focus_ring(self) -> Self {
+        self.with_focus(proto::Focus::OwnRing)
+    }
+
+    fn with_focus(mut self, focus: proto::Focus) -> Self {
         if let Some(proto::node::Node::Component(c)) =
             self.message.root.as_mut().and_then(|r| r.node.as_mut())
         {
-            c.own_focus_ring = true;
+            c.scope.as_mut().expect("valid component").set_focus(focus);
         } else {
             self.each_plot(false, &mut |plot| {
-                each_layer!(plot, |layer| layer.own_focus_ring = true)
+                each_layer!(plot, |layer| {
+                    if let Some(scope) = layer.scopes.first_mut() {
+                        scope.set_focus(focus);
+                    }
+                })
             });
         }
         self
@@ -334,8 +333,6 @@ impl Chart {
             self.each_plot(false, &mut |plot| {
                 each_layer!(plot, |layer| {
                     layer.scopes.insert(0, scope.clone());
-                    layer.focusable = false;
-                    layer.own_focus_ring = false;
                 });
             });
         }
@@ -458,15 +455,21 @@ impl Chart {
     }
 }
 
+impl proto::Scope {
+    pub fn focusable(&self) -> bool {
+        self.focus() != proto::Focus::None
+    }
+}
+
 /// Whether `node` or a node below it declares a tool or a widget.
-fn node_is_interactive(node: &proto::Node, public: bool) -> bool {
+fn node_is_interactive(node: &proto::Node) -> bool {
     use proto::node::Node;
-    let child = |n: &proto::Node| node_is_interactive(n, public);
+    let child = node_is_interactive;
     match &node.node {
         Some(Node::Component(c)) => {
-            (public && c.focusable) || c.children.iter().any(|n| node_is_interactive(n, false))
+            c.scope.as_ref().is_some_and(proto::Scope::focusable) || c.children.iter().any(child)
         }
-        Some(Node::Plot(plot)) => plot_is_interactive(plot, public),
+        Some(Node::Plot(plot)) => plot_is_interactive(plot),
         Some(Node::Concat(concat)) => concat.children.iter().any(child),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(child),
         Some(Node::Layout(p)) => p.interactive || p.children.iter().any(child),
@@ -477,19 +480,23 @@ fn node_is_interactive(node: &proto::Node, public: bool) -> bool {
 }
 
 /// Whether `plot`, a layer of it, or a guide of it declares a tool or a widget.
-fn plot_is_interactive(plot: &proto::Plot, public: bool) -> bool {
+fn plot_is_interactive(plot: &proto::Plot) -> bool {
     use proto::plot::Coord;
     !plot.tools.is_empty()
-        || plot.controls.iter().any(|n| node_is_interactive(n, public))
+        || plot.controls.iter().any(node_is_interactive)
         || match &plot.coord {
-            Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
-                .any(|layer| (public && layer.focusable) || !layer.tools.is_empty()),
-            Some(Coord::Canvas(canvas)) => (canvas.layers.iter())
-                .any(|layer| (public && layer.focusable) || !layer.tools.is_empty()),
-            Some(Coord::Polar(polar)) => (polar.layers.iter())
-                .any(|layer| (public && layer.focusable) || !layer.tools.is_empty()),
-            Some(Coord::Geo(geo)) => (geo.layers.iter())
-                .any(|layer| (public && layer.focusable) || !layer.tools.is_empty()),
+            Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter()).any(|layer| {
+                layer.scopes.iter().any(proto::Scope::focusable) || !layer.tools.is_empty()
+            }),
+            Some(Coord::Canvas(canvas)) => (canvas.layers.iter()).any(|layer| {
+                layer.scopes.iter().any(proto::Scope::focusable) || !layer.tools.is_empty()
+            }),
+            Some(Coord::Polar(polar)) => (polar.layers.iter()).any(|layer| {
+                layer.scopes.iter().any(proto::Scope::focusable) || !layer.tools.is_empty()
+            }),
+            Some(Coord::Geo(geo)) => (geo.layers.iter()).any(|layer| {
+                layer.scopes.iter().any(proto::Scope::focusable) || !layer.tools.is_empty()
+            }),
             None => false,
         }
 }

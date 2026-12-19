@@ -84,7 +84,6 @@ pub(crate) fn component(
     kind: avenger_chart::proto::ScopeKind,
     guide: Option<&str>,
     inherit: &[avenger_chart::proto::Channel],
-    focus: Focus,
 ) -> Expr {
     use datafusion::logical_expr::lit;
     use prost::Message;
@@ -92,7 +91,6 @@ pub(crate) fn component(
         value,
         lit(scope.encode_to_vec()),
         lit(guide.unwrap_or("")),
-        lit(focus.as_str()),
         lit(inherit
             .iter()
             .map(|c| c.field_name())
@@ -100,36 +98,6 @@ pub(crate) fn component(
             .join(",")),
         lit(kind == avenger_chart::proto::ScopeKind::Tool),
     ])
-}
-
-/// Whether an instance of a component takes the keyboard focus, and who draws its focus ring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Focus {
-    /// The instance never has the focus.
-    None,
-    /// The instance takes the focus, and the app draws its ring.
-    Ring,
-    /// The instance takes the focus, and its view draws its own ring.
-    OwnRing,
-}
-
-impl Focus {
-    /// The literal that carries the focus to the call of `$component`.
-    fn as_str(self) -> &'static str {
-        match self {
-            Focus::None => "",
-            Focus::Ring => "ring",
-            Focus::OwnRing => "own_ring",
-        }
-    }
-
-    fn from_str(focus: &str) -> Self {
-        match focus {
-            "ring" => Focus::Ring,
-            "own_ring" => Focus::OwnRing,
-            _ => Focus::None,
-        }
-    }
 }
 
 /// The string literal of the argument `index` of a call of `$component`, or an error that names
@@ -213,7 +181,7 @@ impl ScalarUDFImpl for Component {
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
         use avenger_chart::proto::ScopeKind;
-        let kind = match args.args.get(5) {
+        let kind = match args.args.get(4) {
             Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Boolean(Some(true)))) => {
                 ScopeKind::Tool
             }
@@ -222,7 +190,7 @@ impl ScalarUDFImpl for Component {
             }
             _ => return Err(exec_datafusion_err!("invalid component scope")),
         };
-        let inherit = literal_str(&args, 4, "inherited channels")?
+        let inherit = literal_str(&args, 3, "inherited channels")?
             .split_terminator(',')
             .map(|name| {
                 avenger_chart::resolve::inheritable_channels()
@@ -230,7 +198,6 @@ impl ScalarUDFImpl for Component {
                     .ok_or_else(|| exec_datafusion_err!("invalid inherited channel {name}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         map_views(&args, side.is_some(), |chart| {
             if kind == ScopeKind::Tool {
                 match &chart.root().node {
@@ -259,11 +226,7 @@ impl ScalarUDFImpl for Component {
                     .map_err(|e| exec_datafusion_err!("component `{id}`: {e}"))?,
                 _ => chart,
             };
-            Ok(match focus {
-                Focus::None => chart,
-                Focus::Ring => chart.focusable(),
-                Focus::OwnRing => chart.focusable().own_focus_ring(),
-            })
+            Ok(chart)
         })
     }
 }

@@ -114,14 +114,8 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 // breakpoint while the current layout is invalid.
                 state.plots.clear();
                 state.boxes.clear();
-                state.stops.clear();
-                events::move_focus(state, None, None, scenes.time());
+                state.reconcile_controls(Vec::new(), scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
-                state
-                    .controls
-                    .set(Vec::new(), &mut state.keyboard, state.host_focused);
-                state.keyboard = None;
-                state.capture.sync_focus(&state.keyboard);
                 selections::refocus(state);
                 state.content_size = None;
                 state.min_width = None;
@@ -141,21 +135,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.boxes = evaluated.boxes;
-        state.stops = crate::focus::stops(&state.plots, &state.boxes);
-        // Deliver blur to the previous recipients before removing hidden tools.
-        if let Some(crate::focus::KeyboardFocus::Instance(id)) = &state.keyboard {
-            if !state.stops.contains(id) {
-                events::move_focus(state, None, None, scenes.time());
-            }
-        }
+        // Deliver blur to the previous recipients before retiring a hidden tool.
+        state.reconcile_controls(evaluated.widgets, scenes.time());
         state
             .capture
             .reconcile(&state.plots, &state.boxes, || scenes.time());
         state.warnings = evaluated.warnings;
-        state
-            .controls
-            .set(evaluated.widgets, &mut state.keyboard, state.host_focused);
-        state.capture.sync_focus(&state.keyboard);
         selections::refocus(state);
         scenes.set(
             CHART_SCENE,

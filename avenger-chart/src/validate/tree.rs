@@ -93,12 +93,8 @@ impl Checker<'_> {
                 let path = &format!("{path}.component");
                 scopes(c.scope.as_slice(), path)?;
                 self.values.partition(&c.partition, path)?;
-                if c.scope.is_none() || c.children.len() != 1 || (c.own_focus_ring && !c.focusable)
-                {
-                    return Err(fail(
-                        path,
-                        "a component needs one child and a scope, and only a focusable component can draw its own ring",
-                    ));
+                if c.scope.is_none() || c.children.len() != 1 {
+                    return Err(fail(path, "a component needs one child and a scope"));
                 }
                 self.node(
                     &c.children[0],
@@ -425,20 +421,6 @@ impl Checker<'_> {
                 return Err(fail(
                     &path,
                     "a layer that declares a selection has an id, which its clauses name",
-                ));
-            }
-            if layer.focusable() && layer.scopes().is_empty() {
-                return Err(fail(
-                    &path,
-                    "a focusable layer is of the view of a scoped instance, which takes the \
-                     focus, so it has at least one scope",
-                ));
-            }
-            if layer.own_focus_ring() && !layer.focusable() {
-                return Err(fail(
-                    &path,
-                    "a layer with its own focus ring is of the view of a focusable instance, \
-                     whose ring it draws, so it is focusable",
                 ));
             }
             scopes(layer.scopes(), &path)?;

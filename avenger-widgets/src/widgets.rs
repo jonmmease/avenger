@@ -76,6 +76,12 @@ impl<State> WidgetList<State> {
         self.index.get(id).map(|item| item.position)
     }
 
+    /// Whether a visible control can receive keyboard focus.
+    pub fn can_focus(&self, index: usize, app: &State) -> bool {
+        let widget = &self.widgets[index];
+        widget.focusable() && widget.enabled(app)
+    }
+
     /// Find the new position of a previous focus or press if its control survived.
     pub fn remap(&self, previous: &Self, position: usize) -> Option<usize> {
         let id = previous.widgets.get(position)?.id();

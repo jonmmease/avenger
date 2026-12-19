@@ -26,6 +26,7 @@ async fn capturing(chart: Chart) -> AvengerApp<ChartAppState> {
 
 fn press(key: Key) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key,
         state: ElementState::Pressed,
         text: None,
@@ -131,6 +132,7 @@ async fn the_tab_key_moves_the_focus_through_the_instances_in_the_order_of_the_c
             press(shift),
             tab(),
             WindowEvent::KeyboardInput(WindowKeyboardInput {
+                repeat: false,
                 key: shift,
                 state: ElementState::Released,
                 text: None,
@@ -182,7 +184,13 @@ async fn the_panels_of_one_instance_are_one_stop() {
     let panels = |ty: &str| {
         rows.iter()
             .filter(|e| e.ty == ty)
-            .filter_map(|e| e.focus_panel.clone())
+            .filter_map(|e| {
+                if ty == types::BLUR {
+                    e.panel.clone()
+                } else {
+                    e.focus_panel.clone()
+                }
+            })
             .collect::<Vec<_>>()
     };
     let keys = panels(types::KEY_PRESS);
@@ -197,7 +205,13 @@ async fn the_panels_of_one_instance_are_one_stop() {
     assert_eq!(panels(types::BLUR), expected);
     assert_eq!(&panels(types::FOCUS)[..2], expected);
     // There was no pointer position during the keyboard transitions.
-    assert!(rows.iter().all(|row| row.panel.is_none()));
+    assert!(rows
+        .iter()
+        .filter(|row| row.ty == types::KEY_PRESS)
+        .all(|row| row.panel.is_none()));
+    let blur = rows.iter().find(|e| e.ty == types::BLUR).unwrap();
+    assert_eq!(blur.panel.as_ref(), Some(&keys[0]));
+    assert_eq!(blur.focus_panel.as_ref(), Some(&keys[1]));
     assert_ne!(keys[0], keys[1]);
     let mut app = capturing(chart(false).with_scope("panels", kind).focusable()).await;
     assert!(app.state().plots().len() > 1);
@@ -310,6 +324,7 @@ async fn the_focus_moves_between_an_instance_and_the_widgets() {
         press(Key::Named(NamedKey::Shift)),
         tab(),
         WindowEvent::KeyboardInput(WindowKeyboardInput {
+            repeat: false,
             key: Key::Named(NamedKey::Shift),
             state: ElementState::Released,
             text: None,
@@ -514,8 +529,14 @@ async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_i
     send(&mut app, [tab()]).await;
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
     // A press gives the focus without its ring, and a modifier keeps it hidden.
+    send(&mut app, [press(Key::Character('A'))]).await;
     send(&mut app, click).await;
-    send(&mut app, [press(Key::Named(NamedKey::Shift))]).await;
+    // A canceled repeat cannot reveal the new owner's ring, even after a Shift change.
+    let mut repeat = press(Key::Character('a'));
+    if let WindowEvent::KeyboardInput(event) = &mut repeat {
+        event.repeat = true;
+    }
+    send(&mut app, [repeat, press(Key::Named(NamedKey::Shift))]).await;
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
     // Another key shows it.
     send(&mut app, [press(Key::Character('a'))]).await;
@@ -594,7 +615,7 @@ async fn clicking_below_the_plot_focuses_the_whole_mixed_component() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_instance_with_private_parts_is_one_stop_with_one_outer_ring() {
+async fn a_parent_precedes_its_focusable_part_and_each_owns_its_ring() {
     let cars = cars();
     let parts = column([
         instance(cars.clone(), "lo", true).own_focus_ring(),
@@ -606,7 +627,7 @@ async fn an_instance_with_private_parts_is_one_stop_with_one_outer_ring() {
     let (mut app, updates, _) = app(chart).await;
     updates.capture_events(true);
     app.refresh().await;
-    // Tab moves from the entire range to the next instance.
+    // The parent has its own stop before the low knob.
     assert_eq!(
         moves(&mut app, [tab()]).await,
         [
@@ -619,11 +640,14 @@ async fn an_instance_with_private_parts_is_one_stop_with_one_outer_ring() {
         moves(&mut app, [tab()]).await,
         [
             row(types::KEY_PRESS, None, Some("range")),
-            row(types::BLUR, Some("range"), Some("after")),
-            row(types::FOCUS, Some("after"), Some("after"))
+            row(types::BLUR, Some("range"), Some("range.lo")),
+            row(types::FOCUS, Some("range.lo"), Some("range.lo"))
         ]
     );
-    // The outline of the outer instance styles the ring of its parts.
+    assert!(rings(&app).is_empty(), "the low knob draws its own ring");
+    let rows = moves(&mut app, [tab()]).await;
+    assert!(rows.contains(&row(types::FOCUS, Some("after"), Some("after"))));
+    // Reenter the parent with its own outline style.
     send(
         &mut app,
         [
@@ -743,7 +767,8 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
         [
             moved(at),
             mouse(ElementState::Pressed),
-            press(Key::Character('a')),
+            // Two eligible tools share the empty plot. Tab selects the first.
+            tab(),
         ],
     )
     .await;
@@ -973,7 +998,7 @@ async fn toolbar_focus(floating: bool) {
     )
     .await;
     assert!(
-        rows.contains(&row(types::FOCUS, Some("outer"), Some("outer"))),
+        rows.contains(&row(types::FOCUS, Some("outer.first"), Some("outer.first"))),
         "{rows:?}"
     );
     assert_eq!(rings(&app).len(), 1);
@@ -1158,7 +1183,7 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
             label_center = Some([x + w / 2., y + h / 2.]);
         }
     }
-    // When the host itself is a component, its private label belongs to it.
+    // A direct label hit takes precedence over the enclosing component.
     let mut app = capturing(chart.with_scope("player", ScopeKind::Component).focusable()).await;
     let rows = moves(
         &mut app,
@@ -1170,7 +1195,329 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
     )
     .await;
     assert!(
-        rows.contains(&row(types::FOCUS, Some("player"), Some("player"))),
+        rows.contains(&row(
+            types::FOCUS,
+            Some("player.check"),
+            Some("player.check")
+        )),
         "{rows:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_interleaves_sql_and_widgets_in_both_directions() {
+    let controls = |id: &str| {
+        let weights = cars().column_by_name("weight").unwrap().clone();
+        let slider = Widget::slider(
+            SliderWidget::new(
+                id,
+                WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(weights))),
+            )
+            .step(100.),
+        )
+        .id(id);
+        NodeBuilder::from(
+            Plot::cartesian([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .widgets(vec![slider]),
+        )
+    };
+    let chart = Chart::builder(Concat::new(Direction::Column).children([
+        NodeBuilder::from(instance(cars(), "first", true)),
+        controls("a"),
+        NodeBuilder::from(instance(cars(), "second", true)),
+        // A shared slider keeps its first position, even when traversing in reverse.
+        controls("a"),
+        controls("b"),
+    ]))
+    .variables([Variable::new("a", 1800.), Variable::new("b", 1800.)])
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    let mut prediction = app.state().kept_keys();
+    for (i, id) in ["first", "a", "second", "b"].iter().enumerate() {
+        assert!(prediction.tab);
+        prediction.advance(true);
+        let right = Key::Named(NamedKey::ArrowRight);
+        send(&mut app, [tab()]).await;
+        if i > 0 {
+            // Holding an arrow through Tab cannot step the next slider or
+            // activate the next SQL control. The script still observes the repeat.
+            let mut repeated = press(right);
+            if let WindowEvent::KeyboardInput(event) = &mut repeated {
+                event.repeat = true;
+            }
+            send(&mut app, [repeated]).await;
+            let events = app.state_mut().take_events();
+            assert!(events.last().unwrap().canceled_key);
+        }
+        send(&mut app, [press(right)]).await;
+        let events = app.state_mut().take_events();
+        let last = events.last().unwrap();
+        assert_eq!(last.focused.as_deref(), Some(*id));
+        assert!(!last.canceled_key);
+        if let Some(widget) = app.state().widgets().iter().find(|w| w.id == *id) {
+            assert_eq!(
+                app.state().evaluator().widget_value(widget),
+                avenger_chart_app::WidgetValue::Number(1900.)
+            );
+        }
+        let keys = app.state().kept_keys();
+        assert_eq!(keys.tab, i != 3);
+        assert_eq!(keys.shift_tab, i != 0);
+        assert_eq!(keys, prediction);
+    }
+    prediction.advance(true);
+    assert!(!prediction.focused);
+    prediction.advance(false);
+    assert_eq!(prediction, app.state().kept_keys());
+    send(&mut app, [press(Key::Named(NamedKey::Shift))]).await;
+    for id in ["second", "a", "first"] {
+        send(&mut app, [tab(), press(Key::Character('a'))]).await;
+        let events = app.state_mut().take_events();
+        assert_eq!(events.last().unwrap().focused.as_deref(), Some(id));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_press_cannot_transfer_or_rearm_when_its_owner_returns() {
+    let mut app = capturing(column([
+        instance(cars(), "a", true),
+        instance(cars(), "b", true),
+    ]))
+    .await;
+    let space = |state, repeat| {
+        WindowEvent::KeyboardInput(WindowKeyboardInput {
+            state,
+            repeat,
+            key: Key::Named(NamedKey::Space),
+            text: None,
+        })
+    };
+    use ElementState::{Pressed, Released};
+    send(
+        &mut app,
+        [
+            tab(),
+            space(Pressed, false),
+            space(Pressed, true),
+            tab(),
+            space(Pressed, true),
+            tab(),
+            tab(),
+            space(Released, false),
+            space(Pressed, false),
+            space(Released, false),
+            // The release of a press that happened outside the chart is also inert.
+            space(Released, false),
+        ],
+    )
+    .await;
+    let flags: Vec<_> = app
+        .state_mut()
+        .take_events()
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some("Space"))
+        .map(|e| e.canceled_key)
+        .collect();
+    assert_eq!(flags, [false, false, true, true, false, false, true]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pointer_cancellation_keeps_keyboard_focus() {
+    let mut app = capturing(instance(cars(), "a", true)).await;
+    let at = center(&app, 0);
+    let rows = moves(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            WindowEvent::MouseCancel,
+            press(Key::Named(NamedKey::Escape)),
+            WindowEvent::WindowFocused(false),
+        ],
+    )
+    .await;
+    assert_eq!(
+        rows,
+        [
+            row(types::FOCUS, Some("a"), Some("a")),
+            row(types::KEY_PRESS, None, Some("a")),
+            row(types::BLUR, Some("a"), None)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_waits_for_the_previous_owner_to_disappear() {
+    for (keep, host) in [(true, true), (false, true), (false, false)] {
+        let button = instance(cars(), "button", true);
+        let (mut app, updates, _) = app(button.clone()).await;
+        updates.capture_events(true);
+        app.refresh().await;
+        app.state_mut().set_host_focused(host);
+        if host {
+            send(&mut app, [tab()]).await;
+        }
+        app.state_mut().take_events();
+        let editor = Widget::text_input(TextInputWidget::new("name").autofocus(true)).id("editor");
+        let mut children = vec![];
+        if keep {
+            children.push(NodeBuilder::from(button));
+        }
+        children.push(WidgetNode::new(editor).into());
+        let chart = Chart::builder(Concat::new(Direction::Column).children(children))
+            .variables([Variable::new("name", "")])
+            .build()
+            .unwrap();
+        updates.send(chart);
+        refresh_until(&mut app, |a| !a.state().widgets().is_empty()).await;
+        let keys = app.state().kept_keys();
+        assert_eq!(keys.focused, host);
+        assert_eq!(keys.text_input, !keep && host);
+        if keep {
+            let mut queued = keys;
+            queued.advance(true);
+            assert!(queued.text_input && !queued.navigation && !queued.tab);
+            queued.blur();
+            assert!(!queued.focused && !queued.text_input);
+            queued.advance(false);
+            assert!(queued.text_input);
+        }
+        let rows = app.state_mut().take_events();
+        if !keep && host {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].ty, types::BLUR);
+            assert_eq!(rows[0].focused.as_deref(), Some("editor"));
+        } else {
+            assert!(rows.is_empty(), "{rows:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_tool_and_a_tool_inside_a_repeated_component_span_inner_facets() {
+    use avenger_chart::proto::ScopeKind;
+    for nested in [false, true] {
+        let keys = ["origin".to_string()];
+        let by_origin = Node::partitions(
+            &cars().slice(0, 6),
+            "origin",
+            PartitionOrder::Ascending,
+            |region| {
+                let by_weight =
+                    Node::partitions(&region, "weight", PartitionOrder::Ascending, |cell| {
+                        let layer = CartesianLayer::symbol(
+                            cell,
+                            SymbolMark::builder().x("weight").y("mpg"),
+                        )
+                        .id("points");
+                        Ok(Chart::builder(Plot::cartesian([layer]))
+                            .build()?
+                            .with_panel_scope(
+                                "probe",
+                                ScopeKind::Tool,
+                                if nested { &[] } else { &keys },
+                            )
+                            .focusable())
+                    })?;
+                let card = Chart::builder(
+                    Concat::new(Direction::Row)
+                        .facet("weight")
+                        .children(by_weight),
+                )
+                .build()?;
+                Ok(if nested {
+                    card.with_panel_scope("card", ScopeKind::Component, &keys)
+                } else {
+                    card
+                })
+            },
+        )
+        .unwrap();
+        let chart = Chart::builder(
+            Concat::new(Direction::Column)
+                .facet("origin")
+                .children(by_origin),
+        )
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let mut panels = std::collections::HashSet::new();
+        let name = if nested { "card.probe" } else { "probe" };
+        for i in 0..3 {
+            send(&mut app, [tab(), press(Key::Character('a'))]).await;
+            let rows = app.state_mut().take_events();
+            let key = rows.last().unwrap();
+            assert_eq!(key.focused.as_deref(), Some(name));
+            for plot in &app.state().plots()[2 * i..2 * i + 2] {
+                assert_eq!(plot.panel, key.focus_panel);
+            }
+            assert!(panels.insert(key.focus_panel.clone().unwrap()));
+            assert_eq!(
+                key.domain_marks,
+                [
+                    Some(format!("{name}.points")),
+                    Some(format!("{name}.points"))
+                ]
+            );
+            assert_eq!(rings(&app).len(), 2);
+        }
+        assert!(!app.state().kept_keys().tab);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_in_empty_space_requires_one_distinct_tool() {
+    use avenger_chart::proto::ScopeKind;
+    for nested in [false, true] {
+        let layer = |id: &str| {
+            CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg")).id(id)
+        };
+        let mut tool = Chart::builder(Plot::cartesian([layer("a"), layer("b")]))
+            .build()
+            .unwrap()
+            .with_scope("inner", ScopeKind::Tool)
+            .focusable();
+        if nested {
+            tool = tool.with_scope("outer", ScopeKind::Tool).focusable();
+        }
+        let chart = tool.with_scope("card", ScopeKind::Component).focusable();
+        let mut app = capturing(chart).await;
+        let [x, y, w, _] = app.state().plots()[0].rect;
+        let at = [x + w - 1., y + 1.];
+        let rows = moves(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let wanted = if nested { "card" } else { "card.inner" };
+        assert_eq!(rows, [row(types::FOCUS, Some(wanted), Some(wanted))]);
+        if nested {
+            assert_eq!(
+                moves(&mut app, [tab(), tab()]).await.last(),
+                Some(&row(
+                    types::FOCUS,
+                    Some("card.outer.inner"),
+                    Some("card.outer.inner")
+                ))
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_shortcuts_do_not_traverse_the_chart() {
+    let mut app = capturing(instance(cars(), "button", true)).await;
+    for key in [NamedKey::Control, NamedKey::Alt, NamedKey::Super] {
+        send(&mut app, [press(Key::Named(key)), tab()]).await;
+        assert!(!app.state().kept_keys().focused);
+        send(&mut app, [WindowEvent::WindowFocused(false)]).await;
+    }
 }

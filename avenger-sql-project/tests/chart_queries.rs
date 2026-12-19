@@ -3052,7 +3052,7 @@ async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
 {tool}
 FROM UNNEST(['https://example.com/photo.png']) AS file
 |> AGGREGATE layer(
-     mark_image(image => file,
+     mark_image(image => file, interactive => FALSE,
                 x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
                 y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
      tools => [box_annotator(&regions, id => 'notes')],
@@ -5342,24 +5342,20 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
     }
 }
 
-/// The events of a private part of an instance read at each level as the level sees it: a click on
-/// the thumb of the part `lo` of the instance `r` is a click on `thumb` in the body of the part, on
-/// `lo` in the body of `r`, an instance of `span`, and on `r` in the script, and a focusable part
-/// reads the keys while `r` has the focus, as the argument that `r` gives it lets it.
+/// The script sees the public ID. A private part handles only its own keys.
 #[tokio::test]
-async fn a_private_part_of_an_instance_reads_its_events_by_its_own_ids_and_the_keys_of_its_instance(
-) {
+async fn focus_private_part_receives_its_own_keys_and_local_marks() {
     use avenger_chart::events::{frame, types, Event};
     let text = "DECLARE lo_n INT64;
 DECLARE hi_n INT64;
 DECLARE picked STRING;
 DECLARE k INT64;
 DECLARE last STRING;
-CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
+CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET clicks = IFNULL(clicks,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
-    SET keys = IFNULL(keys,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
+    SET keys = IFNULL(keys,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE focused = '.' AND type = 'key_press' |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
 END;
@@ -5368,7 +5364,7 @@ OPTIONS (focusable = TRUE)
 BEGIN
     SET part = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),part);
     FROM one_row
-    |> SELECT hconcat(knob(&lo, &keys, TRUE, id => 'lo'), knob(&hi, active => FALSE, id => 'hi')) AS chart;
+    |> SELECT hconcat(knob(&lo, &keys, id => 'lo'), knob(&hi, id => 'hi')) AS chart;
 END;
 SET last = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),last);
 FROM one_row
@@ -5379,30 +5375,60 @@ FROM one_row
 ) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    let counts = |bytes: Vec<u8>| {
-        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-        let text = (chart.tables().iter())
-            .map(|table| {
-                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+    for graph in three_graphs(&queries).await {
+        let counts = |bytes: Vec<u8>| {
+            let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+            let text = (chart.tables().iter())
+                .map(|table| {
+                    datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(
+                        table,
+                    ))
                     .unwrap()
                     .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        ["0 0 none none 0", "2 0 lo r 0", "2 0 lo r 1"]
-            .into_iter()
-            .find(|counts| text.contains(counts))
-            .map(String::from)
-    };
-    assert_eq!(
-        counts(first_chart(&graph).await).as_deref(),
-        Some("0 0 none none 0")
-    );
-    for frame in clicks_on("r.lo.thumb", 2) {
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            ["0 0 none none 0", "2 0 lo r 0", "2 0 lo r 1"]
+                .into_iter()
+                .find(|counts| text.contains(counts))
+                .map(String::from)
+        };
+        assert_eq!(
+            counts(first_chart(&graph).await).as_deref(),
+            Some("0 0 none none 0")
+        );
+        for frame in clicks_on("r.lo.thumb", 2) {
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            counts(first_chart(&graph).await).as_deref(),
+            Some("2 0 lo r 0")
+        );
+        let key = Event {
+            ts: 10 * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some("ArrowRight".to_string()),
+            focused: Some("r.lo".to_string()),
+            ..Event::default()
+        };
+        // A repeat from a previous owner remains in the log for the script.
+        // Only the fresh press reaches the knob, including after graph decoding.
+        let canceled = Event {
+            canceled_key: true,
+            ..key.clone()
+        };
         graph
             .update(
-                vec![frame],
+                vec![frame(&[canceled, key])],
                 None,
                 false,
                 &Default::default(),
@@ -5410,32 +5436,11 @@ FROM one_row
             )
             .await
             .unwrap();
+        assert_eq!(
+            counts(first_chart(&graph).await).as_deref(),
+            Some("2 0 lo r 1")
+        );
     }
-    assert_eq!(
-        counts(first_chart(&graph).await).as_deref(),
-        Some("2 0 lo r 0")
-    );
-    let key = Event {
-        ts: 10 * 16_667,
-        ty: types::KEY_PRESS.to_string(),
-        key: Some("ArrowRight".to_string()),
-        focused: Some("r".to_string()),
-        ..Event::default()
-    };
-    graph
-        .update(
-            vec![frame(&[key])],
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        counts(first_chart(&graph).await).as_deref(),
-        Some("2 0 lo r 1")
-    );
 }
 
 /// The live graph of a chart of `events` whose plot holds the `sliders.value_slider` component
@@ -5792,12 +5797,9 @@ async fn a_press_that_a_drag_of_a_slider_does_not_take_ends_the_drag_and_keeps_i
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
-/// The range stepper of the events example, whose two knobs are private parts of its instance:
-/// a click steps the knob that it is on, clamping at low/high on every turn, clicks outside the
-/// stepper do not disrupt arrow-key ownership, and arrow keys step the last clicked knob (or the
-/// lower knob before any click inside the stepper).
+/// Each private knob handles its own keys and clamps at every step.
 #[tokio::test]
-async fn the_range_stepper_of_the_example_steps_the_knob_that_the_reader_clicked_last() {
+async fn range_stepper_routes_keys_to_the_focused_knob() {
     use avenger_chart::events::{frame, types, Event};
     let module = include_str!("../../examples/quarto-events/modules/steppers.av.sql");
     let text = "DECLARE lightest FLOAT64;
@@ -5827,12 +5829,12 @@ FROM one_row
                 Some(text[at..].split(" |").next()?.trim().to_string())
             })
     };
-    let key = |name: &str, at: i64| {
+    let key = |knob: &str, name: &str, at: i64| {
         frame(&[Event {
             ts: at * 16_667,
             ty: types::KEY_PRESS.to_string(),
             key: Some(name.to_string()),
-            focused: Some("weights".to_string()),
+            focused: Some(format!("weights.{knob}")),
             ..Event::default()
         }])
     };
@@ -5840,24 +5842,20 @@ FROM one_row
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2700 6300")
     );
-    // A click outside `weights` (e.g. on a plot) must not disable `lo`'s default arrow keys.
-    let outside = Event {
-        ts: 50 * 16_667,
-        ty: types::CLICK.to_string(),
-        px: Some(5.0),
-        py: Some(5.0),
-        mark_id: Some("scatter".to_string()),
-        ..Event::default()
-    };
-    deliver_input(&graph, frame(&[outside])).await.unwrap();
     // Pressing ArrowLeft past `low` clamps immediately, so one ArrowRight moves to 2800.
-    deliver_input(&graph, key("ArrowLeft", 80)).await.unwrap();
-    deliver_input(&graph, key("ArrowLeft", 90)).await.unwrap();
+    deliver_input(&graph, key("lo", "ArrowLeft", 80))
+        .await
+        .unwrap();
+    deliver_input(&graph, key("lo", "ArrowLeft", 90))
+        .await
+        .unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2700 6300")
     );
-    deliver_input(&graph, key("ArrowRight", 100)).await.unwrap();
+    deliver_input(&graph, key("lo", "ArrowRight", 100))
+        .await
+        .unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6300")
@@ -5868,7 +5866,7 @@ FROM one_row
         px: Some(10.0),
         py: Some(10.0),
         mark_id: Some("weights.hi.down".to_string()),
-        focused: Some("weights".to_string()),
+        focused: Some("weights.hi".to_string()),
         instance: Some(0),
         plot_marks: vec![Some("weights.hi.down".to_string())],
         ..Event::default()
@@ -5878,7 +5876,9 @@ FROM one_row
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6200")
     );
-    deliver_input(&graph, key("ArrowLeft", 300)).await.unwrap();
+    deliver_input(&graph, key("hi", "ArrowLeft", 300))
+        .await
+        .unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6100")

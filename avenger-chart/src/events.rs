@@ -133,9 +133,9 @@ fn texts() -> DataType {
     DataType::new_list(DataType::Utf8, true)
 }
 
-/// Internal event routing key. Omitted from the columns visible in SQL.
+/// Panel of the pointer target, or of the transition subject on focus and blur.
 pub const PANEL: &str = "__avenger_panel";
-/// Instance gaining or losing focus, or receiving a key, independent of the pointer.
+/// Panel of the owner named by FOCUSED, including the new owner on blur.
 pub const FOCUS_PANEL: &str = "__avenger_focus_panel";
 
 /// Visible tools in the view that captured this input. A document can
@@ -143,6 +143,8 @@ pub const FOCUS_PANEL: &str = "__avenger_focus_panel";
 pub const TOOL_RECIPIENTS: &str = "__avenger_tool_recipients";
 /// Only this tool receives a synthetic cancellation. Other inputs have no target.
 pub const CANCEL_TOOL: &str = "__avenger_cancel_tool";
+/// A repeat or release whose press lost its owner. Only the script observes it.
+pub const CANCELED_KEY: &str = "__avenger_canceled_key";
 
 /// A qualified SQL instance path cannot contain an empty part. Keep the typed
 /// partition in the key so panels can hide independently of the hit panel.
@@ -196,6 +198,7 @@ pub fn schema() -> SchemaRef {
         Field::new(FOCUS_PANEL, DataType::Binary, true),
         list(TOOL_RECIPIENTS),
         text(CANCEL_TOOL),
+        flag(CANCELED_KEY),
     ]))
 }
 
@@ -228,6 +231,7 @@ pub struct Event {
     /// None for unrestricted document events. An empty list routes to no tool.
     pub tool_recipients: Option<Vec<String>>,
     pub cancel_tool: Option<String>,
+    pub canceled_key: bool,
     pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`],
     /// [`INVERTED_TEXTS`], [`DOMAIN_MARKS`], and [`DOMAIN_TEXTS`].
@@ -323,6 +327,7 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             Arc::new(builder.finish())
         },
         text(&|e| e.cancel_tool.as_deref()),
+        flag(&|e| e.canceled_key),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }

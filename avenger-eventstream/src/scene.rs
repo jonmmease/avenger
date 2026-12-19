@@ -219,6 +219,7 @@ pub struct SceneMouseWheelEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneKeyPressEvent {
+    pub repeat: bool,
     /// The pointer's last position over the window, or `None` before it first enters.
     pub position: Option<[f32; 2]>,
     pub key: Key,
@@ -290,6 +291,19 @@ pub struct ModifiersState {
     pub control: bool,
     pub alt: bool,
     pub meta: bool,
+}
+
+impl ModifiersState {
+    /// Tab traversal accepts Shift. Other combinations belong to host shortcuts.
+    pub fn allows_tab(&self) -> bool {
+        !self.control && !self.alt && !self.meta
+    }
+}
+
+impl SceneKeyPressEvent {
+    pub fn traverses_focus(&self) -> bool {
+        self.key == Key::Named(crate::window::NamedKey::Tab) && self.modifiers.allows_tab()
+    }
 }
 
 /// Event triggered when a monitored file changes

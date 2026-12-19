@@ -108,25 +108,22 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
         return Vec::new();
     };
     // Components own box rings. Only tools need the layer lookup below.
-    if let Some(ring) = state
-        .boxes
-        .iter()
-        .filter(|b| crate::focus::component(b).as_ref() == Some(id))
-        .find_map(|b| b.ring.map(|ring| (b.rect, ring, b.clip)))
-    {
-        return vec![ring];
+    let mut boxes = crate::focus::boxes(state, id).peekable();
+    if boxes.peek().is_some() {
+        return boxes
+            .filter_map(|b| b.ring.map(|ring| (b.rect, ring, b.clip)))
+            .collect();
     }
-    (state.plots.iter())
+    state
+        .plots
+        .iter()
         .filter_map(|plot| {
-            if id
-                .panel
-                .as_ref()
-                .is_some_and(|key| plot.identity.panel_key() != *key)
-            {
-                return None;
-            }
-            let layers = plot.layers.iter().filter(|layer| layer.component == id.id);
-            let ring = layers.filter_map(|layer| layer.focus_ring).next()?;
+            plot.input_bounds()?;
+            let ring = plot
+                .focus_tools
+                .iter()
+                .find(|tool| &tool.owner == id)?
+                .ring?;
             Some((plot.rect, ring, plot.clip))
         })
         .collect()

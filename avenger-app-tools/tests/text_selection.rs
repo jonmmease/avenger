@@ -336,6 +336,7 @@ async fn escape_and_a_press_elsewhere_clear() {
     send(&mut app, &double_click(word)).await;
     assert_eq!(app.copy_text(), "one");
     let escape = WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key: Key::Named(NamedKey::Escape),
         state: ElementState::Pressed,
         text: None,
@@ -569,6 +570,7 @@ async fn a_scene_with_a_stale_tree_selects_no_text() {
     let over = rect(10.0, 10.0, 60.0, 20.0);
     app.state_mut().chart = vec![label.clone().into(), over.into()];
     let redraw = WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key: Key::Character('r'),
         state: ElementState::Pressed,
         text: None,

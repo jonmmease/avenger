@@ -293,6 +293,7 @@ fn click(at: [f32; 2]) -> [WindowEvent; 3] {
 
 fn key(key: NamedKey, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key: Key::Named(key),
         state,
         text: None,

@@ -526,8 +526,6 @@ message Component {
   // Exactly one child. Use the same traversal and paths as other containers.
   repeated Node children = 4 [(avenger.chart.v1.required) = true];
   repeated PartitionValue partition = 5;
-  bool focusable = 2;
-  bool own_focus_ring = 3;
 }
 
 enum CrossAlignment {
