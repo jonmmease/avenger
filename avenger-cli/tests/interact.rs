@@ -1874,7 +1874,7 @@ fn crossing_panels_records_both_hits_and_the_gap() {
         FROM avenger.previous.hits |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> SELECT seq,facet.sides.side)
     );
 {PANELS}");
-    let trace = replay(&sql,"move 140 135\nmove 360 135\nmove 250 135\nshow events\nshow query FROM hits |> ORDER BY seq");
+    let trace = replay(&sql,"move 140 110\nmove 360 110\nmove 250 110\nshow events\nshow query FROM hits |> ORDER BY seq");
     assert_eq!(trace[0]["events"].as_array().unwrap().len(), 3);
     assert_eq!(
         trace[1]["rows"],
@@ -1926,8 +1926,8 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
         PANELS.split_once("FROM UNNEST(").unwrap().0
     );
     for (source, a, b, gap) in [
-        (ordinary.as_str(), "130 81", "335 81", "230 81"),
-        (PANELS, "140 135", "360 135", "250 135"),
+        (ordinary.as_str(), "130 81", "360 81", "230 81"),
+        (PANELS, "140 110", "360 110", "250 110"),
     ] {
         let sql = source.replace("BEGIN", "BEGIN
             DECLARE clicks, hits INT64 DEFAULT 0;
@@ -1951,7 +1951,7 @@ fn repeated_controls_read_only_their_private_timer_rows() {
           SET received = received + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
           SET total = total + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
           SET seen");
-    let trace = replay(&sql, "move 140 135\nwait 60f\nshow variables");
+    let trace = replay(&sql, "move 140 110\nwait 60f\nshow variables");
     assert_eq!(pair(&trace[0], "tick"), [10, 5]);
     assert_eq!(pair(&trace[0], "received"), [5, 5]);
     assert_eq!(pair(&trace[0], "total"), [30, 15]);

@@ -100,6 +100,7 @@ fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
             .readout(Labels::builder().format("d")),
     )
     .id("years")
+    .orient(Side::Top)
     .title("Years");
     let rating = Widget::slider(
         SliderWidget::new("rating", fitted(movies, IMDB))
@@ -107,6 +108,7 @@ fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
             .readout(Labels::builder().format(".1f")),
     )
     .id("rating")
+    .orient(Side::Top)
     .title("IMDB rating at least");
     [years, rating]
 }
