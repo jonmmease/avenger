@@ -1168,12 +1168,15 @@ impl super::Pass<'_> {
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`.
             let row = parameter.reads_rows();
-            if let Some(default) = parameter.expr().filter(|_| row) {
+            if let Some(default) = parameter.expr().filter(|expr| {
+                row && (parameter.column_kw().is_some()
+                    || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
+            }) {
                 self.report(
                     default.syntax().text_range(),
                     format!(
                         "`{param_name}` is a row parameter of the {noun}, a column of the rows \
-                         of the call, so it takes no DEFAULT"
+                         of the call. Only a non-COLUMN row parameter can use DEFAULT NULL"
                     ),
                 )
                 .help(format!(
@@ -3136,8 +3139,21 @@ impl super::Pass<'_> {
                 }
                 continue;
             }
-            // The head reported a row parameter that the call leaves out.
-            let (value, _) = arg.as_ref()?;
+            // An omitted row argument supplies a typed null for each input row.
+            // Generic parameters are coerced after the other arguments bind their types.
+            let Some((value, _)) = arg else {
+                let default = param.default.clone()?;
+                let record = self.null_record(&definition.name, range);
+                fields.push(RowField {
+                    param: param.name.clone(),
+                    record,
+                    source: None,
+                });
+                made.push(record);
+                records.push((param.name.clone(), record));
+                columns.push((param.name.clone(), default));
+                continue;
+            };
             let planned = self.expr(value, arg_scope)?;
             let source = if param.column {
                 Some(self.column_source(&param.name, value, &planned, arg_scope)?)

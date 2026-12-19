@@ -646,6 +646,24 @@ async fn the_view_of_a_component_reads_the_rows_of_its_call() {
     );
 }
 
+#[tokio::test]
+async fn omitted_row_arguments_supply_null_on_each_input_row() {
+    for (generics, ty) in [("", "INT64"), ("<T>", "T")] {
+        let script = format!(
+            "DECLARE result INT64;
+             CREATE COMPONENT count_missing{generics}(INOUT n {ty}, v {ty} DEFAULT NULL)
+             BEGIN
+               SET n = (FROM GROUP ROWS |> WHERE v IS NULL |> AGGREGATE COUNT(*));
+               FROM one_row |> SELECT text_box(CAST(n AS STRING)) AS chart;
+             END;
+             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(&result) AS chart;
+             FROM one_row |> SELECT result"
+        );
+        let result = pass::table_text(&script).await;
+        assert!(result.contains("| 3 "), "{result}");
+    }
+}
+
 #[test]
 fn the_errors_of_the_row_parameters_of_components() {
     let strip = |call: &str| format!("DECLARE a INT64;\n{STRIP}\n{call}");
@@ -671,8 +689,13 @@ fn the_errors_of_the_row_parameters_of_components() {
             "GROUP ROWS",
         ),
         (
+            "CREATE COMPONENT c(v INT64 DEFAULT NULL COLUMN) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "`v` is a row parameter of the component, a column of the rows of the call. Only a non-COLUMN row parameter can use DEFAULT NULL",
+            "NULL",
+        ),
+        (
             "CREATE COMPONENT c(v FLOAT64 DEFAULT 1) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
-            "`v` is a row parameter of the component, a column of the rows of the call, so it takes no DEFAULT",
+            "`v` is a row parameter of the component, a column of the rows of the call. Only a non-COLUMN row parameter can use DEFAULT NULL",
             "1",
         ),
         (
