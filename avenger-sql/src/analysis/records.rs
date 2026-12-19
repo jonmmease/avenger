@@ -51,6 +51,8 @@ pub(crate) struct Record {
     /// The title, a string, or `None` for a column whose options set no title, which a mark
     /// titles by the column's name.
     title: Option<Expr>,
+    /// An empty inferred title suppresses an axis label, but is absent as metadata.
+    untitled: bool,
     options: Vec<RecordOption>,
     /// The field of the argument's value in a selection: the column's name, or the text of
     /// another value, which a mark's channel or a widget over the parameter in the body names as
@@ -73,6 +75,10 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(super) fn argument_title(&self) -> Option<Expr> {
+        self.title.as_ref().filter(|_| !self.untitled).cloned()
+    }
+
     /// The options that the record carries from the `OPTIONS (...)` of a column.
     fn column_options(&self) -> impl Iterator<Item = &RecordOption> {
         (self.options.iter()).filter(|option| option.origin == Origin::Column)
@@ -133,16 +139,17 @@ impl Pass<'_> {
                 // title and column options while attaching the caller's selection field.
                 let carried = self.records[record].clone();
                 let options: Vec<RecordOption> = carried.column_options().cloned().collect();
-                let title = carried
-                    .title
-                    .or_else(|| Some(self.default_title(node, "", &planned)));
-                let next = self.new_record(function, title, options, range, carried.null);
+                let title = match carried.title {
+                    Some(_) => carried.argument_title(),
+                    None => self.default_title(node, "", &planned),
+                };
+                let next = self.new_argument_record(function, title, options, range, carried.null);
                 self.records[next].field = field_of(&planned);
                 return Some((planned, next));
             }
             let title = self.default_title(node, "", &planned);
             let null = null_value(&planned);
-            let record = self.new_record(function, Some(title), Vec::new(), range, null);
+            let record = self.new_argument_record(function, title, Vec::new(), range, null);
             self.records[record].field = field_of(&planned);
             return Some((planned, record));
         };
@@ -198,10 +205,10 @@ impl Pass<'_> {
         // over its own, and it gives the rest of its title and of a column's options.
         let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
             .map(|index| self.records[index].clone());
-        let title = match title.or_else(|| carried_record.as_ref()?.title.clone()) {
-            Some(title) => title,
-            None => self.default_title(node, channel.name, &value),
-        };
+        let title = title.or_else(|| match &carried_record {
+            Some(record) if record.title.is_some() => record.argument_title(),
+            _ => self.default_title(node, channel.name, &value),
+        });
         let under: Vec<_> = (carried_record.iter())
             .flat_map(Record::column_options)
             .filter(|option| !carried.iter().any(|own| own.name == option.name))
@@ -212,7 +219,7 @@ impl Pass<'_> {
             .as_ref()
             .and_then(|carried| carried.field.clone())
             .or_else(|| field_of(&value));
-        let record = self.new_record(function, Some(title), carried, range, null);
+        let record = self.new_argument_record(function, title, carried, range, null);
         self.records[record].field = field;
         Some((value, record))
     }
@@ -290,15 +297,31 @@ impl Pass<'_> {
 
     /// The title of a channel that shows the value `value` of the syntax `node`, inside the
     /// channel function `channel` when it has one, as the lifting names a channel's column: a
-    /// column by its name, and another value by its text. A literal, which a mark's channel draws
-    /// without a title, takes the empty title, which hides the title of the body's text.
-    fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Expr {
+    /// column by its name, another expression by its text, and no title for a literal.
+    fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Option<Expr> {
         // A worded call, and a worded call in the argument that titles a call, as
         // `stack(SUM(v))`.
         let mut titled = lifting::channel_node(node, channel);
+        // A constant or target can also be forwarded to a row parameter.
+        if self.bodies == 0 && !matches!(value, Expr::Column(_)) {
+            if let (Some(instance), Some((name, _))) =
+                (self.instance, super::selection::single_name(&titled))
+            {
+                let component = self.instances[instance].definition.as_ref()?;
+                if let Some(i) = component
+                    .params
+                    .iter()
+                    .position(|p| !p.row && p.name.eq_ignore_ascii_case(&name))
+                {
+                    return self
+                        .bound_title(instance, i)
+                        .filter(|title| !null_value(title));
+                }
+            }
+        }
         loop {
             if let Some(title) = self.worded_title(&titled) {
-                return Expr::Literal(ScalarValue::from(title), None);
+                return Some(Expr::Literal(ScalarValue::from(title), None));
             }
             match &titled {
                 ast::Expr::CallExpr(call) => match self.titling_argument(call) {
@@ -313,11 +336,28 @@ impl Pass<'_> {
             literal = &cast.expr;
         }
         let title = match value {
-            _ if matches!(literal, Expr::Literal(..)) => String::new(),
+            _ if matches!(literal, Expr::Literal(..)) => return None,
             Expr::Column(column) => column.name.clone(),
             _ => lifting::channel_title(node, channel, &|call| self.titling_argument(call)),
         };
-        Expr::Literal(ScalarValue::from(title), None)
+        Some(Expr::Literal(ScalarValue::from(title), None))
+    }
+
+    /// A mark uses an empty title to suppress its automatic label. Keep an
+    /// explicit empty string distinct from the absence of argument metadata.
+    fn new_argument_record(
+        &mut self,
+        function: &str,
+        title: Option<Expr>,
+        options: Vec<RecordOption>,
+        range: TextRange,
+        null: bool,
+    ) -> usize {
+        let untitled = title.is_none();
+        let title = title.unwrap_or_else(|| Expr::Literal(ScalarValue::from(""), None));
+        let index = self.new_record(function, Some(title), options, range, null);
+        self.records[index].untitled = untitled;
+        index
     }
 
     fn new_record(
@@ -331,6 +371,7 @@ impl Pass<'_> {
         self.records.push(Record {
             function: function.to_string(),
             title,
+            untitled: false,
             options,
             field: None,
             range,
@@ -355,6 +396,7 @@ impl Pass<'_> {
         }
         let same = |a: &Record, b: &Record| {
             a.title == b.title
+                && a.untitled == b.untitled
                 && a.field == b.field
                 && a.null == b.null
                 && a.options.len() == b.options.len()
@@ -387,8 +429,7 @@ impl Pass<'_> {
     /// The record of a parameter that a call of `function` at `range` leaves out with a `NULL`
     /// default, which leaves unset each mark channel that shows the parameter.
     pub(super) fn null_record(&mut self, function: &str, range: TextRange) -> usize {
-        let title = Expr::Literal(ScalarValue::from(""), None);
-        self.new_record(function, Some(title), Vec::new(), range, true)
+        self.new_argument_record(function, None, Vec::new(), range, true)
     }
 
     /// The options of the column `name`, planned from `description` and `channel`, the syntax of
@@ -572,6 +613,7 @@ impl Pass<'_> {
                 };
                 self.records.push(Record {
                     title: title.map(|title| Expr::Literal(ScalarValue::from(title), None)),
+                    untitled: false,
                     options,
                     taken: false,
                     misfits: Vec::new(),

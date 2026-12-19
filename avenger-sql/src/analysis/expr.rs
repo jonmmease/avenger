@@ -3924,6 +3924,14 @@ impl Pass<'_> {
         if function.name == "lump" {
             return self.lump(call, scope, range);
         }
+        if function.name == "ARGUMENT_TITLE" {
+            self.model.calls.push(CallForm {
+                range,
+                index: Some(0),
+                form: function.signatures()[0].text.clone().into(),
+            });
+            return self.argument_title(call);
+        }
         if function.name == "selected" {
             return self.selected_call(call, scope, range);
         }
