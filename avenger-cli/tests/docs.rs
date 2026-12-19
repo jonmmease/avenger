@@ -239,17 +239,17 @@ fn style_entries_and_syntax_forms_have_pages() {
         stdout.starts_with("## `axis`") && stdout.contains("Parts: "),
         "{stdout}"
     );
-    // A widget, and a parameter of it that takes what it takes in a scale.
+    // The component signature and the scale option of a native slider.
     let (status, stdout, _) = avenger(&here, &["docs", "checkboxes"]);
     assert_eq!(status, 0);
     assert!(
         stdout.starts_with("## `avenger.controls.checkboxes`\n")
             && stdout
-                .contains("```googlesql\navenger.controls.checkboxes(&target: ANY[, column: ANY]"),
+                .contains("```googlesql\navenger.controls.checkboxes(&target: ARRAY<T>[, col: T]"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("+ `target`: The variable to edit, marked with `&`"),
+        stdout.contains("+ `target`: Checked values in display order."),
         "{stdout}"
     );
     let (status, stdout, _) = avenger(&here, &["docs", "range_slider.nice"]);
@@ -351,7 +351,6 @@ fn search_ranks_the_entries_and_names_an_alias() {
         [
             "avenger.controls.slider",
             "avenger.controls.range_slider",
-            "avenger.controls.checkboxes",
             "avenger.controls.text_input",
         ]
     );

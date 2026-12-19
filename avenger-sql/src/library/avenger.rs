@@ -652,7 +652,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             .position(|known| known.name == param)
             .map(|index| index + spec.options_start())
     };
-    let interval = matches!(spec.kind, WidgetKind::Slider | WidgetKind::RangeSlider);
     let function = function.with_signature(signature, move |call| {
         let column = spec
             .has_column()
@@ -756,30 +755,16 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         let values = column_type.as_ref().or(listed.as_ref());
         let Some(ty) = spec.kind.domain_type(declared) else {
             let item = values.map_or_else(|| "T".to_string(), described);
-            let (sets, expected) = match spec.kind {
-                WidgetKind::RangeSlider => (
-                    "a `STRUCT<low T, high T>` of the values at its two thumbs",
-                    format!("STRUCT<low {item}, high {item}>"),
-                ),
-                WidgetKind::Checkboxes => (
-                    "an `ARRAY<T>` of its checked items",
-                    format!("ARRAY<{item}>"),
-                ),
-                _ => unreachable!("only the range and list widgets require a structured type"),
-            };
             return Err(call.error_at(
                 0,
                 format!(
-                    "{name} sets its variable to {sets}, and `{variable}` is of type \
-                     {}: declare it as `DECLARE {variable} {expected}`",
+                    "{name} sets its variable to a `STRUCT<low T, high T>` of the values at its two thumbs, and `{variable}` is of type \
+                     {}: declare it as `DECLARE {variable} STRUCT<low {item}, high {item}>`",
                     described(declared)
                 ),
             ));
         };
-        let example = match interval {
-            true => "[0, 10]",
-            false => "['a', 'b']",
-        };
+        let example = "[0, 10]";
         match (column, given("domain")) {
             (Some(_), Some(_)) => {
                 return Err(call.error_at(
@@ -800,7 +785,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             }
             _ => {}
         }
-        if interval && !runs(&ty) {
+        if !runs(&ty) {
             return Err(call.error_at(
                 0,
                 format!(
@@ -850,7 +835,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         }
         // An explicit domain, a list, takes no fit option, which fits a domain to values.
         if listed.is_some() {
-            let fit = ["zero", "nice", "pin", "domain_empty", "sort"]
+            let fit = ["zero", "nice", "pin", "domain_empty"]
                 .into_iter()
                 .find(|fit| given(fit).is_some());
             if let Some(fit) = fit {
@@ -864,49 +849,45 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 ));
             }
         }
-        if interval {
-            // A domain of dates or timestamps fits as a time scale does, without `zero` and
-            // without `nice`.
-            let temporal = match &ty {
-                DataType::Dictionary(_, values) => values.is_temporal(),
-                ty => ty.is_temporal(),
-            };
-            let fit = ["zero", "nice"]
-                .into_iter()
-                .find(|fit| given(fit).is_some());
-            if let (true, Some(fit)) = (temporal, fit) {
-                let holds = format!("{name} sets `{variable}` to values of type");
+        // A domain of dates or timestamps fits as a time scale does, without `zero` and
+        // without `nice`.
+        let temporal = match &ty {
+            DataType::Dictionary(_, values) => values.is_temporal(),
+            ty => ty.is_temporal(),
+        };
+        let fit = ["zero", "nice"]
+            .into_iter()
+            .find(|fit| given(fit).is_some());
+        if let (true, Some(fit)) = (temporal, fit) {
+            let holds = format!("{name} sets `{variable}` to values of type");
+            return Err(call.error_at(
+                at(fit),
+                format!(
+                    "`{fit}` fits a domain of numbers, and {holds} {}: leave out `{fit}`, \
+                     and give the ends of the domain with `domain`, as `domain => [DATE \
+                     '2020-01-01', DATE '2021-01-01']`",
+                    described(&ty)
+                ),
+            ));
+        }
+        if let Some(item) = &listed {
+            if !runs(item) {
                 return Err(call.error_at(
-                    at(fit),
+                    at("domain"),
                     format!(
-                        "`{fit}` fits a domain of numbers, and {holds} {}: leave out `{fit}`, \
-                         and give the ends of the domain with `domain`, as `domain => [DATE \
-                         '2020-01-01', DATE '2021-01-01']`",
-                        described(&ty)
+                        "the domain of {name} holds its two ends, which are numbers, \
+                         dates, or timestamps, not {} values",
+                        described(item)
                     ),
                 ));
             }
-            if let Some(item) = &listed {
-                if !runs(item) {
-                    return Err(call.error_at(
-                        at("domain"),
-                        format!(
-                            "the domain of {name} holds its two ends, which are numbers, \
-                             dates, or timestamps, not {} values",
-                            described(item)
-                        ),
-                    ));
-                }
-            }
         }
-        if interval {
-            if let Some(step) = given("step") {
-                if matches!(Ty::of_arrow(&call.type_of(step)?), Some(Ty::Calendar | Ty::Interval)) {
-                    return Err(call.error_at(
-                        at("step"),
-                        format!("{name}(): `step` takes an interval of days and smaller units, since a month has no fixed length"),
-                    ));
-                }
+        if let Some(step) = given("step") {
+            if matches!(Ty::of_arrow(&call.type_of(step)?), Some(Ty::Calendar | Ty::Interval)) {
+                return Err(call.error_at(
+                    at("step"),
+                    format!("{name}(): `step` takes an interval of days and smaller units, since a month has no fixed length"),
+                ));
             }
         }
         Ok(Planned::Aggregate {
@@ -930,11 +911,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "DECLARE mass STRUCT<low FLOAT64, high FLOAT64>; IMPORT MODULE avenger.controls.range_slider; FROM penguins |> AGGREGATE range_slider(&mass, body_mass_g, nice => TRUE) AS chart",
             "A slider with two thumbs over the body masses, between round ends.",
         ),
-        WidgetKind::Radio => unreachable!("radio is a SQL component"),
-        WidgetKind::Checkboxes => (
-            "DECLARE islands ARRAY<STRING>; IMPORT MODULE avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) AS chart",
-            "One check box per island. Each edit writes the checked islands.",
-        ),
+        WidgetKind::Radio | WidgetKind::Checkboxes => unreachable!("choice lists are SQL components"),
     };
     let (variable_query, variable_result) = match spec.kind {
         WidgetKind::TextInput => (
@@ -954,14 +931,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "A slider with two thumbs that sets the variable `masses` to the masses at its \
              thumbs, which a query reads as `masses.low` and `masses.high`.",
         ),
-        WidgetKind::Radio => unreachable!("radio is a SQL component"),
-        WidgetKind::Checkboxes => (
-            "DECLARE islands ARRAY<STRING> DEFAULT ['Biscoe', 'Dream']; IMPORT MODULE \
-             avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) \
-             AS chart",
-            "A check box for each island that sets the variable `islands` to the checked \
-             islands, which a query reads, as `WHERE island IN UNNEST(islands)`.",
-        ),
+        WidgetKind::Radio | WidgetKind::Checkboxes => unreachable!("choice lists are SQL components"),
     };
     function
         .example(query, result)

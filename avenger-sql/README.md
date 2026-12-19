@@ -215,7 +215,23 @@ Click a circle or label, or Tab to the group and use the arrow keys. Right and D
 
 The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
 
-Native widgets such as `range_slider` and `checkboxes` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
+For multiple choices, use `checkboxes` with an array variable. It shares the `radio` options for a column, a fixed `domain`, `sort` and a plain-text `title`.
+
+```sql
+IMPORT MODULE avenger.controls.checkboxes;
+DECLARE origins ARRAY<STRING>;
+FROM one_row
+|> AGGREGATE checkboxes(&origins, domain => ['Europe', 'Japan', 'USA'],
+                         title => 'Origin') AS control
+```
+
+Click a box or label to toggle it. Tab visits the group once. Arrow keys move the indicator between items and wrap at either end. Release Space to toggle the indicated item. Escape cancels a pending Space press.
+
+A `NULL` array stays `NULL` until the first toggle. Each toggle writes the checked values in display order. Unchecking the last item writes `[]`. A change to the input rows leaves the variable alone. The next toggle writes only the checked values that are still visible.
+
+Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
+
+The native widgets `slider` and `range_slider` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -242,7 +258,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 [Two independent filters in a Quarto report](../examples/selection-set/reports/filters.av.qmd) shows how to combine a range with a category list.
 
-- Without `domain`, a native widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
+- Without `domain`, sliders fit the minimum and maximum non-null values of their column. The options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A list specifies an explicit domain. Use `domain(summary => ...)` to fit a slider to constants.
 - Each variable has a single writer. A typed variable used by a slider, range slider, radio group, checkbox list or checkbox can start at `NULL`. A widget displays its initial state without assigning a value. For checkbox lists `NULL` and the empty list look alike, but a filter using `IN UNNEST` can distinguish them.
 - [Widget options and types](SPEC.md#widgets) covers domains, clearing filters and combining selection writers.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.

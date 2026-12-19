@@ -56,6 +56,21 @@ BEGIN
   ) AS chart;
 END;
 
+CREATE PRIVATE AGGREGATE FUNCTION choice_list<T>(
+  v T, items ARRAY<T> NOT AGGREGATE, direction STRING NOT AGGREGATE
+) RETURNS ARRAY<T> AS (
+  CASE
+    WHEN items IS NOT NULL THEN ARRAY_DISTINCT(ARRAY_FILTER(items, item -> item IS NOT NULL))
+    WHEN direction IN ('ascending', 'descending') THEN IFNULL(ARRAY(
+      FROM GROUP ROWS
+      |> WHERE v IS NOT NULL
+      |> SELECT DISTINCT v
+      |> ORDER BY IF(direction = 'descending', v, NULL) DESC, v
+    ), ARRAY<T>[])
+    ELSE ERROR('sort must be ascending or descending')
+  END
+);
+
 CREATE PUBLIC COMPONENT radio<T>(
   INOUT target T OPTIONS (description = 'Variable that holds the selected value. A clear item writes NULL.'),
   col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
@@ -77,16 +92,7 @@ BEGIN
   DECLARE choices ARRAY<T>;
   SET choices = ARRAY_CONCAT(
     IF(clear_label IS NULL, ARRAY<T>[], ARRAY<T>[NULL]),
-    CASE
-      WHEN domain IS NOT NULL THEN ARRAY_DISTINCT(ARRAY_FILTER(domain, v -> v IS NOT NULL))
-      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
-        FROM GROUP ROWS
-        |> WHERE col IS NOT NULL
-        |> SELECT DISTINCT col
-        |> ORDER BY IF(sort = 'descending', col, NULL) DESC, col
-      )
-      ELSE ERROR('radio sort must be ascending or descending')
-    END
+    (FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))
   );
 
   -- A position can change while an event is in flight. Match its SQL literal
@@ -133,6 +139,103 @@ BEGIN
     align_items => 'center', gap => 6, id => 'option', classes => ['radio-option'],
     keys => ['pos', 'token'], interactive => TRUE
   ) AS item GROUP BY choice, pos, token
+  |> AGGREGATE layout(
+    IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
+       text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain'), NULL),
+    layout_agg(item, flex_wrap => 'wrap', gap => 10 ORDER BY pos),
+    flex_direction => 'column', gap => 6
+  ) AS chart;
+END;
+
+CREATE PUBLIC COMPONENT checkboxes<T>(
+  INOUT target ARRAY<T>
+    OPTIONS (description = 'Checked values in display order. NULL stays NULL until the first toggle.'),
+  col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
+  sort STRING DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text above the choices. Defaults to the variable name. An empty string hides it.')
+)
+OPTIONS (
+  focusable = TRUE,
+  activation_keys = ['Space'],
+  description = 'Check any number of items by clicking their boxes or labels. Use the arrow keys to move and Space to toggle. Use checkboxes(&kinds, species) or checkboxes(&kinds, domain => [1, 2]) in AGGREGATE.'
+)
+BEGIN
+  DECLARE choices ARRAY<T>;
+  DECLARE cursor_item T;
+  DECLARE pressed T;
+  DECLARE keyboard BOOL DEFAULT FALSE;
+  SET choices = (FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort));
+
+  CREATE EVENT STREAM actions AS (
+    FROM avenger.events
+    |> WHERE (type = 'click' AND button = 'left' AND mark_id = 'option')
+       OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Escape'))
+       OR (type = 'key_release' AND key = 'Space')
+       OR type IN ('focus', 'blur', 'reload', 'mouse_cancel')
+    |> SELECT type, key, keys.option.pos AS idx, keys.option.token AS token
+  );
+
+  -- The group owns focus. Show which item Space will toggle after Tab or a key.
+  SET keyboard = IFNULL((
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq DESC |> LIMIT 1
+    |> SELECT type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab')
+  ), keyboard);
+
+  -- Track the item by value across refits. A release only toggles the item
+  -- where Space was pressed, even if another choice has taken its place.
+  SET (target, cursor_item, pressed) = ARRAY(
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq
+    |> SELECT STRUCT(type, key, idx, token)
+  ).ARRAY_REDUCE(
+    STRUCT(target AS picked, cursor_item AS item, pressed AS held),
+    (s, e) -> WITH(
+      n AS ARRAY_LENGTH(choices),
+      pos AS IFNULL(ARRAY_OFFSET(choices, s.item), 0),
+      active AS choices[SAFE_OFFSET(pos)],
+      clicked AS choices[SAFE_OFFSET(e.idx)],
+      toggle AS IF(e.type = 'click', clicked, active),
+      CASE
+        WHEN n = 0 OR e.type IN ('blur', 'reload', 'mouse_cancel') OR e.key = 'Escape'
+          THEN REPLACE_FIELDS(s, NULL AS held)
+        WHEN e.type = 'key_press' AND e.key = 'Space'
+          THEN REPLACE_FIELDS(s, IFNULL(s.held, active) AS held)
+        WHEN e.type = 'key_press' THEN REPLACE_FIELDS(s,
+          choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, n - 1), n))] AS item,
+          NULL AS held)
+        WHEN (e.type = 'click' AND FORMAT('%T', clicked) = e.token)
+          OR (e.type = 'key_release' AND s.held = active)
+          THEN STRUCT(ARRAY_FILTER(choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle)), toggle, NULL)
+        ELSE REPLACE_FIELDS(s, NULL AS held)
+      END
+    )
+  );
+
+  FROM UNNEST(choices) AS choice WITH OFFSET AS pos
+  |> EXTEND FORMAT('%T', choice) AS token,
+            ARRAY_OFFSET(target, choice) IS NOT NULL AS checked
+  |> AGGREGATE layout(
+    layer(
+      IF(checked,
+        mark_canvas_rect(x => 3, y => 3, width => 12, height => 12, corner_radius => 2,
+          role => 'checkbox-checked', interactive => FALSE, coord => canvas(view_box => [18, 18])),
+        mark_canvas_rect(x => 3, y => 3, width => 12, height => 12, corner_radius => 2,
+          role => 'checkbox-box', interactive => FALSE, coord => canvas(view_box => [18, 18]))),
+      IF(checked, mark_canvas_path(path => 'M5 9 L8 12 L13 6', role => 'checkbox-checkmark',
+          interactive => FALSE, coord => canvas(view_box => [18, 18])), NULL),
+      IF(keyboard AND pos = IFNULL(ARRAY_OFFSET(choices, cursor_item), 0),
+        mark_canvas_rect(x => 1, y => 1, width => 16, height => 16, corner_radius => 2,
+          role => 'checkbox-cursor', interactive => FALSE, coord => canvas(view_box => [18, 18])), NULL)
+    ),
+    text_box(CAST(choice AS STRING), syntax => 'plain'),
+    align_items => 'center', gap => 6, id => 'option', classes => ['checkbox-option'],
+    keys => ['pos', 'token'], interactive => TRUE
+  ) AS item GROUP BY choice, pos, token, checked
   |> AGGREGATE layout(
     IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
        text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain'), NULL),

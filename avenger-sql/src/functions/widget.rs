@@ -1,12 +1,12 @@
 //! Each widget builds a chart and edits a variable. A fitted domain uses
-//! the extent or the distinct items of the input column in each group.
+//! the extent of the input column in each group.
 //!
 //! ```sql
 //! IMPORT MODULE avenger.controls.*;
 //! DECLARE years STRUCT<low INT64, high INT64>;
-//! DECLARE origins ARRAY<STRING>;
+//! DECLARE price FLOAT64;
 //! FROM cars
-//! |> AGGREGATE vconcat(range_slider(&years, year), checkboxes(&origins, origin)) AS controls
+//! |> AGGREGATE vconcat(range_slider(&years, year), slider(&price, cost)) AS controls
 //! ```
 //!
 //! The registered function of a widget is a declaration, as the registered function of a mark

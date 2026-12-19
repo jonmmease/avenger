@@ -129,13 +129,26 @@ mark[role=crosshair_dot] { fill: env(background, white); }
 
 /* The SQL checkbox is a compact row, including its label and gap. */
 component[module="avenger.controls"][type=checkbox] { align-self: start; }
-component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box] { fill: transparent; stroke: env(foreground, contrast-color(env(background, white))); }
-component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checked] { fill: env(accent, #4c78a8); stroke: env(accent, #4c78a8); }
-component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checkmark] { fill: none; stroke: contrast-color(env(accent, #4c78a8)); stroke-width: 2; }
-component[module="avenger.controls"][type=checkbox]:hover mark[role=checkbox-box] { stroke: env(accent, #4c78a8); fill: color-mix(in srgb, env(accent, #4c78a8) 12%, transparent); }
-component[module="avenger.controls"][type=checkbox]:hover mark[role=checkbox-checked] { stroke: env(foreground, contrast-color(env(background, white))); }
-component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-box] { fill: color-mix(in srgb, env(accent, #4c78a8) 30%, transparent); }
-component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-checked] { fill: color-mix(in srgb, env(accent, #4c78a8) 80%, black); }
+component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box],
+component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-box] { fill: transparent; stroke: env(foreground, contrast-color(env(background, white))); }
+component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checked],
+component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checked] { fill: env(accent, #4c78a8); stroke: env(accent, #4c78a8); }
+component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checkmark],
+component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checkmark] { fill: none; stroke: contrast-color(env(accent, #4c78a8)); stroke-width: 2; }
+component[module="avenger.controls"][type=checkbox]:hover mark[role=checkbox-box],
+component[module="avenger.controls"][type=checkboxes] layout.checkbox-option:hover mark[role=checkbox-box] { stroke: env(accent, #4c78a8); fill: color-mix(in srgb, env(accent, #4c78a8) 12%, transparent); }
+component[module="avenger.controls"][type=checkbox]:hover mark[role=checkbox-checked],
+component[module="avenger.controls"][type=checkboxes] layout.checkbox-option:hover mark[role=checkbox-checked] { stroke: env(foreground, contrast-color(env(background, white))); }
+component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-box],
+component[module="avenger.controls"][type=checkboxes] layout.checkbox-option:active mark[role=checkbox-box] { fill: color-mix(in srgb, env(accent, #4c78a8) 30%, transparent); }
+component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-checked],
+component[module="avenger.controls"][type=checkboxes] layout.checkbox-option:active mark[role=checkbox-checked] { fill: color-mix(in srgb, env(accent, #4c78a8) 80%, black); }
+
+component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] {
+  fill: none;
+  stroke: #2962ff;
+  stroke-width: 1.5;
+}
 
 /* Each option has its own hit area. The group owns keyboard focus. */
 component[module="avenger.controls"][type=radio] mark[role=radio-ring] {
@@ -245,10 +258,14 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
     fill: color-mix(in srgb, Highlight 12.5%, transparent) !important;
     stroke: Highlight !important;
   }
-  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box] { stroke: CanvasText !important; fill: Canvas !important; }
-  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checked] { stroke: CanvasText !important; fill: Highlight !important; }
-  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
+  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box],
+  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-box] { stroke: CanvasText !important; fill: Canvas !important; }
+  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checked],
+  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checked] { stroke: CanvasText !important; fill: Highlight !important; }
+  component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checkmark],
+  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-ring] { stroke: CanvasText !important; fill: Canvas !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-dot] { fill: Highlight !important; }
+  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] { stroke: Highlight !important; }
   :focus-visible { outline-color: Highlight !important; }
 }

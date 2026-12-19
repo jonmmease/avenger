@@ -2671,6 +2671,42 @@ show variables",
 }
 
 #[test]
+fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.*;
+         DECLARE picked ARRAY<INT64>;
+         FROM one_row |> AGGREGATE checkboxes(&picked,
+             domain => [30, 10, NULL, 30, 20], title => '') AS chart",
+        "key Tab
+key ArrowLeft
+keydown Space
+key Escape
+keyup Space
+show variables
+keydown Space
+keydown Space
+keyup Space
+show variables
+click 34 12
+show variables
+click 12 12
+show variables
+key ArrowLeft
+key Space
+show variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| &v["picked"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::json!(states),
+        serde_json::json!([null, [20], [30, 20], [20], []])
+    );
+}
+
+#[test]
 fn checkbox_cancels_pending_presses_and_routes_space_to_one_child() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;

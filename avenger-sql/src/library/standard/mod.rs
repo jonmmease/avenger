@@ -134,11 +134,6 @@ pub const BUILTINS: &[StandardBuiltin] = &[
     StandardBuiltin {
         module: &["avenger", "controls"],
         key: "#avenger.controls",
-        name: "checkboxes",
-    },
-    StandardBuiltin {
-        module: &["avenger", "controls"],
-        key: "#avenger.controls",
         name: "text_input",
     },
 ];

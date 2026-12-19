@@ -1613,16 +1613,16 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "|> WHERE v BETWEEN span.low AND span.high",
     ),
     (
-        "DECLARE kinds ARRAY<STRING>{};",
-        " DEFAULT ['a', 'b']",
-        " DEFAULT ['c']",
-        "checkboxes(&kinds, k)",
-        "|> WHERE k IN UNNEST(kinds)",
+        "DECLARE kind STRING{};",
+        " DEFAULT 'a'",
+        " DEFAULT 'c'",
+        "text_input(&kind)",
+        "|> WHERE k = kind",
     ),
 ];
 
 /// The value of each kind of widget binds in a run of a graph: the scalar of a slider over
-/// numbers, dates, and timestamps, the struct of a range slider, and the list of a check box list.
+/// numbers, dates, and timestamps, the struct of a range slider, and a string from a text input.
 /// Compare the live, baked and reloaded graphs with a script that sets the same default.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
@@ -2019,11 +2019,11 @@ const PLACES: &[Place] = &[
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
-        "the items of a check box list",
-        "DECLARE kinds ARRAY<STRING>",
-        ["['bus', 'tram', 'ferry']", "['ferry']"],
-        "checkboxes(&kinds, kind)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE kind IN UNNEST(kinds) \
+        "the items of a comma-separated list",
+        "DECLARE kinds STRING",
+        ["'bus,tram,ferry'", "'ferry'"],
+        "text_input(&kinds)",
+        "IMPORT MODULE travel.*; FROM trips |> WHERE kind IN UNNEST(SPLIT(kinds, ',')) \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
@@ -9480,6 +9480,58 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                     "{default}, {events:?}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project, _) = project().await;
+    let sql = "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 4;
+        DECLARE picked ARRAY<STRING> DEFAULT ['c'];
+        FROM one_row |> AGGREGATE slider(&cutoff, domain => [0, 4]) AS control;
+        FROM host |> WHERE v <= cutoff |> AGGREGATE checkboxes(&picked, k, id => 'picker') AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let key = |ty: &str, key: &str| Event {
+        ty: ty.into(),
+        key: Some(key.into()),
+        focused: Some("picker".into()),
+        ..Default::default()
+    };
+    let down = || key(types::KEY_PRESS, "Space");
+    let up = || key(types::KEY_RELEASE, "Space");
+    let next = || key(types::KEY_PRESS, "ArrowRight");
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (cutoff, actions, expected) in [
+            (4, vec![next(), down()], "[c]"), // Space is held on b.
+            (1, vec![down(), up()], "[c]"),   // A repeat must not switch to a.
+            (0, vec![down(), up()], "[c]"),
+            (4, vec![down(), up(), next(), down(), up()], "[b]"),
+            (1, vec![down(), up()], "[a]"), // An edit writes only visible items.
+        ] {
+            let vars = std::collections::BTreeMap::from([(
+                "cutoff".into(),
+                ScalarValue::from(i64::from(cutoff)),
+            )]);
+            graph
+                .update(
+                    vec![frame(&actions)],
+                    None,
+                    true,
+                    &Default::default(),
+                    &vars,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                scheduled(&graph, "picked").to_string(),
+                expected,
+                "cutoff {cutoff}"
+            );
         }
     }
 }
