@@ -623,6 +623,7 @@ pub(crate) fn marks(
     use geo_layer::Mark;
     let one = |mark: SceneMark| {
         vec![Drawn {
+            paint_rows: crate::marks::PaintRows::All,
             mark,
             rows: rows.table.clone(),
         }]
@@ -808,6 +809,7 @@ fn drawn_shapes(rows: &LayerRows, projected: &dyn GeoArrowArray, scale: f32) -> 
     let mut drawn = Vec::new();
     for (mark, kind) in group.marks.into_iter().zip(names) {
         let name = format!("{}/{kind}", rows.name);
+        let mut paint_rows = crate::marks::PaintRows::All;
         let (mark, mark_rows) = match mark {
             SceneMark::Path(mut path) => {
                 path.name = name;
@@ -825,6 +827,9 @@ fn drawn_shapes(rows: &LayerRows, projected: &dyn GeoArrowArray, scale: f32) -> 
                     false => {
                         let points: Vec<u32> =
                             parts.point_rows.iter().map(|row| *row as u32).collect();
+                        paint_rows = crate::marks::PaintRows::Points(
+                            points.iter().map(|i| *i as usize).collect(),
+                        );
                         rows.rows(&points)?
                     }
                 };
@@ -833,6 +838,7 @@ fn drawn_shapes(rows: &LayerRows, projected: &dyn GeoArrowArray, scale: f32) -> 
             other => (other, rows.table.clone()),
         };
         drawn.push(Drawn {
+            paint_rows,
             mark,
             rows: mark_rows,
         });

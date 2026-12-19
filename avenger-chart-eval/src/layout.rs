@@ -515,7 +515,8 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
         .iter()
         .filter_map(|(path, &id)| {
             let style = &lowering.styles[id];
-            if !style.color(Property::Background).is_some_and(|c| c[3] > 0.)
+            if !lowering.styles.has_interactions()
+                && !style.color(Property::Background).is_some_and(|c| c[3] > 0.)
                 && style.keyword(Property::BorderStyle) == Some("none")
             {
                 return None;

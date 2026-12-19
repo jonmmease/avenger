@@ -46,8 +46,18 @@ use crate::{
     EvalError,
 };
 
+/// The input rows that supply paint to each independently drawn shape.
+#[derive(Clone)]
+pub(crate) enum PaintRows {
+    All,
+    One(usize),
+    #[cfg(feature = "geo")]
+    Points(Vec<usize>),
+}
+
 /// A scene mark, with the rows of its layer's table that draw its instances, in their order.
 pub(crate) struct Drawn {
+    pub(crate) paint_rows: PaintRows,
     pub(crate) mark: SceneMark,
     pub(crate) rows: arrow::array::RecordBatch,
 }
@@ -228,6 +238,7 @@ pub(crate) fn stroke_width(rows: &LayerRows) -> Result<Option<f32>> {
 fn symbols(rows: &LayerRows) -> Result<Vec<Drawn>> {
     let mark = symbol_mark(rows, rows.position(Channel::X)?, rows.position(Channel::Y)?)?;
     Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
         mark: mark.into(),
         rows: rows.table.clone(),
     }])
@@ -297,6 +308,7 @@ fn lines(rows: &LayerRows, orient: i32) -> Result<Vec<Drawn>> {
             ..Default::default()
         };
         Ok(Drawn {
+            paint_rows: PaintRows::One(first),
             mark: mark.into(),
             rows: rows.rows(&series)?,
         })
@@ -335,6 +347,7 @@ fn trails(rows: &LayerRows) -> Result<Vec<Drawn>> {
                 ..Default::default()
             };
             Ok(Drawn {
+                paint_rows: PaintRows::One(first),
                 mark: mark.into(),
                 rows: rows.rows(&series)?,
             })
@@ -406,6 +419,7 @@ fn areas(rows: &LayerRows, orient: i32) -> Result<Vec<Drawn>> {
             ..Default::default()
         };
         Ok(Drawn {
+            paint_rows: PaintRows::One(first),
             mark: mark.into(),
             rows: rows.rows(&series)?,
         })
@@ -482,6 +496,7 @@ fn rect_mark(
         ..Default::default()
     };
     Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
         mark: mark.into(),
         rows: rows.table.clone(),
     }])
@@ -609,6 +624,7 @@ fn rules(rows: &LayerRows) -> Result<Vec<Drawn>> {
         ..Default::default()
     };
     Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
         mark: mark.into(),
         rows: rows.table.clone(),
     }])
@@ -884,6 +900,7 @@ fn texts(rows: &LayerRows, text: TextFormat) -> Result<Vec<Drawn>> {
         rows.position(Channel::Y)?,
     )?;
     Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
         mark: mark.into(),
         rows: rows.table.clone(),
     }])
@@ -1058,6 +1075,7 @@ fn images(rows: &LayerRows) -> Result<Vec<Drawn>> {
     };
     Ok(mark
         .map(|mark| Drawn {
+            paint_rows: PaintRows::All,
             mark: mark.into(),
             rows: rows.table.clone(),
         })
@@ -1136,6 +1154,7 @@ fn paths(rows: &LayerRows) -> Result<Vec<Drawn>> {
     let x = anchor(Channel::X, 0)?;
     let y = anchor(Channel::Y, 1)?;
     Ok(vec![Drawn {
+        paint_rows: PaintRows::All,
         mark: path_mark(rows, x, y)?.into(),
         rows: rows.table.clone(),
     }])

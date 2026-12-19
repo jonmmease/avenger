@@ -492,6 +492,7 @@ struct View {
     entered: Cell<bool>,
     /// Whether a press is focusing the canvas, whose `focus` event is no entry of the Tab key.
     pressing: Cell<bool>,
+    pointer_client: Cell<Option<[f64; 2]>>,
     listeners: RefCell<Vec<Listener>>,
     observer: RefCell<Option<Observer>>,
 }
@@ -703,6 +704,7 @@ impl ChartView {
             touches: RefCell::default(),
             entered: Cell::new(false),
             pressing: Cell::new(false),
+            pointer_client: Cell::new(None),
             listeners: RefCell::default(),
             observer: RefCell::default(),
         });
@@ -939,8 +941,11 @@ impl View {
             return;
         }
         for (target, kind, callback) in self.listeners.take() {
-            let _ =
-                target.remove_event_listener_with_callback(kind, callback.as_ref().unchecked_ref());
+            let _ = target.remove_event_listener_with_callback_and_bool(
+                kind,
+                callback.as_ref().unchecked_ref(),
+                kind == "scroll",
+            );
         }
         if let Some((observer, _)) = self.observer.take() {
             observer.disconnect();
@@ -1063,6 +1068,13 @@ async fn drive(view: Rc<View>) {
         // A resize draws its frame in its own step, which the browser runs before it paints
         // the canvas at its new size, so the canvas does not show its last frame stretched to
         // that size. The other inputs draw in a frame of the browser.
+        if matches!(input, Input::Refresh | Input::Resize(_)) {
+            if let Some(client) = view.pointer_client.get() {
+                core.app
+                    .state_mut()
+                    .set_style_pointer(local_position(&view.canvas, client));
+            }
+        }
         let (changes, mut draws) = match input {
             Input::WithModifiers(event, modifiers) => {
                 core.app.set_modifiers(modifiers);
@@ -1370,9 +1382,16 @@ fn log(message: &str) {
 /// The position of a pointer, wheel, or mouse event in the CSS pixels of `canvas`'s content, from
 /// the event's client coordinates, so that dispatched events place as the browser's do.
 fn position(canvas: &HtmlCanvasElement, event: &MouseEvent) -> [f32; 2] {
+    local_position(
+        canvas,
+        [f64::from(event.client_x()), f64::from(event.client_y())],
+    )
+}
+
+fn local_position(canvas: &HtmlCanvasElement, client: [f64; 2]) -> [f32; 2] {
     let rect = canvas.get_bounding_client_rect();
     input::canvas_position(
-        [f64::from(event.client_x()), f64::from(event.client_y())],
+        client,
         [rect.left(), rect.top()],
         [rect.width(), rect.height()],
         [
@@ -1402,9 +1421,10 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         });
         let options = AddEventListenerOptions::new();
         options.set_passive(passive);
+        options.set_capture(kind == "scroll");
         // Copy and cut can target selected prose outside the focused canvas.
         let target: EventTarget = match kind {
-            "copy" | "cut" => view
+            "copy" | "cut" | "scroll" => view
                 .canvas
                 .owner_document()
                 .ok_or_else(|| JsError::new("the canvas has no owner document"))?
@@ -1419,17 +1439,29 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         view.listeners.borrow_mut().push((target, kind, callback));
         Ok::<(), JsValue>(())
     };
+    // Scroll does not bubble. Capture on the document to cover nested scroll containers.
+    on("scroll", true, |view, _| {
+        if view.pointer_client.get().is_some() {
+            push(view, Input::Refresh);
+        }
+    })?;
     on("pointerdown", false, pointer_down)?;
     on("pointermove", true, pointer_move)?;
     on("pointerup", true, pointer_up)?;
     on("pointercancel", true, pointer_cancel)?;
     on("pointerenter", true, |view, event| {
         if !is_touch(&event) {
+            if let Some(p) = event.dyn_ref::<MouseEvent>() {
+                view.pointer_client
+                    .set(Some([p.client_x() as f64, p.client_y() as f64]));
+                push(view, Input::Refresh);
+            }
             push(view, Input::Event(WindowEvent::CursorEntered));
         }
     })?;
     on("pointerleave", true, |view, event| {
         if !is_touch(&event) {
+            view.pointer_client.set(None);
             push(view, Input::Event(WindowEvent::CursorLeft));
         }
     })?;
@@ -1467,6 +1499,7 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         enter(view, &event);
     })?;
     on("blur", true, |view, _| {
+        view.pointer_client.set(None);
         // The keys of an entry that the canvas loses before their releases are released.
         if view.entered.take() {
             if let Some(event) = input::key("Tab", ElementState::Released) {
@@ -1545,7 +1578,11 @@ fn pointer(
     let at = position(&view.canvas, pointer);
     let events = match pointer.pointer_type() == "touch" {
         true => touch(&mut view.touches.borrow_mut(), pointer.pointer_id(), at),
-        false => mouse(pointer, at),
+        false => {
+            view.pointer_client
+                .set(Some([pointer.client_x() as f64, pointer.client_y() as f64]));
+            mouse(pointer, at)
+        }
     };
     let modifiers = modifiers(pointer);
     for event in events {

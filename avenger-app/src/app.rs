@@ -86,6 +86,11 @@ pub trait AppBuild<State: Send + Sync + 'static>: Send + Sync {
     /// the handlers request rebuild, so the scenes are those that the inputs met. An app that
     /// keeps a record of its inputs writes it here. Does nothing by default.
     fn dispatched(&self, _state: &mut State, _inputs: &Inputs<'_>) {}
+
+    /// Request a paint pass after input without invalidating any scene geometry.
+    fn needs_paint(&self, _state: &State) -> bool {
+        false
+    }
 }
 
 /// The inputs of one window event that the scenes of an app were offered, with the scenes as
@@ -780,10 +785,22 @@ impl Scenes<'_> {
             .ok_or_else(|| AvengerAppError::InvalidApp(format!("no scene is named {name:?}")))
     }
 
+    /// Change paint only. The scene's existing picking geometry stays valid.
+    pub fn paint(&mut self, name: &str) -> &mut SceneGraph {
+        let index = self.index(name);
+        self.changed[index] = true;
+        Arc::make_mut(&mut self.graphs[index])
+    }
+
     /// Return the stored hit-testing tree for `name`, including any update made in this build.
     /// The tree may be stale. Panics if the scene is undeclared.
     pub fn tree(&self, name: &str) -> &SceneGraphRTree {
         &self.trees[self.index(name)]
+    }
+
+    /// Build a current hit tree without replacing one held by a gesture.
+    pub fn visual_tree(&self, name: &str) -> SceneGraphRTree {
+        SceneGraphRTree::from_scene_graph(&self.graphs[self.index(name)], self.text_engine)
     }
 
     /// Return whether the hit-testing tree for `name` matches its latest graph.
@@ -1122,7 +1139,7 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
         &mut self,
         requested: Vec<Option<Level>>,
     ) -> (Vec<usize>, Option<AvengerAppError>) {
-        if requested.iter().all(Option::is_none) {
+        if requested.iter().all(Option::is_none) && !self.build.needs_paint(&self.states.app) {
             return (Vec::new(), None);
         }
         if requested.iter().all(|level| *level == Some(Level::Tree)) {
