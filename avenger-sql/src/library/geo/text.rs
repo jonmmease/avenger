@@ -40,8 +40,8 @@ fn number(out: &mut String, value: f64) {
     out.push_str(exponent);
 }
 
-/// The decimal `text` with at most fifteen digits after its point, rounded half up, and without
-/// zeros at its end.
+/// The decimal `text` with at most fifteen digits after its point, rounded to the nearest, or to an even
+/// digit from halfway, and without zeros at its end.
 fn rounded(text: &str) -> String {
     let Some((whole, fraction)) = text.split_once('.') else {
         return text.to_string();
@@ -56,7 +56,10 @@ fn rounded(text: &str) -> String {
     let mut digits: Vec<u8> = (whole.bytes().chain(fraction.bytes().take(15)))
         .map(|digit| digit - b'0')
         .collect();
-    if fraction.as_bytes()[15] >= b'5' {
+    let rest = &fraction.as_bytes()[15..];
+    let halfway = rest[0] == b'5' && rest[1..].iter().all(|digit| *digit == b'0');
+    let odd = digits.last().is_some_and(|digit| digit % 2 == 1);
+    if rest[0] > b'5' || (rest[0] == b'5' && (!halfway || odd)) {
         let mut i = digits.len();
         loop {
             if i == 0 {

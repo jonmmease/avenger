@@ -18,8 +18,12 @@ use datafusion::{
 use super::{error::value_err, form::geometry_field, Function};
 
 mod access;
+mod build;
+mod declarations;
+mod edit;
 mod intersection;
 mod kernel;
+mod shape;
 mod text;
 mod wkb;
 
@@ -111,7 +115,7 @@ const GI: &[DataType] = &[DataType::BinaryView, DataType::Int64];
 pub(super) fn functions() -> Vec<Function> {
     use kernel::call;
     const SQUARE: &str = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
-    vec![
+    [
         Function::scalar(
             "ST_GeomFromWKB",
             "Returns the geometry that well-known binary describes.",
@@ -391,4 +395,7 @@ pub(super) fn functions() -> Vec<Function> {
                 "'POINT(2 0)'",
             ),
     ]
+    .into_iter()
+    .chain(declarations::functions())
+    .collect()
 }

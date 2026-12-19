@@ -598,3 +598,62 @@ async fn the_boundary_of_a_collection_is_an_error() {
     let text = format!("{:?}", found.unwrap_err());
     assert!(text.contains("collection"), "{text}");
 }
+
+#[tokio::test]
+async fn the_functions_of_a_line_take_no_other_geometry() {
+    for (call, word) in [
+        ("ST_AddPoint(ST_Point(1, 1), ST_Point(2, 2))", "line"),
+        (
+            "ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY'))",
+            "empty",
+        ),
+        (
+            "ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(2, 2), 3)",
+            "place",
+        ),
+        (
+            "ST_SetPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 2, ST_Point(2, 2))",
+            "place",
+        ),
+        (
+            "ST_RemovePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 0)",
+            "three",
+        ),
+        (
+            "ST_MakePolygon(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 1)'))",
+            "ends",
+        ),
+        ("ST_CollectionExtract(ST_Point(1, 1), 4)", "kind"),
+        (
+            "ST_Segmentize(ST_GeomFromText('LINESTRING(0 0,1 1)'), 0)",
+            "more than 0",
+        ),
+        (
+            "ST_Collect(ST_Point(1, 1), ST_MakePoint(1, 1, 1))",
+            "dimensions",
+        ),
+    ] {
+        let found = pass::value(&format!("ST_AsText({call})")).await;
+        let text = format!("{:?}", found.unwrap_err());
+        assert!(text.contains(word), "{call}: {text}");
+    }
+    // An empty point has no direction, where PostGIS reads numbers that the point lacks.
+    let found = pass::value("ST_Azimuth(ST_GeomFromText('POINT EMPTY'), ST_Point(1, 1))").await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("empty"), "{text}");
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_function_of_points_gives_a_null() {
+    let row = first_row(
+        "FROM one |> SELECT ST_MakePoint(1, 2, CAST(NULL AS FLOAT64)) IS NULL,
+         ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(2, 2), CAST(NULL AS INT64)) IS NULL,
+         ST_SnapToGrid(ST_Point(1, 1), CAST(NULL AS FLOAT64)) IS NULL,
+         ST_PointFromText(CAST(NULL AS STRING)) IS NULL,
+         ST_Collect(ST_GeomFromText(CAST(NULL AS STRING)), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Angle(ST_Point(0, 0), ST_Point(1, 1), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_IsEmpty(ST_GeomFromText(CAST(NULL AS STRING))) IS NULL",
+    )
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}

@@ -297,6 +297,26 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_GeometryN(geometry, n)` | Part `n`, from 1, or `NULL` |
 | `ST_NPoints(geometry)` | The count of the points |
 | `ST_PointN(line, n)` | Point `n` of a line, from 1 or from the end for a negative `n`, or `NULL` |
+| `ST_GeometryType(geometry)`, `ST_Dimension(geometry)`, `ST_CoordDim(geometry)` | The name of the type, such as `ST_Point`, the dimension of the type, and the count of the numbers of a point |
+| `ST_IsEmpty`, `ST_IsClosed`, `ST_IsCollection`, `ST_HasZ`, `ST_HasM` | A test of a geometry |
+| `ST_NumPoints(line)`, `ST_NumInteriorRings(polygon)`, `ST_NRings(geometry)` | Counts of the points of a line and of rings |
+| `ST_StartPoint(geometry)`, `ST_EndPoint(line)`, `ST_InteriorRingN(polygon, n)` | The first point, the last point of a line, and hole `n` of a polygon from 1, or `NULL` |
+| `ST_Z(point)`, `ST_M(point)` | The Z or the M of a point, `NULL` without one |
+| `ST_XMin`, `ST_XMax`, `ST_YMin`, `ST_YMax`, `ST_Envelope(geometry)` | A side of the bounding box, and the box as a polygon |
+| `ST_Points(geometry)` | The points as a multipoint |
+| `ST_Length(geometry)`, `ST_Perimeter(geometry)` | The length of the lines, and of the rings |
+| `ST_Azimuth(origin, target)`, `ST_Angle(a, b, c)` | An angle in radians, clockwise: of a direction from the direction of y, and between two directions. `ST_Angle` also takes two lines or four points |
+| `ST_MakePoint(x, y, z, m)`, `ST_PointZ`, `ST_PointM`, `ST_PointZM` | A point with a Z, an M or both |
+| `ST_MakeEnvelope(x_min, y_min, x_max, y_max)`, `ST_MakePolygon(ring)` | A rectangle, and the polygon of a closed line |
+| `ST_Collect(a, b)`, `ST_Multi(geometry)` | Two geometries as a multi-geometry or a collection, and a geometry as a multi-geometry |
+| `ST_PointFromText(wkt)`, `ST_LineFromWKB(wkb)` and the others of their form | The geometry of text or bytes, `NULL` for another type than that of the name: `Point`, `Line`, `Polygon`, `MPoint`, `MLine`, `MPoly` or `GeomColl` |
+| `ST_Affine(geometry, a, b, d, e, x_offset, y_offset)`, `ST_TransScale(geometry, delta_x, delta_y, x_factor, y_factor)` | The geometry with each x and y changed |
+| `ST_Reverse`, `ST_FlipCoordinates`, `ST_Force2D`, `ST_Force3D` | The geometry with its points in the opposite order, with x and y exchanged, without Z and M, or with a Z |
+| `ST_AddPoint(line, point, place)`, `ST_RemovePoint(line, place)`, `ST_SetPoint(line, place, point)` | A line with a point added, removed or replaced at a place from 0 |
+| `ST_SnapToGrid(geometry, size)` | The geometry with its points on a grid, without the lines and rings that become too short |
+| `ST_CollectionExtract(geometry, kind)` | The points (1), lines (2) or polygons (3) of a collection as a multi-geometry |
+| `ST_ForcePolygonCW(geometry)`, `ST_ForcePolygonCCW(geometry)` | The geometry with the outer rings of its polygons clockwise or counterclockwise |
+| `ST_RemoveRepeatedPoints(geometry)`, `ST_Segmentize(geometry, max_length)` | The geometry without the points that repeat, and with no segment longer than a length |
 
 The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
 
