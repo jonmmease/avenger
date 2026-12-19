@@ -1954,16 +1954,43 @@ fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
     assert_eq!(out.plots[1].rect[2], 120.);
     assert_eq!(out.plots[2].rect[2], 468.);
 
+    // A flexible component in a toolbar can grow only as far as its child.
+    let inner = Chart::builder(rail())
+        .build()
+        .unwrap()
+        .with_scope("fixed", avenger_chart::proto::ScopeKind::Component);
+    let toolbar = Chart::builder(avenger_chart::proto::Layout::builder().children([inner]))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let row = Chart::builder(plot().overlay([toolbar, make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    for (bound, width) in [("width:120px", 120.), ("max-width:180px", 180.)] {
+        let css = format!("component#fixed {{flex-grow:1}} component#fixed > plot {{{bound}}}");
+        let mut eval =
+            ChartEvaluator::new(row.clone(), cascade_with(&css), engine(), Registry::new())
+                .unwrap();
+        let out = eval.evaluate(&host([600., 220.])).unwrap();
+        assert_eq!(out.plots[1].rect[2], width, "{bound}");
+        assert_eq!(out.plots[2].rect[2], 588. - width, "{bound}");
+    }
+
     // The cap is on the drawing area. The local legend takes a separate share.
-    let with_legend = Plot::cartesian([CartesianLayer::symbol(
-        cars_dataset(),
-        SymbolMark::builder()
-            .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
-    )])
-    .preferred_width(160.)
-    .max_width(160.)
-    .height(90.);
-    let chart = Chart::builder(plot().overlay([make(with_legend), make(rail())]))
+    let with_legend = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder()
+                .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
+        )])
+        .preferred_width(160.)
+        .max_width(160.)
+        .height(90.)
+    };
+    let chart = Chart::builder(plot().overlay([make(with_legend()), make(rail())]))
         .padding_left(0.)
         .padding_right(0.)
         .build()
@@ -1972,6 +1999,28 @@ fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
     assert_eq!(out.plots[1].rect[2], 160.);
     assert!(out.plots[2].rect[0] > 160.);
     assert_eq!(count(&chart, [600., 300.], "Source"), 1);
+
+    // A CSS cap on the whole plot includes that same legend.
+    let wrapped = Chart::builder(with_legend().max_width(350.))
+        .build()
+        .unwrap()
+        .with_scope("capped", avenger_chart::proto::ScopeKind::Component)
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let chart = Chart::builder(plot().overlay([wrapped, make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with("component#capped > plot { max-width: 290px }"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let out = eval.evaluate(&host([760., 300.])).unwrap();
+    assert_eq!(out.plots[2].rect[2], 458.);
 }
 
 #[test]

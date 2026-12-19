@@ -180,6 +180,26 @@ struct Item {
     full: bool,
 }
 
+// The sizing wrapper around a plot contains its exported guides too.
+// A plot-area cap, by contrast, limits only the drawable content.
+fn remaining_length(
+    path: &str,
+    max: f32,
+    vertical: bool,
+    solution: &Solution<SlabId>,
+    ids: &Ids,
+) -> Option<f32> {
+    let id = ids.nodes.get(path)?;
+    let region = solution.region(id)?;
+    let rect = if matches!(id, SlabId::Plot(_)) {
+        region.outer
+    } else {
+        region.boxed
+    };
+    let used = if vertical { rect.height } else { rect.width };
+    Some((max - used).max(0.))
+}
+
 impl Lowering<'_> {
     pub(super) fn control_slabs(&self, path: &str, ids: &mut Ids) -> Vec<(Side, Hosted)> {
         let mut sides: Vec<(GuideSide, Vec<Item>)> = Vec::new();
@@ -419,7 +439,17 @@ impl Lowering<'_> {
             let region = node.and_then(|id| solution.region(id));
             let size = |r: Rect| if vertical { r.height } else { r.width };
             // Plot limits apply inside the guides. Flex limits cap the whole slot.
-            let (inner, inner_key) = self.sizing_view(child, key, |_, _| {});
+            let mut inner_spare = f32::INFINITY;
+            let (inner, inner_key) = self.sizing_view(child, key, |path, style| {
+                if style.number(length).is_some() {
+                    inner_spare = 0.;
+                } else if let Some(remaining) = style
+                    .number(cap)
+                    .and_then(|max| remaining_length(path, max, vertical, solution, ids))
+                {
+                    inner_spare = inner_spare.min(remaining);
+                }
+            });
             let inner_node = ids.nodes.get(&inner_key);
             let plot_spare = match (inner_node, inner_node.and_then(|id| solution.region(id))) {
                 (Some(SlabId::Plot(index)), Some(r)) => {
@@ -456,7 +486,9 @@ impl Lowering<'_> {
                 let available = item
                     .number(cap)
                     .map_or(f32::INFINITY, |max| (max - used).max(0.));
-                spare += available.min(plot_spare.unwrap_or(f32::INFINITY));
+                spare += available
+                    .min(inner_spare)
+                    .min(plot_spare.unwrap_or(f32::INFINITY));
             } else {
                 let align = item
                     .keyword(Property::AlignSelf)
@@ -477,7 +509,7 @@ impl Lowering<'_> {
                 let remaining = item
                     .number(cap)
                     .map_or(f32::INFINITY, |max| (max - size(region.slot)).max(0.));
-                spare = spare.max(available.min(remaining));
+                spare = spare.max(available.min(remaining).min(inner_spare));
             }
             if spare.is_infinite() {
                 break;
@@ -547,20 +579,12 @@ impl Lowering<'_> {
             let (inner, key) = self.sizing_view(node, path, |path, child| {
                 fixed_length |= child.number(length).is_some();
                 has_min |= child.number(minimum).is_some();
-                if let Some(max) = child.number(cap) {
-                    if let Some(region) = ids
-                        .nodes
-                        .get(path)
-                        .and_then(|id| natural.solution().region(id))
-                    {
-                        let used = if vertical {
-                            region.boxed.height
-                        } else {
-                            region.boxed.width
-                        };
-                        let total = preferred + (max - used).max(0.);
-                        limit = Some(limit.map_or(total, |l| l.min(total)));
-                    }
+                if let Some(remaining) = child
+                    .number(cap)
+                    .and_then(|max| remaining_length(path, max, vertical, natural.solution(), ids))
+                {
+                    let total = preferred + remaining;
+                    limit = Some(limit.map_or(total, |l| l.min(total)));
                 }
             });
             match inner {
