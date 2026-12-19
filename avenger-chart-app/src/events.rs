@@ -68,8 +68,12 @@ impl Capture {
         time: impl Fn() -> i64,
     ) {
         self.visible.clear();
-        self.visible
-            .extend(plots.iter().flat_map(|p| p.visible_tools.iter().cloned()));
+        self.visible.extend(
+            plots
+                .iter()
+                .filter(|p| p.input_bounds().is_some())
+                .flat_map(|p| p.visible_tools.iter().cloned()),
+        );
         let Some(press) = &mut self.press else { return };
         let present = match &press.target {
             Some(Press::Plot(id)) => plots
@@ -203,9 +207,13 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::CursorMoved(_) | SceneGraphEvent::MouseWheel(_) => {
                 state.capture.over = true
             }
-            SceneGraphEvent::MouseUp(_)
-            | SceneGraphEvent::MouseCancel(_)
-            | SceneGraphEvent::WindowFocused(false) => released = true,
+            SceneGraphEvent::WindowFocused(false) => {
+                // The dispatcher usually sends MouseCancel first.
+                if !released {
+                    state.capture.cancel_tools(true, || inputs.time);
+                }
+                released = true;
+            }
             _ => {}
         }
         let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
@@ -280,9 +288,11 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 let press = state.capture.press.as_ref();
                 let recipients = match row.ty.as_str() {
                     types::MOUSE_UP | types::MOUSE_CANCEL | types::CLICK | types::DOUBLE_CLICK => {
-                        press
-                            .filter(|p| Some(&p.button) == row.button.as_ref())
-                            .map(|p| &p.recipients)
+                        let matching = press.filter(|p| Some(&p.button) == row.button.as_ref());
+                        // A late release of the previous button cannot end the current drag.
+                        released |= matching.is_some()
+                            && matches!(row.ty.as_str(), types::MOUSE_UP | types::MOUSE_CANCEL);
+                        matching.map(|p| &p.recipients)
                     }
                     types::CURSOR_MOVED | types::CURSOR_LEFT if press.is_some() => {
                         press.map(|p| &p.recipients)
@@ -461,6 +471,7 @@ fn focus_row(
             key,
             mark_id: Some(id.id),
             focus_panel: id.panel,
+            tool_recipients: Some(state.capture.visible.iter().cloned().collect()),
             focused,
             ..Default::default()
         });

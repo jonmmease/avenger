@@ -768,6 +768,10 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
     );
     assert_eq!(events(types::BLUR).len(), 1);
     assert_eq!(events(types::BLUR)[0].mark_id.as_deref(), Some("first"));
+    assert_eq!(
+        events(types::BLUR)[0].tool_recipients.as_ref().unwrap(),
+        &["first", "second"]
+    );
     let motion = events(types::CURSOR_MOVED).pop().unwrap();
     assert_eq!(
         motion.plot_marks,
@@ -804,22 +808,47 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
             button: MouseButton::Right,
         })
     };
+    for left_first in [false, true] {
+        let mut releases = [right(ElementState::Released), mouse(ElementState::Released)];
+        if left_first {
+            releases.reverse();
+        }
+        send(
+            &mut app,
+            [mouse(ElementState::Pressed), right(ElementState::Pressed)],
+        )
+        .await;
+        send(&mut app, releases).await;
+        let rows = app.state_mut().take_events();
+        let recipients = |button: &str| {
+            rows.iter()
+                .find(|r| r.ty == types::MOUSE_UP && r.button.as_deref() == Some(button))
+                .unwrap()
+                .tool_recipients
+                .as_ref()
+                .unwrap()
+        };
+        assert!(recipients("left").is_empty());
+        assert_eq!(recipients("right"), &["first", "second"]);
+    }
     send(
         &mut app,
         [
             mouse(ElementState::Pressed),
-            right(ElementState::Pressed),
-            right(ElementState::Released),
-            mouse(ElementState::Released),
+            WindowEvent::WindowFocused(false),
         ],
     )
     .await;
     let rows = app.state_mut().take_events();
-    let up = rows
+    let cancelled = rows
         .iter()
-        .find(|r| r.ty == types::MOUSE_UP && r.button.as_deref() == Some("left"))
-        .unwrap();
-    assert_eq!(up.tool_recipients, Some(vec![]));
+        .filter(|r| r.ty == types::MOUSE_CANCEL)
+        .collect::<Vec<_>>();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(
+        cancelled[0].tool_recipients.as_ref().unwrap(),
+        &["first", "second"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

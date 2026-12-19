@@ -1803,6 +1803,17 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
 }
 
 #[tokio::test]
+async fn navigation_belongs_to_the_host_plot() {
+    let sql = "IMPORT MODULE avenger.tools.*;
+        CREATE TOOL pan() BEGIN
+          FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [navigate()]) AS chart;
+        END;
+        FROM one_row |> AGGREGATE mark_symbol(x => 1, tools => [pan()]) AS chart";
+    let error = pass::run(sql).await.unwrap_err().join(" ");
+    assert!(error.contains("navigate() on the host plot"), "{error}");
+}
+
+#[tokio::test]
 async fn raw_pointer_rows_follow_the_tool_visibility_at_capture_time() {
     use avenger_chart::events::{types, Event};
     let sql = "

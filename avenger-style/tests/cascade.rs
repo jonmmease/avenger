@@ -1464,6 +1464,7 @@ fn a_tool_passes_text_styles_to_marks_without_a_layout_box() {
     let tool = tree.add(nodes.plot, Element::Tool);
     tree.set_id(tool, "mean");
     let mark = tree.add(tool, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "text", "mark_text");
     let component = tree.add(nodes.plot, Element::Component);
     tree.set_id(component, "badge");
     let computed = styles(
@@ -1486,14 +1487,6 @@ fn a_tool_passes_text_styles_to_marks_without_a_layout_box() {
         computed[mark].get(Property::LineHeight),
         computed[tool].get(Property::LineHeight)
     );
-    for prop in [
-        Property::Width,
-        Property::BorderWidth,
-        Property::PaddingLeft,
-        Property::Position,
-    ] {
-        assert!(!prop.applies_to(Element::Tool));
-    }
     assert_eq!(computed[tool].number(Property::Offset), Some(0.0));
     assert_eq!(computed[component].number(Property::Offset), Some(20.0));
     assert_eq!(

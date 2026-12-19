@@ -58,7 +58,7 @@ pub(crate) fn stops(
                 add(target);
             }
         }
-        if !visible(plot.rect, plot.clip) {
+        if plot.input_bounds().is_none() {
             continue;
         }
         for layer in plot.layers.iter().filter(|layer| layer.focusable) {
@@ -95,6 +95,7 @@ pub(crate) fn instance_at(
         Some((p, p.layers.iter().find(|l| l.focusable)?))
     };
     let (plot, layer) = drawing.or_else(holding)?;
+    plot.input_bounds()?;
     Some(Instance {
         id: layer.component.clone(),
         panel: layer.repeated.then(|| plot.identity.panel_key()),

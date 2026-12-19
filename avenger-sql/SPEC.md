@@ -875,7 +875,7 @@ FROM penguins |> WHERE body_mass_g > 4000
                          tools => [snap(body_mass_g, 4200)]) AS chart
 ```
 
-A SQL tool draws inside its host plot. A stylesheet can hide the whole tool, for example on a narrow screen.
+A SQL tool draws inside its host plot. Declare plot-level interactions such as `navigate()` on the host plot itself. A stylesheet can hide the whole tool, for example on a narrow screen.
 
 ```css
 @container (width < 400px) {

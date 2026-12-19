@@ -165,11 +165,20 @@ pub(crate) fn build(
                     let node = tree.add(parent, Element::Tool);
                     identify_scope(&mut tree, node, scope);
                     let path = plot.components.iter().copied().chain(&scopes[..=depth]);
-                    let repeated = path
-                        .clone()
-                        .next()
-                        .is_some_and(|s| !s.panel_columns.is_empty());
-                    let panel = repeated.then(|| plot.identity.panel_key());
+                    // Facets inside a component do not add columns to its SQL instance key.
+                    let root = path.clone().next().unwrap();
+                    let panel = (!root.panel_columns.is_empty()).then(|| {
+                        let partition = root
+                            .panel_columns
+                            .iter()
+                            .filter_map(|col| {
+                                plot.partition
+                                    .get(col)
+                                    .map(|value| (col.clone(), value.clone()))
+                            })
+                            .collect();
+                        avenger_chart::resolve::Identity::given("", partition).panel_key()
+                    });
                     let id = path.map(|s| s.id.as_str()).collect::<Vec<_>>().join(".");
                     let key = avenger_chart::events::tool_key(&id, panel.as_deref());
                     let chain = ancestors.iter().copied().chain([node]).collect();
