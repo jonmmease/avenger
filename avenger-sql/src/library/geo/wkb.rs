@@ -516,3 +516,57 @@ fn value_at(bytes: &[u8], at: usize, depth: usize) -> Option<(geo_types::Geometr
 pub(super) fn value(bytes: &[u8]) -> Option<geo_types::Geometry> {
     value_at(bytes, 0, DEPTH).map(|(geometry, _)| geometry)
 }
+
+fn put_polygon(out: &mut Vec<u8>, polygon: &geo_types::Polygon) {
+    put_header(out, POLYGON, false, false);
+    let rings = std::iter::once(polygon.exterior()).chain(polygon.interiors());
+    let rings: Vec<_> = rings.filter(|ring| !ring.0.is_empty()).collect();
+    // A polygon without an outer ring has no rings.
+    let count = if polygon.exterior().0.is_empty() {
+        0
+    } else {
+        rings.len()
+    };
+    put_count(out, count);
+    for ring in &rings[..count] {
+        put_ring(out, ring.0.iter().map(|c| (c.x, c.y)));
+    }
+}
+
+/// Appends the well-known binary of a value of the `geo` crate.
+pub(super) fn put_value(out: &mut Vec<u8>, geometry: &geo_types::Geometry) {
+    use geo_types::Geometry;
+    let parts = |out: &mut Vec<u8>, kind: u32, count: usize| {
+        put_header(out, kind, false, false);
+        put_count(out, count);
+    };
+    match geometry {
+        Geometry::Point(point) => put_point(out, point.x(), point.y()),
+        Geometry::Line(line) => put_line(out, [line.start.x_y(), line.end.x_y()].into_iter()),
+        Geometry::LineString(line) => put_line(out, line.0.iter().map(|c| (c.x, c.y))),
+        Geometry::Polygon(polygon) => put_polygon(out, polygon),
+        Geometry::Rect(rect) => put_polygon(out, &rect.to_polygon()),
+        Geometry::Triangle(triangle) => put_polygon(out, &triangle.to_polygon()),
+        Geometry::MultiPoint(points) => {
+            parts(out, MULTIPOINT, points.0.len());
+            (points.0.iter()).for_each(|point| put_point(out, point.x(), point.y()));
+        }
+        Geometry::MultiLineString(lines) => {
+            parts(out, MULTILINE, lines.0.len());
+            for line in &lines.0 {
+                put_line(out, line.0.iter().map(|c| (c.x, c.y)));
+            }
+        }
+        Geometry::MultiPolygon(polygons) => {
+            parts(out, MULTIPOLYGON, polygons.0.len());
+            polygons
+                .0
+                .iter()
+                .for_each(|polygon| put_polygon(out, polygon));
+        }
+        Geometry::GeometryCollection(collection) => {
+            parts(out, COLLECTION, collection.0.len());
+            collection.0.iter().for_each(|part| put_value(out, part));
+        }
+    }
+}

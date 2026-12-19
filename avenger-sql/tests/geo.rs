@@ -45,6 +45,14 @@ fn error(text: &str) -> String {
     errors[0].0.clone()
 }
 
+/// The errors of the run of the expression `text`.
+async fn run_error(text: &str) -> String {
+    match pass::value(text).await {
+        Ok(_) => panic!("{text}: no error"),
+        Err(errors) => format!("{errors:?}"),
+    }
+}
+
 /// The first row of the result of the script `text`, each value as a literal.
 async fn first_row(text: &str) -> Vec<String> {
     let batches = pass::run(text)
@@ -489,7 +497,10 @@ fn close(a: f64, b: f64) -> bool {
 /// Whether two well-known texts are the same geometry: the same type and the same pieces, in
 /// any order and from any start, with numbers that differ by rounding.
 fn same_shape(a: &str, b: &str) -> bool {
-    if a.contains("EMPTY") || b.contains("EMPTY") {
+    if [a, b]
+        .iter()
+        .any(|text| text.contains("EMPTY") || *text == "NULL")
+    {
         return a == b;
     }
     let name = |text: &str| text.split('(').next().unwrap().trim().to_string();
@@ -581,6 +592,15 @@ async fn the_functions_give_the_values_of_postgis() {
                 continue;
             }
         }
+        // The area that is in one of the two geometries only is small beside the area of one.
+        let region = format!(
+            "ST_Area(ST_SymDifference({expression}, ST_GeomFromText('{want}'))) \
+             <= 1e-6 * ST_Area(ST_GeomFromText('{want}'))"
+        );
+        let (expression, want) = match kind {
+            "region" => (region.as_str(), "TRUE"),
+            _ => (expression, want),
+        };
         let found = pass::value(expression).await;
         let found = match (kind, found) {
             ("error", Err(_)) => continue,
@@ -594,7 +614,7 @@ async fn the_functions_give_the_values_of_postgis() {
         };
         let text = found.trim_matches('\'');
         let same = match kind {
-            "text" | "bool" => text == want,
+            "text" | "bool" | "region" => text == want,
             "number" => match (text.parse::<f64>(), want.parse::<f64>()) {
                 (Ok(a), Ok(b)) => close(a, b),
                 _ => text == want,
@@ -1114,5 +1134,199 @@ async fn snap_segmentize_azimuth_and_dedup_edge_cases() {
     assert_eq!(
         pass::values::literal(&array, 0),
         "'MULTIPOINT((0 0),(1 1))'"
+    );
+}
+
+#[tokio::test]
+async fn the_functions_of_two_polygons_take_no_other_geometry() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    for function in ["ST_Union", "ST_Difference", "ST_SymDifference"] {
+        let message = run_error(&format!("ST_AsText({function}({square}, ST_Point(1, 1)))")).await;
+        assert!(message.contains("takes polygons"), "{message}");
+        let message = run_error(&format!(
+            "ST_AsText({function}({square}, ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,1 0,1 1,0 0)),POINT(5 5))')))"
+        ))
+        .await;
+        assert!(message.contains("takes polygons"), "{message}");
+        let row = first_row(&format!(
+            "FROM one |> SELECT ST_Area({function}({square}, ST_GeomFromText('POINT EMPTY'))),
+               {function}({square}, CAST(NULL AS GEOMETRY)) IS NULL"
+        ))
+        .await;
+        assert_eq!(row, ["4.0", "TRUE"]);
+    }
+    // Polygon-only geometry collections (including nested, overlapping, and empty members) work.
+    let col = "ST_GeomFromText('GEOMETRYCOLLECTION(POINT EMPTY,POLYGON((0 0,2 0,2 2,0 2,0 0)),GEOMETRYCOLLECTION(POLYGON((1 0,3 0,3 2,1 2,1 0))))')";
+    let other = "ST_GeomFromText('POLYGON((2 0,4 0,4 2,2 2,2 0))')";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Area(ST_Union({col}, {other})),
+           ST_Area(ST_Difference({col}, {other})),
+           ST_Area(ST_SymDifference({col}, {other}))"
+    ))
+    .await;
+    assert_eq!(row, ["8.0", "4.0", "6.0"]);
+}
+
+#[tokio::test]
+async fn a_pattern_or_a_style_of_other_words_is_an_error() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    for (call, word) in [
+        (format!("ST_Relate({square}, {square}, 'T*F')"), "nine"),
+        (
+            format!("ST_Relate({square}, {square}, 'T*F**F**X')"),
+            "nine",
+        ),
+        (format!("ST_Buffer({square}, 1, 'corner=round')"), "styles"),
+        (format!("ST_Buffer({square}, 1, 'join=sharp')"), "join"),
+        (
+            format!("ST_Buffer({square}, 1, 'quad_segs=0')"),
+            "quad_segs",
+        ),
+        (format!("ST_Simplify({square}, -1)"), "tolerance"),
+        ("ST_IsRing(ST_Point(1, 1))".to_string(), "line"),
+        (
+            "ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 1.5)".to_string(),
+            "fraction",
+        ),
+        (
+            format!("ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), {square})"),
+            "point",
+        ),
+    ] {
+        let message = run_error(&call).await;
+        assert!(message.contains(word), "{call}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn point_on_surface_lies_on_the_geometry() {
+    // Polygons (convex, concave/U-shaped, with hole, multipolygon): point is strictly interior.
+    for wkt in [
+        "POLYGON((0 0,4 0,4 4,0 4,0 0))",
+        "POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))",
+        "POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))",
+        "POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))",
+        "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))",
+    ] {
+        let array = pass::value(&format!(
+            "ST_Contains(ST_GeomFromText('{wkt}'), ST_PointOnSurface(ST_GeomFromText('{wkt}')))"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(pass::values::literal(&array, 0), "TRUE", "{wkt}");
+    }
+    // Points, lines, multipoints, and collections: point is covered by the geometry.
+    for wkt in [
+        "POINT(1 1)",
+        "MULTIPOINT((0 0),(4 0),(2 2))",
+        "LINESTRING(0 0,5 0)",
+        "LINESTRING(0 0,1 3,2 1,5 5,6 0)",
+        "GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))",
+        "GEOMETRYCOLLECTION(POINT(9 9),POLYGON((0 0,4 0,4 4,0 4,0 0)))",
+    ] {
+        let array = pass::value(&format!(
+            "ST_Covers(ST_GeomFromText('{wkt}'), ST_PointOnSurface(ST_GeomFromText('{wkt}')))"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(pass::values::literal(&array, 0), "TRUE", "{wkt}");
+    }
+    // Empty geometries give POINT EMPTY; NULL gives NULL.
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_AsText(ST_PointOnSurface(ST_GeomFromText('POLYGON EMPTY'))),
+           ST_AsText(ST_PointOnSurface(ST_GeomFromText('POINT EMPTY'))),
+           ST_PointOnSurface(CAST(NULL AS GEOMETRY)) IS NULL",
+    )
+    .await;
+    assert_eq!(row, ["'POINT EMPTY'", "'POINT EMPTY'", "TRUE"]);
+}
+
+#[tokio::test]
+async fn the_rectangle_of_the_least_area_can_have_each_direction() {
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_Area(ST_OrientedEnvelope(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)'))),
+           ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(2 2))'))),
+           ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,0 0)'), ST_Point(1, 1))",
+    )
+    .await;
+    assert_eq!(row, ["30.0", "'LINESTRING(0 0,2 2)'", "0.0"]);
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_function_of_two_geometries_gives_a_null() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    let null = "CAST(NULL AS GEOMETRY)";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Relate({square}, {null}) IS NULL,
+           ST_Relate({square}, {square}, CAST(NULL AS STRING)) IS NULL,
+           ST_Contains({null}, {square}) IS NULL, ST_Distance({square}, {null}) IS NULL,
+           ST_Distance({square}, ST_GeomFromText('POINT EMPTY')) IS NULL,
+           ST_Buffer({square}, CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer({square}, 1, CAST(NULL AS STRING)) IS NULL,
+           ST_Simplify({square}, CAST(NULL AS FLOAT64)) IS NULL,
+           ST_LineInterpolatePoint({null}, 0.5) IS NULL, ST_IsValid({null}) IS NULL"
+    ))
+    .await;
+    assert_eq!(row, vec!["TRUE"; 10]);
+}
+
+#[tokio::test]
+async fn a_buffer_has_a_bounded_count_of_segments() {
+    for (style, word) in [
+        ("1000000000", "quad_segs"),
+        ("'quad_segs=inf'", "quad_segs"),
+        ("'quad_segs=2.5'", "quad_segs"),
+        ("'mitre_limit=inf'", "mitre_limit"),
+    ] {
+        let message = run_error(&format!("ST_Buffer(ST_Point(0, 0), 1, {style})")).await;
+        assert!(message.contains(word), "{style}: {message}");
+    }
+    let message = run_error("ST_Buffer(ST_Point(0, 0), CAST('NaN' AS FLOAT64))").await;
+    assert!(message.contains("distance"), "{message}");
+}
+
+#[tokio::test]
+async fn a_coordinate_that_is_not_a_number_is_an_error_or_not_valid() {
+    let line = "ST_MakeLine(ST_Point(0, 0), ST_Point(CAST('NaN' AS FLOAT64), 1))";
+    let inf_pt = "ST_Point(CAST('inf' AS FLOAT64), 0)";
+    for call in [
+        format!("ST_Contains({line}, ST_Point(0, 0))"),
+        format!("ST_AsText(ST_ConvexHull({line}))"),
+        format!("ST_Distance({line}, ST_Point(0, 0))"),
+        format!("ST_AsText(ST_Buffer({line}, 1))"),
+        format!("ST_AsText(ST_Simplify({line}, 1))"),
+        format!("ST_AsText(ST_LineInterpolatePoint({line}, 0.5))"),
+        format!("ST_LineLocatePoint({line}, ST_Point(0, 0))"),
+        format!("ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,10 0)'), {inf_pt})"),
+    ] {
+        let message = run_error(&call).await;
+        assert!(message.contains("NaN or infinite"), "{call}: {message}");
+    }
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_IsValid({line}),
+           ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,10 0)'), ST_GeomFromText('POINT EMPTY')) IS NULL,
+           ST_IsSimple(ST_Collect(ST_Point(0, 0), ST_Point(-0.0, 0)))"
+    ))
+    .await;
+    assert_eq!(row, ["FALSE", "TRUE", "FALSE"]);
+}
+
+#[tokio::test]
+async fn a_null_argument_gives_a_null_before_an_error_of_the_other_geometry() {
+    let null = "CAST(NULL AS GEOMETRY)";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Union(ST_Point(1, 1), {null}) IS NULL,
+           ST_Difference({null}, ST_Point(1, 1)) IS NULL,
+           ST_LineInterpolatePoint(ST_Point(1, 1), CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer(ST_GeomFromText('POINT EMPTY'), CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer(ST_GeomFromText('POINT EMPTY'), 1, CAST(NULL AS STRING)) IS NULL,
+           ST_AsText(ST_Buffer(ST_GeomFromText('POINT EMPTY'), 1))"
+    ))
+    .await;
+    assert_eq!(
+        row,
+        ["TRUE", "TRUE", "TRUE", "TRUE", "TRUE", "'POLYGON EMPTY'"]
     );
 }

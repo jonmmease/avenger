@@ -1,0 +1,178 @@
+//! The declarations of the functions that compare two geometries, give a new geometry from
+//! an algorithm, and test the form of a geometry.
+
+use datafusion::arrow::datatypes::DataType;
+
+use super::kernel::call;
+use crate::library::Function;
+
+const B: DataType = DataType::BinaryView;
+const F: DataType = DataType::Float64;
+const I: DataType = DataType::Int64;
+const T: DataType = DataType::Utf8View;
+const G: &[DataType] = &[B];
+const GG: &[DataType] = &[B, B];
+const GGT: &[DataType] = &[B, B, T];
+const GF: &[DataType] = &[B, F];
+const GFI: &[DataType] = &[B, F, I];
+const GFT: &[DataType] = &[B, F, T];
+
+pub(super) fn functions() -> Vec<Function> {
+    vec![
+        Function::scalar("ST_Relate", "Returns the matrix of what two geometries share, or whether the matrix matches a pattern.")
+            .description("The matrix has nine characters: one for each pair of the inside, the boundary and the outside of the first geometry with those of the second. A character is `F` where the pair shares nothing, or the dimension of what the pair shares: `0`, `1` or `2`. In a pattern, `T` matches a dimension, `*` matches each character, and another character matches itself. A pattern of other characters or of another length is an error. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .param("pattern", "The pattern of nine characters.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> STRING", call("$st_relate", GG))
+            .form("(a: GEOMETRY, b: GEOMETRY, pattern: STRING) -> BOOL", call("$st_relate_match", GGT))
+            .example("ST_Relate(ST_Point(1, 1), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'))", "'0FFFFF212'"),
+        Function::scalar("ST_Contains", "Returns whether a geometry contains another.")
+            .description("No point of the other geometry is outside the geometry, and the insides of the two share a point. A polygon does not contain a line on its boundary. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_contains", GG))
+            .example("ST_Contains(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(1, 1))", "TRUE"),
+        Function::scalar("ST_Within", "Returns whether a geometry is within another.")
+            .description("`ST_Within(a, b)` is `ST_Contains(b, a)`. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_within", GG))
+            .example("ST_Within(ST_Point(1, 1), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'))", "TRUE"),
+        Function::scalar("ST_Covers", "Returns whether no point of a geometry is outside another.")
+            .description("No point of the other geometry is outside the geometry, so a polygon covers a line on its boundary. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_covers", GG))
+            .example("ST_Covers(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(0, 1))", "TRUE"),
+        Function::scalar("ST_CoveredBy", "Returns whether no point of a geometry is outside another.")
+            .description("`ST_CoveredBy(a, b)` is `ST_Covers(b, a)`. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_coveredby", GG))
+            .example("ST_CoveredBy(ST_Point(0, 1), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'))", "TRUE"),
+        Function::scalar("ST_Touches", "Returns whether two geometries share points of their boundaries only.")
+            .description("The geometries share a point, and their insides share none. Two points do not touch. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_touches", GG))
+            .example("ST_Touches(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(0, 1))", "TRUE"),
+        Function::scalar("ST_Crosses", "Returns whether two geometries cross.")
+            .description("The geometries share some points of their insides and not all, and what they share has a lower dimension than the geometry of the greater dimension. Two lines cross where they share points only, not a length. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_crosses", GG))
+            .example("ST_Crosses(ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'))", "TRUE"),
+        Function::scalar("ST_Overlaps", "Returns whether two geometries of one dimension share a part of each.")
+            .description("The geometries have the same dimension, what their insides share has that dimension too, and each has a point outside the other. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_overlaps", GG))
+            .example("ST_Overlaps(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))", "TRUE"),
+        Function::scalar("ST_Disjoint", "Returns whether two geometries share no point.")
+            .description("`ST_Disjoint(a, b)` is `NOT ST_Intersects(a, b)`. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_disjoint", GG))
+            .example("ST_Disjoint(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(5, 5))", "TRUE"),
+        Function::scalar("ST_Equals", "Returns whether two geometries have the same points.")
+            .description("The order and the count of the points that define the geometries do not matter. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_equals", GG))
+            .example("ST_Equals(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((2 2,0 2,0 0,2 0,2 2))'))", "TRUE"),
+        Function::scalar("ST_ContainsProperly", "Returns whether each point of a geometry is inside another.")
+            .description("No point of the other geometry is on the boundary of the geometry or outside it. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> BOOL", call("$st_containsproperly", GG))
+            .example("ST_ContainsProperly(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_Point(0, 1))", "FALSE"),
+        Function::scalar("ST_Distance", "Returns the least distance between two geometries.")
+            .description("The distance is 0 for geometries that share a point, and `NULL` where a geometry has no points. The function reads the x and the y of the points.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> FLOAT64", call("$st_distance", GG))
+            .example("ST_Distance(ST_Point(0, 0), ST_Point(3, 4))", "5.0"),
+        Function::scalar("ST_ConvexHull", "Returns the smallest convex geometry that contains a geometry.")
+            .description("The result is a polygon, a line where the points are on one line, and a point for one point. A geometry without points gives itself. The result has an x and a y only.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_convexhull", G))
+            .example("ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT((0 0),(2 0),(1 1),(2 2),(0 2))')))", "'POLYGON((2 0,2 2,0 2,0 0,2 0))'"),
+        Function::scalar("ST_OrientedEnvelope", "Returns the rectangle of the least area that contains a geometry.")
+            .description("The sides of the rectangle can have each direction. The result is a line where the points are on one line, a point for one point, and a polygon without rings for no points. The result has an x and a y only.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_orientedenvelope", G))
+            .example("ST_Area(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 2),(0 2),(1 1))')))", "8.0"),
+        Function::scalar("ST_PointOnSurface", "Returns a point that is on a geometry.")
+            .description("The point is guaranteed to lie in the interior of a polygon, on a line, or at one of the points of a multipoint. A geometry without points gives an empty point. The result has an x and a y only.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_pointonsurface", G))
+            .example("ST_AsText(ST_PointOnSurface(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))", "'POINT(1 1)'"),
+        Function::scalar("ST_Simplify", "Returns a geometry with fewer points, by the distance of a point from the line between the points that stay.")
+            .description("The function is the algorithm of Douglas and Peucker on each line and each ring, with distances in x and y. A line keeps its ends. The result leaves out a line that goes down to two points at one place, a hole that keeps fewer than four points, and a polygon whose outer ring keeps fewer. The result is `NULL` where nothing of a geometry with points stays. The points that stay keep their Z and their M. The result of a valid polygon can be not valid by `ST_IsValid`, because two sides of a thin part can cross when a point of one of them goes. A negative tolerance is an error.")
+            .param("geometry", "The geometry.")
+            .param("tolerance", "The greatest distance of a point that the result leaves out.")
+            .form("(geometry: GEOMETRY, tolerance: FLOAT64) -> GEOMETRY", call("$st_simplify", GF))
+            .example("ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 0,3 2)'), 0.5))", "'LINESTRING(0 0,2 0,3 2)'"),
+        Function::scalar("ST_Buffer", "Returns the area within a distance of a geometry.")
+            .description("A negative distance gives a polygon without its part within the distance of its boundary, and nothing for points and lines. Arcs of 8 segments in a quarter circle round the corners and the ends of lines, or of the count of `segments`, a whole number from 1 to 1024. A style has words with a space between them: `quad_segs=8`, `endcap=round`, `flat` or `square`, `join=round`, `mitre` or `bevel`, and `mitre_limit=5`. Another word and a distance that is NaN or infinite are errors. The result is a polygon or a multipolygon with an x and a y only, and a polygon without rings for no area.")
+            .param("geometry", "The geometry.")
+            .param("distance", "The distance.")
+            .param("segments", "The count of the segments of the arc of a quarter circle.")
+            .param("style", "The words of the style.")
+            .form("(geometry: GEOMETRY, distance: FLOAT64) -> GEOMETRY", call("$st_buffer", GF))
+            .form("(geometry: GEOMETRY, distance: FLOAT64, segments: INT64) -> GEOMETRY", call("$st_buffer", GFI))
+            .form("(geometry: GEOMETRY, distance: FLOAT64, style: STRING) -> GEOMETRY", call("$st_buffer", GFT))
+            .example("ST_Area(ST_Buffer(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), 1, 'join=mitre'))", "16.0"),
+        Function::scalar("ST_DelaunayTriangles", "Returns the Delaunay triangles of the points of a geometry.")
+            .description("The result is a collection of triangles between the points. The circle through the corners of a triangle has no other point inside. The result has an x and a y only.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_delaunaytriangles", G))
+            .example("ST_NumGeometries(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 3))')))", "2"),
+        Function::scalar("ST_Union", "Returns the area of two polygons together.")
+            .description("The arguments are polygons, multipolygons, polygon-only collections, or geometries without points. Another geometry is an error. The result is a polygon or a multipolygon with an x and a y only.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_union", GG))
+            .example("ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((2 0,4 0,4 2,2 2,2 0))')))", "'POLYGON((0 2,0 0,4 0,4 2,0 2))'"),
+        Function::scalar("ST_Difference", "Returns the area of a polygon that is not in another.")
+            .description("The arguments are polygons, multipolygons, polygon-only collections, or geometries without points. Another geometry is an error. The result is a polygon or a multipolygon with an x and a y only.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_difference", GG))
+            .example("ST_Area(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 0,3 0,3 2,1 2,1 0))')))", "2.0"),
+        Function::scalar("ST_SymDifference", "Returns the area that is in one of two polygons only.")
+            .description("The arguments are polygons, multipolygons, polygon-only collections, or geometries without points. Another geometry is an error. The result is a polygon or a multipolygon with an x and a y only.")
+            .param("a", "A geometry.")
+            .param("b", "The other geometry.")
+            .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_symdifference", GG))
+            .example("ST_Area(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 0,3 0,3 2,1 2,1 0))')))", "4.0"),
+        Function::scalar("ST_IsValid", "Returns whether a geometry is well formed.")
+            .description("A valid polygon has closed rings of four points or more that do not meet themselves or cross each other, holes inside the outer ring, and an inside in one piece. A valid line has two different points or more. A geometry with a coordinate that is NaN or infinite is not valid.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> BOOL", call("$st_isvalid", G))
+            .example("ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 2,2 0,0 2,0 0))'))", "FALSE"),
+        Function::scalar("ST_IsSimple", "Returns whether a geometry does not meet itself.")
+            .description("A simple line passes through no point twice, but its two ends can be one point. The lines of a simple multiline meet at their ends only. A simple multipoint has no two points at one place.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> BOOL", call("$st_issimple", G))
+            .example("ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'))", "FALSE"),
+        Function::scalar("ST_IsRing", "Returns whether a line is closed and simple.")
+            .description("A geometry without points gives `FALSE`. Another geometry that is not a line is an error.")
+            .param("line", "The line.")
+            .form("(line: GEOMETRY) -> BOOL", call("$st_isring", G))
+            .example("ST_IsRing(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)'))", "TRUE"),
+        Function::scalar("ST_LineInterpolatePoint", "Returns the point at a fraction of the length of a line.")
+            .description("The length is in x and y. The Z and the M of the point are between those of the ends of its segment. A geometry that is not a line and a fraction that is not from 0 to 1 are errors.")
+            .param("line", "The line.")
+            .param("fraction", "The fraction of the length, from 0 to 1.")
+            .form("(line: GEOMETRY, fraction: FLOAT64) -> GEOMETRY", call("$st_lineinterpolatepoint", GF))
+            .example("ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), 0.75))", "'POINT(4 2)'"),
+        Function::scalar("ST_LineLocatePoint", "Returns the fraction of the length of a line at its point that is nearest to a point.")
+            .description("The first of the nearest points counts. A line without a length gives 0, and an empty point gives `NULL`. A first argument that is not a line and a second that is not a point are errors.")
+            .param("line", "The line.")
+            .param("point", "The point.")
+            .form("(line: GEOMETRY, point: GEOMETRY) -> FLOAT64", call("$st_linelocatepoint", GG))
+            .example("ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), ST_Point(5, 2))", "0.75"),
+    ]
+}

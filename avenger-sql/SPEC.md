@@ -316,8 +316,18 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_CollectionExtract(geometry, kind)` | The points (1), lines (2) or polygons (3) of a collection as a multi-geometry |
 | `ST_ForcePolygonCW(geometry)`, `ST_ForcePolygonCCW(geometry)` | The geometry with the outer rings of its polygons clockwise or counterclockwise (non-polygon geometries stay as they are) |
 | `ST_RemoveRepeatedPoints(geometry)`, `ST_Segmentize(geometry, max_length)` | The geometry without the points that repeat, and with no segment longer than a length |
+| `ST_Relate(a, b)`, `ST_Relate(a, b, pattern)` | The matrix of nine characters of what the insides, the boundaries and the outsides of two geometries share, or whether the matrix matches a pattern |
+| `ST_Contains`, `ST_Within`, `ST_Covers`, `ST_CoveredBy`, `ST_ContainsProperly`, `ST_Touches`, `ST_Crosses`, `ST_Overlaps`, `ST_Disjoint`, `ST_Equals` | A test of two geometries |
+| `ST_Distance(a, b)` | The least distance between two geometries |
+| `ST_ConvexHull(geometry)`, `ST_OrientedEnvelope(geometry)`, `ST_PointOnSurface(geometry)` | The smallest convex geometry and the rectangle of the least area around a geometry, and a point on it |
+| `ST_Simplify(geometry, tolerance)` | The geometry with fewer points, by a distance |
+| `ST_Buffer(geometry, distance)` | The area within a distance of a geometry. A third argument is the count of the segments of a quarter circle, or a style such as `'endcap=flat join=mitre'` |
+| `ST_DelaunayTriangles(geometry)` | The Delaunay triangles of the points, as a collection |
+| `ST_Union(a, b)`, `ST_Difference(a, b)`, `ST_SymDifference(a, b)` | The area of two polygons together, of the first only, and of one only |
+| `ST_IsValid(geometry)`, `ST_IsSimple(geometry)`, `ST_IsRing(line)` | Whether a geometry is well formed, does not meet itself, and is a closed simple line |
+| `ST_LineInterpolatePoint(line, fraction)`, `ST_LineLocatePoint(line, point)` | The point at a fraction of the length of a line, and the fraction at the point nearest to a point |
 
-The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error. `ST_CollectionExtract` takes only kinds 1, 2 or 3; `ST_Segmentize` requires `max_length > 0` for every geometry and preserves existing repeated points; `ST_ForcePolygonCCW` leaves lines unchanged.
+The results of `ST_Intersection`, the hulls, `ST_PointOnSurface`, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference` and `ST_SymDifference` take polygons (including polygon-only geometry collections), and another geometry with points is an error. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error. `ST_CollectionExtract` takes only kinds 1, 2 or 3; `ST_Segmentize` requires `max_length > 0` for every geometry and preserves existing repeated points; `ST_ForcePolygonCCW` leaves lines unchanged.
 
 ```sql
 FROM UNNEST([1.0, 3.0, 9.0]) AS x
