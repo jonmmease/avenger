@@ -15,14 +15,18 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
-use store::Guest;
-use wasmtime::{Config, Engine};
+use store::{Guest, State};
+use wasmtime::{
+    component::{InstancePre, Linker},
+    Config, Engine,
+};
 
 type Digest = [u8; 32];
+/// The instances that calls share: those of one component under one registration. The
+/// functions of a component take the same instances.
 #[derive(PartialEq, Eq, Clone)]
 struct Key {
     generation: u64,
-    id: String,
     digest: Digest,
 }
 struct Entry {
@@ -32,7 +36,8 @@ struct Entry {
 }
 struct Code {
     digest: Digest,
-    compiled: wasmtime::component::Component,
+    /// The component with its imports resolved, which instantiates without linking again.
+    compiled: InstancePre<State>,
     size: usize,
 }
 #[derive(Default)]
@@ -50,6 +55,8 @@ pub struct Runtime {
     ticker: Mutex<Option<std::thread::Thread>>,
     active: Arc<std::sync::atomic::AtomicUsize>,
     idle_limit: usize,
+    /// The number of instances that run at once, and that stay idle for one component.
+    parallel: usize,
     cache: Mutex<Cache>,
     wake: Condvar,
 }
@@ -70,7 +77,8 @@ pub struct Stats {
 
 impl Runtime {
     pub fn new() -> Result<Self> {
-        Self::with_idle_limit(32 << 20)
+        let parallel = avenger_sql_wasm_functions::parallelism();
+        Self::with_idle_limit((64 << 20).max(parallel * (8 << 20)))
     }
     pub fn with_idle_limit(bytes: usize) -> Result<Self> {
         Self::with_limits(bytes, Some(256 << 20))
@@ -96,7 +104,8 @@ impl Runtime {
             memory_limit,
             ticker: Mutex::default(),
             active: Default::default(),
-            idle_limit: bytes.min(32 << 20),
+            idle_limit: bytes,
+            parallel: avenger_sql_wasm_functions::parallelism(),
             cache: Mutex::default(),
             wake: Condvar::new(),
         })
@@ -138,12 +147,7 @@ impl Runtime {
             idle_bytes: c.idle.iter().map(|e| e.size).sum(),
         }
     }
-    fn compiled(
-        &self,
-        m: &Checked,
-        lease: &Lease,
-        budget: &Budget,
-    ) -> Result<wasmtime::component::Component> {
+    fn compiled(&self, m: &Checked, lease: &Lease, budget: &Budget) -> Result<InstancePre<State>> {
         let digest = m.interface().digest;
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -157,11 +161,7 @@ impl Runtime {
             if c.compiling.len() < 2 && c.compiling.insert(digest) {
                 break;
             }
-            c = self
-                .wake
-                .wait_timeout(c, Duration::from_millis(10))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            c = self.wait(c, lease, budget);
         }
         drop(c);
         // Admission for compilation is separate from the active store pool.
@@ -170,13 +170,18 @@ impl Runtime {
             runtime: self,
             digest,
         };
-        let result = wasmtime::component::Component::new(&self.engine, m.bytes()).map_err(error);
+        let result = wasmtime::component::Component::new(&self.engine, m.bytes())
+            .and_then(|component| {
+                let image = component.image_range();
+                let linked = Linker::new(&self.engine).instantiate_pre(&component)?;
+                Ok((linked, image))
+            })
+            .map_err(error);
 
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
 
-        let compiled = result?;
+        let (compiled, image) = result?;
         c.compilations += 1;
-        let image = compiled.image_range();
         let size = image
             .end
             .addr()
@@ -203,28 +208,38 @@ impl Runtime {
         lease.check(budget)?;
         Ok(compiled)
     }
+    /// Wait for a change of the pool, a wake of the calls, or the deadline of `budget`.
+    fn wait<'a>(
+        &self,
+        cache: std::sync::MutexGuard<'a, Cache>,
+        lease: &Lease,
+        budget: &Budget,
+    ) -> std::sync::MutexGuard<'a, Cache> {
+        // A deadline that passed is the error of the caller's next check.
+        let timeout = lease.remaining(budget).max(Duration::from_millis(1));
+        (self.wake.wait_timeout(cache, timeout))
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+    }
+    /// A place among the live instances, with an idle instance of `key` when `reuse` and the
+    /// pool has one: the latest returned, whose memory is the warmest.
     fn acquire(
         &self,
         key: &Key,
+        reuse: bool,
         lease: &Lease,
         budget: &Budget,
     ) -> Result<(Permit<'_>, Option<Guest>)> {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        while c.active >= 4 {
+        while c.active >= self.parallel {
             lease.check(budget)?;
-            c = self
-                .wake
-                .wait_timeout(c, Duration::from_millis(10))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            c = self.wait(c, lease, budget);
         }
         lease.check(budget)?;
         self.tick()?;
         c.active += 1;
-        let guest = c
-            .idle
-            .iter()
-            .position(|entry| &entry.key == key)
+        let guest = (reuse.then(|| c.idle.iter().rposition(|entry| &entry.key == key)))
+            .flatten()
             .map(|i| c.idle.remove(i).unwrap().guest);
         Ok((Permit(self), guest))
     }
@@ -235,10 +250,10 @@ impl Runtime {
         lease.check(budget)?;
         if self.idle_limit > 0
             && size <= self.idle_limit.min(8 << 20)
-            && !c.idle.iter().any(|entry| entry.key == key)
+            && c.idle.iter().filter(|entry| entry.key == key).count() < self.parallel
         {
             c.idle.push_back(Entry { key, guest, size });
-            while c.idle.len() > 8
+            while c.idle.len() > (2 * self.parallel).max(16)
                 || c.idle.iter().map(|entry| entry.size).sum::<usize>() > self.idle_limit
             {
                 evicted.push(c.idle.pop_front().unwrap());
@@ -281,14 +296,13 @@ impl Executor for Runtime {
     fn execute(&self, lease: &Lease, budget: &Budget, call: &Prepared<'_>) -> Result<Output> {
         let d = call.plan.definition();
         let module = d.checked()?;
-        let id = call.plan.id();
         let key = Key {
             generation: lease.generation(),
-            id: id.to_owned(),
             digest: module.interface().digest,
         };
+        let reuse = d.instance == Instance::Reuse;
         let code = self.compiled(module, lease, budget)?;
-        let (_permit, idle) = self.acquire(&key, lease, budget)?;
+        let (_permit, idle) = self.acquire(&key, reuse, lease, budget)?;
 
         lease.check(budget)?;
         let mut guest = if let Some(mut guest) = idle {
@@ -302,7 +316,7 @@ impl Executor for Runtime {
         };
         let result = guest.invoke(call, lease, budget)?;
         lease.check(budget)?;
-        if d.instance == Instance::Reuse {
+        if reuse {
             self.retain(key, guest, lease, budget)?
         }
         Ok(result)
@@ -316,7 +330,14 @@ impl Executor for Runtime {
         c.idle = live.into();
         drop(c);
         drop(evicted);
+        self.wake();
+    }
+    fn wake(&self) {
+        // A waiter holds the lock from its check to its wait, so none misses this.
+        drop(self.cache.lock().unwrap_or_else(|e| e.into_inner()));
         self.wake.notify_all();
+        // A running guest checks at the next epoch.
+        self.engine.increment_epoch();
     }
 }
 
@@ -332,5 +353,36 @@ impl Drop for Runtime {
         {
             thread.unpark()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// A call that waits for a place among the live instances ends when its run is cancelled,
+    /// well before the deadline of the run.
+    #[test]
+    fn a_cancelled_run_wakes_a_call_that_waits_for_an_instance() -> Result<()> {
+        let runtime = Arc::new(Runtime::new()?);
+        let owner = avenger_sql_wasm_functions::Owner::new(runtime.clone());
+        let (lease, budget) = (owner.lease(), Budget::default());
+        runtime.cache.lock().unwrap().active = runtime.parallel;
+        let key = Key {
+            generation: 0,
+            digest: [0; 32],
+        };
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| runtime.acquire(&key, true, &lease, &budget).map(drop));
+            std::thread::sleep(Duration::from_millis(50));
+            budget.cancelled.store(true, Ordering::Release);
+            Executor::wake(runtime.as_ref());
+            let error = waiter.join().unwrap().unwrap_err().to_string();
+            assert!(error.contains("Wasm operation cancelled"), "{error}");
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+        Ok(())
     }
 }

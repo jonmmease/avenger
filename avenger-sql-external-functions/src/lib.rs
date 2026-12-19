@@ -179,6 +179,13 @@ pub struct Budget {
     pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
 }
 
+/// The number of guest calls that run at once: the threads of the guest runtime, and the Wasm
+/// instances that are live together.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parallelism() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// Always reserve a JS slot first in mixed jobs. These permits bound
 /// blocking coordinators. Wasmtime separately bounds live instances.
 #[cfg(not(target_arch = "wasm32"))]
@@ -197,4 +204,64 @@ pub async fn admit(js: bool, wasm: bool) -> impl Send {
         None
     };
     (a, b)
+}
+
+/// The result of `work`, the planning or the execution of a plan with JavaScript calls (`js`),
+/// Wasm calls (`wasm`), or both, as a task of the guest runtime, once the guests admit it. Each
+/// partition of the plan is a task of that runtime, so its guest calls run in parallel. The
+/// task stops at its next wait when the caller drops this future.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn on_guest_runtime<T, F>(js: bool, wasm: bool, work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    struct Abort<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for Abort<T> {
+        fn drop(&mut self) {
+            self.0.abort()
+        }
+    }
+    let slot = admit(js, wasm).await;
+    let mut task = Abort(guest_runtime()?.spawn(async move {
+        let _slot = slot;
+        work.await
+    }));
+    (&mut task.0)
+        .await
+        .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?
+}
+
+/// The runtime of every plan with guest calls, with a worker for each core. It starts at the
+/// first such plan and lives as long as the process.
+#[cfg(not(target_arch = "wasm32"))]
+fn guest_runtime() -> Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: std::sync::OnceLock<std::result::Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(parallelism())
+            .thread_name("avenger-guest")
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    match runtime {
+        Ok(runtime) => Ok(runtime),
+        Err(e) => datafusion::common::exec_err!("The guest runtime did not start: {e}"),
+    }
+}
+
+/// The result of `call`, a synchronous guest call. On a worker of a multi-thread runtime the
+/// worker gives its other tasks to another thread first, so a call that waits or runs long
+/// does not hold up the tasks that feed and drain the plan's partitions.
+pub fn blocking<T>(call: impl FnOnce() -> T) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use tokio::runtime::{Handle, RuntimeFlavor};
+        if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+            return tokio::task::block_in_place(call);
+        }
+    }
+    call()
 }

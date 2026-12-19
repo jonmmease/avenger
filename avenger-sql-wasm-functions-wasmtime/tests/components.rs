@@ -104,6 +104,60 @@ fn simultaneous_graphs_share_code() -> Result<()> {
     Ok(())
 }
 
+/// Calls of one function from several threads each get an instance, and the instances stay for
+/// the calls that follow.
+#[test]
+fn calls_at_once_keep_an_instance_each_for_later_calls() -> Result<()> {
+    let runtime = Arc::new(Runtime::new()?);
+    let owner = Owner::new(runtime.clone());
+    let d = square(Instance::Reuse);
+    let threads = 4;
+    let barrier = std::sync::Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..50 {
+                    let out = run(&owner, &d, Arc::new(Float64Array::from(vec![4.]))).unwrap();
+                    let out = out.as_any().downcast_ref::<Float64Array>().unwrap();
+                    assert_eq!(out.value(0), 16.);
+                }
+            });
+        }
+    });
+    let stats = runtime.stats();
+    assert!((1..=threads).contains(&stats.created), "{}", stats.created);
+    assert_eq!((stats.idle, stats.active), (stats.created, 0));
+    run(&owner, &d, Arc::new(Float64Array::from(vec![4.])))?;
+    assert_eq!(runtime.stats().created, stats.created);
+    Ok(())
+}
+
+/// The functions of one component share its instances. A function that takes a fresh instance
+/// for each call takes none of them and leaves none.
+#[test]
+fn functions_of_one_component_share_its_instances() -> Result<()> {
+    use datafusion::arrow::array::Int64Array;
+    let runtime = Arc::new(Runtime::new()?);
+    let owner = Owner::new(runtime.clone());
+    let floats = reverses("reverse-maybe-f64s", ValueType::Float64);
+    let ints = reverses("reverse-maybe-s64s", ValueType::Int64);
+    let float = || Arc::new(Float64Array::from(vec![1., 2.]));
+    run(&owner, &floats, float())?;
+    run(&owner, &ints, Arc::new(Int64Array::from(vec![1, 2])))?;
+    run(&owner, &floats, float())?;
+    let stats = runtime.stats();
+    assert_eq!((stats.created, stats.idle), (1, 1));
+    let mut fresh = floats.clone();
+    Arc::make_mut(&mut fresh).instance = Instance::Fresh;
+    for _ in 0..2 {
+        run(&owner, &fresh, float())?;
+    }
+    let stats = runtime.stats();
+    assert_eq!((stats.created, stats.idle), (3, 1));
+    Ok(())
+}
+
 #[test]
 fn composed_cpp_errors_discard_instances_and_allow_recovery() -> Result<()> {
     let checked = inspect(CPP).unwrap();

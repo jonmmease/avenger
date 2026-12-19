@@ -293,7 +293,7 @@ impl ExecutionPlan for BatchSlotExec {
     fn execute(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         if partition != 0 {
             return internal_err!(
@@ -326,11 +326,36 @@ impl ExecutionPlan for BatchSlotExec {
             }
         }
         Ok(Box::pin(MemoryStream::try_new(
-            batches,
+            sliced(batches, context.session_config().batch_size()),
             self.projected.clone(),
             None,
         )?))
     }
+}
+
+/// `batches` with each batch of more than `size` rows as slices of at most `size` rows, in the
+/// order of the rows. A repartition gives whole batches to its partitions, so a scan of rows in
+/// memory emits batches of the session's size for the partitions to share. A slice copies no
+/// rows.
+pub fn sliced(batches: Vec<RecordBatch>, size: usize) -> Vec<RecordBatch> {
+    let size = size.max(1);
+    if batches.iter().all(|batch| batch.num_rows() <= size) {
+        return batches;
+    }
+    let mut out = Vec::new();
+    for batch in batches {
+        let rows = batch.num_rows();
+        if rows <= size {
+            out.push(batch);
+            continue;
+        }
+        out.extend(
+            (0..rows)
+                .step_by(size)
+                .map(|at| batch.slice(at, size.min(rows - at))),
+        );
+    }
+    out
 }
 
 /// The operator at `node` whose physical plan runs once, by its name in a message: a pipe `CASE`,
@@ -513,8 +538,9 @@ impl ExecutionPlan for LiveExec {
     fn execute(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        let size = context.session_config().batch_size();
         let table = self.table.clone();
         let projection = self.projection.clone();
         let limit = self.limit;
@@ -540,13 +566,13 @@ impl ExecutionPlan for LiveExec {
                     let take = batch.num_rows().min(*rem);
                     *rem -= take;
                     if take > 0 {
-                        out.push(Ok(batch.slice(0, take)));
+                        out.push(batch.slice(0, take));
                     }
                 } else {
-                    out.push(Ok(batch));
+                    out.push(batch);
                 }
             }
-            Ok(futures::stream::iter(out))
+            Ok(futures::stream::iter(sliced(out, size).into_iter().map(Ok)))
         })
         .try_flatten()
         .boxed();
@@ -569,7 +595,7 @@ mod tests {
         prelude::SessionContext,
     };
 
-    use super::has_dynamic_filter;
+    use super::{has_dynamic_filter, sliced};
     use crate::small::{DYNAMIC_FILTER_RULES, SKIPPED_RULES, reusable_state};
 
     /// Both the session of small plans and the session of reusable plans skip both phases of
@@ -582,6 +608,25 @@ mod tests {
         }
         assert!(DYNAMIC_FILTER_RULES.contains(&"FilterPushdown"));
         assert!(DYNAMIC_FILTER_RULES.contains(&"FilterPushdown(Post)"));
+    }
+
+    /// A batch of more rows than the size comes out as slices of the size in the order of its
+    /// rows, and a batch within the size as it is.
+    #[test]
+    fn sliced_cuts_only_the_batches_over_the_size() {
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+        let batch = |values: std::ops::Range<i64>| {
+            let values = Arc::new(Int64Array::from_iter_values(values));
+            RecordBatch::try_new(schema.clone(), vec![values]).unwrap()
+        };
+        let out = sliced(vec![batch(0..7), batch(7..9), batch(9..9)], 3);
+        let rows = (out.iter().map(RecordBatch::num_rows)).collect::<Vec<_>>();
+        assert_eq!(rows, [3, 3, 1, 2, 0]);
+        let values = out.iter().flat_map(|batch| {
+            let column = batch.column(0).as_any().downcast_ref::<Int64Array>();
+            column.unwrap().values().to_vec()
+        });
+        assert_eq!(values.collect::<Vec<_>>(), (0..9).collect::<Vec<_>>());
     }
 
     #[tokio::test]

@@ -201,6 +201,117 @@ async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
     assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
 }
 
+/// A project with both grants in a session of four partitions, over a host table `host.t` of
+/// one batch with the values 1 to `rows` in `v`, and the runtime of its Wasm calls.
+async fn partitioned(
+    rows: usize,
+) -> (
+    LoadedProject,
+    Arc<avenger_sql_wasm_functions_wasmtime::Runtime>,
+) {
+    use datafusion::arrow::{
+        array::{Float64Array, RecordBatch},
+        datatypes::{DataType, Field, Schema},
+    };
+    let runtime = Arc::new(avenger_sql_wasm_functions_wasmtime::Runtime::new().unwrap());
+    let mut config = SessionConfig::new().with_target_partitions(4);
+    config.set_extension(Arc::new(Policy(runtime.clone())));
+    config.set_extension(Arc::new(avenger_sql_js_functions_quickjs::policy()));
+    let files = FileSource::embedded(
+        "test",
+        [
+            ("avenger.toml", Vec::new()),
+            (
+                "square.wasm",
+                include_bytes!(
+                    "../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm"
+                )
+                .to_vec(),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Float64, false)]));
+    let values = Float64Array::from_iter_values((1..=rows).map(|v| v as f64));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(values)]).unwrap();
+    let mount = avenger_sql::catalog::ModuleMount::from_batch("host", "t", batch).unwrap();
+    let ctx = SessionContext::new_with_config(config);
+    let files = ProjectFiles::open(files).await.unwrap();
+    let project = LoadedProject::load_with_mounts(files, ctx, vec![mount]);
+    (project.await.unwrap(), runtime)
+}
+
+/// The one row of the result of `sql` in `project`, as text.
+async fn row(project: &LoadedProject, sql: &str) -> String {
+    let batches = project.run_chart("q", sql).await.unwrap().collect().await;
+    datafusion::arrow::util::pretty::pretty_format_batches(&batches.unwrap())
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn the_partitions_of_a_query_call_wasm_functions_at_once() {
+    let (p, runtime) = partitioned(1_000_000).await;
+    let query = |y: &str| {
+        format!(
+            "{SCALAR} IMPORT MODULE host;
+            CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
+            FROM host.t |> SELECT {y} AS y |> AGGREGATE SUM(y) AS total, COUNT(*) AS n"
+        )
+    };
+    // The squares and their sum are whole numbers that a FLOAT64 holds, in any order of rows.
+    assert_eq!(
+        row(&p, &query("sq(v)")).await,
+        row(&p, &query("v * v")).await
+    );
+    if avenger_sql_wasm_functions::parallelism() > 1 {
+        // Each query has its own registration, so its instances are its own.
+        let created = runtime.stats().created;
+        assert!(created > 1, "{created}");
+    }
+    assert_eq!(runtime.stats().active, 0);
+    let mixed = "inc(sq(v)) + CASE WHEN v > 20000 THEN 0 ELSE 0 END";
+    let mixed = query(mixed).replace("FROM host.t", "FROM host.t |> WHERE v <= 40000");
+    let plain = query("v * v + 1").replace("FROM host.t", "FROM host.t |> WHERE v <= 40000");
+    assert_eq!(row(&p, &mixed).await, row(&p, &plain).await);
+}
+
+#[tokio::test]
+async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
+    use std::collections::BTreeMap;
+    let sql = format!(
+        r#"DECLARE factor INT64 DEFAULT 2;
+    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE host;
+    {SCALAR}
+    CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
+        'if (x > 25e8) throw new Error("too large"); return x';
+    CREATE TABLE scaled AS (
+        FROM host.t
+        |> SELECT small(sq(v) * factor) AS y
+        |> AGGREGATE SUM(y) AS total);
+    FROM scaled
+    |> AGGREGATE layer(mark_symbol(x=>total,y=>total),
+        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+    );
+    // Only the last rows of the table, which one partition reads, pass the limit at factor 3.
+    let (p, runtime) = partitioned(30_000).await;
+    let live = (p.run_chart("live", &sql).await.unwrap())
+        .chart_graph()
+        .unwrap();
+    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    for _ in 0..2 {
+        let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("function threw an exception"), "{error}");
+    }
+    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    assert_eq!(again, two);
+    assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
+    assert_eq!(runtime.stats().active, 0);
+}
+
 #[tokio::test]
 async fn a_session_without_the_grant_denies_a_call_that_no_row_reaches() {
     use std::collections::BTreeMap;

@@ -2,12 +2,17 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use transfer::{Output, Prepared};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use avenger_sql_external_functions::parallelism;
 pub use avenger_sql_external_functions::Budget;
 #[derive(Clone, Debug)]
 pub struct Policy(pub Arc<dyn Executor>);
 pub trait Executor: std::fmt::Debug + Send + Sync {
     fn execute(&self, lease: &Lease, budget: &Budget, call: &Prepared<'_>) -> Result<Output>;
     fn revoke(&self, generation: u64);
+    /// Wake the calls that wait or run, so each checks its lease and its budget again. A host
+    /// whose calls never wait has nothing to wake.
+    fn wake(&self) {}
 }
 #[derive(Clone, Debug)]
 pub struct Owner(Arc<Registration>);
@@ -75,9 +80,20 @@ impl Lease {
         }
         Ok(())
     }
+    /// Wake the calls of the executor, after a change that a call's check reports.
+    pub fn wake(&self) {
+        self.executor.wake()
+    }
+    /// The time until the deadline of `budget`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn remaining(&self, budget: &Budget) -> std::time::Duration {
+        let elapsed = budget.start.get_or_init(std::time::Instant::now).elapsed();
+        std::time::Duration::from_secs(30).saturating_sub(elapsed)
+    }
     pub fn execute(&self, budget: &Budget, call: &Prepared<'_>) -> Result<Output> {
         self.check(budget)?;
-        let output = self.executor.execute(self, budget, call)?;
+        let output =
+            avenger_sql_external_functions::blocking(|| self.executor.execute(self, budget, call))?;
         self.check(budget)?;
         Ok(output)
     }

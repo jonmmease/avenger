@@ -149,7 +149,8 @@ impl Call {
         })
     }
     fn evaluate(&self, cols: &[ColumnarValue], n: usize) -> Result<ArrayRef> {
-        self.binding()?;
+        // One run for every chunk: a kept plan can get the next run while this call goes on.
+        let b = self.binding()?;
         let d = &self.definition;
         if d.kind == Kind::Aggregate {
             return exec_err!("Invalid Wasm aggregate invocation");
@@ -159,7 +160,6 @@ impl Call {
             return exec_err!("Wrong number of Wasm arguments");
         }
         if n == 0 {
-            let b = self.binding()?;
             b.lease.check(&b.budget)?;
             for (c, p) in cols.iter().zip(&d.params) {
                 codec::check(&p.ty, &c.data_type())?;
@@ -173,7 +173,6 @@ impl Call {
         let mut start = 0;
         while start < n {
             let mut count = if window { n } else { (n - start).min(8192) };
-            let b = self.binding()?;
             b.lease.check(&b.budget)?;
             let broadcast = cols
                 .iter()
@@ -541,7 +540,8 @@ impl Scope {
     pub fn cancel(&self) {
         self.budget
             .cancelled
-            .store(true, std::sync::atomic::Ordering::Release)
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.lease.wake()
     }
 }
 impl Drop for Scope {
