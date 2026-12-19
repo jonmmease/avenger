@@ -554,3 +554,15 @@ fn alias_parameters_have_lexical_references_and_rename_protection() {
     let broken = document("CREATE TYPE Pair<Item> AS STRUCT<x Item, y Missing>;");
     assert!(broken.rename(find(&broken, "Item", 0), "INT64").is_err());
 }
+
+#[test]
+fn argument_title_links_to_the_formal_even_when_a_column_shadows_it() {
+    let doc = document(
+        "CREATE COMPONENT badge(species STRING NOT AGGREGATE) BEGIN
+        FROM penguins |> SELECT text_box(ARGUMENT_TITLE(species)) AS chart; END;",
+    );
+    assert_eq!(
+        target(&doc, "species", 1),
+        Some(("species", usize::from(find(&doc, "species", 0))))
+    );
+}
