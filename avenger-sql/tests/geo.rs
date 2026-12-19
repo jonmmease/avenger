@@ -691,3 +691,12 @@ async fn an_origin_that_is_not_a_point_is_an_error() {
         assert!(text.contains("point"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn the_boundary_of_a_collection_is_an_error() {
+    let found =
+        pass::value("ST_AsText(ST_Boundary(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1))')))")
+            .await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("collection"), "{text}");
+}

@@ -291,8 +291,14 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_Intersects(a, b)` | Whether two geometries share a point |
 | `ST_DWithin(a, b, distance)` | Whether two geometries are within a distance |
 | `ST_Intersection(a, b)` | The shared part of two geometries: areas, lines and points, as one geometry, a multi-geometry or a collection |
+| `ST_Boundary(geometry)` | The boundary: the rings of polygons as lines, and the ends of lines. A geometry collection is an error |
+| `ST_ExteriorRing(polygon)` | The outer ring of a polygon as a line, `NULL` for another geometry |
+| `ST_NumGeometries(geometry)` | The count of the parts of a multi-geometry or a collection |
+| `ST_GeometryN(geometry, n)` | Part `n`, from 1, or `NULL` |
+| `ST_NPoints(geometry)` | The count of the points |
+| `ST_PointN(line, n)` | Point `n` of a line, from 1 or from the end for a negative `n`, or `NULL` |
 
-The result of `ST_Intersection` has an x and a y only. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
+The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
 
 ```sql
 FROM UNNEST([1.0, 3.0, 9.0]) AS x

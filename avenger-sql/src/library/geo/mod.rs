@@ -17,6 +17,7 @@ use datafusion::{
 
 use super::{error::value_err, form::geometry_field, Function};
 
+mod access;
 mod intersection;
 mod kernel;
 mod text;
@@ -107,6 +108,7 @@ const GFFF: &[DataType] = &[
     DataType::Float64,
 ];
 const FF: &[DataType] = &[DataType::Float64, DataType::Float64];
+const GI: &[DataType] = &[DataType::BinaryView, DataType::Int64];
 
 pub(super) fn functions() -> Vec<Function> {
     use kernel::call;
@@ -327,5 +329,73 @@ pub(super) fn functions() -> Vec<Function> {
             &format!("ST_AsText(ST_Intersection({SQUARE}, ST_GeomFromText('LINESTRING(-1 1,5 1)')))"),
             "'LINESTRING(0 1,2 1)'",
         ),
+        Function::scalar("ST_Boundary", "Returns the boundary of a geometry.")
+            .description(
+                "The boundary of a polygon is its rings: a line for one ring, and lines for \
+                 more. The boundary of lines is the ends that an odd count of the lines have, \
+                 so a closed line has none. Points have none. The result keeps Z and M. A \
+                 geometry collection is an error.",
+            )
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_boundary", G))
+            .example(
+                &format!("ST_AsText(ST_Boundary({SQUARE}))"),
+                "'LINESTRING(0 0,2 0,2 2,0 2,0 0)'",
+            ),
+        Function::scalar("ST_ExteriorRing", "Returns the outer ring of a polygon.")
+            .description(
+                "The result is a line, with the Z and M of the polygon. A geometry that is not \
+                 a polygon gives `NULL`.",
+            )
+            .param("polygon", "The polygon.")
+            .form("(polygon: GEOMETRY) -> GEOMETRY", call("$st_exteriorring", G))
+            .example(
+                &format!("ST_AsText(ST_ExteriorRing({SQUARE}))"),
+                "'LINESTRING(0 0,2 0,2 2,0 2,0 0)'",
+            ),
+        Function::scalar("ST_NumGeometries", "Returns the count of the parts of a geometry.")
+            .description(
+                "The parts are those of a multi geometry or a collection. Another geometry is \
+                 one part, and an empty geometry has none.",
+            )
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> INT64", call("$st_numgeometries", G))
+            .example(
+                "ST_NumGeometries(ST_GeomFromText('MULTIPOINT((1 1),(2 2))'))",
+                "2",
+            ),
+        Function::scalar("ST_GeometryN", "Returns a part of a geometry by its place.")
+            .description(
+                "The parts are those of a multi geometry or a collection, from 1. Another \
+                 geometry is its own part 1. A place without a part gives `NULL`.",
+            )
+            .param("geometry", "The geometry.")
+            .param("n", "The place of the part, from 1.")
+            .form(
+                "(geometry: GEOMETRY, n: INT64) -> GEOMETRY",
+                call("$st_geometryn", GI),
+            )
+            .example(
+                "ST_AsText(ST_GeometryN(ST_GeomFromText('MULTIPOINT((1 1),(2 2))'), 2))",
+                "'POINT(2 2)'",
+            ),
+        Function::scalar("ST_NPoints", "Returns the count of the points of a geometry.")
+            .description("A ring counts its last point, which repeats its first.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> INT64", call("$st_npoints", G))
+            .example(&format!("ST_NPoints({SQUARE})"), "5"),
+        Function::scalar("ST_PointN", "Returns a point of a line by its place.")
+            .description(
+                "The places start at 1, and a negative place counts from the end. The point \
+                 keeps Z and M. A place without a point, or a geometry that is not a line, \
+                 gives `NULL`.",
+            )
+            .param("line", "The line.")
+            .param("n", "The place of the point.")
+            .form("(line: GEOMETRY, n: INT64) -> GEOMETRY", call("$st_pointn", GI))
+            .example(
+                "ST_AsText(ST_PointN(ST_GeomFromText('LINESTRING(0 0,1 1,2 0)'), -1))",
+                "'POINT(2 0)'",
+            ),
     ]
 }

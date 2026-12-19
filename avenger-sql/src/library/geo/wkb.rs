@@ -16,6 +16,9 @@ pub(super) struct Header {
 pub(super) const POINT: u32 = 1;
 pub(super) const LINE: u32 = 2;
 pub(super) const POLYGON: u32 = 3;
+pub(super) const MULTIPOINT: u32 = 4;
+pub(super) const MULTILINE: u32 = 5;
+pub(super) const MULTIPOLYGON: u32 = 6;
 pub(super) const COLLECTION: u32 = 7;
 
 impl Header {
@@ -83,6 +86,7 @@ pub(super) fn header(bytes: &[u8], at: usize) -> Option<Header> {
 
 /// A coordinate sequence of a geometry: the sequence of a point or a line, or one ring of a
 /// polygon.
+#[derive(Clone, Copy)]
 pub(super) struct Sequence {
     pub header: Header,
     /// The index of the ring in its polygon, of a ring.
@@ -170,6 +174,60 @@ fn sequences_within(
             }
             Some(at)
         }
+    }
+}
+
+/// The byte ranges of the parts of the multi geometry or the collection at `at`.
+pub(super) fn parts(bytes: &[u8], at: usize) -> Option<Vec<(usize, usize)>> {
+    let header = header(bytes, at)?;
+    let count = header.word(bytes, header.body)?;
+    let (mut parts, mut at) = (Vec::new(), header.body + 4);
+    for _ in 0..count {
+        let end = sequences(bytes, at, &mut |_| {})?;
+        parts.push((at, end));
+        at = end;
+    }
+    Some(parts)
+}
+
+/// The count of the coordinates of the geometry of `bytes`. An empty point has none.
+pub(super) fn count(bytes: &[u8]) -> Option<usize> {
+    let mut total = 0;
+    sequences(bytes, 0, &mut |s| {
+        let empty = s.header.kind == POINT && {
+            let (x, y) = s.xy(bytes, 0);
+            x.is_nan() && y.is_nan()
+        };
+        total += if empty { 0 } else { s.count };
+    })?;
+    Some(total)
+}
+
+/// The bits of the numbers of coordinate `place` of a sequence.
+pub(super) fn numbers(bytes: &[u8], sequence: &Sequence, place: usize) -> Vec<u64> {
+    (0..sequence.header.dimensions())
+        .map(|n| (sequence.header.number(bytes, sequence.at(place, n))).to_bits())
+        .collect()
+}
+
+/// Appends the numbers of coordinate `place` of a sequence.
+pub(super) fn put_numbers(out: &mut Vec<u8>, bytes: &[u8], sequence: &Sequence, place: usize) {
+    for n in 0..sequence.header.dimensions() {
+        out.extend((sequence.header.number(bytes, sequence.at(place, n))).to_le_bytes());
+    }
+}
+
+/// Appends a count and `count` coordinates of a sequence from coordinate `from`.
+pub(super) fn put_coords(
+    out: &mut Vec<u8>,
+    bytes: &[u8],
+    sequence: &Sequence,
+    from: usize,
+    count: usize,
+) {
+    put_count(out, count);
+    for place in from..from + count {
+        put_numbers(out, bytes, sequence, place);
     }
 }
 
