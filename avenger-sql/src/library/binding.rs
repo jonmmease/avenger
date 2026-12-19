@@ -178,7 +178,7 @@ impl Failure {
                     n => format!("{n} positional arguments"),
                 };
                 if others.is_empty() {
-                    format!("{name} takes {count}")
+                    format!("No matching signature for function {name}: takes {count}")
                 } else {
                     format!(
                         "{name} takes {count}, and its other parameters by name, as {}",
