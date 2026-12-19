@@ -35,6 +35,7 @@ const OUTPUT_OR_AUTO: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax
 /// The plot area can opt out of forced colors but has no independent display.
 const ADJUSTABLE: &[Element] = with_views!(
     Chart,
+    Tool,
     Title,
     Subtitle,
     Mark,
@@ -67,6 +68,7 @@ const DISPLAYABLE: &[Element] = match ADJUSTABLE {
 /// The nodes that read `color`: through a text, a paint, `currentColor`, or the nodes below them.
 const COLORED: &[Element] = with_views!(
     Chart,
+    Tool,
     Title,
     Subtitle,
     PlotArea,
@@ -87,6 +89,7 @@ const COLORED: &[Element] = with_views!(
 /// The nodes that draw text, and the nodes above them, which pass a font to them.
 const FONTED: &[Element] = with_views!(
     Chart,
+    Tool,
     Title,
     Subtitle,
     Mark,
@@ -100,7 +103,8 @@ const FONTED: &[Element] = with_views!(
     Readout,
 );
 /// The nodes that draw text in a style of their own, and the nodes above them.
-const STYLED_TEXTS: &[Element] = with_views!(Chart, Title, Subtitle, Mark, Label, Widget, Readout);
+const STYLED_TEXTS: &[Element] =
+    with_views!(Chart, Tool, Title, Subtitle, Mark, Label, Widget, Readout);
 /// The nodes that lay out text in a box of their own: text marks, and the labels and titles of
 /// guides.
 const TEXT_BOXES: &[Element] = &[Mark, Title, Subtitle, Label];
@@ -307,7 +311,7 @@ properties! {
     FontWeight = "font-weight", true, Syntax::FontWeight, "normal", FONTED;
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
-    LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", with_views!(Chart, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label);
+    LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", with_views!(Chart, Tool, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label);
     MaxWidth = "max-width", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Mark, Title, Subtitle, Label, Widget, Empty);
     MaxHeight = "max-height", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Widget, Empty);
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;

@@ -138,6 +138,26 @@ pub const PANEL: &str = "__avenger_panel";
 /// Instance gaining or losing focus, or receiving a key, independent of the pointer.
 pub const FOCUS_PANEL: &str = "__avenger_focus_panel";
 
+/// Visible tools in the view that captured this input. A document can
+/// combine rows from multiple views with different container sizes.
+pub const TOOL_RECIPIENTS: &str = "__avenger_tool_recipients";
+/// Only this tool receives a synthetic cancellation. Other inputs have no target.
+pub const CANCEL_TOOL: &str = "__avenger_cancel_tool";
+
+/// A qualified SQL instance path cannot contain an empty part. Keep the typed
+/// partition in the key so panels can hide independently of the hit panel.
+pub fn tool_key(id: &str, panel: Option<&[u8]>) -> String {
+    use std::fmt::Write;
+    let mut key = id.to_owned();
+    if let Some(panel) = panel {
+        key.push_str("..");
+        for byte in panel {
+            write!(key, "{byte:02x}").unwrap();
+        }
+    }
+    key
+}
+
 /// The columns of the rows of a frame of events, without `seq`.
 pub fn schema() -> SchemaRef {
     let text = |name: &str| Field::new(name, DataType::Utf8, true);
@@ -174,6 +194,8 @@ pub fn schema() -> SchemaRef {
         text(VALUE_TEXT),
         Field::new(PANEL, DataType::Binary, true),
         Field::new(FOCUS_PANEL, DataType::Binary, true),
+        list(TOOL_RECIPIENTS),
+        text(CANCEL_TOOL),
     ]))
 }
 
@@ -203,6 +225,9 @@ pub struct Event {
     pub focused: Option<String>,
     pub panel: Option<Vec<u8>>,
     pub focus_panel: Option<Vec<u8>>,
+    /// None for unrestricted document events. An empty list routes to no tool.
+    pub tool_recipients: Option<Vec<String>>,
+    pub cancel_tool: Option<String>,
     pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`],
     /// [`INVERTED_TEXTS`], [`DOMAIN_MARKS`], and [`DOMAIN_TEXTS`].
@@ -287,6 +312,17 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         Arc::new(arrow::array::BinaryArray::from_iter(
             events.iter().map(|e| e.focus_panel.as_deref()),
         )),
+        {
+            let mut builder = ListBuilder::new(StringBuilder::new());
+            for e in events {
+                match &e.tool_recipients {
+                    Some(keys) => builder.append_value(keys.iter().map(Some)),
+                    None => builder.append_null(),
+                }
+            }
+            Arc::new(builder.finish())
+        },
+        text(&|e| e.cancel_tool.as_deref()),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }

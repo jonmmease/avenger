@@ -608,7 +608,7 @@ impl ChartAppState {
                     (&plot.identity, marks, &plot.coords)
                 }
                 Some(position) => {
-                    let layer = plot.layers.get(position)?;
+                    let layer = plot.layers.get(position).filter(|l| !l.suppressed)?;
                     (&layer.identity, layer.marks.clone(), &layer.coords)
                 }
             };
@@ -640,10 +640,12 @@ impl ChartAppState {
 
     /// Find a tool's plot without assembling its mark and tooltip lists on each pointer move.
     pub(crate) fn tool_plot(&self, owner: &Identity) -> Option<(usize, &EvaluatedPlot)> {
-        self.plots
-            .iter()
-            .enumerate()
-            .find(|(_, p)| &p.identity == owner || p.layers.iter().any(|l| &l.identity == owner))
+        self.plots.iter().enumerate().find(|(_, p)| {
+            &p.identity == owner
+                || p.layers
+                    .iter()
+                    .any(|l| !l.suppressed && &l.identity == owner)
+        })
     }
 
     /// The declaration of the last evaluation whose owner is `owner`.

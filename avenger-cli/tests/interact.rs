@@ -1482,6 +1482,78 @@ show selection picked"
 }
 
 #[test]
+fn hiding_the_sql_range_brush_restores_its_committed_selection() {
+    let dir = project();
+    let path = dir.path().join("range.av.sql");
+    fs::create_dir(dir.path().join("modules")).unwrap();
+    fs::write(
+        dir.path().join("modules/filters.av.sql"),
+        include_str!("../../examples/selection-set/modules/filters.av.sql"),
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("styles")).unwrap();
+    fs::write(
+        dir.path().join("styles/main.css"),
+        "@container (width < 400px) { tool#mass { display: none; } }",
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        "IMPORT MODULE filters.*;
+        DECLARE picked SELECTION;
+        FROM birds |> AGGREGATE mark_symbol(
+          x => x(grams, scale => scale(domain => [3000, 5500])), y => bird,
+          tools => [range_brush(&picked, grams, id => 'mass')]) AS chart",
+    )
+    .unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        "move 80 90; down
+move 205 90; up
+show selection picked
+move 145 85; down
+move 370 85
+show selection picked
+resize 390 190
+show selection picked
+resize 420 190
+up
+show selection picked
+resize 390 190
+move 200 90; down
+move 300 90; up
+show selection picked
+resize 400 190
+move 200 90; down
+move 300 90; up
+show selection picked",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(path)
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "420x190", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    let picked = |i: usize| &replies[i]["selections"]["picked"];
+    assert_ne!(picked(0), &serde_json::json!([]));
+    assert_ne!(picked(1), picked(0));
+    for i in 2..=4 {
+        assert_eq!(picked(i), picked(0), "step {i}: {text}");
+    }
+    assert_ne!(picked(5), picked(0));
+}
+
+#[test]
 fn a_grouped_brush_needs_a_facet_to_route_its_events() {
     let dir = project();
     let path = dir.path().join("rows.av.sql");

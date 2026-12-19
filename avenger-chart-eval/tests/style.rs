@@ -2008,7 +2008,7 @@ fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_comp
     let chart = Chart::builder(Plot::cartesian([
         scoped("rule", &["mean"]),
         scoped("rule", &[]),
-        scoped("dot", &["hint"]),
+        scoped("dot", &["hint", "inner"]),
     ]))
     .build()
     .unwrap()
@@ -2025,7 +2025,7 @@ fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_comp
     let tools: Vec<String> = (nodes_of(tree, Element::Tool).into_iter())
         .map(|node| tree.node(node).id.clone().unwrap_or_default())
         .collect();
-    assert_eq!(tools, ["mean", "hint"]);
+    assert_eq!(tools, ["mean", "hint", "inner"]);
     let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
         .map(|node| tree.node(node).id.clone().unwrap_or_default())
         .collect();
@@ -2047,6 +2047,16 @@ fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_comp
         numbers(Property::StrokeWidth),
         [Some(7.0), Some(7.0), Some(2.0)]
     );
+
+    evaluator.set_cascade(cascade(
+        "tool#hint { display: none; } tool#inner { display: block; }",
+    ));
+    let result = evaluator.evaluate(&HostInputs::sized(400., 300.)).unwrap();
+    let plot = &result.plots[0];
+    assert_eq!(plot.visible_tools, ["panel.mean"]);
+    assert!(plot.layers[2].suppressed);
+    assert!(plot.layers[2].marks.is_empty());
+    assert!(!plot.layers[0].marks.is_empty());
 }
 
 #[test]

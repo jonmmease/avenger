@@ -39,6 +39,7 @@ pub(super) struct Template {
 }
 
 const EVENT_VARIABLE: &str = "$__avenger_event_variable:";
+const TOOL_KEY: &str = "$__avenger_panel_tool:";
 const EVENT_KEY: &str = "$__avenger_panel_event";
 fn slot(name: String, ty: DataType) -> Expr {
     Expr::Placeholder(Placeholder::new_with_field(
@@ -66,6 +67,16 @@ impl Pass<'_> {
         }
         let column = Expr::Column(Column::new(Some(qualifier.clone()), field));
         target.and(column.eq(slot(EVENT_KEY.into(), DataType::Binary)))
+    }
+
+    /// A repeated tool reads raw input across panels. Its visibility depends on
+    /// its own panel, independently of the panel under the cursor.
+    pub(super) fn tool_key(&self, id: &str) -> Expr {
+        if self.repeated() {
+            slot(format!("{TOOL_KEY}{id}"), DataType::Utf8)
+        } else {
+            datafusion::prelude::lit(id.to_owned())
+        }
     }
 
     /// Use the same bound name as the writer, including for an argument shared
@@ -234,6 +245,13 @@ impl Panel {
                     let Expr::Placeholder(mut p) = expr else {
                         return Ok(Transformed::no(expr));
                     };
+                    if let Some(id) = p.id.strip_prefix(TOOL_KEY) {
+                        let ScalarValue::Binary(key) = &self.literals[EVENT_KEY] else {
+                            unreachable!()
+                        };
+                        let key = avenger_chart::events::tool_key(id, key.as_deref());
+                        return Ok(Transformed::yes(datafusion::prelude::lit(key)));
+                    }
                     if let Some(name) = p.id.strip_prefix(EVENT_VARIABLE) {
                         let bound = self.names.get(name).map_or(name, String::as_str);
                         return Ok(Transformed::yes(datafusion::prelude::lit(bound.to_owned())));

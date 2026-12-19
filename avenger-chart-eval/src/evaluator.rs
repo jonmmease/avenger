@@ -103,6 +103,8 @@ pub struct EvaluatedPlot {
     pub coords: PlotCoords,
     /// Its layers, in the order that they draw.
     pub layers: Vec<EvaluatedLayer>,
+    /// Visible SQL tools by qualified instance and panel, independent of mark rows.
+    pub visible_tools: Vec<String>,
     /// The facets around it, from the root: the `id` and the column of each concat and wrap above
     /// it that has a facet and an `id`. The partition of its identity holds the value of each
     /// column.
@@ -144,6 +146,8 @@ pub struct EvaluatedLayer {
     pub identity: Identity,
     /// The names of its marks with rows in `EvaluatedChart::data`, in the order that they draw.
     pub marks: Vec<String>,
+    /// An enclosing SQL tool is hidden. Keep the layer index and scales stable.
+    pub suppressed: bool,
     /// The name of the mark function that draws its mark, such as `mark_symbol`.
     pub mark_function: String,
     /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
@@ -759,6 +763,8 @@ impl ChartEvaluator {
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
+        let hidden_tool =
+            |chain: &[avenger_style::NodeId]| chain.iter().any(|node| styles[*node].is_hidden());
         for (plot_index, plot_ref) in resolved.tree.plots.iter().enumerate() {
             // Tool declarations and view state refer to stable plot indices. Keep
             // the index without exposing a layer, drawing or input surface.
@@ -771,6 +777,7 @@ impl ChartEvaluator {
                     rect: [0.; 4],
                     coords: PlotCoords::cartesian([0., 0.], [None, None]),
                     layers: Vec::new(),
+                    visible_tools: Vec::new(),
                     facets: plot_ref.facets(),
                     pass_through: false,
                     order: 0,
@@ -878,7 +885,9 @@ impl ChartEvaluator {
                 )?;
                 // A layer whose `mark` node computes `display: none` draws nothing and has no rows to
                 // hit, and its values still fit its scales, so hiding it rescales no other layer.
-                let hidden = rows.style.is_hidden()
+                let suppressed = hidden_tool(&self.nodes.tools[index]);
+                let hidden = suppressed
+                    || rows.style.is_hidden()
                     || collapsed
                     || canvas_fit.is_some_and(|fit| fit.scale() == 0.);
                 if let Some(reason) = marks::image_warning(&rows)?.filter(|_| !hidden) {
@@ -916,7 +925,7 @@ impl ChartEvaluator {
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
                 let interactive = layer.layer.interactive();
-                interactive_plot |= interactive || !layer.layer.tools().is_empty();
+                interactive_plot |= !suppressed && (interactive || !layer.layer.tools().is_empty());
                 for mut drawn in drawn {
                     let name = drawn.mark.mark_name().to_string();
                     data.insert(name.clone(), Arc::new(drawn.rows));
@@ -959,14 +968,20 @@ impl ChartEvaluator {
                     path: layer.path.clone(),
                     identity: layer.identity.clone(),
                     marks: names,
+                    suppressed,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
                     component: instance.map(|s| s.id.clone()).unwrap_or_default(),
-                    focusable: plot_ref.components.is_empty() && layer.layer.focusable(),
+                    focusable: !suppressed
+                        && plot_ref.components.is_empty()
+                        && layer.layer.focusable(),
                     repeated: instance.is_some_and(|s| !s.panel_columns.is_empty()),
-                    focus_ring: (self.nodes.components[index])
+                    focus_ring: self.nodes.tools[index]
+                        .first()
+                        .copied()
                         .filter(|_| {
-                            plot_ref.components.is_empty()
+                            !suppressed
+                                && plot_ref.components.is_empty()
                                 && layer.layer.focusable()
                                 && !layer.layer.own_focus_ring()
                         })
@@ -1041,6 +1056,11 @@ impl ChartEvaluator {
                 rect: [rect.x, rect.y, rect.width, rect.height],
                 coords,
                 layers,
+                visible_tools: self.nodes.tool_keys[plot_index]
+                    .iter()
+                    .filter(|(_, chain)| !hidden_tool(chain))
+                    .map(|(key, _)| key.clone())
+                    .collect(),
                 facets: plot_ref.facets(),
             });
         }

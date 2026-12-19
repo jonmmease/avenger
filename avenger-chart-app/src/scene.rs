@@ -115,7 +115,8 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.plots.clear();
                 state.boxes.clear();
                 state.stops.clear();
-                state.capture.cancel_geometry();
+                state.capture.reconcile(&[], &[], || scenes.time());
+                events::move_focus(state, None, None, scenes.time());
                 state
                     .controls
                     .set(Vec::new(), &mut state.keyboard, state.host_focused);
@@ -140,12 +141,14 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.boxes = evaluated.boxes;
-        state.capture.reconcile(&state.plots, &state.boxes);
+        state
+            .capture
+            .reconcile(&state.plots, &state.boxes, || scenes.time());
         state.stops = crate::focus::stops(&state.plots, &state.boxes);
         // An instance that the chart no longer draws loses the focus.
         if let Some(crate::focus::KeyboardFocus::Instance(id)) = &state.keyboard {
             if !state.stops.contains(id) {
-                state.keyboard = None;
+                events::move_focus(state, None, None, scenes.time());
             }
         }
         state.warnings = evaluated.warnings;

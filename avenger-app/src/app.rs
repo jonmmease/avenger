@@ -704,6 +704,7 @@ struct Slot {
 /// Scene access during a build, including requests, graphs, trees, and changes.
 /// Scenes that are not replaced retain their graphs, trees, and prepared GPU resources.
 pub struct Scenes<'a> {
+    clock: &'a Clock,
     slots: &'a mut [Slot],
     graphs: &'a mut [Arc<SceneGraph>],
     trees: &'a mut [SceneGraphRTree],
@@ -716,6 +717,11 @@ pub struct Scenes<'a> {
 }
 
 impl Scenes<'_> {
+    /// Timestamp a transition during layout with the same clock as input events.
+    pub fn time(&self) -> i64 {
+        (self.clock)()
+    }
+
     /// Return the index of `name`. Panics if the scene is undeclared.
     fn index(&self, name: &str) -> usize {
         (self.slots.iter())
@@ -1127,6 +1133,7 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
             tools: tool_states,
         } = &mut self.states;
         let mut scenes = Scenes {
+            clock: &self.clock,
             slots: &mut self.slots,
             graphs: &mut self.graphs,
             trees: &mut self.trees,

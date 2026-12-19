@@ -106,8 +106,8 @@ axis:is([kind=categorical], [kind=ordinal]) > label { overlap: none; }
 axis[channel=x]:is([scale=band], [scale=point]) > label { angle: auto; }
 axis > level:last-of-type > label { angle: auto; }
 
-/* A plot holds marks directly or inside a tool. */
-plot > mark, tool > mark { color: env(accent, #4c78a8); }
+/* Set the accent on the tool so its marks can inherit an author color. */
+plot > mark, plot > tool { color: env(accent, #4c78a8); }
 mark:is([type=rule], [type=text]) {
   color: env(foreground, contrast-color(env(background, white)));
 }

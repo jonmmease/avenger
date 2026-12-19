@@ -831,6 +831,7 @@ impl Pass<'_> {
         let rows_of = [
             self.instance_set_rows(&qualifier),
             self.instance_key_rows(&qualifier),
+            Some(self.tool_input_rows(&qualifier)),
         ]
         .into_iter()
         .flatten()
@@ -929,6 +930,31 @@ impl Pass<'_> {
                 Some(set.and(own).is_not_true())
             }
         }
+    }
+
+    /// Recipients travel with the input. An event log can cross several
+    /// resizes before a stream reads it. A cancellation caused by hiding one
+    /// tool ends only that tool's gesture, even for raw empty-space listeners.
+    fn tool_input_rows(&self, qualifier: &datafusion::common::TableReference) -> Expr {
+        use avenger_chart::events;
+        use datafusion::functions_nested::expr_fn::array_position;
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        let target = log(events::CANCEL_TOOL);
+        let Some(instance) = self
+            .instance
+            .map(|i| &self.instances[i])
+            .filter(|i| i.definition.as_ref().is_some_and(|d| d.is_tool))
+        else {
+            return target.is_null();
+        };
+        let key = self.tool_key(&instance.id);
+        let recipients = log(events::TOOL_RECIPIENTS);
+        let allowed =
+            recipients
+                .clone()
+                .is_null()
+                .or(array_position(recipients, key.clone(), lit(1_i64)).is_not_null());
+        target.clone().is_null().and(allowed).or(target.eq(key))
     }
 
     /// The filter of the rows of the keys and of the focus of a read of the events in a body: a

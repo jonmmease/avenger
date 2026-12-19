@@ -1802,6 +1802,55 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
     );
 }
 
+#[tokio::test]
+async fn raw_pointer_rows_follow_the_tool_visibility_at_capture_time() {
+    use avenger_chart::events::{types, Event};
+    let sql = "
+DECLARE a INT64;
+DECLARE b INT64;
+DECLARE total INT64;
+CREATE TOOL watcher(OUT n INT64)
+BEGIN
+  SET n = (FROM NEW_EVENTS(avenger.events)
+      |> AGGREGATE SUM(IF(type = 'mouse_cancel', 10, 1)));
+  FROM one_row |> AGGREGATE mark_text(text => 'watching') AS chart;
+END;
+SET total = (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+FROM one_row |> AGGREGATE mark_text(text => 'host',
+  tools => [watcher(&a, id => 'first'), watcher(&b, id => 'second')]) AS chart;
+FROM one_row |> SELECT a, b, total";
+    let press = Event {
+        ty: types::MOUSE_DOWN.into(),
+        ..Default::default()
+    };
+    let rows = [
+        press.clone(),
+        Event {
+            ty: types::MOUSE_CANCEL.into(),
+            cancel_tool: Some("first".into()),
+            ..Default::default()
+        },
+        Event {
+            tool_recipients: Some(vec!["second".into()]),
+            ..press.clone()
+        },
+        Event {
+            tool_recipients: Some(vec![]),
+            ..press
+        },
+        Event {
+            ty: types::RELOAD.into(),
+            ..Default::default()
+        },
+    ];
+    let batches = pass::run_delivery(sql, &rows).await;
+    let batch = batches.last().unwrap();
+    use datafusion::arrow::array::AsArray;
+    use datafusion::arrow::datatypes::Int64Type;
+    let counts = [0, 1, 2].map(|i| batch.column(i).as_primitive::<Int64Type>().value(0));
+    assert_eq!(counts, [12, 3, 4]);
+}
+
 /// A knob that writes `k` into its target and shows it.
 const KNOB: &str = "CREATE COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
 BEGIN
