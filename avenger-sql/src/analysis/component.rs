@@ -105,6 +105,7 @@ pub(crate) struct Component {
     pub inherit_scales: Vec<avenger_chart::proto::Channel>,
     /// Keyboard focus and who draws the ring for each instance.
     pub focus: Focus,
+    pub activation_keys: Vec<String>,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     reads_rows: bool,
@@ -909,6 +910,8 @@ impl super::Pass<'_> {
         let mut inherit_scales = Vec::new();
         let mut seen_inherit = false;
         let mut focusable = false;
+        let mut activation_keys = Vec::new();
+        let mut activation_at = None;
         let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
@@ -952,6 +955,37 @@ impl super::Pass<'_> {
                     match option.eq_ignore_ascii_case("focusable") {
                         true => focusable = value,
                         false => focus_ring = Some((value, entry.syntax().text_range())),
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("activation_keys") {
+                    let range = entry.syntax().text_range();
+                    if activation_at.replace(range).is_some() {
+                        self.error(range, "duplicate option `activation_keys`");
+                        return;
+                    }
+                    let Some(ast::Expr::ArrayExpr(array)) = entry.expr() else {
+                        self.error(
+                            range,
+                            "`activation_keys` takes an array of key names such as ['Space']",
+                        );
+                        return;
+                    };
+                    for expr in array.exprs() {
+                        let Some(key) = super::expr::literal_string(&expr)
+                            .filter(|key| avenger_chart::events::activation_key(key))
+                        else {
+                            self.error(expr.syntax().text_range(),"expected a key name such as 'Space' or 'Enter' in `activation_keys`");
+                            return;
+                        };
+                        if activation_keys.contains(&key) {
+                            self.error(
+                                expr.syntax().text_range(),
+                                "duplicate key in `activation_keys`",
+                            );
+                            return;
+                        }
+                        activation_keys.push(key);
                     }
                     continue;
                 }
@@ -1033,6 +1067,10 @@ impl super::Pass<'_> {
                 ),
             )
             .help("add `focusable = TRUE`, or remove the `focus_ring`");
+            return;
+        }
+        if let Some(at) = activation_at.filter(|_| !focusable) {
+            self.error(at, "`activation_keys` requires `focusable = TRUE`");
             return;
         }
         let focus = match (focusable, focus_ring) {
@@ -1276,6 +1314,7 @@ impl super::Pass<'_> {
             orient,
             inherit_scales,
             focus,
+            activation_keys,
             params,
             body,
             definition,
@@ -2898,6 +2937,7 @@ impl super::Pass<'_> {
             Scope {
                 id: local,
                 focus: definition.focus as i32,
+                activation_keys: definition.activation_keys.clone(),
                 type_name: definition.name.to_ascii_lowercase(),
                 module,
                 classes: options.classes,

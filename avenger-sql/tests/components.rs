@@ -1673,6 +1673,37 @@ FROM one_row |> SELECT widgets.counter() AS chart";
     );
 }
 
+#[tokio::test]
+async fn activation_keys_are_declared_on_the_focus_owner() {
+    for option in [
+        "activation_keys = ['Space']",
+        "focusable = TRUE, activation_keys = ['Escape']",
+        "focusable = TRUE, activation_keys = ['Space', 'Space']",
+        "focusable = TRUE, activation_keys = 'Space'",
+    ] {
+        let sql = key_counter(&format!("OPTIONS ({option})"));
+        assert!(
+            pass::errors(&sql)
+                .iter()
+                .any(|(error, _)| error.contains("activation_keys")),
+            "{sql}"
+        );
+    }
+    let sql = format!(
+        "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+        key_counter("OPTIONS (focusable = TRUE, activation_keys = ['Space','Enter'])")
+    );
+    let value = chart(&sql).await;
+    let avenger_chart::proto::node::Node::Component(view) = value.root().node.as_ref().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        view.scope.as_ref().unwrap().activation_keys,
+        ["Space", "Enter"]
+    );
+}
+
 fn key_counter(options: &str) -> String {
     format!(
         "CREATE COMPONENT key_counter(OUT presses INT64) {options}
