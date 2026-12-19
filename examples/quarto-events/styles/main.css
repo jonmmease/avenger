@@ -1,1 +1,5 @@
 @import 'std:base.css';
+
+component[type=knob] mark[role=step] { fill: #80859026; }
+component[type=knob] mark[role=step]:hover { fill: #609de966; }
+component[type=knob]:active { background: #609de933; }

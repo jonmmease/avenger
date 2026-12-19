@@ -2537,3 +2537,78 @@ fn focus_visits_private_buttons_and_only_one_handles_space() {
         .collect::<Vec<_>>();
     assert_eq!(values, [(1, 0), (1, 1)], "{stdout}");
 }
+
+#[test]
+fn css_interaction_changes_pixels_without_a_sql_event_stream() {
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("styles")).unwrap();
+    fs::write(
+        root.join("styles/main.css"),
+        "@import 'std:base.css';
+        layout { background: black; }
+        layout:hover { background: red; }
+        component:active layout { background: blue; }
+        component:active layout:hover { background: lime; }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("button.av.sql"),
+        "CREATE COMPONENT button() OPTIONS(focusable=TRUE, activation_keys=['Space'])
+        BEGIN FROM one_row |> SELECT layout(padding => 32) AS chart; END;
+        FROM one_row |> SELECT button(id => 'button') AS chart;",
+    )
+    .unwrap();
+    let steps = "shot rest.png
+move 20 20
+shot over.png
+down
+shot both.png
+move 200 100
+shot held.png
+move 20 20
+shot back.png
+up
+shot released.png
+move 200 100
+keydown Space
+shot key.png
+key Escape
+shot cancel.png
+keyup Space";
+    fs::write(root.join("steps.txt"), steps).unwrap();
+    let out = interact()
+        .current_dir(root)
+        .args([
+            "button.av.sql",
+            "--script",
+            "steps.txt",
+            "--size",
+            "320x180",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    let green = [0, 255, 0];
+    for (name, want) in [
+        ("rest", [0; 3]),
+        ("over", red),
+        ("both", green),
+        ("held", blue),
+        ("back", green),
+        ("released", red),
+        ("key", blue),
+        ("cancel", [0; 3]),
+    ] {
+        let pixels = image::open(root.join(format!("{name}.png")))
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(pixels.get_pixel(20, 20).0, want, "{name}");
+    }
+}

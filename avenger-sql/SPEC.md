@@ -1047,6 +1047,8 @@ FROM penguins
 
 A stylesheet can select a component or tool by its declaration name (`type`) and the module that defines it (`module`). Both attributes use ASCII lowercase. A script-local declaration has no `module` attribute. Importing `team.ui.Badge` as `tag` still matches `component[module="team.ui"][type=badge]`. These attributes and classes belong to the instance. Use a descendant selector such as `tool.accent mark#rule` to style its marks.
 
+Use `OPTIONS (focusable = TRUE, activation_keys = ['Space', 'Enter'])` to style a component or tool with `:active` while a listed key is held. Use event key names or individual printable characters. Tab moves focus and Escape cancels, so neither is an activation key. Releasing the key or losing focus ends keyboard feedback. The option adds no click or SQL update. Handle the actual command in the body. See [CSS interaction states](../avenger-style/README.md#pointer-and-keyboard-feedback).
+
 `OPTIONS (focusable = TRUE)` gives each instance a keyboard stop. Tab visits components, tools and native widgets in composition order. A focusable parent precedes its children. Shift+Tab visits the same stops in reverse. A shared widget appears once at its first declaration. CSS placement and reflow leave that order unchanged. Hidden, disabled, fully clipped and zero-size controls have no stop.
 
 - A press focuses the deepest eligible owner of the target, including marks and labels in private parts. On empty plot space or a host mark, a single eligible tool takes focus. With zero or several eligible tools the nearest focusable containing component takes focus, or focus clears. A press outside a control clears focus. Escape cancels the current gesture and retains focus.
