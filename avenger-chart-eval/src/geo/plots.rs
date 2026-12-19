@@ -119,9 +119,15 @@ impl GeoView {
         if new == old {
             return;
         }
+        // Keep the press origin in the same coordinates as the displayed
+        // view. Changing cards alone must not count as navigation.
         let ProjectionView::Geo(projection) = &mut self.view;
-        if let Some(view) = &mut projection.view {
-            let ratio = new.scale / old.scale;
+        let ratio = new.scale / old.scale;
+        for view in projection.view.iter_mut().chain([&mut self.start.1]) {
+            if *view == old {
+                *view = new;
+                continue;
+            }
             view.scale *= ratio;
             view.translate = [0, 1].map(|axis| {
                 new.translate[axis] + (view.translate[axis] - old.translate[axis]) * ratio
@@ -328,12 +334,16 @@ impl GeoPlots {
     }
 
     /// The view of the projection of the geo plot `plot` in `state`, when it has one.
-    pub(crate) fn view<'s>(
+    pub(crate) fn view(
         &self,
-        state: &'s ProjectionState,
+        state: &ProjectionState,
         plot: usize,
-    ) -> Option<&'s ProjectionView> {
-        Some(&state.views.get(&self.group_of(plot)?)?.view)
+        size: [f32; 2],
+    ) -> Option<ProjectionView> {
+        let index = self.group_of(plot)?;
+        let mut local = state.views.get(&index)?.clone();
+        local.resize(&self.groups[index].fit(size).ok()?.0);
+        Some(local.view)
     }
 
     /// Removes the view of the projection of the geo plot `plot` from `state`.

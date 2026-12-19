@@ -442,12 +442,25 @@ fn maps_of_one_family_share_one_projection() {
             .value(0)
     };
     assert_ne!(before.plots[0].rect[2], before.plots[1].rect[2]);
+    // Pressing on two cards without moving must leave both maps fitted.
+    cards.projection_view_mut(0).unwrap();
+    cards.projection_view_mut(1).unwrap();
+    cards.evaluate(&size).unwrap();
+    assert!(cards.projection_view(0).is_none());
+
     let Some(avenger_chart_eval::ProjectionView::Geo(projection)) = cards.projection_view_mut(1)
     else {
         panic!("a shared map has a view");
     };
     projection.view.as_mut().unwrap().translate[0] += 12.;
+    let panned = projection.view.unwrap();
     let after = cards.evaluate(&size).unwrap();
+    let Some(avenger_chart_eval::ProjectionView::Geo(local)) = cards.projection_view(1) else {
+        panic!("the second map reports its own view");
+    };
+    let local = local.view.unwrap();
+    assert!((local.translate[0] - panned.translate[0]).abs() < 1e-8);
+    assert!((local.scale - panned.scale).abs() < 1e-8);
     assert!((second_x(&after) - second_x(&before) - 12.).abs() < 0.01);
     assert!(origin(&after).0 > origin(&before).0);
     assert_eq!(origin(&after), origin(&cards.evaluate(&size).unwrap()));

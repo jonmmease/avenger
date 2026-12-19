@@ -2005,12 +2005,12 @@ impl ChartEvaluator {
         }
     }
 
-    /// The view of the projection of the plot at index `plot`, when it has one.
-    pub fn projection_view(&self, plot: usize) -> Option<&ProjectionView> {
+    /// The current shared view in the coordinates of `plot`, when it has one.
+    pub fn projection_view(&self, plot: usize) -> Option<ProjectionView> {
         self.prepared
             .as_ref()?
             .geo_plots
-            .view(&self.state.projections, plot)
+            .view(&self.state.projections, plot, self.plot_size(plot)?)
     }
 
     /// The fitted projection of the plot at index `plot` at its size at the last evaluation,
