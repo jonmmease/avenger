@@ -37,12 +37,12 @@ BEGIN
             fill_opacity => 0, id => 'body'),
         mark_rect(
             x => value(0), x2 => value(0.15), y => value(0), y2 => value(1),
-            fill => '#f7f7fa', stroke => '#999ea8', id => 'down'),
+            fill => '#808590', fill_opacity => 0.15, stroke => '#999ea8', id => 'down'),
         mark_text(x => value(0.075), y => value(0.5), text => '−', size => 16, interactive => FALSE),
         mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown), size => 13, interactive => FALSE),
         mark_rect(
             x => value(0.85), x2 => value(1), y => value(0), y2 => value(1),
-            fill => '#f7f7fa', stroke => '#999ea8', id => 'up'),
+            fill => '#808590', fill_opacity => 0.15, stroke => '#999ea8', id => 'up'),
         mark_text(x => value(0.925), y => value(0.5), text => '+', size => 16, interactive => FALSE),
         width => 240,
         height => 32,
@@ -74,8 +74,9 @@ CREATE PUBLIC COMPONENT range_stepper(
 )
 BEGIN
     FROM one_row
-    |> SELECT vconcat(
+    |> SELECT layout(
         knob(&lo, low, step, low, high, lo_label, id => 'lo'),
         knob(&hi, high, step, low, high, hi_label, id => 'hi'),
+        flex_direction => 'column', align_items => 'start', gap => 10,
     ) AS chart;
 END;
