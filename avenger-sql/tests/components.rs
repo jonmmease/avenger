@@ -4105,3 +4105,90 @@ async fn hosted_orientation_uses_the_cascade_on_the_component_itself() {
         );
     }
 }
+
+#[tokio::test]
+async fn facet_headers_stay_outside_the_card_border() {
+    let chart = chart(
+        "CREATE COMPONENT card(v INT64 COLUMN) OPTIONS (focusable = TRUE)
+        BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;
+        FROM UNNEST([1, 2]) AS x |> EXTEND x AS k
+        |> AGGREGATE card(x, id => 'summary') AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart, k) AS chart",
+    )
+    .await;
+    let draw = |header: &str| {
+        styled_evaluator(
+            &chart,
+            &format!("component {{ padding: 8px; border: 3px solid red; }} {header}"),
+        )
+        .evaluate(&avenger_style::HostInputs::sized(620., 260.))
+        .unwrap()
+    };
+    let out = draw("");
+    let bare = draw("facet { display: none; }");
+    assert_eq!(out.boxes.len(), 2);
+    assert_eq!(bare.boxes.len(), 2);
+    for (card, plain) in out.boxes.iter().zip(&bare.boxes) {
+        assert!(card.rect[1] > plain.rect[1] + 5., "{card:?} {plain:?}");
+        assert_eq!(card.panel, plain.panel);
+    }
+}
+
+#[tokio::test]
+async fn a_positioned_component_anchors_its_child_to_the_padding_edge() {
+    let chart = chart(
+        "CREATE COMPONENT card() OPTIONS (focusable = TRUE)
+        BEGIN FROM one_row |> SELECT layout(
+            layout(id => 'badge', interactive => TRUE)
+        ) AS chart; END;
+        FROM one_row |> SELECT layout(card(id => 'summary')) AS chart",
+    )
+    .await;
+    let mut eval = styled_evaluator(
+        &chart,
+        "component#summary { position: relative; left: 17px; width: 180px; height: 80px;
+                              padding: 10px; border: 3px solid red; }
+         layout#badge { position: absolute; top: 2px; right: 5px; width: 20px; height: 12px; }",
+    );
+    for width in [420., 300.] {
+        let out = eval
+            .evaluate(&avenger_style::HostInputs::sized(width, 180.))
+            .unwrap();
+        let [card, badge] = out.boxes.as_slice() else {
+            panic!("{:?}", out.boxes)
+        };
+        assert_eq!(
+            badge.rect[0] + badge.rect[2],
+            card.rect[0] + card.rect[2] - 8.
+        );
+        assert_eq!(badge.rect[1], card.rect[1] + 5.);
+    }
+}
+
+#[tokio::test]
+async fn a_hosted_component_changes_sides_with_the_container() {
+    let chart = chart(
+        "CREATE COMPONENT badge() OPTIONS (focusable = TRUE)
+        BEGIN FROM one_row |> SELECT text_box('Sales') AS chart; END;
+        FROM t |> AGGREGATE mark_symbol(x => x, controls => [badge(id => 'b')]) AS chart",
+    )
+    .await;
+    let mut eval = styled_evaluator(
+        &chart,
+        "@container (width >= 400px) { plot > component[guide] { orient: right; } }",
+    );
+    for width in [500., 320., 500.] {
+        let out = eval
+            .evaluate(&avenger_style::HostInputs::sized(width, 300.))
+            .unwrap();
+        let [badge] = out.boxes.as_slice() else {
+            panic!("{:?}", out.boxes)
+        };
+        let [x, y, w, h] = out.plots[0].rect;
+        if width >= 400. {
+            assert!(badge.rect[0] >= x + w, "{badge:?}");
+        } else {
+            assert!(badge.rect[1] >= y + h, "{badge:?}");
+        }
+    }
+}
