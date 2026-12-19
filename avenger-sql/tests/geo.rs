@@ -574,6 +574,13 @@ async fn the_functions_give_the_values_of_postgis() {
         "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING ZM(0 0 0 10,4 0 8 20)'), \
          ST_GeomFromText('LINESTRING(2 -1,2 1)')))",
         "GEOMETRYCOLLECTION ZM (LINESTRING ZM (0 0 0 10,2 0 4 15),LINESTRING ZM (2 0 4 15,4 0 8 20))",
+    ),
+    // A point at the end of a line does not cut it, also when the line repeats the end, where
+    // PostGIS gives a second line of one point.
+    (
+        "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING(0 0,2 0,2 0)'), \
+         ST_GeomFromText('POINT(2 0)')))",
+        "GEOMETRYCOLLECTION(LINESTRING(0 0,2 0,2 0))",
     )];
     let mut failures = Vec::new();
     let lines = include_str!("data/postgis_geometry.tsv").lines();
@@ -1016,6 +1023,7 @@ async fn a_long_or_a_far_line_cuts_a_small_polygon_at_its_points() {
                   POLYGON((0.1 0.6,1.1 0.6,1.1 1.1,0.1 1.1,0.1 0.6)))";
     for blade in [
         "LINESTRING(-1e9 0.6,1e9 0.6)",
+        "LINESTRING(-1e17 0.6,1e17 0.6)",
         "MULTILINESTRING((-7 0.6,9 0.6),(1e9 1e9,2e9 2e9))",
     ] {
         let row = first_row(&format!(
@@ -1164,4 +1172,80 @@ async fn a_projected_point_takes_numbers_and_points_of_the_same_dimensions() {
         let message = run_error(&format!("ST_AsText({call})")).await;
         assert!(message.contains(words), "{call}: {message}");
     }
+}
+
+#[tokio::test]
+async fn very_large_and_very_small_coordinates_give_numbers() {
+    for (call, want) in [
+        (
+            "ST_ShortestLine(ST_Point(1e155, 0), ST_GeomFromText('LINESTRING(0 0,1e155 0)'))",
+            "LINESTRING(1e+155 0,1e+155 0)",
+        ),
+        (
+            "ST_ClosestPoint(ST_GeomFromText('MULTIPOINT((1e155 10),(0 1))'), \
+             ST_GeomFromText('LINESTRING(0 0,1e155 0)'))",
+            "POINT(0 1)",
+        ),
+        (
+            "ST_ClosestPoint(ST_GeomFromText('LINESTRING(0 0,1e155 0)'), ST_Point(1e100, 1))",
+            "POINT(1e+100 0)",
+        ),
+        (
+            "ST_ClosestPoint(ST_GeomFromText('MULTIPOINT((1e-170 0),(0 0))'), ST_Point(0, 0))",
+            "POINT(0 0)",
+        ),
+        (
+            "ST_ClosestPoint(ST_GeomFromText('MULTIPOINT((2e155 0),(1e155 0))'), ST_Point(0, 0))",
+            "POINT(1e+155 0)",
+        ),
+        (
+            "ST_Project(ST_Point(0, 0), ST_Point(1e-110, 0), 1e200)",
+            "POINT(1e+200 0)",
+        ),
+        (
+            "ST_Project(ST_Point(-1e308, 0), ST_Point(1e308, 0), 0)",
+            "POINT(1e+308 0)",
+        ),
+    ] {
+        let row = first_row(&format!("FROM one |> SELECT ST_AsText({call})")).await;
+        assert_eq!(row[0].trim_matches('\''), want, "{call}");
+    }
+    // A segment between the largest numbers has no length that is a number.
+    let message = run_error(
+        "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING(-1e308 0,1e308 0)'), \
+         ST_GeomFromText('LINESTRING(0 -1,0 1)')))",
+    )
+    .await;
+    assert!(message.contains("have a length"), "{message}");
+}
+
+#[tokio::test]
+async fn a_projected_point_takes_points_of_numbers() {
+    let nan = "ST_Point(CAST('NaN' AS FLOAT64), 1)";
+    for call in [
+        format!("ST_Project({nan}, ST_Point(2, 3), 1)"),
+        format!("ST_Project({nan}, 1, 0)"),
+        "ST_Project(ST_Point(CAST('inf' AS FLOAT64), 0), ST_Point(1, 0), 1)".to_string(),
+    ] {
+        let message = run_error(&format!("ST_AsText({call})")).await;
+        assert!(message.contains("NaN or infinite"), "{call}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn a_line_that_does_not_reach_a_polygon_does_not_cut_it() {
+    // The polygon has a narrow neck, and it keeps its Z.
+    let polygon = "POLYGON Z((0 0 1,4 0 1,4 1 1,2.0000001 1 1,2.0000001 2 1,4 2 1,4 3 1,\
+                   0 3 1,0 2 1,2 2 1,2 1 1,0 1 1,0 0 1))";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_AsText(ST_Split(ST_GeomFromText('{polygon}'), \
+         ST_GeomFromText('LINESTRING(1.9 1.5,1.95 1.5)')))"
+    ))
+    .await;
+    let found = row[0].trim_matches('\'');
+    assert!(
+        found.starts_with("GEOMETRYCOLLECTION Z (POLYGON Z ("),
+        "{found}"
+    );
+    assert_eq!(found.matches("POLYGON").count(), 1, "{found}");
 }

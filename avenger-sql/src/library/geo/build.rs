@@ -192,9 +192,12 @@ pub(super) fn st_project(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let mut result = Vec::new();
     let point = |bytes: &[u8]| -> Result<Shape> {
         let shape = Shape::of(bytes)?;
-        match shape.kind == POINT {
-            true => Ok(shape),
-            false => value_err!("ST_Project takes points"),
+        match &shape.body {
+            _ if shape.kind != POINT => value_err!("ST_Project takes points"),
+            Body::Coords(numbers) if numbers.iter().take(2).any(|n| !n.is_finite()) => {
+                value_err!("the geometry has a coordinate that is NaN or infinite")
+            }
+            _ => Ok(shape),
         }
     };
     for i in 0..rows {
@@ -243,10 +246,11 @@ pub(super) fn st_project(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
                     }
                     if let ([x0, y0, ..], [x1, y1, ..]) = (start.as_slice(), end.as_slice()) {
                         // Each number of the point goes on at its rate between the two points.
-                        let length = (x1 - x0).hypot(y1 - y0);
+                        // Halves, so that the length between very large numbers is a number.
+                        let length = (x1 * 0.5 - x0 * 0.5).hypot(y1 * 0.5 - y0 * 0.5);
                         if length > 0.0 {
                             for (end, start) in end.iter_mut().zip(start) {
-                                *end += (*end - start) * (distance / length);
+                                *end += (*end * 0.5 - start * 0.5) / length * distance;
                             }
                         }
                     }

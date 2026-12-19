@@ -16,7 +16,7 @@ use super::{
     shape::{Body, Shape},
     wkb::POLYGON,
 };
-use crate::library::form::Ty;
+use crate::library::{error::value_err, form::Ty};
 
 /// The type of the result: an array of the parts, each with its path and its geometry.
 pub(super) fn parts_type() -> DataType {
@@ -73,6 +73,9 @@ pub(super) fn st_dump(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
                     geometries.append_value(&result);
                 });
             }
+        }
+        if places.len().max(path_ends.len()) > i32::MAX as usize {
+            return value_err!("ST_Dump gives more parts than an array of a batch of rows holds");
         }
         part_ends.push(path_ends.len() as i32 - 1);
     }

@@ -6,14 +6,17 @@ use datafusion::{
     arrow::array::{ArrayRef, BinaryViewBuilder},
     common::Result,
 };
-use geo::line_intersection::{line_intersection, LineIntersection};
-use geo_types::{Coord, Line};
+use geo::{
+    line_intersection::{line_intersection, LineIntersection},
+    Intersects,
+};
+use geo_types::{Coord, Line, LineString, Polygon};
 use i_overlay::{core::fill_rule::FillRule, float::slice::FloatSlice};
 
 use super::{
     kernel::bytes,
     shape::{Body, Shape},
-    wkb::{COLLECTION, LINE, MULTIPOINT, POINT, POLYGON},
+    wkb::{COLLECTION, LINE, MULTIPOINT, MULTIPOLYGON, POINT, POLYGON},
 };
 use crate::library::error::value_err;
 
@@ -23,7 +26,9 @@ use crate::library::error::value_err;
 struct Blade {
     points: Vec<Coord>,
     lines: Vec<Vec<Coord>>,
-    /// Whether the blade is of polygons.
+    /// Whether the blade is a point or a multipoint, also an empty one.
+    of_points: bool,
+    /// Whether the blade is a polygon or a multipolygon, also an empty one.
     areas: bool,
 }
 
@@ -38,6 +43,8 @@ fn coords(numbers: &[f64], dims: usize) -> Result<Vec<Coord>> {
 
 impl Blade {
     fn read(&mut self, shape: &Shape) -> Result<()> {
+        self.of_points |= [POINT, MULTIPOINT].contains(&shape.kind);
+        self.areas |= [POLYGON, MULTIPOLYGON].contains(&shape.kind);
         match &shape.body {
             _ if shape.kind == COLLECTION => {
                 return value_err!("ST_Split takes no collection as the geometry that cuts");
@@ -47,7 +54,6 @@ impl Blade {
             }
             Body::Coords(numbers) => self.lines.push(coords(numbers, shape.dims())?),
             Body::Rings(rings) => {
-                self.areas = true;
                 for ring in rings {
                     self.lines.push(coords(ring, shape.dims())?);
                 }
@@ -62,24 +68,28 @@ impl Blade {
 /// between `p` and the segment is zero in the numbers of the computer, so a point that is off
 /// the segment by less than rounding is on it.
 fn on(p: Coord, from: Coord, to: Coord) -> Option<f64> {
+    if p == from {
+        return Some(0.0);
+    }
+    if p == to {
+        return Some(1.0);
+    }
     let along = to - from;
     let length = along.x * along.x + along.y * along.y;
-    if length == 0.0 {
-        return None;
-    }
     let t = ((p.x - from.x) * along.x + (p.y - from.y) * along.y) / length;
     let area = (from.y - p.y) * along.x - (from.x - p.x) * along.y;
-    match p {
-        p if p == from => Some(0.0),
-        p if p == to => Some(1.0),
-        _ => ((0.0..=1.0).contains(&t) && area == 0.0).then_some(t),
-    }
+    ((0.0..=1.0).contains(&t) && area == 0.0).then_some(t)
 }
 
 /// The pieces of a line of `dims` numbers for a point, which the blade cuts at the points
-/// where it meets the line.
+/// where it meets the line. The pieces have no point that repeats the point before it. A line
+/// that a blade of points or an empty blade does not cut stays as it is.
 fn cut_line(numbers: &[f64], dims: usize, blade: &Blade) -> Result<Vec<Vec<f64>>> {
-    let line = coords(numbers, dims)?;
+    let all = coords(numbers, dims)?;
+    let kept: Vec<usize> = (0..all.len())
+        .filter(|i| *i == 0 || all[*i] != all[*i - 1])
+        .collect();
+    let line: Vec<Coord> = kept.iter().map(|i| all[*i]).collect();
     // Each cut: the segment, the fraction of it, and the x and the y of the cut.
     let mut cuts: Vec<(usize, f64, Coord)> = Vec::new();
     // A point cuts the first segment that it is on.
@@ -92,8 +102,9 @@ fn cut_line(numbers: &[f64], dims: usize, blade: &Blade) -> Result<Vec<Vec<f64>>
         );
     }
     for (i, pair) in line.windows(2).enumerate() {
-        if pair[0] == pair[1] {
-            continue;
+        let span = pair[1] - pair[0];
+        if !(span.x.is_finite() && span.y.is_finite()) {
+            return value_err!("ST_Split takes a line of segments that have a length");
         }
         let segment = Line::new(pair[0], pair[1]);
         for edge in blade.lines.iter().flat_map(|line| line.windows(2)) {
@@ -114,14 +125,19 @@ fn cut_line(numbers: &[f64], dims: usize, blade: &Blade) -> Result<Vec<Vec<f64>>
                 }
                 None => continue,
             };
-            let along = pair[1] - pair[0];
+            // Halves, so that the length of a segment between very large numbers is a number.
+            let (from, to, at) = (pair[0] * 0.5, pair[1] * 0.5, met * 0.5);
+            let along = to - from;
             let t = match along.x.abs() >= along.y.abs() {
-                true => (met.x - pair[0].x) / along.x,
-                false => (met.y - pair[0].y) / along.y,
+                true => (at.x - from.x) / along.x,
+                false => (at.y - from.y) / along.y,
             };
             let t = match met {
                 met if met == pair[0] => 0.0,
                 met if met == pair[1] => 1.0,
+                _ if t.is_nan() => {
+                    return value_err!("ST_Split takes a line of segments that have a length");
+                }
                 _ => t.clamp(0.0, 1.0),
             };
             cuts.push((i, t, met));
@@ -135,10 +151,17 @@ fn cut_line(numbers: &[f64], dims: usize, blade: &Blade) -> Result<Vec<Vec<f64>>
         }
     }
     cuts.retain(|cut| !(cut.0 == 0 && cut.1 == 0.0 || cut.0 == last && cut.1 == 1.0));
-    cuts.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).expect("numbers"));
+    cuts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     cuts.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
+    let meets = blade.lines.iter().any(|line| !line.is_empty());
+    if cuts.is_empty() && !meets {
+        return Ok(vec![numbers.to_vec()]);
+    }
+    if line.len() < 2 {
+        return Ok(vec![Vec::new()]);
+    }
 
-    let point = |i: usize| &numbers[i * dims..(i + 1) * dims];
+    let point = |i: usize| &numbers[kept[i] * dims..(kept[i] + 1) * dims];
     let mut pieces = Vec::new();
     let mut piece: Vec<f64> = Vec::new();
     let mut cuts = cuts.into_iter().peekable();
@@ -161,39 +184,55 @@ fn cut_line(numbers: &[f64], dims: usize, blade: &Blade) -> Result<Vec<Vec<f64>>
     Ok(pieces)
 }
 
-/// The part of the segment inside the box, or `None` when the segment is outside.
+/// The part of the segment inside the box, or `None` when the segment is outside. An end of
+/// the part that is not an end of the segment is on a side of the box.
 fn clipped(from: Coord, to: Coord, [x0, y0, x1, y1]: [f64; 4]) -> Option<[Coord; 2]> {
-    let along = to - from;
-    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    let along = to * 0.5 - from * 0.5;
+    // The fraction of the segment at which it enters and leaves, and the side there.
+    let (mut enter, mut leave) = ((0.0_f64, None), (1.0_f64, None));
     let sides = [
-        (-along.x, from.x - x0),
-        (along.x, x1 - from.x),
-        (-along.y, from.y - y0),
-        (along.y, y1 - from.y),
+        (-along.x, from.x * 0.5 - x0 * 0.5, (true, x0)),
+        (along.x, x1 * 0.5 - from.x * 0.5, (true, x1)),
+        (-along.y, from.y * 0.5 - y0 * 0.5, (false, y0)),
+        (along.y, y1 * 0.5 - from.y * 0.5, (false, y1)),
     ];
-    for (rate, room) in sides {
+    for (rate, room, side) in sides {
         if rate == 0.0 {
             if room < 0.0 {
                 return None;
             }
         } else if rate < 0.0 {
-            enter = enter.max(room / rate);
-        } else {
-            leave = leave.min(room / rate);
+            if room / rate > enter.0 {
+                enter = (room / rate, Some(side));
+            }
+        } else if room / rate < leave.0 {
+            leave = (room / rate, Some(side));
         }
     }
-    let at = |t: f64| match t {
-        t if t <= 0.0 => from,
-        t if t >= 1.0 => to,
-        t => from + along * t,
+    let at = |end: Coord, side: Option<(bool, f64)>| match side {
+        None => end,
+        Some((true, x)) => Coord {
+            x,
+            y: (from.y + (x - from.x) * (along.y / along.x)).clamp(y0, y1),
+        },
+        Some((false, y)) => Coord {
+            x: (from.x + (y - from.y) * (along.x / along.y)).clamp(x0, x1),
+            y,
+        },
     };
-    (enter <= leave).then(|| [at(enter), at(leave)])
+    (enter.0 <= leave.0).then(|| [at(from, enter.1), at(to, leave.1)])
 }
 
 /// The polygons that the lines of the blade cut a polygon into, as the rings of each, or
 /// `None` when the lines do not cut the polygon.
 fn cut_polygon(rings: &[Vec<Coord>], blade: &Blade) -> Option<Vec<Vec<Vec<Coord>>>> {
     let outer = rings.first().filter(|outer| outer.len() > 3)?;
+    let rings: Vec<&Vec<Coord>> = rings.iter().filter(|ring| ring.len() > 3).collect();
+    let line = |ring: &Vec<Coord>| LineString::new(ring.clone());
+    let area = Polygon::new(
+        line(outer),
+        rings[1..].iter().map(|ring| line(ring)).collect(),
+    );
     let ends = |f: fn(f64, f64) -> f64, start: f64, of: fn(&Coord) -> f64| {
         outer.iter().map(of).fold(start, f)
     };
@@ -222,11 +261,12 @@ fn cut_polygon(rings: &[Vec<Coord>], blade: &Blade) -> Option<Vec<Vec<Vec<Coord>
     let lines: Vec<([Coord; 2], [Coord; 2])> = edges
         .filter_map(|edge| Some(([edge[0], edge[1]], clipped(edge[0], edge[1], near)?)))
         .filter(|(_, part)| part[0] != part[1])
+        .filter(|(whole, _)| area.intersects(&Line::new(whole[0], whole[1])))
         .collect();
     if lines.is_empty() {
         return None;
     }
-    let open = |ring: &Vec<Coord>| -> Vec<[f64; 2]> {
+    let open = |ring: &&Vec<Coord>| -> Vec<[f64; 2]> {
         let ring = match ring.first() == ring.last() {
             true => &ring[..ring.len() - 1],
             false => &ring[..],
@@ -238,15 +278,13 @@ fn cut_polygon(rings: &[Vec<Coord>], blade: &Blade) -> Option<Vec<Vec<Vec<Coord>
         .map(|(_, part)| part.iter().map(|c| [c.x, c.y]).collect())
         .collect();
     let pieces = shape.slice_by(&paths, FillRule::EvenOdd);
-    if pieces.len() < 2 {
-        return None;
-    }
 
     // The slicer gives points on its grid. A point of a piece is a point of the polygon, a
     // point of a line, or a point where two of their segments meet: each point moves to the
     // nearest of those, when one is within a few steps of the grid.
-    let mut places: Vec<Coord> = rings.iter().flatten().copied().collect();
-    places.extend(lines.iter().flat_map(|(whole, _)| whole));
+    let mut places: Vec<Coord> = rings.iter().flat_map(|ring| ring.iter()).copied().collect();
+    let ends = lines.iter().flat_map(|(whole, _)| whole);
+    places.extend(ends.filter(|end| area.intersects(*end)));
     let sides: Vec<[Coord; 2]> = (rings.iter())
         .flat_map(|ring| ring.windows(2).map(|pair| [pair[0], pair[1]]))
         .filter(|side| side[0] != side[1])
@@ -276,6 +314,9 @@ fn cut_polygon(rings: &[Vec<Coord>], blade: &Blade) -> Option<Vec<Vec<Vec<Coord>
     let ring = |path: Vec<[f64; 2]>| {
         let mut ring: Vec<Coord> = path.into_iter().map(exact).collect();
         ring.dedup();
+        while ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
         ring.extend(ring.first().copied());
         ring
     };
@@ -284,7 +325,8 @@ fn cut_polygon(rings: &[Vec<Coord>], blade: &Blade) -> Option<Vec<Vec<Vec<Coord>
         rings.filter(|ring| ring.len() > 3).collect()
     };
     let polygons = pieces.into_iter().map(polygon);
-    Some(polygons.filter(|rings| !rings.is_empty()).collect())
+    let polygons: Vec<_> = polygons.filter(|rings| !rings.is_empty()).collect();
+    (polygons.len() > 1).then_some(polygons)
 }
 
 /// Appends the pieces of `shape` to `pieces`.
@@ -309,7 +351,7 @@ fn split(shape: Shape, blade: &Blade, pieces: &mut Vec<Shape>) -> Result<()> {
             }
         }
         Body::Rings(rings) => {
-            if !blade.points.is_empty() || blade.areas {
+            if blade.of_points || blade.areas {
                 return value_err!("ST_Split takes a line to cut a polygon");
             }
             let xy = rings.iter().map(|ring| coords(ring, dims));

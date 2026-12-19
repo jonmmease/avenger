@@ -62,14 +62,24 @@ impl Pieces {
                     return Ok(());
                 };
                 self.firsts.push(outer[0]);
-                self.line(&outer);
+                self.ring(&outer);
                 let holes: Vec<LineString> = rings.map(LineString).collect();
-                holes.iter().for_each(|hole| self.line(&hole.0));
+                holes.iter().for_each(|hole| self.ring(&hole.0));
                 self.polygons.push(Polygon::new(LineString(outer), holes));
             }
             Body::Parts(parts) => parts.iter().try_for_each(|part| self.read(part))?,
         }
         Ok(())
+    }
+
+    /// A ring that does not end at its first point has a segment that closes it.
+    fn ring(&mut self, ring: &[Coord]) {
+        self.line(ring);
+        if let ([first, ..], [.., last]) = (ring, ring) {
+            if first != last {
+                self.segments.push([*last, *first]);
+            }
+        }
     }
 
     fn line(&mut self, line: &[Coord]) {
@@ -83,12 +93,15 @@ impl Pieces {
 
 /// The point of the segment that is nearest to `p`.
 fn onto(p: Coord, [from, to]: [Coord; 2]) -> Coord {
-    let along = to - from;
-    let length = along.x * along.x + along.y * along.y;
+    // Halves, and the direction of the segment as a vector of length one, so that very large
+    // and very small numbers give numbers.
+    let (along, to_p) = (to * 0.5 - from * 0.5, p * 0.5 - from * 0.5);
+    let length = along.x.hypot(along.y);
     if length == 0.0 {
         return from;
     }
-    let t = ((p.x - from.x) * along.x + (p.y - from.y) * along.y) / length;
+    let t = (to_p.x * (along.x / length) + to_p.y * (along.y / length)) / length;
+    let along = to - from;
     match t {
         t if t <= 0.0 => from,
         t if t >= 1.0 => to,
@@ -96,7 +109,7 @@ fn onto(p: Coord, [from, to]: [Coord; 2]) -> Coord {
     }
 }
 
-/// The square of the least distance between two segments, with the point of each.
+/// The least distance between two segments, with the point of each.
 fn between(s: [Coord; 2], t: [Coord; 2]) -> (f64, Coord, Coord) {
     if s[0] != s[1] && t[0] != t[1] {
         let shared = match line_intersection(Line::new(s[0], s[1]), Line::new(t[0], t[1])) {
@@ -114,11 +127,11 @@ fn between(s: [Coord; 2], t: [Coord; 2]) -> (f64, Coord, Coord) {
         (onto(t[0], s), t[0]),
         (onto(t[1], s), t[1]),
     ];
-    let square = |(a, b): (Coord, Coord)| (a.x - b.x).powi(2) + (a.y - b.y).powi(2);
-    let mut best = (square(pairs[0]), pairs[0].0, pairs[0].1);
+    let distance = |(a, b): (Coord, Coord)| (a.x * 0.5 - b.x * 0.5).hypot(a.y * 0.5 - b.y * 0.5);
+    let mut best = (distance(pairs[0]), pairs[0].0, pairs[0].1);
     for pair in &pairs[1..] {
-        if square(*pair) < best.0 {
-            best = (square(*pair), pair.0, pair.1);
+        if distance(*pair) < best.0 {
+            best = (distance(*pair), pair.0, pair.1);
         }
     }
     best
