@@ -6,6 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use prost::Message;
 
+const SHAPE_ENCODINGS: &[&str] = &[
+    "geometry",
+    "color",
+    "fill",
+    "stroke",
+    "opacity",
+    "fill_opacity",
+    "stroke_opacity",
+    "stroke_width",
+    "size",
+    "shape",
+    "pattern",
+];
+
 /// The fields that are never properties, by message, as the style proposal's Appendix B lists
 /// them: texts, formats, values, domains, scale types and options, structure, tools, and
 /// selections.
@@ -282,6 +296,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "pattern",
         ],
     ),
+    ("CanvasShapeMark", SHAPE_ENCODINGS),
     (
         "CanvasRectMark",
         &[
@@ -560,22 +575,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "pattern",
         ],
     ),
-    (
-        "GeoShapeMark",
-        &[
-            "geometry",
-            "color",
-            "fill",
-            "stroke",
-            "opacity",
-            "fill_opacity",
-            "stroke_opacity",
-            "stroke_width",
-            "size",
-            "shape",
-            "pattern",
-        ],
-    ),
+    ("GeoShapeMark", SHAPE_ENCODINGS),
     ("PolarPlot", &["options", "layers"]),
     (
         "PolarLayer",
@@ -751,6 +751,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "rule",
             "text",
             "image",
+            "shape",
             "path",
             "classes",
             "role",
