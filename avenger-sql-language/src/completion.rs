@@ -295,6 +295,26 @@ impl Document {
         };
         let quote = quoted.map(|(_, closed)| closed);
         let before = token_before(&root, start);
+        // This argument names a formal even in a query that has columns of its own.
+        if let Some((list, _)) = before
+            .as_ref()
+            .and_then(|token| self.argument_list(token))
+            .filter(|(_, f)| f.name == "ARGUMENT_TITLE")
+        {
+            if let Some(params) = list
+                .syntax()
+                .ancestors()
+                .find_map(ast::CreateComponentStmt::cast)
+                .and_then(|create| create.param_list())
+            {
+                for param in params.parameters() {
+                    if let Some(name) = param.name().and_then(|n| n.text()) {
+                        items.guard_name(name, CompletionKind::Variable);
+                    }
+                }
+            }
+            return finish(range, replace, items, quote);
+        }
         // COLUMN[S] OF names an input table in this signature, including
         // parameters that follow the selector.
         if let Some(list) = before
@@ -1386,6 +1406,14 @@ impl Document {
             return;
         }
         for function in self.library.functions() {
+            if function.name == "ARGUMENT_TITLE"
+                && !token_before(root, start).is_some_and(|t| {
+                    t.parent_ancestors()
+                        .any(|n| ast::ComponentBody::can_cast(n.kind()))
+                })
+            {
+                continue;
+            }
             let takes = match place {
                 Some(place) => place.takes(function),
                 None => {

@@ -111,6 +111,8 @@ pub(crate) struct Component {
     reads_rows: bool,
     nested_rows: bool,
     pub(super) state_rows: bool,
+    /// Lexical ARGUMENT_TITLE calls and the formal each names.
+    pub(super) title_params: Vec<(TextRange, usize)>,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
     /// The key of the import of its module, or `None` for a component or tool of the script.
@@ -135,12 +137,19 @@ impl super::script::ScopeItem for Component {
 }
 
 impl Component {
-    pub(super) fn needs_row_types(&self) -> bool {
-        !self.generics.complete(&self.types)
+    pub(super) fn waits_for_arguments(&self) -> bool {
+        !self.generics.complete(&self.types) || self.row_titles().next().is_some()
     }
 
-    pub(super) fn child_needs_row_types(&self, call: &ast::CallExpr) -> bool {
+    pub(super) fn row_titles(&self) -> impl Iterator<Item = TextRange> + '_ {
+        self.title_params
+            .iter()
+            .filter_map(|(at, i)| self.params[*i].row.then_some(*at))
+    }
+
+    pub(super) fn child_waits_for_arguments(&self, call: &ast::CallExpr) -> bool {
         self.generics.needs_binding(&self.types, call)
+            || self.row_titles().any(|at| call.range().contains_range(at))
     }
 
     fn conditional_types(&self) -> bool {
@@ -771,7 +780,7 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
     options: CallOptions,
-    args: Vec<Option<Argument>>,
+    pub(super) args: Vec<Option<Argument>>,
     // The final view can add row types before deferred state is planned.
     pub(super) early_types: generic::TypeScope,
     /// Each variable name that the body reads, a target's or a declared variable's, with the
@@ -792,7 +801,7 @@ pub(crate) struct Bindings {
 #[derive(Clone, Debug)]
 pub(super) struct RowField {
     pub param: String,
-    record: usize,
+    pub(super) record: usize,
     pub source: Option<(String, DataType)>,
 }
 
@@ -1309,6 +1318,7 @@ impl super::Pass<'_> {
             reads_rows: false,
             nested_rows: false,
             state_rows: false,
+            title_params: Vec::new(),
             name,
             is_tool,
             orient,
@@ -1351,6 +1361,19 @@ impl super::Pass<'_> {
             matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(name))
                 || !matches!(pass.in_scope(&pass.components, &path), Found::Missing)
         };
+        component.title_params.clear();
+        for call in body.syntax().descendants().filter_map(ast::CallExpr::cast) {
+            let Some(names) = call.path().and_then(|p| p.names()) else {
+                continue;
+            };
+            if matches!(names.as_slice(), [n] if n.eq_ignore_ascii_case("ARGUMENT_TITLE"))
+                && self.selected(body.syntax(), call.syntax())
+                && self.temp_function(&names).is_none()
+            {
+                let index = self.title_parameter(&call, component)?;
+                component.title_params.push((call.range(), index));
+            }
+        }
         let early = (statements.iter())
             .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
             .find(|call| self.selected(body.syntax(), call.syntax()) && is_component(self, call));
@@ -1401,10 +1424,11 @@ impl super::Pass<'_> {
                 .as_ref()
                 .is_some_and(|source| source.ancestors().any(|n| ast::PipeIf::can_cast(n.kind())));
         let input = state_rows.as_ref().or(view_rows.as_ref());
-        // COLUMN can identify a selection field without reading any rows.
-        let row = params
-            .iter()
-            .find(|p| p.row && (input.is_some() || !p.column));
+        // Selection fields and argument titles can use a row formal without a scan.
+        let row = params.iter().enumerate().find_map(|(i, p)| {
+            let named = component.title_params.iter().any(|(_, index)| *index == i);
+            (p.row && (input.is_some() || (!p.column && !named))).then_some(p)
+        });
         match (row, input) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
@@ -3240,7 +3264,9 @@ impl super::Pass<'_> {
             if !definition.is_tool {
                 self.group_rows.last_mut()?.field_only_calls.push(range);
             }
-            return self.scalar_view(definition, instance, bound, range);
+            let value = self.scalar_view(definition, instance, bound, range);
+            self.check_records(&made);
+            return value;
         }
         let rows = self.begin_body_rows(definition.reads_rows, columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);

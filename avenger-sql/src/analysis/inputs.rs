@@ -1,5 +1,5 @@
 //! Component state executes before the caller. Defer planning until its aggregate
-//! supplies typed rows, then restore statement order before dependency analysis.
+//! supplies typed rows or argument titles, then restore statement order before dependency analysis.
 use super::{
     component::Entry,
     rows::{Col, Rows},
@@ -62,23 +62,26 @@ pub(super) struct Inputs {
 impl Pass<'_> {
     pub(super) fn await_input(&mut self, instance: usize) {
         self.inputs.heads.insert(instance, self.statement);
-        if self.instances[instance]
-            .definition
-            .as_ref()
-            .is_some_and(|d| !d.state_rows && d.needs_row_types())
-        {
-            self.inputs.children.entry(instance).or_default();
-        }
-        if self.instances[instance]
-            .definition
-            .as_ref()
-            .is_some_and(|d| d.state_rows)
-        {
+        let Some(definition) = &self.instances[instance].definition else {
+            return;
+        };
+        if definition.state_rows {
             self.inputs.pending.entry(instance).or_default();
             let mut next = Some(instance);
             while let Some(i) = next {
                 self.inputs.project.insert(i);
                 next = self.instances[i].parent;
+            }
+        } else if definition.waits_for_arguments() {
+            // Titles need the caller's bindings, but never a projection of its rows.
+            let view = definition.view().map(|v| v.range());
+            if definition
+                .row_titles()
+                .any(|at| view.is_none_or(|v| !v.contains_range(at)))
+            {
+                self.inputs.pending.entry(instance).or_default();
+            } else {
+                self.inputs.children.entry(instance).or_default();
             }
         }
     }
@@ -100,7 +103,7 @@ impl Pass<'_> {
                     if self.instances[i]
                         .definition
                         .as_ref()
-                        .is_some_and(|d| d.child_needs_row_types(call))
+                        .is_some_and(|d| d.child_waits_for_arguments(call))
                     {
                         queue.push((index, entry.clone()));
                         return true;
@@ -114,6 +117,9 @@ impl Pass<'_> {
     }
 
     pub(super) fn resume_children(&mut self, instance: usize) {
+        if let Some(entries) = self.inputs.pending.remove(&instance) {
+            self.resume_body(entries);
+        }
         if let Some(entries) = self.inputs.children.remove(&instance) {
             self.resume_body(entries);
         }

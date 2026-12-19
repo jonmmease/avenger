@@ -1130,3 +1130,37 @@ async fn an_alias_names_a_plain_column_and_keeps_the_title_of_a_titled_one() {
         "{texts:?}"
     );
 }
+
+#[tokio::test]
+async fn argument_title_draws_the_same_caption_as_the_axis() {
+    for (argument, title) in [
+        ("body_mass_g", "body_mass_g"),
+        ("x(body_mass_g, title => 'Weight')", "Weight"),
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT panel(v FLOAT64) BEGIN
+            FROM GROUP ROWS |> AGGREGATE vconcat(
+                text_box(ARGUMENT_TITLE(v)), mark_symbol(x => v)
+            ) AS chart;
+        END;
+        FROM penguins |> AGGREGATE panel({argument}) AS chart"
+        );
+        let texts = drawn(&one(&sql).await);
+        assert_eq!(
+            texts.iter().filter(|t| t.as_str() == title).count(),
+            2,
+            "{texts:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn argument_title_is_lexical_in_a_tool() {
+    let sql = "DECLARE caption STRING;
+        CREATE TOOL note(label STRING NOT AGGREGATE) BEGIN
+            FROM one_row |> AGGREGATE mark_text(text => ARGUMENT_TITLE(label)) AS chart;
+        END;
+        FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, tools => [note(caption)]) AS chart";
+    let text = drawn(&one(sql).await);
+    assert!(holds(&text, "caption"), "{text:?}");
+}
