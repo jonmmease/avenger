@@ -17,6 +17,13 @@ pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/avenger.chart.v1.rs"));
     include!(concat!(env!("OUT_DIR"), "/builders.rs"));
 
+    /// Which kind of SQL definition produced a chart before composition.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ScopeKind {
+        Component,
+        Tool,
+    }
+
     /// The encoded `FileDescriptorSet` of the format's `.proto` files, with their comments, behind
     /// the `descriptors` feature, for tests that walk the messages and their fields, such as a check
     /// that each style field has a property.

@@ -136,7 +136,10 @@ pub(crate) fn draw(
             continue;
         };
         let r = region.content;
-        let view = item.node.view();
+        let view = match item.node {
+            Node::Component(c) => Some(c),
+            _ => None,
+        };
         let (target, kind) = match item.node {
             Node::Text(_) => {
                 let label = &labels[path];
@@ -148,33 +151,23 @@ pub(crate) fn draw(
             }
             Node::Layout(p) => (p.interactive.then_some(p), "layout"),
 
-            Node::Concat(_) => (None, "concat"),
-            Node::Wrap(_) => (None, "wrap"),
+            Node::Component(_) => (None, "component"),
             _ => continue,
         };
-        let scope = view.filter(|v| v.focusable).and_then(|v| v.scopes.first());
+        let scope = view
+            .filter(|v| v.focusable && item.components.is_empty())
+            .and_then(|v| v.scope.as_ref());
         if scope.is_none() && target.is_none() {
             continue;
         }
-        let ring = nodes.nodes[path]
-            .component
-            .filter(|_| view.is_some_and(|v| v.focusable && !v.own_focus_ring))
-            .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))
+        let ring = view
+            .filter(|v| v.focusable && !v.own_focus_ring)
+            .map(|_| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
         // slot. Padding belongs to the target.
-        let pad = match item.node {
-            Node::Layout(_) => crate::layout::padding(&styles[nodes.nodes[path].plot]),
-            _ => avenger_layout::Edges::default(),
-        };
         let order = lowered.order.get(id).copied().unwrap_or_default();
-        let bounds = avenger_layout::Rect::new(
-            r.x - pad.left,
-            r.y - pad.top,
-            r.width + pad.left + pad.right,
-            r.height + pad.top + pad.bottom,
-        )
-        .intersection(region.outer);
+        let bounds = region.boxed;
         let rect = [bounds.x, bounds.y, bounds.width, bounds.height];
         if order > 0 && target.is_some() {
             // The event stream only clicks when the press and release hit

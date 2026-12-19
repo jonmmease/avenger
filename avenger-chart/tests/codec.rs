@@ -232,7 +232,7 @@ fn controls() -> Chart {
         ..Default::default()
     };
     let mut scatter = plot(vec![symbols(0)]);
-    plot_mut(&mut scatter).widgets = vec![slider("filters")];
+    plot_mut(&mut scatter).controls = vec![leaf(slider("filters"))];
     let mut message = chart(concat(
         proto::Direction::Row,
         vec![leaf(slider("level")), scatter],
@@ -261,6 +261,6 @@ fn widget_leaves_plot_widgets_and_variables_round_trip() {
     let initial = decoded.value(level.initial.as_ref().unwrap());
     assert_eq!(initial.as_ref(), &Float64Array::from(vec![4.0]));
     let resolved = decoded.resolve();
-    assert_eq!(resolved.tree.plots[0].plot.widgets[0].width, Some(240.0));
+    assert_eq!(resolved.tree.widgets[0].widget.width, Some(240.0));
     assert_eq!(decoded.message().version, FORMAT_VERSION);
 }

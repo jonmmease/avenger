@@ -46,6 +46,7 @@ fn children(node: &proto::Node) -> (&'static str, &[proto::Node]) {
     match &node.node {
         Some(proto::node::Node::Concat(concat)) => ("concat", &concat.children),
         Some(proto::node::Node::Wrap(wrap)) => ("wrap", &wrap.children),
+        Some(proto::node::Node::Component(c)) => ("component", &c.children),
         Some(proto::node::Node::Layout(p)) => ("layout", &p.children),
         Some(proto::node::Node::Text(_)) => ("text", &[]),
         Some(proto::node::Node::Plot(_)) => ("plot", &[]),

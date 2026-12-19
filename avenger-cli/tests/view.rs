@@ -594,7 +594,7 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
 /// An attached range slider filters its plot through a guarded SQL assignment.
 #[tokio::test]
 async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() {
-    use avenger_chart::{proto::node::Node, Chart};
+    use avenger_chart::Chart;
     use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
     use avenger_style::HostInputs;
     let (_directory, root) = project();
@@ -615,15 +615,8 @@ FROM vega_datasets.cars
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
     let (first, _) = publication(first);
     // The ids of the widgets of the chart's plot, and the number of its points.
-    let widgets = |chart: &Chart| -> Vec<String> {
-        let Some(Node::Plot(plot)) = &chart.root().node else {
-            panic!("the root is a plot");
-        };
-        plot.widgets
-            .iter()
-            .map(|widget| widget.id.clone())
-            .collect()
-    };
+    let widgets =
+        |chart: &Chart| -> Vec<String> { chart.tree().widgets.into_iter().map(|w| w.id).collect() };
     let points = |chart: &Chart| chart.tables()[0].num_rows();
     let first = chart_of(&first.unwrap());
     assert_eq!(widgets(&first), ["power"]);

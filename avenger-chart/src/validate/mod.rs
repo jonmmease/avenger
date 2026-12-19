@@ -662,12 +662,6 @@ fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
         if !scope.classes.is_empty() {
             classes(&scope.classes, &format!("{path}.scopes[{index}]"))?;
         }
-        if proto::ScopeKind::try_from(scope.kind).is_err() {
-            return Err(fail(
-                format!("{path}.scopes[{index}].kind"),
-                format!("unknown scope kind {}", scope.kind),
-            ));
-        }
     }
     Ok(())
 }

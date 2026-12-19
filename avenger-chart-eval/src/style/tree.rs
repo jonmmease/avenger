@@ -39,7 +39,6 @@ pub(crate) enum GuideNodes {
 /// The style element of a plot or composition, its title and its supporting nodes.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
-    pub(crate) component: Option<NodeId>,
     pub(crate) plot: NodeId,
     pub(crate) title: Option<NodeId>,
     pub(crate) subtitle: Option<NodeId>,
@@ -150,16 +149,14 @@ pub(crate) fn build(
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
     let mut instances = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
-    // The node of each enclosing component or tool in each plot, between the plot and the marks
-    // of the view, outermost first: one node for each scope, as `component#range` and then
-    // `component#lo` or `tool#hint` under it.
+    // Tool scopes enclose their marks inside the plot. Components already enclose the plot.
     let mut scope_nodes: HashMap<(NodeId, &str, Element), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
         let mut instance = None;
         let mut parent = plot_node;
         for scope in layer.layer.scopes() {
-            let element = scope_element(scope);
+            let element = Element::Tool;
             parent =
                 *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
                     let node = tree.add(parent, element);
@@ -261,16 +258,32 @@ pub(crate) fn build(
             },
         };
         let existing = match group.members[0].site {
-            WidgetSite::Leaf(i) => items.get(&resolved.tree.leaves[i].path).copied(),
-            WidgetSite::Plot(_) => None,
+            WidgetSite::Leaf(i) => {
+                let path = &resolved.tree.leaves[i].path;
+                let id = items.get(path).copied();
+                // Only a layout item delegates its constraints to the parent.
+                if !matches!(
+                    tree.node(parent).element,
+                    Element::Layout | Element::Component
+                ) {
+                    items.remove(path);
+                }
+                id
+            }
+            site @ WidgetSite::Plot(_) => {
+                items.remove(&resolved.tree.widget_path(site, group.members[0].index))
+            }
         };
         let node = existing.unwrap_or_else(|| tree.add(parent, Element::Widget));
         if let Some(kind) = &group.widget.kind {
             tree.set_attribute(node, "type", crate::widgets::kind_name(kind));
         }
-        identify(&mut tree, node, &group.id, &group.widget.classes);
+        identify(&mut tree, node, &group.widget.id, &group.widget.classes);
+        if matches!(group.members[0].site, WidgetSite::Plot(_)) {
+            tree.set_attribute(node, "guide", "true");
+        }
         let widget = widget_nodes(&mut tree, node, group.widget.kind.as_ref());
-        if let Some(item) = &group.widget.item {
+        if let Some(item) = &group.item {
             inline::item(&mut tree, node, item);
         }
         inline::widget(&mut tree, &widget, &group.widget);
@@ -307,37 +320,6 @@ pub(crate) fn build(
     (tree.tree, nodes, tree.warnings)
 }
 
-/// Adds the `plot` of `guide`, a guide at `path`, under `chart_node`, with the attribute `guide`
-/// that names its side, and records its nodes.
-fn guide_plot_nodes(
-    tree: &mut Styled,
-    chart_node: NodeId,
-    guide: &proto::Plot,
-    path: &str,
-    resolved: &Resolved,
-    kinds: &[FitKind],
-    nodes: &mut HashMap<String, NodeNodes>,
-) {
-    let plot_node = tree.add(chart_node, Element::Plot);
-    guide_attribute(
-        tree,
-        plot_node,
-        guide.guide.as_ref().expect("guide placement"),
-    );
-    plot_attributes(tree, plot_node, guide, path, resolved, kinds);
-    nodes.insert(
-        path.to_string(),
-        NodeNodes {
-            plot: plot_node,
-            component: None,
-            title: None,
-            subtitle: None,
-            sphere: None,
-            graticule: None,
-        },
-    );
-}
-
 /// Sets the attributes of `plot_node`, the node of `plot` at `path`: its
 /// type, its id, its classes, its role, and the position channels whose scales are discrete.
 fn plot_attributes(
@@ -355,6 +337,19 @@ fn plot_attributes(
     let plot_index = (resolved.tree.plots.iter())
         .position(|plot_ref| plot_ref.path == path)
         .expect("the tree has every plot");
+    // Wrappers do not turn a lone plot into a multi-view dashboard.
+    let mut parent = tree.parent(plot_node);
+    while let Some(id) = parent.filter(|id| tree.node(*id).element == Element::Component) {
+        if tree.node(id).attribute("guide").is_some() {
+            tree.set_attribute(plot_node, "hosted-root", "true");
+            break;
+        }
+        parent = tree.parent(id);
+    }
+    if parent.is_some_and(|id| tree.node(id).element == Element::Chart && tree.parent(id).is_none())
+    {
+        tree.set_attribute(plot_node, "standalone", "true");
+    }
     let discrete: Vec<&str> = (resolved.scales.iter().zip(kinds))
         .filter(|(group, kind)| {
             group.is_position()
@@ -379,21 +374,14 @@ fn identify_scope(tree: &mut StyleTree, node: NodeId, scope: &proto::Scope) {
     }
 }
 
-fn scope_element(scope: &proto::Scope) -> Element {
-    match proto::ScopeKind::try_from(scope.kind) {
-        Ok(proto::ScopeKind::Tool) => Element::Tool,
-        _ => Element::Component,
-    }
-}
-
 fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
-    let side = match guide.orient() {
-        proto::Side::Top => "top",
-        proto::Side::Left => "left",
-        proto::Side::Right => "right",
-        _ => "bottom",
-    };
-    tree.set_attribute(plot_node, "guide", side);
+    tree.set_attribute(plot_node, "guide", "true");
+    inline::keyword(
+        tree,
+        plot_node,
+        avenger_style::Property::Orient,
+        inline::side(guide.orient),
+    );
     if let Some(item) = &guide.item {
         inline::item(tree, plot_node, item);
     }
@@ -415,6 +403,13 @@ fn composition(
 ) {
     let kind = node.node.as_ref().expect("a valid node has a kind");
     let (path, element, title, children, facet) = match kind {
+        Node::Component(c) => (
+            format!("{path}.component"),
+            Element::Component,
+            None,
+            &c.children[..],
+            None,
+        ),
         Node::Plot(plot) => (
             format!("{path}.plot"),
             Element::Plot,
@@ -464,8 +459,11 @@ fn composition(
         Node::Empty(_) | Node::Widget(_) => return,
     };
     // A direct item owns its title. Elsewhere the chart owns both title and plot.
-    let direct =
-        (tree.node(chart_node).element == Element::Layout).then(|| tree.add(chart_node, element));
+    let direct = matches!(
+        tree.node(chart_node).element,
+        Element::Layout | Element::Component | Element::Plot
+    )
+    .then(|| tree.add(chart_node, element));
     let (title_node, subtitle_node) = match title {
         Some(title) => {
             let title_node = tree.add(direct.unwrap_or(chart_node), Element::Title);
@@ -478,11 +476,12 @@ fn composition(
         None => (None, None),
     };
     let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, element));
-    if matches!(kind, Node::Layout(_) | Node::Text(_)) {
+    if matches!(kind, Node::Component(_) | Node::Layout(_) | Node::Text(_)) {
         items.insert(path.clone(), plot_node);
     }
     let (mut sphere, mut graticule) = (None, None);
     match kind {
+        Node::Component(c) => identify_scope(tree, plot_node, c.scope.as_ref().unwrap()),
         Node::Plot(plot) => {
             plot_attributes(tree, plot_node, plot, &path, resolved, kinds);
             if let Some(Coord::Geo(geo)) = &plot.coord {
@@ -537,21 +536,9 @@ fn composition(
     if let Some(guide) = &node.guide {
         guide_attribute(tree, plot_node, guide);
     }
-    // The outer instance owns placement and focus. Preserve the private
-    // parts beneath it for selectors, as for scopes on a plot layer.
-    let mut component = None;
-    if let Some(view) = kind.view() {
-        let mut parent = plot_node;
-        for scope in &view.scopes {
-            parent = tree.add(parent, scope_element(scope));
-            identify_scope(tree, parent, scope);
-            component.get_or_insert(parent);
-        }
-    }
     nodes.insert(
         path.clone(),
         NodeNodes {
-            component,
             plot: plot_node,
             title: title_node,
             subtitle: subtitle_node,
@@ -559,38 +546,27 @@ fn composition(
             graticule,
         },
     );
-    // Each guide view has a chart under its host plot.
     if let Node::Plot(plot) = kind {
-        for (index, view) in plot.guide_views.iter().enumerate() {
-            let guide_chart = tree.add(plot_node, Element::Chart);
-            composition(
-                tree,
-                guide_chart,
-                view,
-                &format!("{path}.guide_views[{index}]"),
-                resolved,
-                kinds,
-                nodes,
-                facets,
-                items,
-            );
-        }
-        for (index, guide) in plot.guides.iter().enumerate() {
-            let guide_chart = tree.add(plot_node, Element::Chart);
-            guide_plot_nodes(
-                tree,
-                guide_chart,
-                guide,
-                &format!("{path}.guides[{index}]"),
-                resolved,
-                kinds,
-                nodes,
-            );
+        for (index, view) in plot.controls.iter().enumerate() {
+            let slot = format!("{path}.controls[{index}]");
+            if let Some(Node::Widget(_)) = &view.node {
+                if resolved
+                    .widgets
+                    .iter()
+                    .any(|g| g.owner == path && g.members.iter().any(|m| m.index == index))
+                {
+                    items.insert(slot, tree.add(plot_node, Element::Widget));
+                }
+            } else {
+                composition(
+                    tree, plot_node, view, &slot, resolved, kinds, nodes, facets, items,
+                );
+            }
         }
     }
     for (index, child) in children.iter().enumerate() {
         let slot = format!("{path}.children[{index}]");
-        if matches!(kind, Node::Layout(_)) {
+        if matches!(kind, Node::Layout(_) | Node::Component(_)) {
             let child_path = crate::guides::node_path(child, &slot);
             let id = match child.node {
                 Some(Node::Empty(_)) => tree.add(plot_node, Element::Empty),
@@ -606,7 +582,12 @@ fn composition(
                 inline::item(tree, id, item);
             }
             items.insert(child_path, id);
-        } else if !matches!(child.node, Some(Node::Empty(_) | Node::Widget(_))) {
+        } else if matches!(child.node, Some(Node::Widget(_))) {
+            items.insert(
+                crate::guides::node_path(child, &slot),
+                tree.add(plot_node, Element::Widget),
+            );
+        } else if !matches!(child.node, Some(Node::Empty(_))) {
             let chart = tree.add(plot_node, Element::Chart);
             composition(
                 tree, chart, child, &slot, resolved, kinds, nodes, facets, items,

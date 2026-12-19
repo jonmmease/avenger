@@ -792,7 +792,11 @@ fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvalua
     let cascade = std::sync::Arc::new(Cascade::new(
         &StyleTable::new().with_author(sheet, Env::new()),
     ));
-    let engine = avenger_typst_label::LabelEngine::new(avenger_typst_label::EngineOptions {
+    ChartEvaluator::new(chart.clone(), cascade, label_engine(), Registry::new()).unwrap()
+}
+
+fn label_engine() -> avenger_typst_label::LabelEngine {
+    avenger_typst_label::LabelEngine::new(avenger_typst_label::EngineOptions {
         fonts: avenger_render_fixtures::scene::fonts(),
     })
     .with_number_formatting(std::sync::Arc::new(
@@ -800,8 +804,7 @@ fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvalua
     ))
     .with_datetime_formatting(std::sync::Arc::new(
         avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider::new(),
-    ));
-    ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap()
+    ))
 }
 
 /// The domains of the scales of `chart`, evaluated at 400 by 300, sorted.
@@ -1407,7 +1410,7 @@ async fn a_script_calls_the_public_component_of_a_module_that_it_imports() {
         let charts = charts_of(&batches);
         assert_eq!(charts.len(), 1, "{text}");
         let resolved = charts[0].resolve();
-        let scope = &resolved.tree.layers[0].layer.scopes()[0];
+        let scope = &resolved.tree.plots[0].components[0];
         assert_eq!(scope.module.as_deref(), Some("widgets"), "{text}");
         assert_eq!(scope.type_name, "counter");
         assert!(
@@ -1739,8 +1742,7 @@ FROM one_row |> SELECT filter_by_type() AS chart";
 }
 
 #[tokio::test]
-async fn the_layers_of_a_focusable_instance_have_the_ring_of_the_chart_unless_its_view_draws_its_own(
-) {
+async fn a_focusable_component_has_one_ring_unless_it_draws_its_own() {
     let rings = |options: &'static str| async move {
         let text = format!(
             "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
@@ -1750,9 +1752,10 @@ async fn the_layers_of_a_focusable_instance_have_the_ring_of_the_chart_unless_it
         let evaluated = evaluator
             .evaluate(&avenger_style::HostInputs::sized(400.0, 300.0))
             .unwrap();
-        (evaluated.plots.iter())
-            .flat_map(|plot| &plot.layers)
-            .map(|layer| layer.focus_ring.map(|ring| (ring.width, ring.offset)))
+        evaluated
+            .boxes
+            .iter()
+            .map(|b| b.ring.map(|ring| (ring.width, ring.offset)))
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -1851,7 +1854,17 @@ async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance(
     let resolved = chart.resolve();
     let layers: Vec<(String, String)> = (resolved.tree.layers.iter())
         .filter(|layer| !layer.identity.name().starts_with("root"))
-        .map(|layer| (layer.identity.name(), layer.layer.scope_path()))
+        .map(|layer| {
+            (
+                layer.identity.name(),
+                resolved.tree.plots[layer.plot]
+                    .components
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )
+        })
         .collect();
     assert_eq!(
         layers,
@@ -1989,7 +2002,7 @@ async fn the_public_components_of_a_module_share_its_private_component() {
         .filter(|name| !name.starts_with("root"))
         .collect();
     assert_eq!(ids, ["one.knob_1.thumb", "two.lo.thumb", "two.hi.thumb"]);
-    let scopes = resolved.tree.layers[0].layer.scopes();
+    let scopes = &resolved.tree.plots[0].components;
     assert_eq!(scopes[1].type_name, "knob");
     assert_eq!(scopes[1].module.as_deref(), Some("sliders"));
     // The script calls no private component of the module.
@@ -2429,10 +2442,22 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
     assert_eq!(tool.module, None);
     type ScopedLayer<'a> = (String, Vec<(&'a str, ScopeKind)>, bool);
     let scoped: Vec<ScopedLayer<'_>> = (resolved.tree.layers.iter())
-        .filter(|layer| !layer.layer.scopes().is_empty())
+        .filter(|layer| {
+            !layer.layer.scopes().is_empty()
+                || !resolved.tree.plots[layer.plot].components.is_empty()
+        })
         .map(|layer| {
-            let scopes = (layer.layer.scopes().iter())
-                .map(|s| (s.id.as_str(), ScopeKind::try_from(s.kind).unwrap()))
+            let scopes = resolved.tree.plots[layer.plot]
+                .components
+                .iter()
+                .map(|s| (s.id.as_str(), ScopeKind::Component))
+                .chain(
+                    layer
+                        .layer
+                        .scopes()
+                        .iter()
+                        .map(|s| (s.id.as_str(), ScopeKind::Tool)),
+                )
                 .collect();
             (layer.identity.name(), scopes, layer.layer.focusable())
         })
@@ -3436,7 +3461,7 @@ async fn an_inline_box_only_disappears_when_all_its_children_do() {
     )
     .await;
     let resolved = result.resolve();
-    let views = &resolved.tree.plots[0].plot.guide_views;
+    let views = &resolved.tree.plots[0].plot.controls;
     assert_eq!(views.len(), 3);
     assert!(matches!(&views[1].node, Some(Node::Layout(l)) if l.classes == ["swatch"]));
     assert!(matches!(&views[2].node, Some(Node::Layout(l)) if l.children.len() == 1));
@@ -3467,20 +3492,22 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
             ControlRef::View { .. }
         ]
     ));
-    assert_eq!(host.plot.widgets[0].id, "sibling");
+    assert!(matches!(host.controls[1],ControlRef::Widget(w) if w.id=="sibling"));
     assert_eq!(resolved.tree.leaves.len(), 1);
     assert_eq!(
         resolved.tree.leaves[0].leaf.widget.as_ref().unwrap().id,
         "leaf"
     );
-    let Some(avenger_chart::proto::node::Node::Layout(row)) = &host.plot.guide_views[0].node else {
+    let Some(avenger_chart::proto::node::Node::Layout(row)) = &host.plot.controls[0].node else {
         panic!()
     };
     let child = &row.children[0];
     assert!(child.guide.is_none());
-    let scope = child.node.as_ref().unwrap().view().unwrap();
+    let Some(avenger_chart::proto::node::Node::Component(scope)) = &child.node else {
+        panic!()
+    };
     assert!(scope.focusable);
-    assert_eq!(scope.scopes[0].id, "inside");
+    assert_eq!(scope.scope.as_ref().unwrap().id, "inside");
     let grouped = chart(
         "IMPORT MODULE avenger.controls.checkbox;
         DECLARE enabled BOOL DEFAULT TRUE;
@@ -3494,10 +3521,7 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     )
     .await;
     let grouped = grouped.resolve();
-    assert_eq!(
-        grouped.tree.leaves[0].leaf.widget.as_ref().unwrap().id,
-        "group.check"
-    );
+    assert_eq!(grouped.widgets[0].id, "group.check");
 
     let repeated = "IMPORT MODULE avenger.controls.checkbox;
         DECLARE b BOOL DEFAULT TRUE;
@@ -3523,16 +3547,15 @@ async fn an_inline_toolbar_is_one_view_on_a_mark_or_a_layer() {
         let result = chart(&sql).await;
         let tree = result.resolve();
         let host = tree.tree.plots[0].plot;
-        assert_eq!(host.guide_views.len(), 2);
-        assert!(host.widgets.is_empty());
+        assert_eq!(host.controls.len(), 2);
+
         assert_eq!(tree.widgets.len(), 1);
         assert_eq!(tree.tree.plots[1].host, Some(0));
-        for node in &host.guide_views {
+        for node in &host.controls {
             assert_eq!(
                 node.guide.as_ref().unwrap().orient(),
-                avenger_chart::proto::Side::Bottom
+                avenger_chart::proto::Side::Unspecified
             );
-            assert!(node.node.as_ref().unwrap().view().is_none());
         }
     }
 }
@@ -3617,7 +3640,7 @@ async fn a_hosted_layout_can_position_a_label_over_projected_input_rows() {
     let resolved = result.resolve();
     assert_eq!(resolved.tree.plots.len(), 6);
     for (i, panel) in resolved.tree.plots.chunks_exact(3).enumerate() {
-        assert_eq!(panel[0].plot.guide_views.len(), 2);
+        assert_eq!(panel[0].plot.controls.len(), 2);
         for guide in &panel[1..] {
             assert_eq!(guide.host, Some(i * 3));
             assert_eq!(guide.identity.panel_key(), panel[0].identity.panel_key());
@@ -3644,12 +3667,12 @@ async fn empty_hosted_views_leave_no_slot_but_a_childless_box_does() {
             FROM t |> AGGREGATE mark_symbol(x => x, controls => [banner(id => 'b')]) AS chart"
         );
         let chart = chart(&sql).await;
-        assert_eq!(chart.resolve().tree.plots[0].plot.guide_views.len(), slots);
+        assert_eq!(chart.resolve().tree.plots[0].plot.controls.len(), slots);
     }
 }
 
 #[tokio::test]
-async fn a_concat_can_stand_alone_but_cannot_be_a_control() {
+async fn a_component_concat_occupies_one_control_slot() {
     let head = "CREATE COMPONENT status()
         BEGIN FROM one_row |> SELECT hconcat(text_box('a'), text_box('b')) AS chart; END;";
     chart(&format!(
@@ -3660,11 +3683,11 @@ async fn a_concat_can_stand_alone_but_cannot_be_a_control() {
         "{head} FROM one_row
         |> AGGREGATE mark_symbol(x => 1, controls => [status(id => 'badge')]) AS chart"
     );
-    let msg = format!("{:?}", pass::run(&sql).await.unwrap_err());
-    assert!(
-        msg.contains("badge") && msg.contains("must return a plot"),
-        "{msg}"
-    );
+    let result = chart(&sql).await;
+    assert_eq!(result.resolve().tree.plots[0].controls.len(), 1);
+    evaluator(&result)
+        .evaluate(&avenger_style::HostInputs::default())
+        .unwrap();
 }
 
 #[tokio::test]
@@ -3685,14 +3708,14 @@ async fn item_places_each_kind_of_hosted_control_once() {
     let result = chart(sql).await;
     let resolved = result.resolve();
     let plot = resolved.tree.plots[0].plot;
-    let view = |i: usize| plot.guide_views[i].guide.as_ref().unwrap();
+    let view = |i: usize| plot.controls[i].guide.as_ref().unwrap();
     assert_eq!(view(0).item.as_ref().unwrap().right, "10%");
-    assert_eq!(view(1).orient(), avenger_chart::proto::Side::Top);
-    assert_eq!(view(1).item.as_ref().unwrap().top, "auto");
-    assert_eq!(view(2).item.as_ref().unwrap().bottom, "-4px");
-    assert_eq!(plot.widgets[0].item.as_ref().unwrap().classes, ["switch"]);
+    assert_eq!(view(2).orient(), avenger_chart::proto::Side::Top);
+    assert_eq!(view(2).item.as_ref().unwrap().top, "auto");
+    assert_eq!(view(4).item.as_ref().unwrap().bottom, "-4px");
+    assert_eq!(view(1).item.as_ref().unwrap().classes, ["switch"]);
     assert_eq!(
-        plot.guides[0]
+        plot.controls[3]
             .guide
             .as_ref()
             .unwrap()
@@ -3886,13 +3909,13 @@ async fn classes_belong_to_the_named_occurrence_even_on_a_direct_return() {
         panic!()
     };
     let scopes = |i: usize| {
-        &row.children[i]
-            .node
-            .as_ref()
-            .unwrap()
-            .view()
-            .unwrap()
-            .scopes
+        let mut scopes = Vec::new();
+        let mut child = &row.children[i];
+        while let Some(Node::Component(c)) = &child.node {
+            scopes.push(c.scope.as_ref().unwrap());
+            child = &c.children[0];
+        }
+        scopes
     };
     assert_eq!(scopes(0).len(), 2);
     assert_eq!(scopes(0)[0].id, "Build");
@@ -3903,10 +3926,16 @@ async fn classes_belong_to_the_named_occurrence_even_on_a_direct_return() {
     for i in 1..5 {
         assert!(scopes(i)[0].classes.is_empty());
     }
-    let Some(Node::Text(label)) = &row.children[0].node else {
+    let Some(Node::Component(outer)) = &row.children[0].node else {
         panic!()
     };
-    assert_eq!(label.id, "Build.child.caption");
+    let Some(Node::Component(inner)) = &outer.children[0].node else {
+        panic!()
+    };
+    let Some(Node::Text(label)) = &inner.children[0].node else {
+        panic!()
+    };
+    assert_eq!(label.id, "caption");
     assert!(label.classes.is_empty());
 }
 
@@ -3957,5 +3986,67 @@ fn bad_options_do_not_hide_other_call_errors() {
     );
     for range in ["[1]", "unknown => 2"] {
         assert!(errors.iter().any(|(_, at)| at == range), "{errors:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_component_keeps_its_border_and_padding_inside_its_width() {
+    let sql = "CREATE COMPONENT card() OPTIONS (focusable = TRUE)
+        BEGIN FROM one_row |> SELECT layout(id => 'body', interactive => TRUE) AS chart; END;
+        FROM one_row |> SELECT layout(card(id => 'summary')) AS chart";
+    let chart = chart(sql).await;
+    let mut eval = styled_evaluator(
+        &chart,
+        "component#summary { width: 200px; padding: 16px; border: 4px solid transparent; }
+         component#summary > layout#body { height: 24px; }",
+    );
+    let out = eval
+        .evaluate(&avenger_style::HostInputs::sized(500., 200.))
+        .unwrap();
+    let [card, body] = out.boxes.as_slice() else {
+        panic!("{:?}", out.boxes)
+    };
+    assert_eq!(card.rect[2], 200.);
+    assert_eq!(body.rect[0], card.rect[0] + 20.);
+    assert_eq!(body.rect[2], 160.);
+    assert_eq!(body.rect[3], 24.);
+
+    let mut hidden = styled_evaluator(
+        &chart,
+        "component#summary { padding: 10px; }
+         component#summary > layout#body { display: none; width: 200px; }",
+    );
+    let out = hidden
+        .evaluate(&avenger_style::HostInputs::sized(500., 200.))
+        .unwrap();
+    let [card] = out.boxes.as_slice() else {
+        panic!("{:?}", out.boxes)
+    };
+    assert_eq!(card.rect[2], 20.);
+}
+
+#[tokio::test]
+async fn hosted_orientation_uses_the_cascade_on_the_component_itself() {
+    for (option, css, above) in [
+        ("", "", false),
+        ("", "orient: top", true),
+        (", orient => 'bottom'", "orient: top", false),
+        (", orient => 'bottom'", "orient: top !important", true),
+    ] {
+        let sql = format!("CREATE COMPONENT badge() OPTIONS (focusable = TRUE)
+            BEGIN FROM one_row |> SELECT text_box('Sales') AS chart; END;
+            FROM t |> AGGREGATE mark_symbol(x => x, controls => [badge(id => 'b'{option})]) AS chart");
+        let chart = chart(&sql).await;
+        let mut eval = styled_evaluator(&chart, &format!("plot > component[guide] {{ {css} }}"));
+        let out = eval
+            .evaluate(&avenger_style::HostInputs::sized(500., 300.))
+            .unwrap();
+        let rect = out.boxes[0].rect;
+        let plot = out.plots[0].rect;
+        assert_eq!(
+            rect[1] + rect[3] <= plot[1],
+            above,
+            "{option} {css} {rect:?} {plot:?}"
+        );
     }
 }

@@ -315,7 +315,7 @@ properties! {
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
 
     // Guides.
-    Orient = "orient", false, Syntax::Keywords(&["top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]), "bottom", &[Axis, Legend, Facet, Title, Attribution, Widget];
+    Orient = "orient", false, Syntax::Keywords(&["top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]), "bottom", &[Axis, Legend, Facet, Title, Attribution, Widget, Component, Layout, TextBox, Plot];
     Wrap = "wrap", false, Syntax::Keywords(&["flow", "grid"]), "flow", &[Legend];
     ValueCount = "value-count", false, Syntax::Any(&[Syntax::Number { min: Some(0.0), max: None }, Syntax::Keywords(&["auto"])]), "auto", &[Axis, Legend];
     ValueSpacing = "value-spacing", false, SIZE_OR_AUTO, "auto", &[Axis];
@@ -323,7 +323,7 @@ properties! {
     MaxEntries = "max-entries", false, Syntax::Any(&[Syntax::Integer { min: 2 }, Syntax::Keywords(&["none"])]), "none", &[Legend];
     Length = "length", false, SIZE, "5", &[Tick];
     Margin = "margin", false, LENGTH, "0", &[Label, Title, Ramp];
-    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget, Component, Layout, TextBox];
+    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget, Component, Layout, TextBox, Plot];
     Thickness = "thickness", false, SIZE, "16", &[Ramp];
     MaxLength = "max-length", false, SIZE_OR_NONE, "none", &[Ramp];
     Overlap = "overlap", false, Syntax::Keywords(&["none", "parity", "greedy"]), "none", &[Label];

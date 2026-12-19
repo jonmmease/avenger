@@ -631,11 +631,14 @@ impl Computer<'_> {
             auto_paint: auto_paint(self.tree, node),
         };
         let standalone = data.element.is_view()
+            && data.element != Element::Component
             && data.attribute("guide").is_none()
-            && self
-                .tree
-                .parent(node)
-                .is_none_or(|id| self.tree.node(id).element != Element::Layout);
+            && self.tree.parent(node).is_none_or(|id| {
+                !matches!(
+                    self.tree.node(id).element,
+                    Element::Layout | Element::Component
+                )
+            });
         for property in computation_order() {
             if *property == Property::Color {
                 // Forced colors apply to a node whose `forced-color-adjust` is `auto`.

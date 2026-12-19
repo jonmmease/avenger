@@ -318,7 +318,10 @@ impl PreparedChart {
                 Some((
                     &b.path,
                     &resolved.tree.partitions[&b.path],
-                    b.node.view()?.scopes.first()?,
+                    match b.node {
+                        avenger_chart::proto::node::Node::Component(c) => c.scope.as_ref()?,
+                        _ => return None,
+                    },
                 ))
             });
             for (path, partition, scope) in layer_views.chain(boxes) {
@@ -735,16 +738,21 @@ impl ChartEvaluator {
             "background",
             &styles[self.nodes.chart],
             [0.0, 0.0, canvas.width, canvas.height],
-            true,
+            BorderPaint::Centered,
         ));
         let mut parts = Vec::new();
         for (id, key, name) in &prepared.lowered.items {
             if let Some(region) = solution.region(key) {
-                let r = region.outer;
+                let r = region.boxed;
                 parts.extend(
-                    backdrop(name, &styles[*id], [r.x, r.y, r.width, r.height], true)
-                        .into_iter()
-                        .map(|mark| (*key, mark)),
+                    backdrop(
+                        name,
+                        &styles[*id],
+                        [r.x, r.y, r.width, r.height],
+                        BorderPaint::Inside,
+                    )
+                    .into_iter()
+                    .map(|mark| (*key, mark)),
                 );
             }
         }
@@ -942,24 +950,26 @@ impl ChartEvaluator {
                         PlotCoords::new(Arc::new(cartesian), [x, y])
                     }
                 };
+                let instance = plot_ref
+                    .components
+                    .first()
+                    .copied()
+                    .or_else(|| layer.layer.scopes().first());
                 layers.push(EvaluatedLayer {
                     path: layer.path.clone(),
                     identity: layer.identity.clone(),
                     marks: names,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
-                    component: (layer.layer.scopes().first())
-                        .map(|scope| scope.id.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    focusable: layer.layer.focusable(),
-                    repeated: layer
-                        .layer
-                        .scopes()
-                        .first()
-                        .is_some_and(|s| !s.panel_columns.is_empty()),
+                    component: instance.map(|s| s.id.clone()).unwrap_or_default(),
+                    focusable: plot_ref.components.is_empty() && layer.layer.focusable(),
+                    repeated: instance.is_some_and(|s| !s.panel_columns.is_empty()),
                     focus_ring: (self.nodes.components[index])
-                        .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())
+                        .filter(|_| {
+                            plot_ref.components.is_empty()
+                                && layer.layer.focusable()
+                                && !layer.layer.own_focus_ring()
+                        })
                         .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))
                         .filter(|ring| ring.width > 0.0),
                     coords,
@@ -991,7 +1001,11 @@ impl ChartEvaluator {
                     &format!("{}/background", plot_ref.name),
                     &styles[self.nodes.plot_areas[plot_index]],
                     [rect.x, rect.y, rect.width, rect.height],
-                    plot_ref.host.is_none(),
+                    if plot_ref.host.is_none() {
+                        BorderPaint::Centered
+                    } else {
+                        BorderPaint::None
+                    },
                 )
                 .into_iter()
                 .map(|mark| (id, mark)),
@@ -2564,18 +2578,24 @@ fn summary_reach(
 /// z-index across the whole scene, and the grid of an axis stands at -1, behind the data.
 const BACKGROUND_ZINDEX: i32 = -2;
 
-/// The rectangle `rect` with the computed background of `style`, and its border where `bordered`
-/// holds, behind the grid, or `None` when it paints neither.
+enum BorderPaint {
+    None,
+    Centered,
+    Inside,
+}
+
+/// Paint the background and border behind the grid. Drawing areas use a
+/// centered stroke. CSS boxes reserve space for the border inside their bounds.
 fn backdrop(
     name: &str,
     style: &ComputedStyle,
     rect: [f32; 4],
-    bordered: bool,
+    paint: BorderPaint,
 ) -> Option<SceneMark> {
     let fill = style_color(style, Property::Background);
     let width = style_number(style, Property::BorderWidth);
     let border = (style.keyword(Property::BorderStyle))
-        .filter(|_| bordered)
+        .filter(|_| !matches!(paint, BorderPaint::None))
         .is_some_and(|line| line != "none")
         .then(|| style.color(Property::BorderColor))
         .flatten()
@@ -2584,6 +2604,23 @@ fn backdrop(
         return None;
     }
     let [x, y, width_, height] = rect;
+    let inside = matches!(paint, BorderPaint::Inside);
+    let width = if inside {
+        width.min(width_).min(height)
+    } else {
+        width
+    };
+    let inset = if border.is_some() && inside {
+        0.5 * width
+    } else {
+        0.
+    };
+    let (x, y, width_, height) = (
+        x + inset,
+        y + inset,
+        width_ - 2. * inset,
+        height - 2. * inset,
+    );
     Some(
         SceneRectMark {
             name: name.to_string(),
@@ -2599,7 +2636,9 @@ fn backdrop(
                 Some(_) => width.into(),
                 None => 0.0.into(),
             },
-            corner_radius: style_number(style, Property::BorderRadius).into(),
+            corner_radius: (style_number(style, Property::BorderRadius) - inset)
+                .max(0.)
+                .into(),
             zindex: Some(BACKGROUND_ZINDEX),
             ..Default::default()
         }

@@ -62,7 +62,7 @@ fn plot_rect(evaluated: &EvaluatedChart) -> [f32; 4] {
 }
 
 #[test]
-fn a_slider_stands_above_its_plot_at_the_value_of_its_variable() {
+fn a_slider_stands_below_its_plot_at_the_value_of_its_variable() {
     let slider = Widget::slider(
         SliderWidget::new("weight", fit("weight"))
             .step(100.0)
@@ -88,10 +88,10 @@ fn a_slider_stands_above_its_plot_at_the_value_of_its_variable() {
         evaluator(&chart).widget_value(widget),
         WidgetValue::Number(2500.0)
     );
-    // The widget stands above the plot.
+    // The widget stands below the plot.
     let rect = widget.rect;
     let plot = plot_rect(&evaluated);
-    assert!(rect[1] + rect[3] <= plot[1], "{rect:?} {plot:?}");
+    assert!(rect[1] >= plot[1] + plot[3], "{rect:?} {plot:?}");
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn widgets_share_a_row_until_their_side_is_full() {
             .collect::<Vec<_>>()
     };
 
-    // A wide plot holds the three widgets in one row above it.
+    // A wide plot holds the three widgets in one row below it.
     let wide = render(&chart, [720.0, 320.0], "widget-row");
     assert!(wide.warnings.is_empty(), "{:#?}", wide.warnings);
     let [first, second, third] = rows(&wide)[..] else {
@@ -211,9 +211,9 @@ fn widgets_share_a_row_until_their_side_is_full() {
     assert!(narrow.warnings.is_empty(), "{:#?}", narrow.warnings);
     let rows = rows(&narrow);
     let plot = plot_rect(&narrow);
-    let bottom = narrow.widgets[0].rect[1] + narrow.widgets[0].rect[3];
-    assert!(bottom <= plot[1], "{rows:?} {plot:?}");
-    assert!(rows.iter().any(|&row| row < rows[0]), "{rows:?}");
+    assert!(rows[0] >= plot[1] + plot[3], "{rows:?} {plot:?}");
+    let bottom = rows[0] + narrow.widgets[0].rect[3];
+    assert!(rows.iter().any(|&row| row >= bottom), "{rows:?}");
 }
 
 #[test]
@@ -832,11 +832,11 @@ fn a_widget_of_a_plot_draws_in_its_guide_area_at_its_width() {
         panic!("two widgets: {:#?}", evaluated.widgets);
     };
     assert_eq!((&slider.leaf, &boxes.leaf), (&None, &None));
-    // Both stand above the plot, the slider at its width and the list at the width of its items.
+    // Both stand below the plot, the slider at its width and the list at the width of its items.
     let plot = plot_rect(&evaluated);
     for widget in [slider, boxes] {
         let rect = widget.rect;
-        assert!(rect[1] + rect[3] <= plot[1], "{rect:?} {plot:?}");
+        assert!(rect[1] >= plot[1] + plot[3], "{rect:?} {plot:?}");
     }
     assert_eq!(slider.rect[2], 240.0);
     assert!(boxes.rect[2] < 240.0, "{:?}", boxes.rect);
@@ -1553,7 +1553,7 @@ fn an_inline_group_charges_one_offset_and_keeps_its_widget_in_the_slot() {
             (out.plots[0].rect[3], widget.rect)
         })
     };
-    let css = "layout[guide=bottom] {offset:0} text-box[guide] {offset:100px}";
+    let css = "layout[guide], component[guide] {offset:0} text-box[guide] {offset:100px}";
     let plain = measure(toolbar.clone(), "");
     let zero = measure(toolbar.clone(), css);
     let scoped = toolbar.with_scope("toolbar", avenger_chart::proto::ScopeKind::Component);

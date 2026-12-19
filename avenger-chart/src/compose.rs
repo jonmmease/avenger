@@ -138,6 +138,7 @@ impl NodeBuilder {
                 Some(Node::Plot(plot)) => ("plot", &mut plot.partition),
                 Some(Node::Concat(concat)) => ("concat", &mut concat.partition),
                 Some(Node::Wrap(wrap)) => ("wrap", &mut wrap.partition),
+                Some(Node::Component(n)) => ("component", &mut n.partition),
                 Some(Node::Layout(n)) => ("layout", &mut n.partition),
                 Some(Node::Text(n)) => ("text", &mut n.partition),
                 Some(Node::Empty(empty)) => ("empty", &mut empty.partition),
@@ -233,6 +234,18 @@ impl Plot {
 }
 
 impl PlotBuilder {
+    /// Add widget controls in declaration order.
+    pub fn widgets(
+        self,
+        widgets: impl IntoIterator<Item = impl Into<proto::WidgetBuilder>>,
+    ) -> Self {
+        self.controls(
+            widgets
+                .into_iter()
+                .map(|w| proto::Node::widget(proto::WidgetNode::new(w))),
+        )
+    }
+
     /// Adds plots whose layers join this plot, finished charts or builders whose roots are plots of
     /// the plot's coordinate system. The plot's own fields win whenever they are set, and
     /// otherwise:
@@ -267,56 +280,21 @@ impl PlotBuilder {
     }
 }
 
-impl proto::Plot {
-    /// Declaration order on each side. Consuming one item per occurrence keeps
-    /// indices implicit even when merging the controls of several plots.
-    pub(crate) fn controls(&self) -> Vec<proto::ControlKind> {
-        use proto::ControlKind::*;
-        if self.control_order.is_empty() {
-            return std::iter::repeat_n(Widget, self.widgets.len())
-                .chain(std::iter::repeat_n(Plot, self.guides.len()))
-                .chain(std::iter::repeat_n(View, self.guide_views.len()))
-                .collect();
-        }
-        self.control_order
-            .iter()
-            .map(|&kind| proto::ControlKind::try_from(kind).unwrap_or_default())
-            .collect()
-    }
-}
-
 /// A plot's builder ends with the plots that it overlays merged into the plot, and the widgets of
 /// the widget leaves that it overlays among the plot's widgets.
 impl Finish for proto::Plot {
     fn finish(mut message: Self, mut parts: Parts) -> (Self, Parts) {
         let overlays = std::mem::take(&mut parts.overlays);
         let mut plots = Vec::with_capacity(overlays.len());
-        use proto::ControlKind as Kind;
-        let mut order = message.controls();
         for (index, overlay) in overlays.into_iter().enumerate() {
             let path = format!("overlay[{index}]");
             let node = parts.embed(&path, overlay);
             match node.node {
-                _ if node.guide.is_some() => {
-                    order.push(Kind::View);
-                    message.guide_views.push(node);
-                }
-                Some(Node::Plot(plot)) if plot.guide.is_some() => {
-                    order.push(Kind::Plot);
-                    message.guides.push(plot);
-                }
+                _ if node.guide.is_some() => message.controls.push(node),
+                Some(Node::Widget(_)) => message.controls.push(node),
                 Some(Node::Plot(mut plot)) => {
-                    order.extend(plot.controls());
-                    message.widgets.append(&mut plot.widgets);
-                    message.guides.append(&mut plot.guides);
-                    message.guide_views.append(&mut plot.guide_views);
+                    message.controls.append(&mut plot.controls);
                     plots.push((path, plot));
-                }
-                Some(Node::Widget(leaf)) => {
-                    if let Some(widget) = leaf.widget {
-                        order.push(Kind::Widget);
-                        message.widgets.push(widget);
-                    }
                 }
                 _ => parts.errors.push((
                     path,
@@ -324,17 +302,19 @@ impl Finish for proto::Plot {
                 )),
             }
         }
-        if plots.is_empty() && !message.widgets.is_empty() && message.coord.is_none() {
+        if plots.is_empty()
+            && message
+                .controls
+                .iter()
+                .any(|n| matches!(n.node, Some(Node::Widget(_))))
+            && message.coord.is_none()
+        {
             parts.errors.push((
                 "overlay".to_string(),
                 "an overlay of widget leaves alone has no plot that holds their widgets"
                     .to_string(),
             ));
-        }
-        if plots.is_empty()
-            && (!message.guides.is_empty() || !message.guide_views.is_empty())
-            && message.coord.is_none()
-        {
+        } else if plots.is_empty() && !message.controls.is_empty() && message.coord.is_none() {
             parts.errors.push((
                 "overlay".to_string(),
                 "an overlay of guides alone has no plot that holds the guides".to_string(),
@@ -345,7 +325,7 @@ impl Finish for proto::Plot {
                 parts.errors.push((path, reason));
             }
         }
-        message.control_order = order.into_iter().map(|kind| kind as i32).collect();
+
         (message, parts)
     }
 }

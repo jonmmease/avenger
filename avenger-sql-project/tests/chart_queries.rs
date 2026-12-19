@@ -8412,9 +8412,9 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
             let Some(Node::Plot(p)) = &chart.root().node else {
                 panic!()
             };
-            assert_eq!(p.guide_views.len(), 2);
+            assert_eq!(p.controls.len(), 2);
             assert_eq!(
-                p.guide_views[1]
+                p.controls[1]
                     .guide
                     .as_ref()
                     .unwrap()
@@ -8424,8 +8424,11 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
                     .right,
                 "8px"
             );
-            for child in &p.guide_views {
-                let Some(Node::Text(t)) = &child.node else {
+            for child in &p.controls {
+                let Some(Node::Component(c)) = &child.node else {
+                    panic!()
+                };
+                let Some(Node::Text(t)) = &c.children[0].node else {
                     panic!()
                 };
                 let v = chart.value(t.value.as_ref().unwrap());
@@ -8603,7 +8606,7 @@ async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
                     panic!()
                 };
                 assert_eq!(swatch.host, Some(0));
-                let [view] = bar.plot.guide_views.as_slice() else {
+                let [view] = bar.plot.controls.as_slice() else {
                     panic!()
                 };
                 assert_eq!(view.guide.as_ref().unwrap().item.is_some(), placed);
@@ -8668,7 +8671,7 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
             [
                 ControlRef::View { .. },
                 ControlRef::Widget(_),
-                ControlRef::Plot(_)
+                ControlRef::View { .. }
             ]
         ));
         let group = resolved
@@ -8704,7 +8707,7 @@ async fn floating_badges_keep_facet_partitions_and_shared_sales_scale() {
         assert_ne!(plots[0].identity.panel_key(), plots[1].identity.panel_key());
         let mut labels = Vec::new();
         for plot in plots {
-            let [view] = plot.plot.guide_views.as_slice() else {
+            let [view] = plot.plot.controls.as_slice() else {
                 panic!()
             };
             assert_eq!(

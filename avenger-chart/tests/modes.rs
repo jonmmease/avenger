@@ -148,7 +148,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
 
     // The group or the toggle is one of the chart's.
     let one = |widget: ModeWidgetBuilder| modal(vec![Widget::mode(widget).id("drag")]);
-    let path = "root.plot.widgets[0].mode";
+    let path = "root.plot.controls[0].mode";
     invalid(
         one(ModeWidget::group("zoom")).modes(drag_modes()).build(),
         &format!("{path}.group"),

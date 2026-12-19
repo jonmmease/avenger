@@ -219,7 +219,7 @@ A chart declares a widget in one of two places, and the place decides where the 
 
 | Declaration | Where it draws |
 |---|---|
-| `Plot.widgets` | The guide area of the plot, with its legends |
+| A widget in `Plot.controls` | The guide area of the plot, with its legends |
 | `WidgetNode`, a leaf of the tree | A cell of its own: the root of a chart, or a track of a concat or a wrap, as a plot takes one |
 
 A widget reads no table. Its domain is explicit or a summary: the values that the producer gives it, such as the smallest and the largest value of a column, which the domain fits by its fit fields. The variable supplies the value type. `Widget.width` is the width of a widget in pixels. Without it, a leaf fills its cell, and a widget of a guide area takes the preferred width of its content. `PlotBuilder::overlay` moves the widget of a leaf into the plot that it overlays, so a producer composes a widget beside a chart with a concat and into a chart with an overlay. A concat of widget leaves alone, with or without empty cells, is a panel: it takes one cell of the table of tracks of the concat around it, as a plot does, and is a table of its own for its children. So a plot beside a column of widgets stands in one row, can fix its `height`, and shares its scales with the plots around it as it does without the panel, and a track of the outer concat sizes the panel. `table::widgets_alone` tells whether nodes are such a panel's.

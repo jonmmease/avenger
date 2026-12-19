@@ -228,11 +228,11 @@ message Node {
     WidgetNode widget = 5;
     Layout layout = 6;
     TextBox text = 8;
+    Component component = 11;
   }
   // Sparse overrides for this occurrence of a direct layout child.
   LayoutItem item = 9;
-  // Side placement of a layout or text box in Plot.guide_views. The
-  // placement belongs to this occurrence, independently of component scope.
+  // Placement on the host, when this occurrence is a control.
   Guide guide = 10;
 }
 
@@ -299,7 +299,9 @@ message Plot {
   // `min_column_width`, `max_columns`, and `row_height`, a reader ignores the width and the height
   // of a plot.
   //
-  // The plots that share a position scale fix equal lengths along it, as `Scale` describes.
+  // A component starts a separate table. Across components a shared x or y
+  // domain maps to the drawing length available in each table. Within one
+  // alignment group the lengths match, as `Scale` describes.
   //
   // A plot whose coordinate system keeps a shape and that has one of the two takes the other from
   // its shape: a Cartesian plot from its aspect ratio, a polar plot from the box around its part of
@@ -340,29 +342,8 @@ message Plot {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 15;
-  // The widgets that the plot declares, at most one for each id, which draw in its guide area,
-  // as `Widget` describes.
-  repeated Widget widgets = 14;
-  // When set, the plot is a guide: where it overlays another plot, it draws in that plot's guide
-  // area, as `guides` describes, and its layers do not join that plot's layers. Where no plot
-  // overlays it, the field does nothing, and the plot draws as any plot does.
-  Guide guide = 16;
-  // Single plots and compound views draw in the guide area, each on one side.
-  // They fit local scales unless they explicitly consume a host scale.
-  repeated Plot guides = 17;
-  // Each root is a layout or text box with Node.guide set. Its children
-  // keep their own frames and widget cells. Only components may borrow scales.
-  repeated Node guide_views = 25;
-  // Each entry consumes the next item of that kind. Without an explicit order
-  // the plot places widgets first, then plots, then compound views.
-  repeated ControlKind control_order = 26;
-}
-
-enum ControlKind {
-  CONTROL_KIND_UNSPECIFIED = 0;
-  CONTROL_KIND_WIDGET = 1;
-  CONTROL_KIND_PLOT = 2;
-  CONTROL_KIND_VIEW = 3;
+  // Hosted controls in declaration order. Each occurrence owns its placement.
+  repeated Node controls = 25;
 }
 
 // The placement of one view in a host plot.
@@ -389,8 +370,8 @@ message Concat {
   // concat, in which `x`, `y`, `theta`, and `radius` are independent and every other channel is
   // shared, or with a facet, every channel is shared. The projections of the geo plots below the
   // concat are independent by default, so each child has its own projection, or with a facet,
-  // the children share one. Geo plots that share a projection fit one view and get equal sizes,
-  // so a place lands at the same position in each of them.
+  // the children share one. Geo plots that share a projection fit the same
+  // data. Each visible card maps that view into its own drawing area.
   Resolve resolve = 4;
   // The space between children, in pixels. When unset, the styles give it.
   optional float gap = 5;
@@ -446,7 +427,6 @@ message Concat {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
-  ViewScope view_scope = 15;
 }
 
 enum Direction {
@@ -503,7 +483,6 @@ message Wrap {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
-  ViewScope view_scope = 15;
 }
 
 // The size of a child along the direction of its concat, of a row of a wrap, or of a grid track.
@@ -542,8 +521,11 @@ enum Distribute {
 }
 
 // A component owns the outer box even if its view has no plot.
-message ViewScope {
-  repeated Scope scopes = 1;
+message Component {
+  Scope scope = 1 [(avenger.chart.v1.required) = true];
+  // Exactly one child. Use the same traversal and paths as other containers.
+  repeated Node children = 4 [(avenger.chart.v1.required) = true];
+  repeated PartitionValue partition = 5;
   bool focusable = 2;
   bool own_focus_ring = 3;
 }
@@ -629,7 +611,6 @@ message Layout {
   repeated string keys = 20;
   repeated PartitionValue key_values = 21;
   repeated PartitionValue partition = 22;
-  ViewScope view_scope = 23;
   // Grid columns, e.g. [track(240), track(fr => 1)]. Set display to grid in SQL or CSS to use them.
   GridTemplate grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
   // Grid rows. Omit to grow automatic rows as needed. Requires display grid to take effect.
@@ -689,7 +670,6 @@ message TextBox {
   // Style classes of this node.
   repeated string classes = 13;
   repeated PartitionValue partition = 14;
-  ViewScope view_scope = 15;
   // CSS background color of the box.
   string background = 16;
   // CSS border color. Setting a color also sets the border style to solid.

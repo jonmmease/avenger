@@ -1513,7 +1513,7 @@ fn with_widget(
         _ => one(1.0),
     };
     parts.0.variables = vec![variable("filters", values.len() as u32)];
-    plot_mut(&mut parts.0).widgets = vec![widget];
+    plot_mut(&mut parts.0).controls = vec![leaf(widget)];
     parts.2 = values;
     parts.2.push(initial);
     parts
@@ -1544,7 +1544,7 @@ fn slider(step: Option<u32>) -> proto::widget::Kind {
     })
 }
 
-const WIDGET: &str = "root.plot.widgets[0]";
+const WIDGET: &str = "root.plot.controls[0]";
 
 /// The ends of a slider's domain.
 fn ends() -> ArrayRef {
@@ -1562,7 +1562,7 @@ fn a_widget_names_its_variable_and_its_kind() {
     kindless.kind = None;
     invalid(
         with_widget(kindless, vec![ends()]),
-        WIDGET,
+        &format!("{WIDGET}.widget.widget"),
         "`kind` is required",
     );
 }
@@ -1573,7 +1573,9 @@ fn a_widget_without_an_id_takes_the_name_of_its_variable() {
     keyless.id.clear();
     let chart = read(with_widget(keyless, vec![ends()])).unwrap();
     let mut message = chart.message().clone();
-    assert_eq!(plot_mut(&mut message).widgets[0].id, "filters");
+    assert!(
+        matches!(&plot_mut(&mut message).controls[0].node,Some(proto::node::Node::Widget(w)) if w.widget.as_ref().unwrap().id=="filters")
+    );
 }
 
 #[test]
@@ -1584,10 +1586,10 @@ fn two_widgets_of_one_variable_without_ids_in_one_plot_fail_at_the_default_id() 
         keyless
     };
     let mut parts = with_widget(keyless(), vec![ends()]);
-    plot_mut(&mut parts.0).widgets.push(keyless());
+    plot_mut(&mut parts.0).controls.push(leaf(keyless()));
     let error = read(parts).unwrap_err().to_string();
     assert!(
-        error.contains("root.plot.widgets[1].id")
+        error.contains("root.plot.controls[1].id")
             && error.contains("declares the id `filters` of a widget at most once")
             && error.contains("`filters` is the default id of a widget of the variable `filters`")
             && error.contains("give each widget an explicit `id`"),
@@ -1604,7 +1606,7 @@ fn a_widget_domain_fits_its_kind() {
     }
     invalid(
         with_widget(no_domain, vec![]),
-        &format!("{slider_path}.domain"),
+        &format!("{WIDGET}.widget.widget.slider.domain"),
         "`domain` is required",
     );
     let range = |values: ArrayRef| {
@@ -1693,7 +1695,7 @@ fn table_free(
     match leaf {
         false => {}
         true => {
-            plot_mut(&mut parts.0).widgets.clear();
+            plot_mut(&mut parts.0).controls.clear();
             let scatter = parts.0.root.take().unwrap();
             parts.0.root = Some(concat(
                 proto::Direction::Row,
@@ -1793,10 +1795,10 @@ fn a_plot_declares_the_id_of_a_widget_once() {
         }))
     };
     let mut parts = table_free(checkboxes(), false, vec![floats(vec![1.0, 2.0])]);
-    plot_mut(&mut parts.0).widgets.push(checkboxes());
+    plot_mut(&mut parts.0).controls.push(leaf(checkboxes()));
     invalid(
         parts,
-        "root.plot.widgets[1].id",
+        "root.plot.controls[1].id",
         "a plot declares the id `a` of a widget at most once",
     );
 }
@@ -1853,7 +1855,7 @@ fn with_variable(
     *target_mut(&mut widget) = "level".into();
     let mut parts = base();
     parts.0.variables = vec![variable("level", values.len() as u32)];
-    plot_mut(&mut parts.0).widgets = vec![widget];
+    plot_mut(&mut parts.0).controls = vec![leaf(widget)];
     values.push(initial);
     parts.2 = values;
     parts

@@ -403,10 +403,10 @@ async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
             .map(|layer| layer.identity.name())
             .collect();
         assert_eq!(ids, ["one.text", "two.text"], "{text}");
-        let first = &resolved.tree.layers[0].layer.scopes()[0];
+        let first = &resolved.tree.plots[0].components[0];
         assert_eq!(first.type_name, "badge");
         assert_eq!(first.classes, ["First", "chip"]);
-        assert!(resolved.tree.layers[1].layer.scopes()[0].classes.is_empty());
+        assert!(resolved.tree.plots[1].components[0].classes.is_empty());
     }
 }
 

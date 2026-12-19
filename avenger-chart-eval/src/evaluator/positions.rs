@@ -127,7 +127,7 @@ pub(super) fn cartesian(
                 // Clip padding depends on length even with fixed categories.
                 fitting.at((local.start, local.end))?.scale
             } else {
-                if held.is_none() && fitting.summary().is_some() && span(local) > span(range) {
+                if held.is_none() && fitting.summary().is_some() && span(local) != span(range) {
                     scales.source = DomainSource::Shared;
                 }
                 scales

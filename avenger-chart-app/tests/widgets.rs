@@ -1213,13 +1213,20 @@ fn seeded_chart(seed: &str) -> Chart {
 #[tokio::test(flavor = "multi_thread")]
 async fn initial_text_is_private_and_sampled_once_per_mount() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
-    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    let nested = |seed| {
+        use avenger_chart::proto::ScopeKind;
+        seeded_chart(seed)
+            .with_scope("field", ScopeKind::Component)
+            .with_scope("card", ScopeKind::Component)
+    };
+    let (mut app, updates, changes) = app(nested("seed")).await;
+    assert_eq!(app.state().widgets()[0].id, "card.field.editor");
     assert!(text_at(&scene(&app, false), "seed").is_some());
     assert!(!app.state().kept_keys().focused);
     send(&mut app, [keypress(Tab)]).await;
     assert_eq!(app.copy_text(), "seed");
     send(&mut app, [Paste("draft".into())]).await;
-    updates.send(seeded_chart("other"));
+    updates.send(nested("other"));
     refresh_until(&mut app, |a| matches!(&a.state().widgets()[0].spec, WidgetSpec::TextInput {initial_text: Some(s),..} if s=="other")).await;
     assert!(text_at(&scene(&app, false), "draft").is_some());
     send(&mut app, [keypress(Escape)]).await;

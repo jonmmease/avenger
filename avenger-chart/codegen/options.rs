@@ -44,26 +44,13 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
             "cartesian",
             "polar",
             "geo",
-            "widgets",
-            "guide",
-            "guides",
-            "guide_views",
-            "control_order",
+            "controls",
         ],
     ),
-    (
-        "Concat",
-        &["direction", "children", "partition", "view_scope"],
-    ),
-    ("Wrap", &["children", "partition", "view_scope"]),
-    (
-        "Layout",
-        &["children", "partition", "key_values", "view_scope"],
-    ),
-    (
-        "TextBox",
-        &["value", "measure_over", "partition", "view_scope"],
-    ),
+    ("Concat", &["direction", "children", "partition"]),
+    ("Wrap", &["children", "partition"]),
+    ("Layout", &["children", "partition", "key_values"]),
+    ("TextBox", &["value", "measure_over", "partition"]),
 ];
 
 /// The widget functions set the kind, target and domain. The enclosing
@@ -79,7 +66,6 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
             "checkbox",
             "text_input",
             "mode",
-            "item",
         ],
     ),
     ("SliderWidget", &["target", "domain"]),

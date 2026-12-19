@@ -1,5 +1,4 @@
-//! The focus rings of a chart app: while a focusable instance of a component has visible focus,
-//! a ring around each plot that holds a layer of its view, from the outline of its `component`.
+//! A component draws one ring around its box. A tool draws a ring on each host plot.
 
 use avenger_app::{
     app::{Scenes, Tool, ToolHandler, ToolInstall},
@@ -25,7 +24,7 @@ pub(crate) struct Rings;
 
 type Ring = ([f32; 4], FocusRing, Option<avenger_layout::Rect>);
 
-/// The rings that the scene draws: the rectangle of each plot with its ring, and the last
+/// The rings that the scene draws: each component or tool rectangle with its ring, and the last
 /// scene size drawn (`None` before the scene has been initialized).
 #[derive(Default)]
 pub(crate) struct Drawn {
@@ -108,8 +107,7 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     else {
         return Vec::new();
     };
-    // A private guide can receive focus for its host without drawing
-    // its own ring. In that case the host plots still draw theirs.
+    // Components own box rings. Only tools need the layer lookup below.
     if let Some(ring) = state
         .boxes
         .iter()

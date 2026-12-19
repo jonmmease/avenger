@@ -149,30 +149,34 @@ async fn the_tab_key_moves_the_focus_through_the_instances_in_the_order_of_the_c
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_panels_of_one_instance_are_one_stop() {
-    let panels = Node::partitions(&cars(), "origin", PartitionOrder::Ascending, |cell| {
-        Ok(Plot::cartesian([CartesianLayer::symbol(
-            cell,
-            SymbolMark::builder().x("weight").y("mpg"),
-        )
-        .id("points")]))
-    })
-    .unwrap();
-    let chart = Chart::builder(
-        Concat::new(Direction::Row)
-            .facet("origin")
-            .children(panels)
-            .id("origins"),
-    )
-    .build()
-    .unwrap();
     let kind = avenger_chart::proto::ScopeKind::Component;
-    let mut repeated = capturing(
-        chart
-            .clone()
-            .with_panel_scope("panels", kind, &["origin".into()])
-            .focusable(),
-    )
-    .await;
+    let chart = |repeat| {
+        let panels = Node::partitions(&cars(), "origin", PartitionOrder::Ascending, |cell| {
+            let chart = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+                cell,
+                SymbolMark::builder().x("weight").y("mpg"),
+            )
+            .id("points")]))
+            .build()?;
+            Ok(if repeat {
+                chart
+                    .with_panel_scope("panels", kind, &["origin".into()])
+                    .focusable()
+            } else {
+                chart
+            })
+        })
+        .unwrap();
+        Chart::builder(
+            Concat::new(Direction::Row)
+                .facet("origin")
+                .children(panels)
+                .id("origins"),
+        )
+        .build()
+        .unwrap()
+    };
+    let mut repeated = capturing(chart(true)).await;
     send(&mut repeated, [tab(), tab(), tab()]).await;
     let rows = repeated.state_mut().take_events();
     let panels = |ty: &str| {
@@ -195,7 +199,7 @@ async fn the_panels_of_one_instance_are_one_stop() {
     // There was no pointer position during the keyboard transitions.
     assert!(rows.iter().all(|row| row.panel.is_none()));
     assert_ne!(keys[0], keys[1]);
-    let mut app = capturing(chart.with_scope("panels", kind).focusable()).await;
+    let mut app = capturing(chart(false).with_scope("panels", kind).focusable()).await;
     assert!(app.state().plots().len() > 1);
     assert_eq!(
         moves(&mut app, [tab(), tab()]).await,
@@ -463,6 +467,18 @@ fn rings(app: &AvengerApp<ChartAppState>) -> Vec<[f32; 5]> {
         .collect()
 }
 
+fn assert_component_ring(app: &AvengerApp<ChartAppState>, first: usize, count: usize, width: f32) {
+    let drawn = rings(app);
+    let [[x, y, w, h, stroke]] = drawn.as_slice() else {
+        panic!("expected one component ring: {drawn:?}")
+    };
+    assert_eq!(*stroke, width);
+    for plot in &app.state().plots()[first..first + count] {
+        let [px, py, pw, ph] = plot.rect;
+        assert!(*x < px && *y < py && x + w > px + pw && y + h > py + ph);
+    }
+}
+
 /// The ring of `width` around the plot at `plot`, `offset` outside it, as [`rings`] gives it.
 fn ring(app: &AvengerApp<ChartAppState>, plot: usize, width: f32, offset: f32) -> [f32; 5] {
     let [x, y, w, h] = app.state().plots()[plot].rect;
@@ -482,7 +498,7 @@ async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_i
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
     // The Tab key shows the focus that it gives, with the outline of the widgets' ring.
     send(&mut app, [tab()]).await;
-    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    assert_component_ring(&app, 0, 1, 2.0);
     // A press on the instance that has the focus hides it.
     let first = center(&app, 0);
     let click = [
@@ -493,7 +509,7 @@ async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_i
     send(&mut app, click.clone()).await;
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
     send(&mut app, [tab()]).await;
-    assert_eq!(rings(&app), [ring(&app, 1, 2.0, 2.0)]);
+    assert_component_ring(&app, 1, 1, 2.0);
     // An instance whose view draws its own ring has none of the chart.
     send(&mut app, [tab()]).await;
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
@@ -503,12 +519,12 @@ async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_i
     assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
     // Another key shows it.
     send(&mut app, [press(Key::Character('a'))]).await;
-    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    assert_component_ring(&app, 0, 1, 2.0);
     // The outline of the instance's `component` styles its ring.
     let css = "component#first:focus-visible { outline: 4 solid red; outline-offset: 1; }";
     updates.send(ChartUpdate::styles(cascade_with(css)));
     app.refresh().await;
-    assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
+    assert_component_ring(&app, 0, 1, 4.0);
     let css = "component:focus-visible { outline-style: none; }";
     updates.send(ChartUpdate::styles(cascade_with(css)));
     app.refresh().await;
@@ -578,7 +594,7 @@ async fn clicking_below_the_plot_focuses_the_whole_mixed_component() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots_of_its_parts() {
+async fn an_instance_with_private_parts_is_one_stop_with_one_outer_ring() {
     let cars = cars();
     let parts = column([
         instance(cars.clone(), "lo", true).own_focus_ring(),
@@ -590,8 +606,7 @@ async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots
     let (mut app, updates, _) = app(chart).await;
     updates.capture_events(true);
     app.refresh().await;
-    // The Tab key gives the focus to the instance of the parts, with a ring around each plot of
-    // its view, and then to the next instance.
+    // Tab moves from the entire range to the next instance.
     assert_eq!(
         moves(&mut app, [tab()]).await,
         [
@@ -599,10 +614,7 @@ async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots
             row(types::FOCUS, Some("range"), Some("range"))
         ]
     );
-    assert_eq!(
-        rings(&app),
-        [ring(&app, 0, 2.0, 2.0), ring(&app, 1, 2.0, 2.0)]
-    );
+    assert_component_ring(&app, 0, 2, 2.0);
     assert_eq!(
         moves(&mut app, [tab()]).await,
         [
@@ -623,10 +635,7 @@ async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots
     let css = "component#range:focus-visible { outline: 4 solid red; outline-offset: 1; }";
     updates.send(ChartUpdate::styles(cascade_with(css)));
     app.refresh().await;
-    assert_eq!(
-        rings(&app),
-        [ring(&app, 0, 4.0, 1.0), ring(&app, 1, 4.0, 1.0)]
-    );
+    assert_component_ring(&app, 0, 2, 4.0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
