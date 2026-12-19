@@ -3393,7 +3393,7 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
         }
         _ => {}
     }
-    Ty::of_arrow(&avenger_sql::types::arrow_type(ty).ok()?)
+    Ty::of_field(&avenger_sql::types::field(ty).ok()?)
 }
 fn accepts_chain(
     document: &Document,

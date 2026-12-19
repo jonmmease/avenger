@@ -10,7 +10,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
     SyntaxNode,
 };
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::datatypes::{DataType, Field};
 use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) const MAX_TYPE_NODES: usize = 65_536;
@@ -44,6 +44,7 @@ pub(crate) fn reserved(name: &str) -> bool {
             | "ANY"
             | "TABLE"
             | "CHART"
+            | "GEOMETRY"
     )
 }
 

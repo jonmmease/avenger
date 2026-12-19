@@ -1579,6 +1579,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+ "wkb",
 ]
 
 [[package]]

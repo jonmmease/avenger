@@ -57,6 +57,7 @@ mod encoding;
 pub(crate) mod error;
 pub mod form;
 pub(crate) mod generate;
+mod geo;
 pub(crate) mod inference;
 pub(crate) mod interval;
 mod like;
@@ -1550,8 +1551,12 @@ impl Function {
         Ok(match planned {
             Planned::Scalar(expr) => {
                 let ty = call.type_of(&expr)?;
-                match differs(&ty) {
-                    true => Planned::Scalar(cast(expr, want.arrow())),
+                // A result of a variable of the form, as of `IF`, loses the extension of a
+                // geometry in a `CASE`.
+                let untagged = want == Ty::Geometry
+                    && !form::is_geometry(&expr.to_field(call.context.schema)?.1);
+                match differs(&ty) || untagged {
+                    true => Planned::Scalar(want.cast(expr)),
                     false => Planned::Scalar(expr),
                 }
             }
@@ -1636,6 +1641,8 @@ pub(crate) fn observed_type(expr: &Expr, ty: &DataType) -> Option<Ty> {
             let child = f.args.get((i + 1) * stride - 1)?;
             let t = if crate::functions::composition::is_chart(field) {
                 Ty::Chart
+            } else if form::is_geometry(field) {
+                Ty::Geometry
             } else {
                 observed_type(child, field.data_type())?
             };
@@ -1723,6 +1730,9 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     if exact(&current, &ty) {
         return Ok(expr);
     }
+    if ty == Ty::Geometry && current == DataType::Null {
+        return Ok(form::null_geometry());
+    }
     if current.is_decimal() && ty == Ty::Float64 {
         return Ok(decimal::to_float(expr));
     }
@@ -1730,7 +1740,7 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     if (ty.has_general() || ty.contains_struct()) && current != DataType::Null {
         return Ok(structure::positional(expr, ty.arrow()));
     }
-    Ok(cast(expr, ty.arrow()))
+    Ok(ty.cast(expr))
 }
 
 /// The values of `slots` and `rest`, the arguments of a call of `signature`, that take one type
@@ -1772,7 +1782,7 @@ fn conform_layouts(
                 **value = if ty.contains_struct() || ty.has_general() {
                     structure::positional(taken, arrow.clone())
                 } else {
-                    cast(taken, arrow.clone())
+                    ty.cast(taken)
                 };
             }
         }
@@ -1790,7 +1800,7 @@ pub(crate) fn exact(current: &DataType, ty: &Ty) -> bool {
         // and a column keeps its layout, so an argument stays the column that an `ORDER BY` of
         // the call names, unless another argument of its type variable has another layout, as
         // `conform_layouts` casts them.
-        Ty::Bytes | Ty::Chart => matches!(
+        Ty::Bytes | Ty::Chart | Ty::Geometry => matches!(
             current,
             DataType::Binary | DataType::BinaryView | DataType::LargeBinary
         ),
@@ -1911,6 +1921,7 @@ impl Library {
             .chain(math::functions())
             .chain([replace::function()])
             .chain(string::functions())
+            .chain(geo::functions())
             .chain(avenger::functions())
             .chain(standard::functions())
         {

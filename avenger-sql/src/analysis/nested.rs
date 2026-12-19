@@ -623,13 +623,21 @@ impl Pass<'_> {
         }
         // The columns of the elements, and of the offsets.
         let mut items: Vec<Item> = visible.iter().cloned().map(Item::Carry).collect();
-        for (list, (_, name, at)) in lists.iter().zip(&arrays) {
+        // An unnest gives the storage of its elements, without the extension of a geometry.
+        let tagged = |value: Expr, ty: Option<&Ty>| match ty {
+            Some(Ty::Geometry) => crate::library::form::as_geometry(value),
+            _ => value,
+        };
+        for (index, (list, (_, name, at))) in lists.iter().zip(&arrays).enumerate() {
             items.push(Item::Compute {
                 name: name
                     .as_ref()
                     .map(|(name, _)| name.clone())
                     .unwrap_or_default(),
-                expr: Expr::Column(list.column.clone()),
+                expr: tagged(
+                    Expr::Column(list.column.clone()),
+                    elements.get(index).and_then(|ty| ty.as_ref()),
+                ),
                 definition: Some(name.as_ref().map_or(*at, |(_, def)| *def)),
             });
         }
@@ -647,10 +655,13 @@ impl Pass<'_> {
         {
             let value = value.clone();
             let mut items: Vec<Item> = rows.columns.iter().cloned().map(Item::Carry).collect();
-            for (field, _) in fields {
+            for (field, ty) in fields {
                 items.push(Item::Compute {
                     name: field.clone(),
-                    expr: core::get_field(Expr::Column(value.column.clone()), field.as_str()),
+                    expr: tagged(
+                        core::get_field(Expr::Column(value.column.clone()), field.as_str()),
+                        Some(ty),
+                    ),
                     definition: value.definition,
                 });
             }

@@ -61,6 +61,29 @@ fn each_type_maps_to_its_arrow_type() {
 }
 
 #[test]
+fn a_geometry_is_a_field_with_its_extension() {
+    use avenger_sql::types::{field, field_name, is_geometry};
+    // The storage of a GEOMETRY is that of BYTES in a view, and its field names the extension.
+    let geometry = field(&ty("GEOMETRY")).unwrap();
+    assert_eq!(geometry.data_type(), &DataType::BinaryView);
+    assert_eq!(geometry.metadata()["ARROW:extension:name"], "geoarrow.wkb");
+    assert_eq!(field_name(&geometry), "GEOMETRY");
+    assert!(!is_geometry(&field(&ty("BYTES")).unwrap()));
+    // An array and a struct keep the extension on the fields of their elements, so their names
+    // name the type again.
+    for text in ["ARRAY<GEOMETRY>", "STRUCT<outline GEOMETRY, mass FLOAT64>"] {
+        let nested = field(&ty(text)).unwrap();
+        assert_eq!(field_name(&nested), text);
+        let child = match nested.data_type() {
+            DataType::List(child) => child,
+            DataType::Struct(fields) => &fields[0],
+            other => panic!("{text}: {other}"),
+        };
+        assert!(is_geometry(child), "{text}");
+    }
+}
+
+#[test]
 fn types_outside_avenger_sql_are_errors_at_their_text() {
     let cases = [
         ("JSON", "JSON", "doesn't support the JSON type"),

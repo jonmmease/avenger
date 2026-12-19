@@ -12,7 +12,7 @@ use super::generic::{self, Evidence, Generics, Types};
 use crate::library::{standard::component_options, Ty};
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::datatypes::{DataType, Field};
 
 /// The sides of a plot where a component in `controls => [...]` draws, as its `orient` names them.
 const SIDES: [&str; 4] = ["bottom", "top", "left", "right"];
@@ -48,8 +48,9 @@ pub(crate) struct ComponentParam {
     /// selection of the caller that the body's tools and SET statements write and its view reads.
     pub selection: bool,
     /// The declared type, or `None` for `ANY TYPE`, which takes the type of each instance's
-    /// argument, or of the caller's variable for a target.
-    pub ty: Option<DataType>,
+    /// argument, or of the caller's variable for a target: a field without a name, which has the
+    /// extension of a geometry.
+    pub ty: Option<Field>,
     /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
     pub default: Option<datafusion::logical_expr::Expr>,
 }
@@ -1096,7 +1097,9 @@ impl super::Pass<'_> {
                     valid = false;
                     continue;
                 }
-                Some(ast::ParamType::Type(_)) if selection => Some(DataType::Boolean),
+                Some(ast::ParamType::Type(_)) if selection => {
+                    Some(crate::types::plain(DataType::Boolean))
+                }
                 Some(ast::ParamType::Type(ty)) => {
                     let Some(t) = generics.pattern(self, &ty) else {
                         valid = false;
@@ -1106,7 +1109,7 @@ impl super::Pass<'_> {
                         pattern = Some(t);
                         None
                     } else {
-                        Some(t.arrow())
+                        Some(t.field(""))
                     }
                 }
                 Some(ast::ParamType::AnyType(_)) => None,
@@ -1138,7 +1141,7 @@ impl super::Pass<'_> {
             let default = match parameter.expr() {
                 Some(default) => {
                     let want = match &ty {
-                        Some(ty) => match Ty::of_arrow(ty) {
+                        Some(ty) => match Ty::of_field(ty) {
                             Some(want) => ParamTy::Value(want),
                             None => {
                                 valid = false;
@@ -2024,7 +2027,7 @@ impl super::Pass<'_> {
                     self.error(span, format!("Unrecognized name: {target}"));
                     return None;
                 };
-                let actual = Ty::of_arrow(&var.ty)?;
+                let actual = Ty::of_field(&var.ty)?;
                 p.ty = Some(var.ty.clone());
                 evidence.observe(self, pattern, &actual, None, true, span)?;
             }
@@ -2056,12 +2059,12 @@ impl super::Pass<'_> {
                 return None;
             }
             if let Some(actual) = &p.ty {
-                if !generic::same_type(&Ty::of_arrow(actual)?, &t) {
+                if !generic::same_type(&Ty::of_field(actual)?, &t) {
                     self.error(at, format!("Target {} must have type {t}", p.name));
                     return None;
                 }
             } else {
-                p.ty = Some(t.arrow());
+                p.ty = Some(t.field(""));
             }
             if p.mode == Mode::In {
                 let (_, value) = values.iter_mut().find(|(n, _)| n == &p.name)?;
@@ -2225,13 +2228,16 @@ impl super::Pass<'_> {
                     self.own_name_taken(&id, &param.name, &own, range);
                     continue;
                 }
-                let value = datafusion::logical_expr::cast(
-                    datafusion::logical_expr::Expr::Literal(
-                        datafusion::scalar::ScalarValue::Null,
-                        None,
+                let value = match crate::types::is_geometry(&ty) {
+                    true => crate::library::form::null_geometry(),
+                    false => datafusion::logical_expr::cast(
+                        datafusion::logical_expr::Expr::Literal(
+                            datafusion::scalar::ScalarValue::Null,
+                            None,
+                        ),
+                        ty.data_type().clone(),
                     ),
-                    ty.clone(),
-                );
+                };
                 let Some(plan) = self.value_plan(value, range) else {
                     continue;
                 };
@@ -2300,11 +2306,11 @@ impl super::Pass<'_> {
             };
             // A target of ANY TYPE takes the type of the caller's variable, which the `SET`s of
             // the body coerce to, as a `SET` of the script does.
-            if let Some(ty) = param
-                .ty
-                .as_ref()
-                .filter(|ty| Self::refine_interval((*ty).clone(), &variable.ty) != variable.ty)
-            {
+            if let Some(ty) = param.ty.as_ref().filter(|ty| {
+                Self::refine_interval(ty.data_type().clone(), variable.ty.data_type())
+                    != *variable.ty.data_type()
+                    || crate::types::is_geometry(ty) != crate::types::is_geometry(&variable.ty)
+            }) {
                 // A part's call names the variable by the name of its parent's scope.
                 let named = match self.instances[instance].parent {
                     Some(_) => target.clone(),
@@ -2317,8 +2323,8 @@ impl super::Pass<'_> {
                         param.name,
                         component.noun(),
                         component.name,
-                        crate::types::googlesql_name(ty),
-                        crate::types::googlesql_name(&variable.ty)
+                        crate::types::field_name(ty),
+                        crate::types::field_name(&variable.ty)
                     ),
                 );
                 continue;
@@ -2505,17 +2511,20 @@ impl super::Pass<'_> {
                     // An argument of ANY TYPE keeps its own type.
                     match &param.ty {
                         Some(ty)
-                            if matches!(ty, datafusion::arrow::datatypes::DataType::List(_))
-                                || crate::library::Ty::of_arrow(ty)
+                            if matches!(ty.data_type(), DataType::List(_))
+                                || crate::types::is_geometry(ty)
+                                || crate::library::Ty::of_field(ty)
                                     .is_some_and(|t| t.has_general()) =>
                         {
-                            let Some(value) = self.value_of_type(planned, ty, at, scope) else {
+                            let value = crate::library::Ty::of_field(ty)
+                                .and_then(|want| self.value_of(planned, &want, at, scope));
+                            let Some(value) = value else {
                                 ok = false;
                                 continue;
                             };
                             value
                         }
-                        Some(ty) => datafusion::logical_expr::cast(planned, ty.clone()),
+                        Some(ty) => datafusion::logical_expr::cast(planned, ty.data_type().clone()),
                         None => planned,
                     }
                 }
@@ -3104,10 +3113,8 @@ impl super::Pass<'_> {
                 continue;
             };
             use crate::library::Ty;
-            let want = Ty::of_arrow(ty)?;
-            let found = self
-                .type_of(&planned, arg_scope)
-                .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
+            let want = Ty::of_field(ty)?;
+            let found = self.observed_ty(&planned, arg_scope)?;
             if crate::library::form::coercion(
                 &found,
                 matches!(planned, datafusion::logical_expr::Expr::Literal(..)),

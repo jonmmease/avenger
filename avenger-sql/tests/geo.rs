@@ -1,0 +1,345 @@
+//! The type `GEOMETRY`: the functions between a geometry and its well-known binary, and the
+//! places of a script that write or keep the type.
+
+mod pass;
+
+use std::sync::Arc;
+
+use arrow::{
+    array::{BinaryArray, RecordBatch},
+    datatypes::{DataType, Field, Schema},
+};
+use datafusion::datasource::MemTable;
+
+/// The hex text of the little-endian well-known binary of the point at `x` and `y`.
+fn wkb(x: f64, y: f64) -> String {
+    let mut bytes = vec![1u8, 1, 0, 0, 0];
+    bytes.extend(x.to_le_bytes());
+    bytes.extend(y.to_le_bytes());
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The expression of the point at `x` and `y`.
+fn point(x: f64, y: f64) -> String {
+    format!("ST_GeomFromWKB(FROM_HEX('{}'))", wkb(x, y))
+}
+
+/// The literal of the hex text of a point, as a query gives it.
+fn hex(x: f64, y: f64) -> String {
+    format!("'{}'", wkb(x, y))
+}
+
+/// The hex text of the geometry `text`, as a literal, or `NULL`.
+async fn read(text: &str) -> String {
+    let array = pass::value(&format!("TO_HEX(ST_AsBinary({text}))"))
+        .await
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    pass::values::literal(&array, 0)
+}
+
+fn error(text: &str) -> String {
+    let errors = pass::errors(&format!("FROM one |> SELECT {text} AS v"));
+    assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    errors[0].0.clone()
+}
+
+/// The first row of the result of the script `text`, each value as a literal.
+async fn first_row(text: &str) -> Vec<String> {
+    let batches = pass::run(text)
+        .await
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    (batches[0].columns().iter())
+        .map(|column| pass::values::literal(column, 0))
+        .collect()
+}
+
+fn script_errors(text: &str) -> Vec<String> {
+    (pass::errors(text).into_iter())
+        .map(|(message, _)| message)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_geometry_gives_the_bytes_that_it_read() {
+    assert_eq!(read(&point(1.0, 2.0)).await, hex(1.0, 2.0));
+    assert_eq!(read("ST_GeomFromWKB(NULL)").await, "NULL");
+    // The bytes of each row of a column.
+    let rows = pass::table_text(&format!(
+        "FROM UNNEST(['{}', '{}']) AS h \
+         |> SELECT TO_HEX(ST_AsBinary(ST_GeomFromWKB(FROM_HEX(h)))) = h AS same",
+        wkb(1.0, 2.0),
+        wkb(3.0, 4.0)
+    ))
+    .await;
+    let rows: Vec<&str> = rows.lines().skip(3).take(2).collect();
+    assert_eq!(rows, ["| true |", "| true |"]);
+}
+
+#[tokio::test]
+async fn bytes_that_are_not_well_known_binary_are_an_error() {
+    let errors = pass::value("ST_AsBinary(ST_GeomFromWKB(b'abc'))")
+        .await
+        .expect_err("the bytes are no geometry");
+    assert!(
+        errors[0].contains("ST_GeomFromWKB takes well-known binary"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn geometry_and_bytes_are_separate_types() {
+    assert_eq!(
+        error("ST_AsBinary(b'abc')"),
+        "no form of ST_AsBinary takes (BYTES); its forms are ST_AsBinary(geometry: GEOMETRY) -> \
+         BYTES"
+    );
+    assert_eq!(
+        error(&format!("TO_HEX({})", point(1.0, 2.0))),
+        "no form of TO_HEX takes (GEOMETRY); its forms are TO_HEX(bytes: BYTES) -> STRING"
+    );
+}
+
+#[tokio::test]
+async fn a_column_with_the_extension_is_a_geometry() {
+    // One point as well-known binary, in a column whose field names `geoarrow.wkb`.
+    let mut bytes = vec![1u8, 1, 0, 0, 0];
+    bytes.extend(3.0f64.to_le_bytes());
+    bytes.extend(4.0f64.to_le_bytes());
+    let field = Field::new("geometry", DataType::Binary, true).with_metadata(
+        [(
+            "ARROW:extension:name".to_string(),
+            "geoarrow.wkb".to_string(),
+        )]
+        .into(),
+    );
+    let schema = Arc::new(Schema::new(vec![field]));
+    let column = Arc::new(BinaryArray::from_vec(vec![bytes.as_slice()]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+    let table = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+    let catalog = pass::catalog().with_table(&["shapes"], table);
+    let run = |text: &'static str| {
+        let catalog = &catalog;
+        async move { pass::run_in(&pass::session(), catalog, text).await }
+    };
+    let batches = run("FROM shapes |> SELECT TO_HEX(ST_AsBinary(geometry)) AS v")
+        .await
+        .unwrap();
+    assert_eq!(
+        pass::values::literal(batches[0].column(0), 0),
+        hex(3.0, 4.0)
+    );
+    // A function of BYTES does not take the column, and the column casts to no other type.
+    for (text, message) in [
+        (
+            "FROM shapes |> SELECT TO_HEX(geometry) AS v",
+            "no form of TO_HEX takes (GEOMETRY)",
+        ),
+        (
+            "FROM shapes |> SELECT TO_HEX(COALESCE(geometry, NULL)) AS v",
+            "no form of TO_HEX takes (GEOMETRY)",
+        ),
+        (
+            "FROM shapes |> SELECT TO_HEX(STRUCT(geometry AS g).g) AS v",
+            "no form of TO_HEX takes (GEOMETRY)",
+        ),
+        (
+            "FROM shapes |> SELECT CAST(geometry AS BYTES) AS v",
+            "Invalid cast from GEOMETRY to BYTES",
+        ),
+    ] {
+        let errors = run(text).await.expect_err(text);
+        assert!(errors[0].contains(message), "{text}: {errors:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_function_of_a_script_returns_a_geometry() {
+    let row = first_row(&format!(
+        "CREATE FUNCTION made(h STRING) AS (ST_GeomFromWKB(FROM_HEX(h))); \
+         FROM one |> SELECT TO_HEX(ST_AsBinary(made('{}'))) AS v",
+        wkb(5.0, 6.0)
+    ))
+    .await;
+    assert_eq!(row, [hex(5.0, 6.0)]);
+}
+
+#[tokio::test]
+async fn a_script_writes_geometry_as_a_type() {
+    // A variable, an alias, a field of a struct, a parameter and a result, each a GEOMETRY that
+    // ST_AsBinary reads.
+    let row = first_row(&format!(
+        "DECLARE home GEOMETRY DEFAULT {home}; \
+         DECLARE away GEOMETRY; \
+         DECLARE inferred DEFAULT {inferred}; \
+         CREATE TYPE shape AS GEOMETRY; \
+         CREATE TYPE body AS STRUCT<outline shape, mass FLOAT64>; \
+         CREATE FUNCTION pick(first BOOL, a GEOMETRY, b GEOMETRY) RETURNS GEOMETRY AS (\
+           IF(first, a, b)); \
+         CREATE FUNCTION outline_of(b body) RETURNS shape AS (b.outline); \
+         CREATE FUNCTION kind<T>(v T) AS (IF(T IS GEOMETRY, 'geometry', 'other')); \
+         FROM one \
+         |> SELECT TO_HEX(ST_AsBinary(pick(TRUE, home, inferred))) AS a, \
+              ST_AsBinary(away) IS NULL AS b, \
+              TO_HEX(ST_AsBinary(pick(FALSE, home, inferred))) AS c, \
+              TO_HEX(ST_AsBinary(outline_of(NEW body {{outline: {outline}, mass: 2.0}}))) AS d, \
+              ST_AsBinary(pick(TRUE, NULL, home)) IS NULL AS e, kind(home) AS f, kind(1) AS g",
+        home = point(20.0, 1.0),
+        inferred = point(21.0, 1.0),
+        outline = point(30.0, 1.0),
+    ))
+    .await;
+    let expected = [
+        hex(20.0, 1.0),
+        "TRUE".to_string(),
+        hex(21.0, 1.0),
+        hex(30.0, 1.0),
+        "TRUE".to_string(),
+        "'geometry'".to_string(),
+        "'other'".to_string(),
+    ];
+    assert_eq!(row, expected);
+}
+
+#[tokio::test]
+async fn a_typed_table_keeps_its_geometry_columns() {
+    let rows = pass::table_text(&format!(
+        "CREATE TABLE spots (id INT64, at_point GEOMETRY, part STRUCT<edge GEOMETRY, n INT64>) \
+         AS (FROM UNNEST([STRUCT(1 AS id, '{a}' AS h), STRUCT(2 AS id, '{b}' AS h)]) AS row \
+             |> SELECT row.id, ST_GeomFromWKB(FROM_HEX(row.h)) AS at_point, \
+                  STRUCT(ST_GeomFromWKB(FROM_HEX(row.h)) AS edge, row.id AS n) AS part); \
+         FROM spots \
+         |> SELECT id, TO_HEX(ST_AsBinary(at_point)) = TO_HEX(ST_AsBinary(part.edge)) AS same \
+         |> ORDER BY id",
+        a = wkb(1.0, 0.0),
+        b = wkb(2.0, 0.0),
+    ))
+    .await;
+    let rows: Vec<&str> = rows.lines().skip(3).take(2).collect();
+    assert_eq!(rows, ["| 1  | true |", "| 2  | true |"]);
+    // A geometry casts from no other type, so a column takes no bytes, and gives none.
+    assert_eq!(
+        script_errors("CREATE TABLE t (g GEOMETRY) AS (FROM one |> SELECT b'abc' AS g); FROM t"),
+        ["The column `g` is GEOMETRY, and its query gives BYTES"]
+    );
+    assert_eq!(
+        script_errors(&format!(
+            "CREATE TABLE t (g BYTES) AS (FROM one |> SELECT {} AS g); FROM t",
+            point(1.0, 1.0)
+        )),
+        ["The column `g` is BYTES, and its query gives GEOMETRY"]
+    );
+}
+
+#[tokio::test]
+async fn a_value_that_passes_through_an_expression_stays_a_geometry() {
+    // Each expression gives a geometry that ST_AsBinary reads: a conditional, a field of a
+    // struct, an element of an array, a scalar subquery, and an aggregate.
+    let p = |x: f64| point(x, 0.0);
+    let cases = [
+        (format!("IF(TRUE, {}, NULL)", p(1.0)), 1.0),
+        (format!("IF(FALSE, NULL, {})", p(2.0)), 2.0),
+        (format!("IFNULL(CAST(NULL AS GEOMETRY), {})", p(3.0)), 3.0),
+        (format!("COALESCE(NULL, {})", p(4.0)), 4.0),
+        (
+            format!("CASE WHEN FALSE THEN {} ELSE {} END", p(0.0), p(5.0)),
+            5.0,
+        ),
+        (
+            format!("CASE 2 WHEN 1 THEN {} WHEN 2 THEN {} END", p(0.0), p(6.0)),
+            6.0,
+        ),
+        (format!("STRUCT({} AS p, 1 AS n).p", p(7.0)), 7.0),
+        (format!("STRUCT<p GEOMETRY, n INT64>({}, 1).p", p(8.0)), 8.0),
+        (format!("({}, 1)._field_1", p(9.0)), 9.0),
+        (format!("[{}, {}][OFFSET(1)]", p(0.0), p(10.0)), 10.0),
+        (format!("ARRAY<GEOMETRY>[{}][OFFSET(0)]", p(11.0)), 11.0),
+        (format!("(FROM one |> SELECT {})", p(12.0)), 12.0),
+        (format!("CAST({} AS GEOMETRY)", p(13.0)), 13.0),
+        (
+            format!("(FROM one |> AGGREGATE ANY_VALUE({}))", p(14.0)),
+            14.0,
+        ),
+    ];
+    for (text, x) in cases {
+        assert_eq!(read(&text).await, hex(x, 0.0), "{text}");
+    }
+    assert_eq!(read("CAST(NULL AS GEOMETRY)").await, "NULL");
+    // The rows of an array of geometries, and the fields of an array of structs.
+    let rows = pass::table_text(&format!(
+        "FROM UNNEST([{g}]) AS g \
+         |> CROSS JOIN UNNEST([STRUCT({g} AS p, 0 AS i)]) AS s \
+         |> SELECT ST_AsBinary(g) = ST_AsBinary(s.p) AS a, ST_AsBinary(p) = ST_AsBinary(g) AS b",
+        g = p(1.0),
+    ))
+    .await;
+    assert_eq!(rows.lines().nth(3), Some("| true | true |"), "{rows}");
+    // An aggregate collects geometries into an array of them.
+    let rows = pass::table_text(&format!(
+        "FROM UNNEST(['{}', '{}']) AS h \
+         |> AGGREGATE ARRAY_AGG(ST_GeomFromWKB(FROM_HEX(h)) ORDER BY h) AS points \
+         |> SELECT TO_HEX(ST_AsBinary(points[OFFSET(1)])) AS v",
+        wkb(0.0, 0.0),
+        wkb(15.0, 0.0),
+    ))
+    .await;
+    let expected = format!("| {} |", wkb(15.0, 0.0));
+    assert_eq!(rows.lines().nth(3), Some(expected.as_str()), "{rows}");
+}
+
+#[test]
+fn a_geometry_casts_to_no_other_type() {
+    let g = point(1.0, 2.0);
+    for (text, message) in [
+        (
+            "CAST('POINT (1 2)' AS GEOMETRY)".to_string(),
+            "Invalid cast from STRING to GEOMETRY",
+        ),
+        (
+            "CAST(b'abc' AS GEOMETRY)".to_string(),
+            "Invalid cast from BYTES to GEOMETRY",
+        ),
+        (
+            format!("CAST({g} AS STRING)"),
+            "Invalid cast from GEOMETRY to STRING",
+        ),
+        (
+            format!("CAST({g} AS BYTES)"),
+            "Invalid cast from GEOMETRY to BYTES",
+        ),
+        (
+            format!("IF(TRUE, {g}, b'abc')"),
+            "no form of IF takes (BOOL, GEOMETRY, BYTES); its forms are IF(condition: BOOL, \
+             true_result: T, else_result: T) -> T where T: ANY",
+        ),
+    ] {
+        assert_eq!(error(&text), message, "{text}");
+    }
+    let errors = script_errors(
+        "CREATE FUNCTION bytes_of(g GEOMETRY) AS (ST_AsBinary(g)); \
+         FROM one |> SELECT bytes_of(b'abc') AS v",
+    );
+    assert_eq!(
+        errors,
+        [
+            "No matching signature for function bytes_of: unable to coerce type BYTES to \
+             expected type GEOMETRY"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_result_of_a_script_names_its_geometry() {
+    // The column of a query's result has the extension, through a function and a conditional.
+    let batches = pass::run(&format!(
+        "CREATE FUNCTION pick(flag BOOL, g GEOMETRY) RETURNS GEOMETRY AS (IF(flag, g, NULL)); \
+         FROM one |> SELECT pick(TRUE, {}) AS g",
+        point(1.0, 2.0)
+    ))
+    .await
+    .unwrap();
+    let schema = batches[0].schema();
+    assert_eq!(
+        schema.field(0).metadata()["ARROW:extension:name"],
+        "geoarrow.wkb"
+    );
+}

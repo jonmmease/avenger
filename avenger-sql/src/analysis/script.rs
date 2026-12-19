@@ -61,7 +61,8 @@ pub(crate) struct Variable {
     pub name: String,
     /// The placeholder of its value.
     pub id: String,
-    pub ty: DataType,
+    /// The field of its type, without a name: a geometry has its extension.
+    pub ty: Field,
     pub definition: TextRange,
     /// Whether its `DECLARE` gives it a `DEFAULT`.
     pub default: bool,
@@ -685,18 +686,26 @@ impl Pass<'_> {
         range: TextRange,
         scope: Scope,
     ) -> Option<Expr> {
-        let want = Ty::of_arrow(ty)?;
-        let found = self
-            .type_of(&expr, scope)
-            .and_then(|ty| crate::library::observed_type(&expr, &ty))?;
+        self.value_of(expr, &Ty::of_arrow(ty)?, range, scope)
+    }
+
+    /// `expr` as a value of the type `want`, or `None` with GoogleSQL's error at `range`.
+    pub(super) fn value_of(
+        &mut self,
+        expr: Expr,
+        want: &Ty,
+        range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let found = self.observed_ty(&expr, scope)?;
         let literal = matches!(expr, Expr::Literal(..));
-        if coercion(&found, literal, &want).is_none() {
-            let message = interval_mismatch(&want, &found, "")
+        if coercion(&found, literal, want).is_none() {
+            let message = interval_mismatch(want, &found, "")
                 .unwrap_or_else(|| format!("Expected type {want}; found {found}"));
             self.error(range, message);
             return None;
         }
-        self.coerce_to(expr, &want, scope)
+        self.coerce_to(expr, want, scope)
     }
 
     /// The plans of a `DECLARE`: a variable for each name, of the type, of the value of its
@@ -742,29 +751,38 @@ impl Pass<'_> {
                     return Vec::new();
                 }
                 if let (Some(ty), Some(found)) = (&declared, self.type_of(&planned, scope)) {
-                    declared = Some(Self::refine_interval(ty.clone(), &found));
+                    let refined = Self::refine_interval(ty.data_type().clone(), &found);
+                    declared = Some(ty.clone().with_data_type(refined));
                 }
                 match &declared {
-                    Some(ty) => match self.value_of_type(planned, ty, at, scope) {
-                        Some(value) => value,
-                        None => return Vec::new(),
-                    },
+                    Some(ty) => {
+                        let value = Ty::of_field(ty)
+                            .and_then(|want| self.value_of(planned, &want, at, scope));
+                        match value {
+                            Some(value) => value,
+                            None => return Vec::new(),
+                        }
+                    }
                     None => planned,
                 }
             }
-            None => cast(
-                Expr::Literal(ScalarValue::Null, None),
-                declared.clone().unwrap_or(DataType::Int64),
-            ),
+            None => match &declared {
+                Some(ty) if types::is_geometry(ty) => crate::library::form::null_geometry(),
+                Some(ty) => cast(
+                    Expr::Literal(ScalarValue::Null, None),
+                    ty.data_type().clone(),
+                ),
+                None => cast(Expr::Literal(ScalarValue::Null, None), DataType::Int64),
+            },
         };
-        let ty = match (&declared, self.type_of(&value, scope)) {
+        let ty = match (&declared, self.field_of(&value, scope)) {
             (Some(ty), _) => ty.clone(),
-            (None, Some(DataType::Null)) | (None, None) => DataType::Int64,
-            (None, Some(ty)) => ty,
+            (None, Some(ty)) if *ty.data_type() != DataType::Null => ty,
+            (None, _) => types::plain(DataType::Int64),
         };
         let value = match self.type_of(&value, scope) {
-            Some(current) if current == ty => value,
-            _ => cast(value, ty.clone()),
+            Some(current) if current == *ty.data_type() => value,
+            _ => crate::library::form::cast_to_field(value, &ty),
         };
         let mut plans = Vec::new();
         for (name, definition) in names {
@@ -853,7 +871,7 @@ impl Pass<'_> {
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "SET");
         let expected = match variables.as_slice() {
-            [variable] => Some(variable.ty.clone()),
+            [variable] => Some(variable.ty.data_type().clone()),
             _ => None,
         };
         self.place(at, PlaceKind::Variable, &scope, expected);
@@ -904,7 +922,9 @@ impl Pass<'_> {
         let mut plans = Vec::new();
         for ((variable, local), value) in variables.into_iter().zip(locals).zip(values) {
             let errors = self.diagnostics.len();
-            let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
+            let value =
+                Ty::of_field(&variable.ty).and_then(|want| self.value_of(value, &want, at, scope));
+            let Some(value) = value else {
                 if let Some(d) = self.diagnostics.get_mut(errors) {
                     if d.message.starts_with("Incompatible INTERVAL") {
                         d.message = format!("Cannot SET `{local}`. {}", d.message);
@@ -914,7 +934,7 @@ impl Pass<'_> {
                 // A target of a body writes the caller's variable, whose type the body may not
                 // know, as for a target of ANY TYPE.
                 if self.writes_caller(&local, &variable.name) {
-                    let ty = types::googlesql_name(&variable.ty);
+                    let ty = types::field_name(&variable.ty);
                     if let Some(diagnostic) = self.diagnostics.get_mut(errors) {
                         diagnostic.help = Some(format!(
                             "the target `{local}` writes `{}` of the call, which is {ty}, so a \
@@ -1060,14 +1080,16 @@ impl Pass<'_> {
                 }
                 // A row holds the value as text, which the read of the row casts back.
                 for variable in variables.iter().filter(|_| value == Some(true)) {
-                    if !super::events::row_type(&variable.ty) {
+                    if !super::events::row_type(variable.ty.data_type())
+                        || types::is_geometry(&variable.ty)
+                    {
                         self.error(
                             value_at,
                             format!(
                                 "A row of the events holds no value of the type {}, the type \
                                  of `{}`: the rows hold numbers, strings, booleans, dates, \
                                  and timestamps",
-                                crate::types::googlesql_name(&variable.ty),
+                                crate::types::field_name(&variable.ty),
                                 variable.name
                             ),
                         );
@@ -1166,7 +1188,7 @@ impl Pass<'_> {
             Definition::Variable {
                 name: variable.name.clone(),
                 definition: Some(variable.definition),
-                ty: Some(variable.ty.clone()),
+                ty: Some(variable.ty.data_type().clone()),
                 description: variable.description.clone(),
             },
         );
@@ -1226,7 +1248,7 @@ impl Pass<'_> {
             };
             let declared = WidgetVariable {
                 name: variable.name.clone(),
-                data_type: variable.ty.clone(),
+                data_type: variable.ty.data_type().clone(),
             };
             if let Some(output) = widget.output {
                 let initial = (output.initial)();
@@ -1234,7 +1256,7 @@ impl Pass<'_> {
                     .component_targets
                     .iter()
                     .any(|t| &t.variable == name && t.inout);
-                if variable.default || variable.ty != *initial.data_type() || inout {
+                if variable.default || variable.ty.data_type() != initial.data_type() || inout {
                     let ty = Ty::of_arrow(initial.data_type()).expect("widget output type");
                     let hint = if inout {
                         " Forward it through OUT instead of INOUT."
@@ -1637,14 +1659,23 @@ impl Pass<'_> {
         }
     }
 
+    /// The read of the placeholder `id` of a variable of the type of `ty`. A run binds the value
+    /// of a placeholder without the extension of its field, so the placeholder of a geometry has
+    /// its storage, and the read declares the geometry again.
+    fn variable_read(id: String, ty: &Field) -> Expr {
+        let storage = Field::new(id.clone(), ty.data_type().clone(), true);
+        let placeholder =
+            Expr::Placeholder(Placeholder::new_with_field(id, Some(Arc::new(storage))));
+        match types::is_geometry(ty) {
+            true => crate::library::form::as_geometry(placeholder),
+            false => placeholder,
+        }
+    }
+
     /// The placeholder of the script variable `name`, when the script declares one.
     pub(super) fn variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
         let variable = self.use_variable(name, range)?;
-        let field = Arc::new(Field::new(variable.id.clone(), variable.ty.clone(), true));
-        Some(Expr::Placeholder(Placeholder::new_with_field(
-            variable.id,
-            Some(field),
-        )))
+        Some(Self::variable_read(variable.id, &variable.ty))
     }
 
     pub(super) fn duplicate_relation(
@@ -2077,11 +2108,7 @@ impl Pass<'_> {
         self.previous_reads
             .push((variable.name.clone(), range, self.instance));
         let id = format!("${}", previous_placeholder(&variable.name));
-        let field = Arc::new(Field::new(id.clone(), variable.ty.clone(), true));
-        Some(Expr::Placeholder(Placeholder::new_with_field(
-            id,
-            Some(field),
-        )))
+        Some(Self::variable_read(id, &variable.ty))
     }
 
     /// The rows of the empty table of `columns`, or `None` with an error at `range`.
@@ -2138,7 +2165,7 @@ impl Pass<'_> {
                 );
                 let declared = (declare.ty())
                     .and_then(|ty| self.type_args.state_type(&self.aliases, &ty).ok())
-                    .filter(|ty| !Ty::of_arrow(ty).is_some_and(|t| t.has_general()));
+                    .filter(|ty| !Ty::of_field(ty).is_some_and(|t| t.has_general()));
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
                         continue;
@@ -2231,13 +2258,43 @@ impl Pass<'_> {
         let carried: Vec<(Option<Arc<str>>, Option<usize>)> = (rows.columns.iter())
             .map(|col| (col.description.clone(), col.record))
             .collect();
+        // A geometry casts from no other type, so a column of one takes a geometry or a `NULL`.
+        if let Some(schema) = rows.plan.as_ref().map(|plan| plan.schema().clone()) {
+            let scope = Scope::of(&rows, "CREATE TABLE");
+            let mut failed = false;
+            for (col, column) in rows.columns.iter().zip(columns) {
+                let expr = Expr::Column(col.column.clone());
+                let geometry = super::expr::is_geometry_expr(&expr, Some(schema.as_ref()));
+                let null = self.type_of(&expr, scope) == Some(DataType::Null);
+                if types::is_geometry(&column.field) != geometry && !null {
+                    let found = (self.field_of(&expr, scope))
+                        .map_or("an unknown type".to_string(), |field| {
+                            types::field_name(&field)
+                        });
+                    self.error(
+                        column.range,
+                        format!(
+                            "The column `{}` is {}, and its query gives {found}",
+                            column.field.name(),
+                            types::field_name(&column.field),
+                        ),
+                    );
+                    failed = true;
+                }
+            }
+            if failed {
+                return rows.fail();
+            }
+        }
         let items = (rows.columns.iter().zip(columns))
             .map(|(col, column)| super::rows::Item::Compute {
                 name: column.field.name().clone(),
                 expr: {
                     let expr = Expr::Column(col.column.clone());
                     let target = column.field.data_type();
-                    if Ty::of_arrow(target).is_some_and(|ty| ty.has_general()) {
+                    if types::is_geometry(&column.field) {
+                        crate::library::form::as_geometry(expr)
+                    } else if Ty::of_arrow(target).is_some_and(|ty| ty.has_general()) {
                         crate::library::structure::positional(expr, target.clone())
                     } else {
                         cast(expr, target.clone())
@@ -2603,7 +2660,7 @@ impl Pass<'_> {
             if self
                 .aliases
                 .resolve(&ty)
-                .is_ok_and(|data| invalid_field(&data))
+                .is_ok_and(|data| invalid_field(data.data_type()))
             {
                 self.error(
                     ty.range(),
@@ -2937,9 +2994,9 @@ impl Pass<'_> {
         if !function.generics.is_empty() {
             return true;
         }
-        let typed: Option<Vec<(String, DataType)>> = (function.params.iter())
+        let typed: Option<Vec<(String, Field)>> = (function.params.iter())
             .map(|param| match &param.ty {
-                ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow())),
+                ParamTy::Value(ty) => Some((param.name.clone(), ty.field(""))),
                 ParamTy::Any | ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
                     None
                 }
@@ -2986,7 +3043,7 @@ impl Pass<'_> {
     fn check_typed_body(
         &mut self,
         function: &mut TempFunction,
-        typed: Vec<(String, DataType)>,
+        typed: Vec<(String, Field)>,
         scope: Scope,
         range: TextRange,
     ) -> bool {
@@ -3003,7 +3060,7 @@ impl Pass<'_> {
                     let bindings = (typed.into_iter())
                         .map(|(name, ty)| {
                             let id = format!("${name}");
-                            let field = Arc::new(Field::new(id.clone(), ty, true));
+                            let field = Arc::new(ty.with_name(id.clone()));
                             let placeholder = Placeholder::new_with_field(id, Some(field));
                             (name, Expr::Placeholder(placeholder))
                         })
@@ -3027,10 +3084,13 @@ impl Pass<'_> {
                         .map(|(param, (name, ty))| match param.not_aggregate {
                             true => {
                                 let id = format!("${name}");
-                                let field = Arc::new(Field::new(id.clone(), ty, true));
+                                let field = Arc::new(ty.with_name(id.clone()));
                                 Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
                             }
-                            false => cast(Expr::Literal(ScalarValue::Null, None), ty),
+                            false => crate::library::form::cast_to_field(
+                                Expr::Literal(ScalarValue::Null, None),
+                                &ty,
+                            ),
                         })
                         .collect();
                     let saved = std::mem::replace(&mut self.defining, true);
@@ -3047,7 +3107,7 @@ impl Pass<'_> {
                     // `NOT AGGREGATE` parameter is a placeholder, one value for the call.
                     let fields: Vec<Field> = (function.params.iter().zip(&typed))
                         .filter(|(param, _)| !param.not_aggregate)
-                        .map(|(_, (name, ty))| Field::new(name.clone(), ty.clone(), true))
+                        .map(|(_, (name, ty))| ty.clone().with_name(name.clone()))
                         .collect();
                     let Ok(rows) =
                         DFSchema::from_unqualified_fields(fields.into(), Default::default())
@@ -3058,7 +3118,7 @@ impl Pass<'_> {
                         .map(|(param, (name, ty))| match param.not_aggregate {
                             true => {
                                 let id = format!("${name}");
-                                let field = Arc::new(Field::new(id.clone(), ty, true));
+                                let field = Arc::new(ty.with_name(id.clone()));
                                 Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
                             }
                             false => Expr::Column(Column::new_unqualified(name)),
@@ -3561,12 +3621,8 @@ impl Pass<'_> {
         let Some(returns) = &function.returns else {
             return Some(planned);
         };
-        let found = self
-            .type_of(&planned, scope)
-            .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
-        if !(*returns == Ty::Chart && super::expr::is_chart_expr(&planned, scope.schema))
-            && coercion(&found, matches!(planned, Expr::Literal(..)), returns).is_none()
-        {
+        let found = self.observed_ty(&planned, scope)?;
+        if coercion(&found, matches!(planned, Expr::Literal(..)), returns).is_none() {
             self.error(
                 expr.syntax().text_range(),
                 format!(

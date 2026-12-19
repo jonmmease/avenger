@@ -339,9 +339,9 @@ impl Compiler<'_, '_> {
                     || n.interval_kw().is_some()
                     || name.as_deref().is_some_and(reserved)
                 {
-                    let data = types::named_type(n)?;
+                    let field = types::named_type(n)?;
                     Kind::Leaf(
-                        Ty::of_arrow(&data)
+                        Ty::of_field(&field)
                             .ok_or_else(|| TypeError::new(n.range(), "Unsupported SQL type"))?,
                     )
                 } else if let Some(slot) = name.as_ref().and_then(|key| slots.get(key)) {
@@ -437,11 +437,13 @@ impl Resolver<'_> {
         ))
     }
 
-    pub fn resolve(&self, ty: &ast::Type) -> Result<DataType> {
+    /// A nullable field without a name of the type `ty`, with its aliases expanded. The field of
+    /// a `GEOMETRY` has its extension.
+    pub fn resolve(&self, ty: &ast::Type) -> Result<Field> {
         let shape =
             self.compiler()
                 .expand(ty, &Slots::new(), false, &mut Expansion::default(), 0)?;
-        Ok(shape.lower(&[]).arrow())
+        Ok(shape.lower(&[]).field(""))
     }
 
     // Only declarations usable by their bare name have a concrete default shape.
