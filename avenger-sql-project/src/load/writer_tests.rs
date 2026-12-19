@@ -1521,7 +1521,7 @@ async fn input_state_survives_a_rejected_writer_candidate() {
 #[tokio::test]
 async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
     use datafusion::arrow::{
-        array::{ArrayRef, Float64Array, StringViewArray, StructArray},
+        array::{ArrayRef, Float64Array, StructArray},
         datatypes::{DataType, Field},
     };
     let (_root, p) = project().await;
@@ -1550,62 +1550,67 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                 .collect::<Vec<_>>(),
         )))
     };
-    let list = |names: Vec<&str>| {
-        ScalarValue::try_from_array(
-            &avenger_chart::list_value(Arc::new(StringViewArray::from(names))),
-            0,
-        )
-        .unwrap()
-    };
     for (index, graph) in graphs(&p, &text).await.into_iter().enumerate() {
         let mut vars = Map::new();
         use avenger_chart::events::{frame, Event};
         graph.run(&Map::new(), &vars, None).await.unwrap();
-        for (gates, edits, expected, owners) in [
+        // The range is a native widget. The two gates and the origin list
+        // receive events. Choices are ordered Europe, Japan, USA.
+        for (gates, low, keys, expected, owners) in [
             (
                 vec!["price_gate", "origin_gate"],
+                None,
                 vec![],
                 vec![10, 40, 100],
                 vec![],
             ),
             (
                 vec!["origin_gate"],
-                vec![("prices", range(20.)), ("origins", list(vec!["USA"]))],
+                Some(20.),
+                vec!["ArrowLeft", "Space"],
                 vec![40, 100],
                 vec!["price_filter"],
             ),
             (
                 vec!["origin_gate"],
-                vec![("origins", list(vec!["Japan"]))],
+                None,
+                vec!["Space", "ArrowLeft", "Space"],
                 vec![40],
                 vec!["price_filter", "origin_filter"],
             ),
             (
                 vec!["price_gate"],
-                vec![("origins", list(vec![]))],
+                None,
+                vec!["Space"],
                 vec![],
                 vec!["origin_filter"],
             ),
             (
                 vec!["origin_gate"],
-                vec![("prices", range(50.))],
+                Some(50.),
+                vec![],
                 vec![10, 40, 100],
                 vec![],
             ),
-            (vec!["price_gate"], vec![], vec![100], vec!["price_filter"]),
+            (
+                vec!["price_gate"],
+                None,
+                vec![],
+                vec![100],
+                vec!["price_filter"],
+            ),
             (
                 vec![],
-                vec![("prices", range(10.))],
+                Some(10.),
+                vec![],
                 vec![10, 40, 100],
                 vec!["price_filter"],
             ),
         ] {
-            vars.extend(
-                edits
-                    .into_iter()
-                    .map(|(name, value)| (name.to_string(), value)),
-            );
-            let clicks = gates
+            if let Some(low) = low {
+                vars.insert("prices".to_owned(), range(low));
+            }
+            let mut events = gates
                 .into_iter()
                 .flat_map(|gate| {
                     ["mouse_down", "mouse_up", "click"].map(|ty| Event {
@@ -1616,9 +1621,18 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                     })
                 })
                 .collect::<Vec<_>>();
-            if !clicks.is_empty() {
+            for key in keys {
+                let event = |ty: &str| Event {
+                    ty: ty.into(),
+                    focused: Some("checkboxes_1".into()),
+                    key: Some(key.into()),
+                    ..Default::default()
+                };
+                events.extend([event("key_press"), event("key_release")]);
+            }
+            if !events.is_empty() {
                 graph
-                    .update(vec![frame(&clicks)], None, false, &Map::new(), &vars)
+                    .update(vec![frame(&events)], None, false, &Map::new(), &vars)
                     .await
                     .unwrap();
             }
