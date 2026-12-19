@@ -1134,27 +1134,43 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
                 ("Biscoe", "mouse_up", 4200, &[1, 2], &[1, 2, 3]),
                 ("Dream", "mouse_down", 3800, &[1, 2], &[1, 2, 3]),
                 ("Dream", "mouse_up", 5100, &[2], &[2, 3]),
+                ("Biscoe", "double_click", 4000, &[2], &[2, 3]),
                 ("Biscoe", "double_click", 4000, &[2, 3, 4], &[2, 3, 4]),
                 ("Dream", "double_click", 4000, all, all),
             ]
             .into_iter()
             .enumerate()
             {
-                let panel = avenger_chart::resolve::Identity::given(
-                    "",
-                    Map::from([(
-                        "island".into(),
-                        Arc::new(StringViewArray::from(vec![island]))
-                            as datafusion::arrow::array::ArrayRef,
-                    )]),
-                );
+                let panel = |name: &str| {
+                    avenger_chart::resolve::Identity::given(
+                        "",
+                        Map::from([(
+                            "island".into(),
+                            Arc::new(StringViewArray::from(vec![name]))
+                                as datafusion::arrow::array::ArrayRef,
+                        )]),
+                    )
+                    .panel_key()
+                };
+                // Only Dream receives the first double-click, over Biscoe.
+                let tool_recipients = ["Biscoe", "Dream"]
+                    .into_iter()
+                    .filter(|name| seq != 4 || *name != "Biscoe")
+                    .map(|name| {
+                        avenger_chart::events::tool_key(
+                            probe.strip_suffix(".probe").unwrap(),
+                            Some(&panel(name)),
+                        )
+                    })
+                    .collect();
                 graph
                     .update(
                         vec![frame(&[Event {
                             ty: ty.into(),
                             ts: seq as i64 * 16667,
                             button: Some("left".into()),
-                            panel: Some(panel.panel_key()),
+                            tool_recipients: Some(tool_recipients),
+                            panel: Some(panel(island)),
                             px: Some(f64::from(x - 3000) / 5.),
                             py: Some(10.),
                             plot_marks: vec![Some(probe.into())],

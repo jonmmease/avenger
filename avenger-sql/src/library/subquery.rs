@@ -232,12 +232,24 @@ impl ScalarUDFImpl for Component {
             .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         map_views(&args, side.is_some(), |chart| {
-            if kind == ScopeKind::Tool
-                && !matches!(&chart.root().node, Some(avenger_chart::proto::node::Node::Plot(plot)) if plot.controls.is_empty())
-            {
-                return Err(exec_datafusion_err!(
-                    "a tool must return a plot without controls"
-                ));
+            if kind == ScopeKind::Tool {
+                match &chart.root().node {
+                    Some(avenger_chart::proto::node::Node::Plot(plot))
+                        if plot.controls.is_empty() =>
+                    {
+                        // Overlays promote plot tools to the host, outside this scope.
+                        if !plot.tools.is_empty() {
+                            return Err(exec_datafusion_err!(
+                                "declare plot-level tools such as navigate() on the host plot"
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(exec_datafusion_err!(
+                            "a tool must return a plot without controls"
+                        ))
+                    }
+                }
             }
             let chart = chart.with_instance_scope(kind, &scope);
             let chart = match (kind, side) {

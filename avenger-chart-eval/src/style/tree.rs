@@ -66,10 +66,10 @@ pub(crate) struct StyleNodes {
     pub(crate) attributions: Vec<Option<NodeId>>,
     /// The `mark` of each layer, in the order of `Tree::layers`.
     pub(crate) marks: Vec<NodeId>,
-    /// The `component` of the instance of the chart whose view holds each layer, or `None` for a
-    /// layer of no instance, in the order of `Tree::layers`. A layer of a private part of the
-    /// instance stands under the nodes of the parts that lead to it, within this one.
-    pub(crate) components: Vec<Option<NodeId>>,
+    /// Enclosing tools of each layer, outermost first. Shared by their marks.
+    pub(crate) tools: Vec<Vec<NodeId>>,
+    /// Each plot's unique tool instances, with their enclosing tool nodes.
+    pub(crate) tool_keys: Vec<Vec<(String, Vec<NodeId>)>>,
     /// The variants of the `mark` of each layer, in the order of `Tree::layers`: an `other` where
     /// its encodings read a column of lumps, which styles the rows of the Other group, and a
     /// `null` where an encoding of a categorical scale reads a NULL category, which styles its
@@ -147,25 +147,47 @@ pub(crate) fn build(
         .flat_map(|(group, _)| group.members.iter().map(|member| member.layer))
         .collect();
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
-    let mut instances = Vec::with_capacity(resolved.tree.layers.len());
+    let mut tools = Vec::with_capacity(resolved.tree.layers.len());
+    let mut tool_keys = vec![vec![]; resolved.tree.plots.len()];
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
     // Tool scopes enclose their marks inside the plot. Components already enclose the plot.
-    let mut scope_nodes: HashMap<(NodeId, &str, Element), NodeId> = HashMap::new();
+    let mut scope_nodes = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
-        let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let mut instance = None;
+        let plot = &resolved.tree.plots[layer.plot];
+        let plot_node = nodes[&plot.path].plot;
+        let mut ancestors = Vec::new();
         let mut parent = plot_node;
-        for scope in layer.layer.scopes() {
-            let element = Element::Tool;
-            parent =
-                *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
-                    let node = tree.add(parent, element);
+        let scopes = layer.layer.scopes();
+        for (depth, scope) in scopes.iter().enumerate() {
+            parent = *scope_nodes
+                .entry((parent, scope.id.as_str()))
+                .or_insert_with(|| {
+                    let node = tree.add(parent, Element::Tool);
                     identify_scope(&mut tree, node, scope);
+                    let path = plot.components.iter().copied().chain(&scopes[..=depth]);
+                    // Facets inside a component do not add columns to its SQL instance key.
+                    let root = path.clone().next().unwrap();
+                    let panel = (!root.panel_columns.is_empty()).then(|| {
+                        let partition = root
+                            .panel_columns
+                            .iter()
+                            .filter_map(|col| {
+                                plot.partition
+                                    .get(col)
+                                    .map(|value| (col.clone(), value.clone()))
+                            })
+                            .collect();
+                        avenger_chart::resolve::Identity::given("", partition).panel_key()
+                    });
+                    let id = path.map(|s| s.id.as_str()).collect::<Vec<_>>().join(".");
+                    let key = avenger_chart::events::tool_key(&id, panel.as_deref());
+                    let chain = ancestors.iter().copied().chain([node]).collect();
+                    tool_keys[layer.plot].push((key, chain));
                     node
                 });
-            instance.get_or_insert(parent);
+            ancestors.push(parent);
         }
-        instances.push(instance);
+        tools.push(ancestors);
         let node = tree.add(parent, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());
@@ -310,7 +332,8 @@ pub(crate) fn build(
         nodes,
         attributions,
         marks,
-        components: instances,
+        tools,
+        tool_keys,
         variants,
         scales,
         guides,

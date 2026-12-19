@@ -703,6 +703,155 @@ async fn a_focusable_tool_draws_a_ring_styled_by_tool_focus_visible() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
+    let overlay = |id: &str| {
+        Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )
+        .id("probe")]))
+        .build()
+        .unwrap()
+        .with_scope(id, avenger_chart::proto::ScopeKind::Tool)
+        .fitting_no_scale()
+        .focusable()
+    };
+    let host =
+        CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg")).id("host");
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(Plot::cartesian([host])),
+        NodeBuilder::from(overlay("first")),
+        NodeBuilder::from(overlay("second")),
+    ]))
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    updates.send(ChartUpdate::styles(cascade_with(
+        "@container (width < 400px) { tool#first { display: none; } }
+         tool#second > mark { display: none; }",
+    )));
+    app.refresh().await;
+    let resize = |width| {
+        WindowEvent::WindowResize(avenger_eventstream::window::WindowResizeEvent {
+            size: [width, SIZE[1]],
+        })
+    };
+    let at = center(&app, 0);
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            press(Key::Character('a')),
+        ],
+    )
+    .await;
+    assert_eq!(rings(&app).len(), 1);
+    send(&mut app, [resize(390.)]).await;
+    assert!(rings(&app).is_empty());
+    send(&mut app, [resize(380.)]).await;
+    let plot = &app.state().plots()[0];
+    assert_eq!(plot.layers.len(), 3);
+    assert!(plot.layers[1].suppressed && plot.layers[1].marks.is_empty());
+    assert!(!plot.layers[2].suppressed && plot.layers[2].marks.is_empty());
+    let narrow = center(&app, 0);
+    send(&mut app, [moved(narrow)]).await;
+    send(&mut app, [resize(400.)]).await;
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    let rows = app.state_mut().take_events();
+    let events = |ty: &str| rows.iter().filter(|r| r.ty == ty).collect::<Vec<_>>();
+    assert_eq!(events(types::MOUSE_CANCEL).len(), 1);
+    assert_eq!(
+        events(types::MOUSE_CANCEL)[0].cancel_tool.as_deref(),
+        Some("first")
+    );
+    assert_eq!(events(types::BLUR).len(), 1);
+    assert_eq!(events(types::BLUR)[0].mark_id.as_deref(), Some("first"));
+    assert_eq!(
+        events(types::BLUR)[0].tool_recipients.as_ref().unwrap(),
+        &["first", "second"]
+    );
+    let motion = events(types::CURSOR_MOVED).pop().unwrap();
+    assert_eq!(
+        motion.plot_marks,
+        [Some("host".into()), Some("second.probe".into())]
+    );
+    assert_eq!(motion.domain_marks, motion.plot_marks);
+    assert_eq!(motion.inverted_texts.len(), 4);
+    assert_eq!(motion.domain_texts.len(), 4);
+    assert_eq!(
+        events(types::MOUSE_DOWN)[0]
+            .tool_recipients
+            .as_ref()
+            .unwrap(),
+        &["first", "second"]
+    );
+    assert_eq!(
+        events(types::MOUSE_UP)[0].tool_recipients.as_ref().unwrap(),
+        &["second"]
+    );
+    assert!(rings(&app).is_empty());
+    assert!(!app.state().plots()[0].layers[1].marks.is_empty());
+    assert!(moves(&mut app, [tab()]).await.contains(&row(
+        types::FOCUS,
+        Some("first"),
+        Some("first")
+    )));
+
+    // A second button supersedes the first press. Its later release
+    // cannot reach a newly visible tool.
+    use avenger_eventstream::window::{MouseButton, WindowMouseInput};
+    let right = |state| {
+        WindowEvent::MouseInput(WindowMouseInput {
+            state,
+            button: MouseButton::Right,
+        })
+    };
+    for left_first in [false, true] {
+        let mut releases = [right(ElementState::Released), mouse(ElementState::Released)];
+        if left_first {
+            releases.reverse();
+        }
+        send(
+            &mut app,
+            [mouse(ElementState::Pressed), right(ElementState::Pressed)],
+        )
+        .await;
+        send(&mut app, releases).await;
+        let rows = app.state_mut().take_events();
+        let recipients = |button: &str| {
+            rows.iter()
+                .find(|r| r.ty == types::MOUSE_UP && r.button.as_deref() == Some(button))
+                .unwrap()
+                .tool_recipients
+                .as_ref()
+                .unwrap()
+        };
+        assert!(recipients("left").is_empty());
+        assert_eq!(recipients("right"), &["first", "second"]);
+    }
+    send(
+        &mut app,
+        [
+            mouse(ElementState::Pressed),
+            WindowEvent::WindowFocused(false),
+        ],
+    )
+    .await;
+    let rows = app.state_mut().take_events();
+    let cancelled = rows
+        .iter()
+        .filter(|r| r.ty == types::MOUSE_CANCEL)
+        .collect::<Vec<_>>();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(
+        cancelled[0].tool_recipients.as_ref().unwrap(),
+        &["first", "second"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn layout_component_has_one_focus_ring_without_a_plot() {
     use avenger_chart::proto::{Layout, ScopeKind, TextBox};
     let view = Chart::builder(

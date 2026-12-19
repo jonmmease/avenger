@@ -2,6 +2,8 @@
 //! of its window, while its host asks for them. A host takes the rows with
 //! [`ChartAppState::take_events`] and gives them to the log of its document.
 
+use std::collections::BTreeSet;
+
 use arrow::{
     array::{Array, ArrayRef, AsArray},
     compute::cast,
@@ -32,6 +34,14 @@ enum Press {
     Cancelled,
 }
 
+/// Keep the original input panel even when a reflow removes the target.
+struct ActivePress {
+    target: Option<Press>,
+    button: String,
+    panel: Option<Vec<u8>>,
+    recipients: BTreeSet<String>,
+}
+
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
 #[derive(Default)]
 pub(crate) struct Capture {
@@ -41,7 +51,9 @@ pub(crate) struct Capture {
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
-    press: Option<Press>,
+    press: Option<ActivePress>,
+    /// Visible tools in this view, including listeners on empty plot space.
+    visible: BTreeSet<String>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
     /// The keyboard focus after the last inputs, before the widgets tool moves it for the next.
@@ -49,24 +61,50 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    /// A failed layout has no coordinate system to continue a gesture in.
-    pub(crate) fn cancel_geometry(&mut self) {
-        if self.press.is_some() {
-            self.press = Some(Press::Cancelled);
-        }
-    }
-
-    pub(crate) fn reconcile(&mut self, plots: &[EvaluatedPlot], boxes: &[EvaluatedBox]) {
-        let present = match &self.press {
+    pub(crate) fn reconcile(
+        &mut self,
+        plots: &[EvaluatedPlot],
+        boxes: &[EvaluatedBox],
+        time: impl Fn() -> i64,
+    ) {
+        self.visible.clear();
+        self.visible.extend(
+            plots
+                .iter()
+                .filter(|p| p.input_bounds().is_some())
+                .flat_map(|p| p.visible_tools.iter().cloned()),
+        );
+        let Some(press) = &mut self.press else { return };
+        let present = match &press.target {
             Some(Press::Plot(id)) => plots
                 .iter()
                 .any(|p| &p.identity == id && p.input_bounds().is_some()),
             Some(Press::Layout(id)) => boxes.iter().any(|b| b.target.as_ref() == Some(id)),
-            _ => return,
+            Some(Press::Cancelled) => false,
+            None => true,
         };
         if !present {
-            self.press = Some(Press::Cancelled);
+            press.target = Some(Press::Cancelled);
         }
+        self.cancel_tools(!present, time);
+    }
+
+    fn cancel_tools(&mut self, all: bool, time: impl Fn() -> i64) {
+        let Some(press) = &mut self.press else { return };
+        press.recipients.retain(|key| {
+            if !all && self.visible.contains(key) {
+                return true;
+            }
+            self.rows.push(Event {
+                ty: types::MOUSE_CANCEL.into(),
+                ts: time(),
+                button: Some(press.button.clone()),
+                panel: press.panel.clone(),
+                cancel_tool: Some(key.clone()),
+                ..Default::default()
+            });
+            false
+        });
     }
 
     /// A chart update can move or remove the focused widget between inputs.
@@ -95,11 +133,11 @@ impl Capture {
     /// Combine adjacent moves or wheel inputs before the host takes them. Keep the latest
     /// hit and position. Tools have already handled each input separately.
     fn push(&mut self, mut row: Event) {
-        if let Some(last) = self
-            .rows
-            .last_mut()
-            .filter(|last| last.ty == row.ty && last.panel == row.panel)
-        {
+        if let Some(last) = self.rows.last_mut().filter(|last| {
+            last.ty == row.ty
+                && last.panel == row.panel
+                && last.tool_recipients == row.tool_recipients
+        }) {
             match row.ty.as_str() {
                 types::CURSOR_MOVED => {}
                 types::MOUSE_WHEEL
@@ -161,15 +199,21 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         match &input.event {
             SceneGraphEvent::CursorLeft => state.capture.over = false,
             SceneGraphEvent::MouseDown(_) => {
+                // The dispatcher tracks one press. A new button replaces the old one.
+                state.capture.cancel_tools(true, || inputs.time);
                 state.capture.press = None;
                 state.capture.over = true;
             }
             SceneGraphEvent::CursorMoved(_) | SceneGraphEvent::MouseWheel(_) => {
                 state.capture.over = true
             }
-            SceneGraphEvent::MouseUp(_)
-            | SceneGraphEvent::MouseCancel(_)
-            | SceneGraphEvent::WindowFocused(false) => released = true,
+            SceneGraphEvent::WindowFocused(false) => {
+                // The dispatcher usually sends MouseCancel first.
+                if !released {
+                    state.capture.cancel_tools(true, || inputs.time);
+                }
+                released = true;
+            }
             _ => {}
         }
         let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
@@ -213,7 +257,8 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                         id.panel
                             .as_ref()
                             .is_none_or(|key| plot.identity.panel_key() == *key)
-                            && (plot.layers.iter()).any(|layer| layer.component == id.id)
+                            && (plot.layers.iter())
+                                .any(|layer| !layer.suppressed && layer.component == id.id)
                     };
                     for plot in state.plots.iter().filter(layers) {
                         let (marks, texts) = domains(plot);
@@ -222,7 +267,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
-                    state.capture.press = match plot {
+                    let target = match plot {
                         Some(i) => Some(Press::Plot(state.plots[i].identity.clone())),
                         None if row.mark_id.is_some() => input
                             .event
@@ -232,8 +277,29 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                             .map(Press::Layout),
                         None => None,
                     };
+                    state.capture.press = Some(ActivePress {
+                        target,
+                        button: row.button.clone().expect("a press has a button"),
+                        panel: row.panel.clone(),
+                        recipients: state.capture.visible.clone(),
+                    });
                     released = false;
                 }
+                let press = state.capture.press.as_ref();
+                let recipients = match row.ty.as_str() {
+                    types::MOUSE_UP | types::MOUSE_CANCEL | types::CLICK | types::DOUBLE_CLICK => {
+                        let matching = press.filter(|p| Some(&p.button) == row.button.as_ref());
+                        // A late release of the previous button cannot end the current drag.
+                        released |= matching.is_some()
+                            && matches!(row.ty.as_str(), types::MOUSE_UP | types::MOUSE_CANCEL);
+                        matching.map(|p| &p.recipients)
+                    }
+                    types::CURSOR_MOVED | types::CURSOR_LEFT if press.is_some() => {
+                        press.map(|p| &p.recipients)
+                    }
+                    _ => Some(&state.capture.visible),
+                };
+                row.tool_recipients = Some(recipients.into_iter().flatten().cloned().collect());
                 row.focused = focused;
                 state.capture.push(row);
             }
@@ -360,7 +426,7 @@ fn tab(
 /// Moves the focus of the instances to `next`, with a `blur` row for the instance that loses it
 /// and a `focus` row for the instance that takes it, whose `key` is `key`. A focus of a widget,
 /// which the widgets tool moves, stays where `next` takes nothing from an instance.
-fn move_focus(
+pub(crate) fn move_focus(
     state: &mut ChartAppState,
     next: Option<KeyboardFocus>,
     key: Option<String>,
@@ -405,6 +471,7 @@ fn focus_row(
             key,
             mark_id: Some(id.id),
             focus_panel: id.panel,
+            tool_recipients: Some(state.capture.visible.iter().cloned().collect()),
             focused,
             ..Default::default()
         });
@@ -566,7 +633,7 @@ fn row(
         event.wheel_x = Some(x);
         event.wheel_y = Some(y);
     }
-    let (press, layout) = match &state.capture.press {
+    let (press, layout) = match state.capture.press.as_ref().and_then(|p| p.target.as_ref()) {
         Some(Press::Plot(id)) => (Some(id), None),
         Some(Press::Layout(id)) => (None, Some(id)),
         Some(Press::Cancelled) if event.key.is_none() => {
@@ -638,6 +705,7 @@ fn row(
     event.plot_marks = plot
         .layers
         .iter()
+        .filter(|layer| !layer.suppressed)
         .map(|layer| id(&layer.identity))
         .collect();
     event.plot_facets = (plot.facets.iter())
@@ -651,7 +719,10 @@ fn row(
         .collect();
     // Two texts for each layer, also for a position without data, so the place of a layer
     // among the marks of the plot tells the place of its texts.
-    event.inverted_texts = (plot.layers.iter())
+    event.inverted_texts = plot
+        .layers
+        .iter()
+        .filter(|layer| !layer.suppressed)
         .flat_map(|layer| {
             let position = layer.coords.projection().pointer_position(local);
             [0, 1].map(|dimension| {
@@ -697,10 +768,16 @@ type Texts = Vec<Option<String>>;
 /// The `id` of the mark of each layer of `plot`, and the domains of the scales of the positions
 /// of each layer, as texts: two for each layer, with `None` for a dimension without a scale.
 fn domains(plot: &EvaluatedPlot) -> (Vec<Option<String>>, Vec<Option<Texts>>) {
-    let marks = (plot.layers.iter())
+    let marks = plot
+        .layers
+        .iter()
+        .filter(|layer| !layer.suppressed)
         .map(|layer| layer.identity.given_id().map(String::from))
         .collect();
-    let texts = (plot.layers.iter())
+    let texts = plot
+        .layers
+        .iter()
+        .filter(|layer| !layer.suppressed)
         .flat_map(|layer| {
             [0, 1].map(|dimension| {
                 let domain = layer.coords.scale(dimension)?.domain();

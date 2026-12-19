@@ -32,6 +32,7 @@ plot.field > plot-area { anchor-name: --field; }
     right: 12px;
     justify-self: stretch;
     background: #f1f8f7;
+    color: #113c38;
     border-radius: 6px;
     padding: 6px;
   }

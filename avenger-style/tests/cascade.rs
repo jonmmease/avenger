@@ -1459,20 +1459,33 @@ fn a_widget_takes_the_outline_of_its_focus_rule_and_nothing_else() {
 }
 
 #[test]
-fn a_tool_takes_focus_outline_and_ignores_offset() {
+fn a_tool_passes_text_styles_to_marks_without_a_layout_box() {
     let (mut tree, nodes) = chart();
     let tool = tree.add(nodes.plot, Element::Tool);
     tree.set_id(tool, "mean");
+    let mark = tree.add(tool, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "text", "mark_text");
     let component = tree.add(nodes.plot, Element::Component);
     tree.set_id(component, "badge");
     let computed = styles(
         &with(
-            "tool#mean { offset: 20; } \
+            "tool#mean { offset: 20; display: none; --ink: red; color: var(--ink); font-size: 19px; line-height: 1.75; } \
              component#badge { offset: 20; } \
              tool#mean:focus-visible { outline: 3 solid green; outline-offset: 1; }",
         ),
         &tree,
         &HostInputs::default(),
+    );
+    assert!(computed[tool].is_hidden());
+    assert!(!computed[mark].is_hidden());
+    assert_eq!(computed[mark].number(Property::FontSize), Some(19.0));
+    assert_eq!(
+        computed[mark].color(Property::Color),
+        Some([1., 0., 0., 1.])
+    );
+    assert_eq!(
+        computed[mark].get(Property::LineHeight),
+        computed[tool].get(Property::LineHeight)
     );
     assert_eq!(computed[tool].number(Property::Offset), Some(0.0));
     assert_eq!(computed[component].number(Property::Offset), Some(20.0));
