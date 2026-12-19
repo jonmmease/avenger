@@ -331,3 +331,46 @@ pub fn frame(events: &[Event]) -> RecordBatch {
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }
+
+/// Canonical event names for held-key feedback. Escape cancels, Tab traverses.
+pub fn activation_key(name: &str) -> bool {
+    (name.chars().count() == 1 && !name.trim().is_empty() && !name.chars().any(char::is_control))
+        || matches!(
+            name,
+            "F1" | "F2"
+                | "F3"
+                | "F4"
+                | "F5"
+                | "F6"
+                | "F7"
+                | "F8"
+                | "F9"
+                | "F10"
+                | "F11"
+                | "F12"
+                | "ArrowDown"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "ArrowUp"
+                | "End"
+                | "Home"
+                | "PageDown"
+                | "PageUp"
+                | "Backspace"
+                | "Delete"
+                | "Enter"
+                | "Space"
+                | "Alt"
+                | "CapsLock"
+                | "Control"
+                | "Shift"
+                | "Super"
+                | "MediaPlayPause"
+                | "MediaStop"
+                | "MediaTrackNext"
+                | "MediaTrackPrevious"
+                | "AudioVolumeDown"
+                | "AudioVolumeMute"
+                | "AudioVolumeUp"
+        )
+}

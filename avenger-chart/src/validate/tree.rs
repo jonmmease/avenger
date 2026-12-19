@@ -1308,10 +1308,10 @@ impl proto::Layout {
                 track_size(t, &track_path)?;
             }
         }
-        if self.interactive && self.id.is_empty() {
+        if self.interactive() && self.id.is_empty() {
             return Err(fail(path, "an interactive layout needs an id"));
         }
-        if !self.keys.is_empty() && !self.interactive {
+        if !self.keys.is_empty() && !self.interactive() {
             return Err(fail(path, "layout keys require interactive => TRUE"));
         }
         for (i, key) in self.keys.iter().enumerate() {
