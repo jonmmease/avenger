@@ -890,7 +890,7 @@ impl Pass<'_> {
 
     /// Compare a probe with each candidate (the element type for UNNEST).
     /// Other operators keep their normal signature and coercion rules.
-    fn struct_comparison_type(
+    fn comparison_type(
         &self,
         name: &str,
         operands: &[(Expr, TextRange)],
@@ -915,9 +915,10 @@ impl Pass<'_> {
             let Ty::Array(element) = &values.get(1)?.0 else {
                 return None;
             };
+            // UNNEST compares individual elements. Allow numeric widening
+            // without treating every element of a typed array as a literal.
             values[1] = ((**element).clone(), None);
-        }
-        if !values.iter().any(|(ty, _)| ty.contains_struct()) {
+        } else if !values.iter().any(|(ty, _)| ty.contains_struct()) {
             return None;
         }
         positional_supertype(&values)
@@ -943,9 +944,9 @@ impl Pass<'_> {
         let types: Vec<String> = (operands.iter())
             .map(|(expr, _)| self.type_name(expr, scope))
             .collect();
-        // Align field names and types before ordinary overload resolution.
+        // Align comparison operands before ordinary overload resolution.
         // Keep the original types in diagnostics.
-        let operands = if let Some(ty) = self.struct_comparison_type(name, &operands, scope) {
+        let operands = if let Some(ty) = self.comparison_type(name, &operands, scope) {
             let array = Ty::Array(Box::new(ty.clone()));
             operands
                 .into_iter()

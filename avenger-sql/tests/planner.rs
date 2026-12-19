@@ -1600,6 +1600,8 @@ fn struct_matching_still_requires_compatible_fields() {
 
 #[test]
 fn membership_converts_only_literals_and_reports_the_bad_element() {
+    // Element widening remains legal for explicitly typed, nonliteral arrays.
+    assert!(pass::errors("FROM t |> WHERE 1.5 IN UNNEST(ARRAY<INT64>[x])").is_empty());
     for predicate in [
         "DATE '2025-01-01' IN UNNEST(ARRAY<STRING>['2025-01-01'])",
         "DATE '2025-01-01' IN UNNEST([CAST('2025-01-01' AS STRING)])",

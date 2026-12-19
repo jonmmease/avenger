@@ -1230,13 +1230,6 @@ impl Function {
             if star && bound.is_empty() && !form.signature.args.is_empty() {
                 bound.push((0, Observed::Value(inference::Input::new(Ty::Int64, None))));
             }
-            // IN UNNEST compares scalar elements, so a typed array may
-            // widen for comparison even when a function could not take it.
-            if self.name == "$in_array" {
-                if let Some((_, Observed::Value(input))) = bound.get_mut(1) {
-                    input.literal = true;
-                }
-            }
             match form.signature.resolve(&bound) {
                 Some(resolution) => {
                     if best
