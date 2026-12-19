@@ -802,7 +802,7 @@ impl Pass<'_> {
                 (self.variables.iter()).find(|variable| variable.name.eq_ignore_ascii_case(name));
             if let Some(variable) = declared {
                 if !found.iter().any(|(known, _)| *known == variable.name) {
-                    found.push((variable.name.clone(), variable.ty.clone()));
+                    found.push((variable.name.clone(), variable.ty.data_type().clone()));
                 }
             }
         }
@@ -823,7 +823,7 @@ impl Pass<'_> {
         let wanted = self.instance_bound(&name.id);
         let declared = (self.variables.iter())
             .find(|variable| variable.name.eq_ignore_ascii_case(&wanted))
-            .map(|variable| (variable.name.clone(), variable.ty.clone()));
+            .map(|variable| (variable.name.clone(), variable.ty.data_type().clone()));
         let Some((variable, ty)) = declared else {
             // The variable of a statement that waits has no type in this round.
             let waits = &self.waiting_variables;

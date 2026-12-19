@@ -348,6 +348,13 @@ pub(super) fn is_chart_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
     })
 }
 
+pub(super) fn is_geometry_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
+    schema.is_some_and(|schema| {
+        expr.to_field(schema)
+            .is_ok_and(|(_, field)| library::form::is_geometry(&field))
+    })
+}
+
 fn is_null_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(ScalarValue::Null, _))
 }
@@ -368,15 +375,68 @@ impl Pass<'_> {
 
     /// The GoogleSQL name of the type of `expr`.
     fn type_name(&self, expr: &Expr, scope: Scope) -> String {
-        match self.type_of(expr, scope) {
-            Some(ty) => types::googlesql_name(&ty),
+        match self.field_of(expr, scope) {
+            Some(field) => types::field_name(&field),
             None => "an unknown type".into(),
         }
     }
 
+    /// A nullable field without a name of the type of `expr` in `scope`: its Arrow type, and the
+    /// extension of a geometry.
+    pub(crate) fn field_of(&self, expr: &Expr, scope: Scope) -> Option<Field> {
+        let (_, field) = expr.to_field(scope.schema?).ok()?;
+        Some(match library::form::is_geometry(&field) {
+            true => types::geometry_field("").with_data_type(field.data_type().clone()),
+            false => types::plain(field.data_type().clone()),
+        })
+    }
+
+    /// The type of `expr` in `scope` as resolution sees it: a chart or a geometry by the
+    /// extension of its field, and its Arrow type otherwise.
+    pub(crate) fn observed_ty(&self, expr: &Expr, scope: Scope) -> Option<Ty> {
+        if is_chart_expr(expr, scope.schema) {
+            Some(Ty::Chart)
+        } else if is_geometry_expr(expr, scope.schema) {
+            Some(Ty::Geometry)
+        } else {
+            library::observed_type(expr, &self.type_of(expr, scope)?)
+        }
+    }
+
+    /// The struct constructor `value` with the fields of its geometries: a constructor gives
+    /// each field the storage of its value, without its extension, and a cast to the struct's
+    /// type declares the extension again.
+    fn tagged_struct(&self, value: Expr, scope: Scope) -> Expr {
+        let Expr::ScalarFunction(call) = &value else {
+            return value;
+        };
+        let Some(DataType::Struct(fields)) = self.type_of(&value, scope) else {
+            return value;
+        };
+        if call.name() != "named_struct" || call.args.len() != 2 * fields.len() {
+            return value;
+        }
+        let mut geometry = false;
+        let tagged: Vec<Field> = (fields.iter().zip(call.args.chunks(2)))
+            .map(
+                |(field, pair)| match is_geometry_expr(&pair[1], scope.schema) {
+                    true => {
+                        geometry = true;
+                        types::geometry_field(field.name())
+                            .with_data_type(field.data_type().clone())
+                    }
+                    false => field.as_ref().clone(),
+                },
+            )
+            .collect();
+        match geometry {
+            true => cast(value, DataType::Struct(tagged.into())),
+            false => value,
+        }
+    }
+
     fn observed<'a>(&self, expr: &'a Expr, scope: Scope) -> Option<(Ty, Option<&'a Expr>)> {
-        let ty = library::observed_type(expr, &self.type_of(expr, scope)?)?;
-        Some((ty, Some(expr)))
+        Some((self.observed_ty(expr, scope)?, Some(expr)))
     }
 
     pub(super) fn call_input(
@@ -385,11 +445,7 @@ impl Pass<'_> {
         syntax: Option<&ast::Expr>,
         scope: Scope,
     ) -> Option<library::inference::Input> {
-        let ty = if is_chart_expr(value, scope.schema) {
-            Ty::Chart
-        } else {
-            library::observed_type(value, &self.type_of(value, scope)?)?
-        };
+        let ty = self.observed_ty(value, scope)?;
         let mut input = library::inference::Input::new(ty, Some(value));
         fn annotate(input: &mut library::inference::Input, s: &ast::Expr) {
             input.literal = match &input.ty {
@@ -418,6 +474,9 @@ impl Pass<'_> {
                 ScalarValue::BinaryView(None),
                 Some(field.metadata().clone().into()),
             ));
+        }
+        if *ty == Ty::Geometry && is_null_literal(&expr) {
+            return Some(library::form::null_geometry());
         }
         let current = self.type_of(&expr, scope)?;
         if let Some(empty) = library::typed_empty(&expr, ty) {
@@ -458,7 +517,7 @@ impl Pass<'_> {
         if (ty.contains_struct() || ty.has_general()) && current != DataType::Null {
             return Some(library::structure::positional(expr, ty.arrow()));
         }
-        Some(cast(expr, ty.arrow()))
+        Some(ty.cast(expr))
     }
 
     /// `expr` cast to `ty`, and then to the Arrow type `arrow` when it has another, such as a
@@ -474,6 +533,7 @@ impl Pass<'_> {
         let expr = self.coerce_to(expr, ty, scope)?;
         match self.type_of(&expr, scope) {
             Some(current) if current == *arrow => Some(expr),
+            _ if *ty == Ty::Geometry => Some(ty.cast(expr)),
             _ if ty.contains_struct() || ty.has_general() => {
                 Some(library::structure::positional(expr, arrow.clone()))
             }
@@ -677,7 +737,7 @@ impl Pass<'_> {
                         [self.string_literal(&format!("_field_{}", index + 1)), value]
                     })
                     .collect();
-                Some(core::named_struct(args))
+                Some(self.tagged_struct(core::named_struct(args), scope))
             }
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
@@ -716,17 +776,21 @@ impl Pass<'_> {
                 // as a literal, is declared as a value that can be NULL. A placeholder is
                 // nullable until a run binds its value, which can make the column never NULL, so
                 // the subquery of a plan that holds one is declared so too.
-                // The physical plan of a subquery drops the extension name of a chart, which the
-                // subquery of a chart declares again.
+                // The physical plan of a subquery drops the extension name of a chart or of a
+                // geometry, which the subquery of one declares again.
                 let field = subquery.subquery.schema().field(0).clone();
                 let nullable = field.is_nullable()
                     && crate::functions::widget::placeholders(&subquery.subquery).is_empty();
                 let value = Expr::ScalarSubquery(subquery);
-                match (crate::functions::composition::is_chart(&field), nullable) {
-                    (true, _) => Some(crate::library::subquery::chart(value)),
-                    (false, true) => Some(value),
-                    (false, false) => Some(crate::library::subquery::nullable(value)),
-                }
+                let value = match (crate::functions::composition::is_chart(&field), nullable) {
+                    (true, _) => return Some(crate::library::subquery::chart(value)),
+                    (false, true) => value,
+                    (false, false) => crate::library::subquery::nullable(value),
+                };
+                Some(match library::form::is_geometry(&field) {
+                    true => library::form::as_geometry(value),
+                    false => value,
+                })
             }
             ast::Expr::ExistsExpr(exists) => {
                 let (rows, read) =
@@ -2123,7 +2187,12 @@ impl Pass<'_> {
                         ty: Some(field.data_type().clone()),
                     },
                 );
-                Some(core::get_field(base, field.name().as_str()))
+                let value = core::get_field(base, field.name().as_str());
+                // The read of a field has the storage of the field, without its extension.
+                Some(match library::form::is_geometry(field) {
+                    true => library::form::as_geometry(value),
+                    false => value,
+                })
             }
             [] => {
                 self.error(
@@ -2195,7 +2264,12 @@ impl Pass<'_> {
                 return None;
             }
         }
-        Some(mode.element(base, index))
+        let element = mode.element(base, index);
+        // An element has the storage of the array's elements, without their extension.
+        Some(match Ty::of_arrow(&ty) {
+            Some(Ty::Array(of)) if *of == Ty::Geometry => library::form::as_geometry(element),
+            _ => element,
+        })
     }
 
     fn prefix(&mut self, prefix: &ast::PrefixExpr, scope: Scope) -> Option<Expr> {
@@ -2993,7 +3067,10 @@ impl Pass<'_> {
             .collect();
         let value = Expr::Case(Case::new(base, when_then, Some(Box::new(otherwise))));
         Some(match scope.schema {
-            Some(schema) => library::conditional::chart_case(value, schema),
+            Some(schema) => library::conditional::geometry_case(
+                library::conditional::chart_case(value, schema),
+                schema,
+            ),
             None => value,
         })
     }
@@ -3053,6 +3130,25 @@ impl Pass<'_> {
         let ty = self.cast_target(&target)?;
         let value = self.typed_child(&cast_expr.expr()?, Some(&ty), scope)?;
         let from = self.type_of(&value, scope)?;
+        // A geometry casts to no other type and from none: its functions read and write its
+        // well-known binary.
+        match (is_geometry_expr(&value, scope.schema), ty == Ty::Geometry) {
+            (true, true) => return Some(value),
+            (false, true) if from == DataType::Null => return Some(library::form::null_geometry()),
+            (false, false) => {}
+            (_, to) => {
+                let (found, wanted) = match to {
+                    true => (types::googlesql_name(&from), "GEOMETRY".to_string()),
+                    false => ("GEOMETRY".to_string(), ty.to_string()),
+                };
+                self.report(range, format!("Invalid cast from {found} to {wanted}"))
+                    .help(
+                        "a GEOMETRY casts to no other type: ST_GeomFromWKB reads a geometry from \
+                         its well-known binary, and ST_AsBinary gives it",
+                    );
+                return None;
+            }
+        }
         let target = Self::refine_interval(ty.arrow(), &from);
         let castable = !is_chart_expr(&value, scope.schema)
             && Ty::of_arrow(&from).is_some_and(|source| {
@@ -3323,14 +3419,14 @@ impl Pass<'_> {
             );
             return None;
         }
-        Some(Self::constructed_struct(args, declared))
+        Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
     // DataFusion's named_struct keeps physical types but drops the chart
     // annotation on a field. Restore the checked schema in that case.
     fn constructed_struct(args: Vec<Expr>, fields: Vec<(String, Ty)>) -> Expr {
         let expr = core::named_struct(args);
-        if fields.iter().any(|(_, ty)| *ty == Ty::Chart) {
+        if (fields.iter()).any(|(_, ty)| matches!(ty, Ty::Chart | Ty::Geometry)) {
             library::structure::positional(expr, Ty::Struct(fields).arrow())
         } else {
             expr
@@ -3406,7 +3502,7 @@ impl Pass<'_> {
             }
             args.extend([self.string_literal(&name), value]);
         }
-        Some(Self::constructed_struct(args, declared))
+        Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
     /// The sort keys of an `ORDER BY` in `scope`.

@@ -1,7 +1,7 @@
 //! The conditional functions.
 
 use datafusion::{
-    arrow::datatypes::DataType,
+    arrow::datatypes::{DataType, Field},
     common::DFSchema,
     functions::expr_fn as f,
     logical_expr::{case, cast, lit, when, Expr, ExprSchemable},
@@ -13,7 +13,26 @@ use super::Function;
 /// arm from BinaryView to Binary. Restore the chart field only if every
 /// non-null result came from a chart.
 pub(crate) fn chart_case(value: Expr, schema: &DFSchema) -> Expr {
-    fn all_charts<'a>(branches: impl Iterator<Item = &'a Expr>, schema: &DFSchema) -> bool {
+    if all_tagged(&value, schema, crate::functions::composition::is_chart) {
+        super::subquery::chart(cast(value, DataType::BinaryView))
+    } else {
+        value
+    }
+}
+
+/// A conditional of geometries with the extension of a geometry, which a `CASE` drops.
+pub(crate) fn geometry_case(value: Expr, schema: &DFSchema) -> Expr {
+    if all_tagged(&value, schema, super::form::is_geometry) {
+        super::form::as_geometry(value)
+    } else {
+        value
+    }
+}
+
+/// Whether each result of the conditional `value` that is not a `NULL` has a field that
+/// `tagged` holds for, and one result has.
+fn all_tagged(value: &Expr, schema: &DFSchema, tagged: fn(&Field) -> bool) -> bool {
+    let all_charts = |branches: &mut dyn Iterator<Item = &Expr>| -> bool {
         let mut chart = false;
         for mut expr in branches {
             while let Expr::Cast(cast) = expr {
@@ -28,31 +47,21 @@ pub(crate) fn chart_case(value: Expr, schema: &DFSchema) -> Expr {
             if matches!(expr, Expr::Literal(v, _) if v.is_null()) {
                 continue;
             }
-            if !expr
-                .to_field(schema)
-                .is_ok_and(|(_, f)| crate::functions::composition::is_chart(&f))
-            {
+            if !expr.to_field(schema).is_ok_and(|(_, f)| tagged(&f)) {
                 return false;
             }
             chart = true;
         }
         chart
-    }
-    let chart = match &value {
+    };
+    match value {
         Expr::Case(case) => all_charts(
-            case.when_then_expr
-                .iter()
+            &mut (case.when_then_expr.iter())
                 .map(|(_, then)| then.as_ref())
                 .chain(case.else_expr.as_deref()),
-            schema,
         ),
-        Expr::ScalarFunction(call) => all_charts(call.args.iter(), schema),
+        Expr::ScalarFunction(call) => all_charts(&mut call.args.iter()),
         _ => false,
-    };
-    if chart {
-        super::subquery::chart(cast(value, DataType::BinaryView))
-    } else {
-        value
     }
 }
 

@@ -12,7 +12,7 @@ use avenger_sql::{
     analysis::{Member, MemberKind},
     catalog::{InformationSchema, Table},
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
-    types::{arrow_type, googlesql_name},
+    types::{self, arrow_type, googlesql_name},
 };
 use avenger_sql_language::FileRole;
 use avenger_sql_syntax::{
@@ -409,7 +409,7 @@ impl Rows {
                 name.as_str().into(),
                 (index as i64 + 1).into(),
                 yes(field.is_nullable()),
-                googlesql_name(field.data_type()).into(),
+                types::field_name(field).into(),
                 "NO".into(),
                 yes(partition),
             ]);
@@ -420,7 +420,7 @@ impl Rows {
             row.extend([
                 name.as_str().into(),
                 name.as_str().into(),
-                googlesql_name(field.data_type()).into(),
+                types::field_name(field).into(),
                 description.into(),
             ]);
             self.column_field_paths.push(row);
@@ -744,8 +744,8 @@ fn has_alias(ty: &ast::Type) -> bool {
 
 /// The GoogleSQL name of the type `ty`, or its text when it names no type.
 fn type_name(ty: &ast::Type) -> String {
-    match arrow_type(ty) {
-        Ok(data_type) => googlesql_name(&data_type),
+    match types::field(ty) {
+        Ok(field) => types::field_name(&field),
         Err(_) => match ty {
             ast::Type::ArrayType(a) if a.ty().is_some() => {
                 format!("ARRAY<{}>", type_name(&a.ty().unwrap()))

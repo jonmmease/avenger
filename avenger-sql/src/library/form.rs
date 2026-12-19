@@ -22,9 +22,43 @@
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use datafusion::arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
+use datafusion::{
+    common::ScalarValue,
+    logical_expr::{expr::Cast, Expr},
+};
 
 use super::DatePart;
 use crate::types;
+
+pub(crate) use crate::types::{geometry_field, is_geometry};
+
+/// A `NULL` geometry, whose literal has the metadata of [`geometry_field`]: a cast of a `NULL`
+/// to the storage of a geometry has no extension.
+pub(crate) fn null_geometry() -> Expr {
+    Expr::Literal(
+        ScalarValue::BinaryView(None),
+        Some(geometry_field("").metadata().clone().into()),
+    )
+}
+
+/// `value` as a geometry: a cast to the field of [`geometry_field`]. A cast to the storage of a
+/// geometry and a `CASE` both drop the extension of their input, and a cast to a field keeps the
+/// extension of the field.
+pub(crate) fn as_geometry(value: Expr) -> Expr {
+    Expr::Cast(Cast::new_from_field(
+        Box::new(value),
+        Arc::new(geometry_field("")),
+    ))
+}
+
+/// `value` cast to the type of `field`, which a written type gives: a geometry keeps its
+/// extension.
+pub(crate) fn cast_to_field(value: Expr, field: &Field) -> Expr {
+    Expr::Cast(Cast::new_from_field(
+        Box::new(value),
+        Arc::new(field.clone().with_name("")),
+    ))
+}
 
 /// A type of a form.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +73,8 @@ pub enum Ty {
     /// A chart of avenger's functions, the result of a mark or a composition: `BYTES` of the
     /// chart's message, in a field with the chart's extension.
     Chart,
+    /// A geometry: `BYTES` of its well-known binary, in a field with a GeoArrow extension.
+    Geometry,
     Date,
     Time,
     Datetime,
@@ -141,17 +177,32 @@ impl Ty {
         }
     }
 
-    pub(crate) fn of_field(field: &Field) -> Option<Self> {
+    /// The type of a value of `field`: a chart or a geometry by its extension, and the type of
+    /// its Arrow type otherwise, as [`Ty::of_arrow`] gives it.
+    pub fn of_field(field: &Field) -> Option<Self> {
         if crate::functions::composition::is_chart(field) {
             Some(Ty::Chart)
+        } else if is_geometry(field) {
+            Some(Ty::Geometry)
         } else {
             Self::of_arrow(field.data_type())
         }
     }
 
-    fn field(&self, name: &str) -> Field {
+    /// `value` cast to the type, which has no variables. A geometry keeps its extension.
+    pub(crate) fn cast(&self, value: Expr) -> Expr {
+        match self {
+            Ty::Geometry => as_geometry(value),
+            _ => datafusion::logical_expr::cast(value, self.arrow()),
+        }
+    }
+
+    /// A nullable field `name` of the type, with the extension of a chart or of a geometry.
+    pub(crate) fn field(&self, name: &str) -> Field {
         if *self == Ty::Chart {
             avenger_chart::chart_field(name, true)
+        } else if *self == Ty::Geometry {
+            geometry_field(name)
         } else {
             Field::new(name, self.arrow(), true)
         }
@@ -215,7 +266,7 @@ impl Ty {
             Ty::Bool => DataType::Boolean,
             Ty::String => DataType::Utf8View,
             Ty::Bytes => DataType::Binary,
-            Ty::Chart => DataType::BinaryView,
+            Ty::Chart | Ty::Geometry => DataType::BinaryView,
             Ty::Date => DataType::Date32,
             Ty::Time => DataType::Time64(TimeUnit::Microsecond),
             Ty::Datetime => types::datetime(),
@@ -270,6 +321,7 @@ impl fmt::Display for Ty {
             Ty::String => f.write_str("STRING"),
             Ty::Bytes => f.write_str("BYTES"),
             Ty::Chart => f.write_str("CHART"),
+            Ty::Geometry => f.write_str("GEOMETRY"),
             Ty::Date => f.write_str("DATE"),
             Ty::Time => f.write_str("TIME"),
             Ty::Datetime => f.write_str("DATETIME"),
@@ -872,6 +924,7 @@ impl<'a> Parser<'a> {
             "STRING" => Ty::String,
             "BYTES" => Ty::Bytes,
             "CHART" => Ty::Chart,
+            "GEOMETRY" => Ty::Geometry,
             "DATE" => Ty::Date,
             "TIME" => Ty::Time,
             "DATETIME" => Ty::Datetime,

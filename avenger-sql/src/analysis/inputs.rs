@@ -280,7 +280,7 @@ impl Pass<'_> {
                     .iter()
                     .find(|p| p.row && col.definition == Some(p.definition))
                 {
-                    col.ty = p.ty.clone();
+                    col.ty = p.ty.as_ref().map(|ty| ty.data_type().clone());
                     reads_rows = true;
                 }
             }
@@ -316,7 +316,7 @@ impl Pass<'_> {
             }
             let mut usage = name.clone();
             if let super::Definition::Column(col) = &mut usage.definition {
-                col.ty = param.ty.clone();
+                col.ty = param.ty.as_ref().map(|ty| ty.data_type().clone());
             }
             self.model.names.push(usage);
         }

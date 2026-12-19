@@ -32,7 +32,7 @@ impl TypeScope {
         &self,
         aliases: &Resolver<'_>,
         syntax: &ast::Type,
-    ) -> Result<datafusion::arrow::datatypes::DataType, TypeError> {
+    ) -> Result<datafusion::arrow::datatypes::Field, TypeError> {
         if self.0.is_empty() {
             return aliases.resolve(syntax);
         }
@@ -43,7 +43,7 @@ impl TypeScope {
                 "A chart cannot be a private state type",
             ));
         }
-        Ok(ty.arrow())
+        Ok(ty.field(""))
     }
 
     pub(super) fn resolve(
@@ -345,7 +345,7 @@ impl Generics {
                     .resolve(&syntax)
                     .map_err(|e| pass.error(e.range, e.message))
                     .ok()?;
-                let ty = Ty::of_arrow(&data)?;
+                let ty = Ty::of_field(&data)?;
                 if let Some(first) = allowed.iter().position(|other| same_type(&ty, other)) {
                     pass.report(
                         syntax.range(),

@@ -268,6 +268,12 @@ A typed null reaches the body, so `APPLY(CAST(NULL AS INT64), x -> IFNULL(x, 7))
 
 Use a whole number of days or months for dates, a fixed duration for timestamps and either fixed time or months for civil datetimes. Unlike GoogleSQL, Avenger treats 24 hours as one day and combines day and clock fields into a single fixed duration. A nonzero month component cannot mix with fixed time. For monthly buckets, compare the input day and time to the original anchor before clamping the result day. Two month ends count as the same day. For example, February 29, 2024 starts a monthly bucket anchored on January 31 but still belongs to January's bucket for a January 30 anchor.
 
+## Geometry
+
+A column of well-known binary whose field has the GeoArrow extension `geoarrow.wkb` has the type `GEOMETRY`, which is separate from `BYTES`. A script writes the type where it writes any other: a parameter or the result of a function, a variable, a column of a typed table, a field of a struct, an element of an array and a type alias. A conditional, a field read, an array element and a subquery keep the type.
+
+`ST_GeomFromWKB(bytes)` reads a geometry from its well-known binary, with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
+
 ## Window functions
 
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.

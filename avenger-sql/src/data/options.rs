@@ -1346,9 +1346,7 @@ pub(crate) fn column_list(
 pub(crate) fn column_list_with(
     list: &ast::ColumnList,
     diagnostics: &mut Vec<Diagnostic>,
-    resolve: impl Fn(
-        &ast::Type,
-    ) -> Result<datafusion::arrow::datatypes::DataType, crate::types::TypeError>,
+    resolve: impl Fn(&ast::Type) -> Result<Field, crate::types::TypeError>,
 ) -> Vec<ColumnDef> {
     let mut columns: Vec<ColumnDef> = Vec::new();
     for column in list.column_defs() {
@@ -1375,7 +1373,7 @@ pub(crate) fn column_list_with(
         let nullable = column.not_kw().is_none();
         let options = column_syntax(column.options().as_ref(), diagnostics);
         columns.push(ColumnDef {
-            field: Field::new(text, ty, nullable),
+            field: ty.with_name(text).with_nullable(nullable),
             range: name.range(),
             description: options.description.flatten(),
             channel: (options.channel.into_iter())

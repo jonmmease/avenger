@@ -380,7 +380,16 @@ fn channel_arg(
                 "{kind}(NULL) of `{channel}` has no type: cast the NULL, or leave out the channel"
             );
         }
-        Expr::Literal(value, _) => ChannelArg::Value(value.to_array_of_size(1)?),
+        // A constant geometry is a column of the data, which keeps the extension of its field: a
+        // value of a channel has none.
+        Expr::Literal(value, metadata)
+            if !metadata.as_ref().is_some_and(|metadata| {
+                (metadata.inner().get("ARROW:extension:name"))
+                    .is_some_and(|name| name.starts_with("geoarrow."))
+            }) =>
+        {
+            ChannelArg::Value(value.to_array_of_size(1)?)
+        }
         argument => {
             let column = match data.iter().position(|known| known == argument) {
                 Some(index) => fields[index].name().clone(),
