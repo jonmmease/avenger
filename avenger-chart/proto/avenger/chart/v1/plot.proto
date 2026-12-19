@@ -35,6 +35,8 @@ message Scope {
   optional string module = 5;
   // Authored tokens on this occurrence only.
   repeated string classes = 6;
+  // Held keys that give this focus owner CSS :active feedback.
+  repeated string activation_keys = 7;
 }
 
 // A Cartesian plot: its options and its layers.

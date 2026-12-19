@@ -647,6 +647,13 @@ pub fn valid_scope_id(id: &str) -> bool {
 /// Check the identity and class tokens of each layer or view scope.
 fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     for (index, scope) in scopes.iter().enumerate() {
+        if scope.activation_keys.iter().enumerate().any(|(i, k)| {
+            !scope.focusable()
+                || !crate::events::activation_key(k)
+                || scope.activation_keys[..i].contains(k)
+        }) {
+            return Err(fail(path, "invalid activation keys on scope"));
+        }
         if proto::Focus::try_from(scope.focus).is_err() {
             return Err(fail(path, "unknown scope focus policy"));
         }

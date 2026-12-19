@@ -163,7 +163,7 @@ The language supports these selectors:
 - The combinators ` `, `>`, `+`, and `~`
 - `:is()`, `:where()`, `:not()`, and `:has()`, with selector lists that are not forgiving: an invalid selector in the list makes the rule invalid
 - `:root`, `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, the `of S` argument of both, and the `-of-type` forms of each
-- `:focus-visible`, the only interaction pseudo-class
+- `:hover`, `:active`, and `:focus-visible`
 - Nested rules, with `&` or without it
 
 A selector that names an element outside the style tree is an error, as is an attribute that the element does not have, or an attribute that no element has when the compound selector names no element. Element names and attribute names are case-sensitive. A class or an id that is not a CSS identifier needs CSS escapes, such as `#\31 st` for the id `1st`.
@@ -172,7 +172,22 @@ A selector that names an element outside the style tree is an error, as is an at
 
 The checks of elements, attributes, and focus apply to each alternative of `:is()` and `:where()` with the rest of its compound selector, and to a nested rule with its parent in place of `&`, so `title { &[type=bar] { ... } }` is an error, as `title[type=bar]` is, and so is `title { &:focus-visible { ... } }`.
 
-The language does not support pseudo-elements, `:empty`, interaction pseudo-classes such as `:hover`, `:active`, and `:focus`, other pseudo-classes such as `:link` or `:checked`, or namespaces. An unsupported pseudo-class is an error with a hint: `:focus` suggests `:focus-visible`, and `:hover` suggests styling the marks of a selection with a selection condition.
+The language does not support pseudo-elements, `:empty`, `:focus`, `:link`, `:checked` or namespaces. Use `:focus-visible` for the focus outline.
+
+### Pointer and keyboard feedback
+
+```css
+mark[type=bar]:hover { fill: orange; }
+layout:hover { background: #eef2ff; }
+component.primary:active mark[role=face] { fill: #184584; }
+component.primary:hover:active text-box { color: white; }
+```
+
+A pointer over one bar highlights that datum. A rule on a hovered ancestor can style every matching descendant. Hover follows the pointer as a view resizes or its rows change. A primary press keeps its original target active through drag-out and re-entry until release or cancellation. Use explicit `keys` for data that reorders. Unkeyed instances use the row index. A component or tool can also declare `activation_keys` for keyboard feedback. Pointer and keyboard presses are independent. Escape and cancellation clear the pressed state.
+
+Interaction selectors support self, child and descendant matching. They cannot use sibling combinators, `:has()` or filtered positional lists. Only paint can change. Use `color`, `fill`, `stroke`, `opacity`, `fill-opacity`, `stroke-opacity`, `background` or `border-color` where supported. Use `outline-color` with `:focus-visible`. Static custom properties can supply values but interaction rules cannot declare them. The usual cascade applies. For example, overriding a SQL fill encoding requires `fill: orange !important`.
+
+Passive layout boxes can respond without an event ID. Explicit `interactive => FALSE` excludes a mark or layout from direct targeting. Paint never changes event capture or hit geometry. Static images use the resting style.
 
 ## At-rules
 

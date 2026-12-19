@@ -604,7 +604,7 @@ message Layout {
   // Style classes of the layout.
   repeated string classes = 18;
   // Capture hits behind children. Requires an id.
-  bool interactive = 19;
+  optional bool interactive = 19;
   // Columns that identify each occurrence.
   repeated string keys = 20;
   repeated PartitionValue key_values = 21;

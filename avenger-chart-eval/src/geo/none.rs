@@ -22,7 +22,9 @@ pub(crate) fn canvas_shapes(
     _scale: f64,
     _translate: [f64; 2],
 ) -> Result<Vec<Drawn>> {
-    Err(crate::EvalError::Unsupported("a canvas shape without the `geo` feature".into()).into())
+    Err(crate::EvalError::Unsupported(
+        "a canvas shape without the `geo` feature".into(),
+    ))
 }
 
 /// No geo plots.

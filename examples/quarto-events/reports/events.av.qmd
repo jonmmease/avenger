@@ -213,7 +213,7 @@ FROM penguins
 
 ## Components that share a part
 
-The `steppers` module builds `stepper` from one private knob and `range_stepper` from two. Press Tab to focus each end of the range in turn. Use the arrow keys to change the focused value, or click its minus or plus button. Each knob gets its own focus ring and handles its own keys.
+The `steppers` module builds `stepper` from one private knob and `range_stepper` from two. Press Tab to focus each end of the range in turn. Use the arrow keys to change the focused value, or click its minus or plus button. Each knob gets its own focus ring and handles its own keys. The stylesheet highlights a button under the pointer and shades the knob while you hold an arrow key or press the mouse.
 
 ```{avenger-sql}
 DECLARE lightest FLOAT64;

@@ -719,9 +719,7 @@ impl<'a> Walk<'a> {
                 let place = format!("{place}.{kind}");
                 let own = self.add(inherited, partition, &path)?;
                 let box_index = self.tree.boxes.len();
-                if matches!(container, Node::Component(_))
-                    || matches!(container,Node::Layout(p) if p.interactive)
-                {
+                if matches!(container, Node::Component(_) | Node::Layout(_)) {
                     self.tree.boxes.push(BoxRef {
                         path: path.clone(),
                         node: container,
@@ -761,7 +759,7 @@ impl<'a> Walk<'a> {
                 if !id.is_empty() {
                     let mut partition = partition;
                     if let Node::Layout(panel) = container {
-                        if panel.interactive {
+                        if panel.interactive() {
                             self.tree.boxes[box_index].target = Some(self.tree.nodes.len());
                         }
                         let schema = panel

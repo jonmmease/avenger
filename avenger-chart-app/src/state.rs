@@ -381,6 +381,7 @@ pub(crate) fn wrote(owner: &Identity, clause: &Clause) -> bool {
 /// The state of a chart app: the chart, prepared to evaluate at any size with the views of its
 /// scales, the clauses of its selections, and its modes, and the plots of its last evaluation.
 pub struct ChartAppState {
+    pub(crate) interaction: crate::interaction::Interaction,
     pub(crate) evaluator: ChartEvaluator,
     /// The tools of the chart's plots and layers.
     declarations: Vec<Declaration>,
@@ -449,6 +450,7 @@ impl ChartAppState {
         let declarations = declarations(&chart);
         let editors = updates.initial_editors(&chart);
         Ok(Self {
+            interaction: Default::default(),
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
             plots: Vec::new(),
@@ -542,6 +544,12 @@ impl ChartAppState {
     /// inputs or refreshing. Only a focused chart can autofocus a newly mounted field.
     pub fn set_host_focused(&mut self, focused: bool) {
         self.host_focused = focused;
+    }
+
+    /// A scrolling host changed the canvas under a stationary pointer. Recheck
+    /// CSS on the next refresh without injecting a move into the event log.
+    pub fn set_style_pointer(&mut self, at: [f32; 2]) {
+        self.interaction.reposition(at);
     }
 
     /// The keys that the chart keeps from its page after its last inputs, as

@@ -148,7 +148,7 @@ pub(crate) fn draw(
                 marks.push((*id, mark.into()));
                 (None, "text_box")
             }
-            Node::Layout(p) => (p.interactive.then_some(p), "layout"),
+            Node::Layout(p) => (p.interactive().then_some(p), "layout"),
 
             Node::Component(_) => (None, "component"),
             _ => continue,

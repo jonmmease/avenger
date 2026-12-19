@@ -1,5 +1,7 @@
 //! The preparation of a chart, which reads it once, and its evaluation at a size.
 
+mod interaction;
+pub use interaction::{Hit, InteractionScene};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -68,6 +70,7 @@ const OVERFLOW_TOLERANCE: f32 = 0.5;
 /// A chart evaluated at one size: its scene, the rows behind its marks, its plots, and the
 /// warnings of preparing and evaluating it.
 pub struct EvaluatedChart {
+    pub interaction: Option<InteractionScene>,
     pub scene: SceneGraph,
     /// The rows of each mark's table that draw its instances, by the mark's name.
     pub data: SceneData,
@@ -737,11 +740,16 @@ impl ChartEvaluator {
             }
         }
 
+        let dynamic = styles.has_interactions();
+        let mut interaction = dynamic.then(|| {
+            InteractionScene::new(self, &resolved, styles, host, &prepared.lowered, &solution)
+        });
         let mut marks: Vec<SceneMark> = Vec::new();
         marks.extend(backdrop(
             "background",
             &styles[self.nodes.chart],
             [0.0, 0.0, canvas.width, canvas.height],
+            dynamic,
             BorderPaint::Centered,
         ));
         let mut parts = Vec::new();
@@ -753,6 +761,7 @@ impl ChartEvaluator {
                         name,
                         &styles[*id],
                         [r.x, r.y, r.width, r.height],
+                        dynamic,
                         BorderPaint::Inside,
                     )
                     .into_iter()
@@ -927,6 +936,19 @@ impl ChartEvaluator {
                     }
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
+                if let Some(css) = interaction.as_mut().filter(|_| !drawn.is_empty()) {
+                    css.layer(
+                        &rows,
+                        layer,
+                        prepared
+                            .lowered
+                            .order
+                            .get(&SlabId::Plot(plot_index))
+                            .copied()
+                            .unwrap_or_default(),
+                        &drawn,
+                    )?;
+                }
                 let interactive = layer.layer.interactive();
                 interactive_plot |= !suppressed && (interactive || !layer.layer.tools().is_empty());
                 for mut drawn in drawn {
@@ -998,6 +1020,7 @@ impl ChartEvaluator {
                     &format!("{}/background", plot_ref.name),
                     &styles[self.nodes.plot_areas[plot_index]],
                     [rect.x, rect.y, rect.width, rect.height],
+                    dynamic,
                     if plot_ref.host.is_none() {
                         BorderPaint::Centered
                     } else {
@@ -1159,7 +1182,11 @@ impl ChartEvaluator {
         self.measured = Some(measured);
         self.sizes = sizes;
         self.fitted = positions;
+        if let Some(css) = &mut interaction {
+            css.finish(&plots, &data, &marks);
+        }
         Ok(EvaluatedChart {
+            interaction,
             scene: SceneGraph {
                 marks,
                 width: canvas.width,
@@ -2624,6 +2651,7 @@ fn backdrop(
     name: &str,
     style: &ComputedStyle,
     rect: [f32; 4],
+    dynamic: bool,
     paint: BorderPaint,
 ) -> Option<SceneMark> {
     let fill = style_color(style, Property::Background);
@@ -2633,8 +2661,8 @@ fn backdrop(
         .is_some_and(|line| line != "none")
         .then(|| style.color(Property::BorderColor))
         .flatten()
-        .filter(|color| width > 0.0 && color[3] > 0.0);
-    if fill[3] == 0.0 && border.is_none() {
+        .filter(|color| width > 0.0 && (dynamic || color[3] > 0.0));
+    if !dynamic && fill[3] == 0.0 && border.is_none() {
         return None;
     }
     let [x, y, width_, height] = rect;

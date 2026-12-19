@@ -338,6 +338,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &[],
     },
     FileOption {
+        name: "activation_keys",
+        ty: OptionType::StringArray,
+        required: false,
+        places: &[OptionPlace::Component],
+        formats: &[],
+        meaning: "Keys that give a focused component or tool :active styling while held.",
+        values: &[],
+    },
+    FileOption {
         name: "focus_ring",
         ty: OptionType::Bool,
         required: false,

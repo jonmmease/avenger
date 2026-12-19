@@ -59,21 +59,27 @@ impl PrecomputedHash for Name {
     }
 }
 
-/// The only interaction pseudo-class of the style language.
+/// Interaction pseudo-classes of the style language.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PseudoClass {
+    Hover,
+    Active,
     FocusVisible,
 }
 
 impl ToCss for PseudoClass {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
-        dest.write_str(":focus-visible")
+        dest.write_str(match self {
+            Self::Hover => ":hover",
+            Self::Active => ":active",
+            Self::FocusVisible => ":focus-visible",
+        })
     }
 }
 
 impl NonTSPseudoClass for PseudoClass {
     fn is_active_or_hover(&self) -> bool {
-        false
+        matches!(self, Self::Hover | Self::Active)
     }
 
     fn is_user_action_state(&self) -> bool {
@@ -154,9 +160,11 @@ impl<'i> Parser<'i> for Hooks {
         &self,
         name: &str,
     ) -> Result<PseudoClass, ParseError<Self::Error>> {
-        match name.eq_ignore_ascii_case("focus-visible") {
-            true => Ok(PseudoClass::FocusVisible),
-            false => Err(ParseError::custom(SelectorError::PseudoClass(
+        match name.to_ascii_lowercase().as_str() {
+            "hover" => Ok(PseudoClass::Hover),
+            "active" => Ok(PseudoClass::Active),
+            "focus-visible" => Ok(PseudoClass::FocusVisible),
+            _ => Err(ParseError::custom(SelectorError::PseudoClass(
                 name.to_string(),
             ))),
         }
@@ -270,12 +278,6 @@ pub(crate) fn non_identifier_id(text: &str) -> Option<(String, Option<String>)> 
 fn pseudo_class_message(name: &str) -> (String, Option<String>) {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
-        "hover" | "active" => (
-            format!(
-                "`:{name}` is not supported; the only interaction pseudo-class is :focus-visible"
-            ),
-            Some("style the marks of a selection with a selection condition".to_string()),
-        ),
         "focus" | "focus-within" => (
             format!("`:{name}` is not supported"),
             Some("use :focus-visible".to_string()),
@@ -402,7 +404,9 @@ fn compound_facts(
                 }
                 own.focus_visible = true;
             }
-            Component::Root | Component::Nth(_) => {}
+            Component::NonTSPseudoClass(PseudoClass::Hover | PseudoClass::Active)
+            | Component::Root
+            | Component::Nth(_) => {}
             Component::NthOf(nth) => {
                 for selector in nth.selectors() {
                     check_selector(selector, Context::Inner, true)?;
@@ -473,4 +477,52 @@ fn unknown(name: &str) -> Problem {
         true => problem.with_help(format!("select the marks with mark[type={name}]")),
         false => problem,
     }
+}
+
+/// Inspect the parsed selectors (including nested functional arguments) after
+/// expanding nesting. A change of state can only affect the node and its subtree.
+pub(crate) fn interaction(list: &SelectorList<Selectors>) -> Result<bool, Problem> {
+    fn inspect(selector: &Selector<Selectors>, dynamic: &mut bool, relational: &mut bool) {
+        use selectors::parser::Combinator;
+        for part in selector.iter_raw_match_order() {
+            match part {
+                Component::NonTSPseudoClass(PseudoClass::Active | PseudoClass::Hover) => {
+                    *dynamic = true
+                }
+                Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling) => {
+                    *relational = true
+                }
+                Component::Has(args) => {
+                    *relational = true;
+                    for arg in args.iter() {
+                        inspect(&arg.selector, dynamic, relational);
+                    }
+                }
+                Component::Is(args) | Component::Where(args) | Component::Negation(args) => {
+                    for arg in args.slice() {
+                        inspect(arg, dynamic, relational);
+                    }
+                }
+                Component::NthOf(args) => {
+                    *relational = true;
+                    for arg in args.selectors() {
+                        inspect(arg, dynamic, relational);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut dynamic = false;
+    for selector in list.slice() {
+        let (mut state, mut relational) = (false, false);
+        inspect(selector, &mut state, &mut relational);
+        if state && relational {
+            return Err(Problem::new(
+                "interaction selectors cannot use siblings, :has() or positional selector lists",
+            ));
+        }
+        dynamic |= state;
+    }
+    Ok(dynamic)
 }

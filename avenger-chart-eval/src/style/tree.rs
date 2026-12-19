@@ -56,6 +56,7 @@ pub(crate) struct ToolNode {
     pub owner: avenger_chart::resolve::Occurrence,
     pub chain: Vec<NodeId>,
     pub focus: proto::Focus,
+    pub activation_keys: Vec<String>,
     pub layers: Vec<usize>,
 }
 
@@ -181,6 +182,7 @@ pub(crate) fn build(
                         owner,
                         chain,
                         focus: scope.focus(),
+                        activation_keys: scope.activation_keys.clone(),
                         layers: Vec::new(),
                     });
                     (node, tool)
