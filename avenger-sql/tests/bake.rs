@@ -1250,7 +1250,16 @@ async fn the_geometry_functions_run_in_a_baked_session() {
             ST_AsText(ST_GeometryN(ST_Intersection(ST_Boundary(a), ST_Boundary(b)), 2)) AS crossing,
             ST_AsText(ST_PointN(ST_ExteriorRing(a), -2)) AS corner,
             CAST(ST_NPoints(a) + ST_NumGeometries(ST_Intersection(ST_Boundary(a), ST_Boundary(b)))
-              AS STRING) AS counts",
+              AS STRING) AS counts,
+            ST_AsText(ST_Envelope(ST_Segmentize(ST_SnapToGrid(ST_Affine(a, d, 0, 0, d, 0.2, 0.2), 1), 2)))
+              AS box,
+            ST_AsText(ST_Collect(ST_StartPoint(a), ST_GeomFromText('POINT(1 2)'))) AS collected,
+            ST_AsText(ST_GeomFromWKB(ST_AsBinary(ST_MakePolygon(ST_AddPoint(
+              ST_GeomFromText('LINESTRING(0 0,1 0,1 1)'), ST_MakePoint(0, 0)))))) AS made,
+            CONCAT(ST_GeometryType(a), CAST(ST_Dimension(a) + ST_NRings(a) AS STRING),
+              CAST(ST_IsClosed(a) AND NOT ST_IsEmpty(a) AS STRING),
+              CAST(ST_Perimeter(a) + ST_XMax(a) + ST_Angle(ST_Point(0, d), ST_Point(0, 0), ST_Point(0, d))
+                AS STRING)) AS read",
     )
     .await;
     let row: Vec<_> = batches[0]
@@ -1270,6 +1279,10 @@ async fn the_geometry_functions_run_in_a_baked_session() {
             "'POINT(4 2)'",
             "'POINT(0 4)'",
             "'7'",
+            "'POLYGON((0 0,0 4,4 4,4 0,0 0))'",
+            "'MULTIPOINT((0 0),(1 2))'",
+            "'POLYGON((0 0,1 0,1 1,0 0))'",
+            "'ST_Polygon3true20'",
         ]
     );
 }

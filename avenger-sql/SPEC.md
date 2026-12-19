@@ -274,7 +274,7 @@ A column of well-known binary whose field has the GeoArrow extension `geoarrow.w
 
 `ST_GeomFromWKB(bytes)` reads a geometry from ISO or extended well-known binary (ignoring any EWKB SRID), with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
 
-The geometry functions have the names and the results of PostGIS. A `NULL` argument gives `NULL`.
+The geometry functions have the names and the results of PostGIS. A `NULL` argument gives `NULL`, except in `ST_Collect` where a `NULL` returns the other geometry.
 
 | Function | Result |
 | --- | --- |
@@ -297,8 +297,27 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_GeometryN(geometry, n)` | Part `n`, from 1, or `NULL` |
 | `ST_NPoints(geometry)` | The count of the points |
 | `ST_PointN(line, n)` | Point `n` of a line, from 1 or from the end for a negative `n`, or `NULL` |
+| `ST_GeometryType(geometry)`, `ST_Dimension(geometry)`, `ST_CoordDim(geometry)` | The name of the type, such as `ST_Point`, the dimension of the type, and the count of the numbers of a point |
+| `ST_IsEmpty`, `ST_IsClosed`, `ST_IsCollection`, `ST_HasZ`, `ST_HasM` | A test of a geometry |
+| `ST_NumPoints(line)`, `ST_NumInteriorRings(polygon)`, `ST_NRings(geometry)` | Counts of the points of a line and of rings |
+| `ST_StartPoint(geometry)`, `ST_EndPoint(line)`, `ST_InteriorRingN(polygon, n)` | The first point, the last point of a line, and hole `n` of a polygon from 1, or `NULL` |
+| `ST_Z(point)`, `ST_M(point)` | The Z or the M of a point, `NULL` without one |
+| `ST_XMin`, `ST_XMax`, `ST_YMin`, `ST_YMax`, `ST_Envelope(geometry)` | A side of the bounding box, and the box as a polygon |
+| `ST_Points(geometry)` | The points as a multipoint |
+| `ST_Length(geometry)`, `ST_Perimeter(geometry)` | The length of the lines, and of the rings |
+| `ST_Azimuth(origin, target)`, `ST_Angle(a, b, c)` | An angle in radians, clockwise: of a direction from the direction of y, and between two directions. `ST_Angle` also takes two lines or four points |
+| `ST_MakePoint(x, y, z, m)`, `ST_PointM(x, y, m)` | A point with a Z, an M or both |
+| `ST_MakeEnvelope(x_min, y_min, x_max, y_max)`, `ST_MakePolygon(ring)` | A rectangle, and the polygon of a closed line |
+| `ST_Collect(a, b)`, `ST_Multi(geometry)` | Two geometries as a multi-geometry or a collection, and a geometry as a multi-geometry |
+| `ST_Affine(geometry, a, b, d, e, x_offset, y_offset)` | The geometry with each x and y changed by a matrix and an offset |
+| `ST_Reverse`, `ST_FlipCoordinates`, `ST_Force2D`, `ST_Force3D` | The geometry with its points in the opposite order, with x and y exchanged, without Z and M, or with a Z |
+| `ST_AddPoint(line, point, place)`, `ST_RemovePoint(line, place)`, `ST_SetPoint(line, place, point)` | A line with a point added, removed or replaced at a place from 0 |
+| `ST_SnapToGrid(geometry, size)` | The geometry with its points on a grid, without the lines and rings that become too short |
+| `ST_CollectionExtract(geometry, kind)` | The points (1), lines (2) or polygons (3) of a collection as a multi-geometry |
+| `ST_ForcePolygonCW(geometry)`, `ST_ForcePolygonCCW(geometry)` | The geometry with the outer rings of its polygons clockwise or counterclockwise (non-polygon geometries stay as they are) |
+| `ST_RemoveRepeatedPoints(geometry)`, `ST_Segmentize(geometry, max_length)` | The geometry without the points that repeat, and with no segment longer than a length |
 
-The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
+The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error. `ST_CollectionExtract` takes only kinds 1, 2 or 3; `ST_Segmentize` requires `max_length > 0` for every geometry and preserves existing repeated points; `ST_ForcePolygonCCW` leaves lines unchanged.
 
 ```sql
 FROM UNNEST([1.0, 3.0, 9.0]) AS x
