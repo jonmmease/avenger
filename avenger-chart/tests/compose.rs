@@ -1012,7 +1012,7 @@ fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
 }
 
 #[test]
-fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_parts() {
+fn the_view_of_an_instance_preserves_the_focus_of_its_parts() {
     let part = |id: &str, kind: proto::ScopeKind| {
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).id("panel"))
@@ -1036,9 +1036,11 @@ fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_par
     assert_eq!(plots[1].name, "range.panel");
     assert_eq!(plots[0].components.len(), 2);
     assert!(resolved.tree.layers[0].layer.scopes().is_empty());
-    assert_eq!(resolved.tree.layers[1].layer.scopes()[0].id, "hint");
+    let tool = &resolved.tree.layers[1].layer.scopes()[0];
+    assert_eq!(tool.id, "hint");
+    assert_eq!(tool.focus(), proto::Focus::OwnRing);
     assert!(
-        matches!(resolved.tree.boxes[0].node,node::Node::Component(c) if c.focusable && !c.own_focus_ring)
+        matches!(resolved.tree.boxes[0].node,node::Node::Component(c) if c.scope.as_ref().unwrap().focus() == proto::Focus::Ring)
     );
 }
 

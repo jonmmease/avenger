@@ -89,7 +89,7 @@ pub(crate) fn labels(
 #[derive(Clone, Debug)]
 pub struct EvaluatedBox {
     pub path: String,
-    pub plots_before: usize,
+    pub traversal: usize,
     pub order: usize,
     pub clip: Option<avenger_layout::Rect>,
     pub rect: [f32; 4],
@@ -98,8 +98,7 @@ pub struct EvaluatedBox {
     pub kind: &'static str,
     pub role: String,
     pub keys: Vec<ArrayRef>,
-    pub component: Option<String>,
-    pub repeated: bool,
+    pub component: Option<avenger_chart::resolve::Occurrence>,
     pub ring: Option<FocusRing>,
 }
 
@@ -155,13 +154,20 @@ pub(crate) fn draw(
             _ => continue,
         };
         let scope = view
-            .filter(|v| v.focusable && item.components.is_empty())
-            .and_then(|v| v.scope.as_ref());
+            .and_then(|v| v.scope.as_ref())
+            .filter(|s| s.focusable());
         if scope.is_none() && target.is_none() {
             continue;
         }
-        let ring = view
-            .filter(|v| v.focusable && !v.own_focus_ring)
+        let partition = &resolved.tree.partitions[path];
+        let component = scope.map(|s| {
+            avenger_chart::resolve::Occurrence::of(
+                item.components.iter().copied().chain([s]),
+                partition,
+            )
+        });
+        let ring = scope
+            .filter(|s| s.focus() == avenger_chart::proto::Focus::Ring)
             .map(|_| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
@@ -191,11 +197,12 @@ pub(crate) fn draw(
         }
         boxes.push(EvaluatedBox {
             path: path.clone(),
-            plots_before: item.plots_before,
+            traversal: item.traversal,
             order,
             clip: lowered.clip(*id, resolved, solution),
             rect,
-            panel: Identity::given("", resolved.tree.partitions[path].clone()).panel_key(),
+            panel: avenger_chart::resolve::scope_panel(item.components.iter().copied(), partition)
+                .unwrap_or_else(|| Identity::given("", partition.clone()).panel_key()),
             target: item
                 .target
                 .map(|index| resolved.tree.nodes[index].identity.clone()),
@@ -206,8 +213,7 @@ pub(crate) fn draw(
                 .map(|k| chart.partition_value(k).clone())
                 .collect(),
             role: target.map(|p| p.role.clone()).unwrap_or_default(),
-            component: scope.map(|s| s.id.clone()),
-            repeated: scope.is_some_and(|s| !s.panel_columns.is_empty()),
+            component,
             ring,
         });
     }

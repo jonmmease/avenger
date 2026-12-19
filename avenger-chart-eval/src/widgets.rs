@@ -166,6 +166,8 @@ pub enum WidgetTarget {
 /// widget of a leaf draws in the leaf's cell.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
+    pub occurrence: avenger_chart::resolve::Occurrence,
+    pub traversal: usize,
     /// The id of the widget.
     pub id: String,
     pub target: WidgetTarget,
@@ -1358,6 +1360,8 @@ pub(crate) fn widgets(
         };
         let side = crate::guides::side(style);
         let evaluated = EvaluatedWidget {
+            occurrence: group.occurrence.clone(),
+            traversal: group.traversal,
             id: group.id.clone(),
             target: target.clone(),
             title,

@@ -75,6 +75,7 @@ impl WindowEvent {
                     .map(|text| text.chars().filter(|c| !c.is_control()).collect::<String>())
                     .filter(|text| !text.is_empty());
                 Some(Self::KeyboardInput(WindowKeyboardInput {
+                    repeat: event.repeat,
                     text,
                     state: match event.state {
                         WinitElementState::Pressed => ElementState::Pressed,

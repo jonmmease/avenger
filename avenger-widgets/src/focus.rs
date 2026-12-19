@@ -41,9 +41,11 @@ pub trait FocusHost<State>: Send + Sync {
     /// Gives the focus to a widget of the tool, or takes it from the tool's widgets with
     /// `None`.
     fn set(&self, app: &mut State, focus: Option<WidgetFocus>);
-    /// Whether the Tab key in direction `forward`, when no widget of the tool has the focus,
-    /// belongs to the app's other parts rather than the tool's widgets, so the tool passes it on.
-    fn tab_elsewhere(&self, app: &State, forward: bool) -> bool;
+    /// Index of the destination widget, or None to leave the widget list.
+    fn tab_widget(&self, app: &State, forward: bool) -> Option<usize>;
+
+    /// The current owner did not receive the press for this repeat or release.
+    fn canceled_key(&self, app: &State, key: Key) -> bool;
 }
 
 /// Whether a press of `key` shows the keyboard focus that a press of the pointer gave, as the

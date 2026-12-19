@@ -4769,6 +4769,9 @@ impl Pass<'_> {
                             if let Expr::Literal(value, _) = &expr {
                                 widget_call.id = value.try_as_str().flatten().map(str::to_owned);
                             }
+                            if widget_call.id.as_deref() == Some(".") {
+                                self.error(value.syntax().text_range(), "the id `.` names the enclosing component and cannot name a widget");
+                            }
                             if widget_call.id.is_none() && fname == "text_input" {
                                 self.error(
                                     value.syntax().text_range(),

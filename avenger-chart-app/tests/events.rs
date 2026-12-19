@@ -51,6 +51,7 @@ fn number(texts: &[Option<String>], index: usize) -> f64 {
 
 fn key(key: Key, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        repeat: false,
         key,
         state,
         text: None,

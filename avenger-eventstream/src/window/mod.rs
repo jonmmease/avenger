@@ -12,6 +12,8 @@ pub enum WindowEvent {
     WindowFocused(bool),
     WindowCloseRequested,
     MouseInput(WindowMouseInput),
+    /// The host canceled a pointer gesture without moving keyboard focus.
+    MouseCancel,
     CursorMoved(WindowCursorMoved),
     CursorEntered,
     CursorLeft,
@@ -40,7 +42,7 @@ impl WindowEvent {
     pub fn skip_if_render_pending(&self) -> bool {
         !matches!(
             self,
-            Self::MouseInput(_)
+            Self::MouseInput(_) | Self::MouseCancel
                 | Self::KeyboardInput(_)
                 | Self::Paste(_)
                 | Self::Composed(_)
@@ -93,6 +95,8 @@ pub struct WindowComposing {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowKeyboardInput {
+    /// True only for a repeated keydown reported by the host.
+    pub repeat: bool,
     pub key: Key,
     pub state: ElementState,
     /// The text that a key press types, such as `é` after a dead key, or `None` for a key that
