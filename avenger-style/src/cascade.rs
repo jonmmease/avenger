@@ -58,6 +58,22 @@ impl Cascade {
 
     /// Computes the styles of every node of `tree` at `host`.
     pub fn compute(&self, tree: &StyleTree, host: &HostInputs) -> ComputedStyles {
+        self.compute_with_state(tree, host, &[], &[])
+    }
+
+    /// Match live paths in this view without writing to its shared style tree.
+    pub fn compute_with_state(
+        &self,
+        tree: &StyleTree,
+        host: &HostInputs,
+        hover: &[NodeId],
+        active: &[NodeId],
+    ) -> ComputedStyles {
+        let state = crate::tree::Interaction {
+            hover,
+            active,
+            ..Default::default()
+        };
         let theme = host.theme.as_ref().map(|theme| {
             let mut builder = Builder::default();
             builder.add_sheet(Origin::User, &theme.sheet, None, self.envs.len());
@@ -110,7 +126,8 @@ impl Cascade {
         };
         // Siblings that selectors cannot tell apart have one style, unless a selector reads the
         // positions of nodes or their descendants.
-        let share = !sets.iter().any(|set| set.reads_position);
+        let share =
+            hover.is_empty() && active.is_empty() && !sets.iter().any(|set| set.reads_position);
         for node in tree.nodes() {
             if share {
                 if let Some(sibling) = computer.twin(node) {
@@ -118,7 +135,7 @@ impl Cascade {
                     continue;
                 }
             }
-            let element = tree.element(node);
+            let element = tree.element(node, &state);
             let mut matched: Vec<Matched> = Vec::new();
             for (set_index, set) in sets.iter().enumerate() {
                 let candidates = set.candidates(tree, node);
@@ -170,6 +187,7 @@ impl Cascade {
         let (palettes, palette_warnings) = palettes(&sets, &keys, &envs, host);
         computer.warnings.extend(palette_warnings);
         ComputedStyles {
+            interaction: state.read.get(),
             styles: computer.styles,
             warnings: computer.warnings,
             palettes,
@@ -623,6 +641,7 @@ impl Computer<'_> {
         };
 
         let mut style = ComputedStyle {
+            important: Vec::new(),
             element: data.element,
             values: Property::ALL
                 .iter()
@@ -646,6 +665,9 @@ impl Computer<'_> {
                     let unforced = matched.iter().filter(|declaration| declaration.rank != 6);
                     properties = winners(unforced).0;
                 }
+            }
+            if matches!(properties[*property as usize],Some(Source::Sheet(d,_)) if d.important) {
+                style.important.push(*property);
             }
             // A layout or text box paints its own decoration. Other views
             // only paint an outer box when they are items of a layout.
