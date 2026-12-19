@@ -3990,6 +3990,61 @@ fn bad_options_do_not_hide_other_call_errors() {
 }
 
 #[tokio::test]
+async fn orders_and_revenue_share_navigation_at_different_plot_widths() {
+    use avenger_chart::proto::Channel;
+    use avenger_style::HostInputs;
+    let example = include_str!("../../examples/canvas/orders.av.sql");
+    let chart = chart(example).await;
+    let mut eval = styled_evaluator(
+        &chart,
+        include_str!("../../examples/canvas/styles/main.css"),
+    );
+    let host = HostInputs::sized(720., 480.);
+    let out = eval.evaluate(&host).unwrap();
+    assert_eq!(out.plots.len(), 2);
+    assert!(
+        out.plots[0].rect[2] > out.plots[1].rect[2] + 30.,
+        "{:?}",
+        out.plots.iter().map(|p| p.rect).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        eval.scale_identity(0, Channel::X),
+        eval.scale_identity(1, Channel::X)
+    );
+    assert_ne!(
+        eval.scale_identity(0, Channel::Y),
+        eval.scale_identity(1, Channel::Y)
+    );
+    let svg = avenger_svg::SvgRenderer::new()
+        .render_scene_graph(&out.scene, &label_engine())
+        .unwrap();
+    use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
+    assert_baseline(
+        env!("CARGO_MANIFEST_DIR"),
+        &svg_to_png(&svg, 2.),
+        "component-cards",
+    );
+    for (i, domain) in [(1, (3., 9.)), (0, (6., 14.))] {
+        let view = eval.scale_view_mut(i, Channel::X).unwrap();
+        *view = view.clone().with_domain_interval(domain);
+        let saved = eval.scale_views();
+        assert_eq!(saved.len(), 1);
+        eval.clear_scale_views();
+        assert!(eval.set_scale_view(&saved[0].0, saved[0].1.clone()));
+        let out = eval.evaluate(&HostInputs::sized(640., 480.)).unwrap();
+        for plot in &out.plots {
+            let x = plot.coords.scale(0).unwrap();
+            assert_eq!(x.numeric_interval_domain().unwrap(), domain);
+            assert!(
+                (x.invert_scalar(plot.rect[2] as f64 * 0.5).unwrap() - (domain.0 + domain.1) / 2.)
+                    .abs()
+                    < 1e-5
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_component_keeps_its_border_and_padding_inside_its_width() {
     let sql = "CREATE COMPONENT card() OPTIONS (focusable = TRUE)
         BEGIN FROM one_row |> SELECT layout(id => 'body', interactive => TRUE) AS chart; END;

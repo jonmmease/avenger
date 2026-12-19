@@ -24,7 +24,7 @@ plot.field > plot-area { anchor-name: --field; }
 
 /* The same player returns to its guide slot on a narrow screen. */
 @container (width >= 600px) {
-  layout.transport[guide] {
+  component.transport[guide] {
     position: absolute;
     position-area: center;
     top: 8px;
@@ -38,8 +38,16 @@ plot.field > plot-area { anchor-name: --field; }
 }
 
 /* The fitted field border can pass behind the meter as the canvas grows. */
-plot[type=canvas] > chart > text-box[role=fps][guide] {
+plot[type=canvas] > component[type=fps][guide] > text-box[role=fps] {
   background: #acdace;
   color: #113c38;
   font-weight: bold;
 }
+
+component[type=trend] {
+  padding: 12px;
+  border: 1px solid #81969b;
+  border-radius: 8px;
+}
+
+component#revenue { padding: 32px; }
