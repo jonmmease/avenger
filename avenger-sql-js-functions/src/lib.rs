@@ -23,6 +23,8 @@ pub const PROJECT_LIMIT: usize = 4 * 1024 * 1024;
 pub const EXPORTS: [&str; 4] = ["initialState", "update", "merge", "finalize"];
 
 mod columnar;
+#[cfg(not(target_arch = "wasm32"))]
+pub use avenger_sql_external_functions::parallelism;
 use avenger_sql_external_functions::table as relation;
 pub use avenger_sql_external_functions::{blocking, Kind, Parameter, ValueType};
 use avenger_sql_external_functions::{codec, decimal, nested, time};

@@ -1016,3 +1016,86 @@ async fn same_module_at_different_widths_and_types() {
     let outputs = graph.run(&Default::default(), &vars, None).await.unwrap();
     assert_eq!(outputs.len(), 1);
 }
+
+/// A project whose session has `partitions` partitions and batches of 1,024 rows, with the
+/// JavaScript deadline `timeout`.
+async fn partitioned(partitions: usize, timeout: std::time::Duration) -> LoadedProject {
+    let policy = avenger_sql_js_functions_quickjs::policy_with_timeout(timeout);
+    let config = datafusion::prelude::SessionConfig::new()
+        .with_target_partitions(partitions)
+        .with_batch_size(1024)
+        .with_extension(std::sync::Arc::new(policy));
+    project(SessionContext::new_with_config(config)).await
+}
+
+/// A query of `y` over the values 1 to 16,000 in `v`, as one row of aggregates.
+fn over_values(y: &str, aggregates: &str) -> String {
+    format!(
+        "CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
+        CREATE FUNCTION dbl(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x*2';
+        CREATE FUNCTION calls(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
+            '''const n = globalThis.n = (globalThis.n ?? 0) + 1;
+             if (n === 1) {{ const t = Date.now(); while (Date.now() - t < 40) {{}} }}
+             return n''';
+        CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
+            'if (x > 15990) throw new Error(\"too large\"); return x';
+        CREATE FUNCTION spin(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'while(true){{}}';
+        CREATE TABLE t AS (
+            FROM UNNEST(GENERATE_ARRAY(1, 16000)) AS x |> SELECT CAST(x AS FLOAT64) AS v);
+        FROM t |> SELECT {y} AS y |> AGGREGATE {aggregates}"
+    )
+}
+
+/// The result of `sql` in `project`, as text, or the text of its error.
+async fn text(project: &LoadedProject, sql: &str) -> Result<String, String> {
+    let query = project.run_chart("q", sql).await;
+    let batches = query.map_err(|e| e.to_string())?.collect().await;
+    let batches = batches.map_err(|e| e.to_string())?;
+    Ok(
+        datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+            .unwrap()
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn the_partitions_of_a_query_call_javascript_functions_at_once() {
+    let sums = "SUM(y) AS total, COUNT(*) AS n";
+    let cores = avenger_sql_js_functions::parallelism();
+    // More partitions than interpreter threads make calls wait for a thread.
+    for partitions in [4, cores + 2] {
+        let p = partitioned(partitions, std::time::Duration::from_secs(5)).await;
+        for (js, native) in [("inc(v)", "v + 1"), ("inc(v) + dbl(v)", "v + 1 + v * 2")] {
+            assert_eq!(
+                text(&p, &over_values(js, sums)).await.unwrap(),
+                text(&p, &over_values(native, sums)).await.unwrap(),
+                "{js} in {partitions} partitions"
+            );
+        }
+    }
+    if cores > 1 {
+        // One interpreter counts each call once. Interpreters that run at once each count
+        // from one, so some counts repeat.
+        let p = partitioned(4, std::time::Duration::from_secs(5)).await;
+        let counts = "COUNT(DISTINCT y) < COUNT(*) AS repeated";
+        let repeated = text(&p, &over_values("calls(v)", counts)).await.unwrap();
+        assert!(repeated.contains("true"), "{repeated}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_call_in_one_partition_leaves_the_session_working() {
+    let sums = "SUM(y) AS total, COUNT(*) AS n";
+    let p = partitioned(4, std::time::Duration::from_secs(5)).await;
+    // Only the last rows of the table, which one partition reads, pass the limit.
+    let error = text(&p, &over_values("small(v)", sums)).await.unwrap_err();
+    assert!(error.contains("function threw an exception"), "{error}");
+    let ok = text(&p, &over_values("inc(v)", sums)).await.unwrap();
+    assert_eq!(ok, text(&p, &over_values("v + 1", sums)).await.unwrap());
+
+    let p = partitioned(4, std::time::Duration::from_millis(100)).await;
+    let error = text(&p, &over_values("spin(v)", sums)).await.unwrap_err();
+    assert!(error.contains("deadline"), "{error}");
+    let ok = text(&p, &over_values("inc(v)", sums)).await.unwrap();
+    assert_eq!(ok, text(&p, &over_values("v + 1", sums)).await.unwrap());
+}

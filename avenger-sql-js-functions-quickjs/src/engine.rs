@@ -1,23 +1,31 @@
-//! One lazily started owner thread per session. Only owned bytes cross the queue.
+//! The interpreter threads of a session, started lazily, up to one for each core. An engine
+//! never leaves the thread that created it. Only owned bytes cross the queues.
 use avenger_sql_js_functions::{Definition, Executor, Failure, Policy, BRIDGE, MAX_BYTES};
 use rquickjs::{Array, Context, Function, Module, Persistent, Runtime, TypedArray};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
-        Arc, Mutex,
+        mpsc::{self, SyncSender},
+        Arc, Condvar, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
 };
 type Reply = Result<Vec<u8>, Failure>;
 
+/// The engines that a thread keeps, one for each of the definitions that it ran last.
+const KEPT: usize = 4;
+
 struct Job {
     def: Arc<Definition>,
+    id: String,
     reader: Option<String>,
     input: Vec<u8>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
     reply: SyncSender<Reply>,
+    /// The queue of the thread that runs the job. The thread holds no other sender of its
+    /// queue, so it ends when its pool is dropped.
+    home: SyncSender<Job>,
 }
 impl Job {
     fn expired(&self) -> bool {
@@ -29,9 +37,77 @@ impl Job {
     }
 }
 
+/// A thread that runs no job, with the ids of the definitions whose engines it keeps.
+#[derive(Debug)]
+struct Idle {
+    jobs: SyncSender<Job>,
+    held: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct Threads {
+    /// The least recently used thread first.
+    idle: Vec<Idle>,
+    started: usize,
+}
+
+#[derive(Debug)]
+struct Pool {
+    threads: Mutex<Threads>,
+    /// Notified when a thread becomes idle or ends.
+    ready: Condvar,
+    limit: usize,
+}
+impl Pool {
+    fn lock(&self) -> MutexGuard<'_, Threads> {
+        self.threads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Lowers the count of the pool's threads when its thread ends.
+struct Started(Weak<Pool>);
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(pool) = self.0.upgrade() {
+            pool.lock().started -= 1;
+            pool.ready.notify_all();
+        }
+    }
+}
+
+/// Run the jobs of one thread's queue. After each job, the thread goes back to its pool's
+/// idle threads, also when the job's caller no longer waits for it.
+fn serve(jobs: mpsc::Receiver<Job>, pool: Weak<Pool>) {
+    let _started = Started(pool.clone());
+    let mut engines: Vec<Engine> = Vec::new();
+    for job in jobs {
+        let result = if job.expired() {
+            Err(job.timeout())
+        } else {
+            let at = engines.iter().position(|e| e.id == job.id);
+            let mut engine = at.map(|at| engines.remove(at));
+            if engine.is_none() && engines.len() == KEPT {
+                engines.remove(0);
+            }
+            let result = run(&job, &mut engine);
+            // A call that failed discards its engine.
+            if result.is_ok() {
+                engines.extend(engine)
+            }
+            result
+        };
+        let Job { reply, home, .. } = job;
+        let _ = reply.send(result);
+        let Some(pool) = pool.upgrade() else { return };
+        let held = engines.iter().map(|e| e.id.clone()).collect();
+        pool.lock().idle.push(Idle { jobs: home, held });
+        pool.ready.notify_all();
+    }
+}
+
 #[derive(Debug)]
 struct Native {
-    worker: Mutex<Option<Arc<SyncSender<Job>>>>,
+    pool: Arc<Pool>,
     timeout: Duration,
 }
 
@@ -40,9 +116,55 @@ pub fn policy() -> Policy {
 }
 pub fn policy_with_timeout(timeout: Duration) -> Policy {
     Policy(Arc::new(Native {
-        worker: Mutex::new(None),
+        pool: Arc::new(Pool {
+            threads: Mutex::default(),
+            ready: Condvar::new(),
+            limit: avenger_sql_js_functions::parallelism(),
+        }),
         timeout: timeout.min(Duration::from_secs(5)),
     }))
+}
+
+impl Native {
+    /// The queue of a thread for a call of the definition `id`: an idle thread that keeps the
+    /// definition's engine, else a new thread, else the idle thread that ran a job longest
+    /// ago, else the first of these after a wait. `None` when `expired` holds first.
+    fn thread(
+        &self,
+        id: &String,
+        expired: impl Fn() -> bool,
+    ) -> Option<std::io::Result<SyncSender<Job>>> {
+        let mut threads = self.pool.lock();
+        loop {
+            if expired() {
+                return None;
+            }
+            if let Some(at) = threads.idle.iter().rposition(|t| t.held.contains(id)) {
+                return Some(Ok(threads.idle.remove(at).jobs));
+            }
+            if threads.started < self.pool.limit {
+                threads.started += 1;
+                drop(threads);
+                let (tx, jobs) = mpsc::sync_channel::<Job>(1);
+                let pool = Arc::downgrade(&self.pool);
+                let spawned = std::thread::Builder::new()
+                    .name("avenger-js".into())
+                    .stack_size(4 << 20)
+                    .spawn(move || serve(jobs, pool));
+                return Some(spawned.map(|_| tx).inspect_err(|_| {
+                    self.pool.lock().started -= 1;
+                    self.pool.ready.notify_all();
+                }));
+            }
+            if !threads.idle.is_empty() {
+                return Some(Ok(threads.idle.remove(0).jobs));
+            }
+            let slice = Duration::from_millis(20);
+            threads = (self.pool.ready.wait_timeout(threads, slice))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
 }
 
 impl Executor for Native {
@@ -57,75 +179,38 @@ impl Executor for Native {
         let cancel = operation.cancelled.clone();
         let (reply, rx) = mpsc::sync_channel(1);
         let unavailable = || def.failure("dispatch", "native engine unavailable");
-        let sender = {
-            let mut slot = self.worker.lock().map_err(|_| unavailable())?;
-            if slot.is_none() {
-                let (tx, jobs) = mpsc::sync_channel::<Job>(1);
-                std::thread::Builder::new()
-                    .name("avenger-js".into())
-                    .stack_size(4 << 20)
-                    .spawn(move || {
-                        let mut engine = None;
-                        for job in jobs {
-                            let result = if job.expired() {
-                                Err(job.timeout())
-                            } else {
-                                run(&job, &mut engine)
-                            };
-                            if result.is_err() {
-                                engine = None
-                            }
-                            let _ = job.reply.send(result);
-                        }
-                    })
-                    .map_err(|_| unavailable())?;
-                *slot = Some(Arc::new(tx));
-            }
-            slot.as_ref().unwrap().clone()
-        };
-        let disconnected = || {
-            if let Ok(mut slot) = self.worker.lock() {
-                if slot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &sender)) {
-                    *slot = None;
-                }
-            }
-            unavailable()
-        };
-        let mut job = Job {
-            def: def.clone(),
-            reader,
-            input,
-            cancel: cancel.clone(),
-            deadline,
-            reply,
-        };
-        // The wait for the interpreter's thread, off the tasks of the plan's partitions.
+        let timeout = || def.failure("execution", "cancelled or exceeded the JavaScript deadline");
+        let expired = || cancel.load(Ordering::Acquire) || Instant::now() >= deadline;
+        let id = def.id();
+        // The waits for an interpreter's thread, off the tasks of the plan's partitions.
         avenger_sql_js_functions::blocking(|| {
-            loop {
-                if job.expired() {
-                    return Err(job.timeout());
-                }
-                match sender.try_send(job) {
-                    Ok(()) => break,
-                    Err(TrySendError::Disconnected(_)) => return Err(disconnected()),
-                    Err(TrySendError::Full(pending)) => {
-                        job = pending;
-                        std::thread::sleep(Duration::from_millis(1))
-                    }
-                }
-            }
+            let Some(jobs) = self.thread(&id, expired) else {
+                return Err(timeout());
+            };
+            let jobs = jobs.map_err(|_| unavailable())?;
+            let job = Job {
+                def: def.clone(),
+                id,
+                reader,
+                input,
+                cancel: cancel.clone(),
+                deadline,
+                reply,
+                home: jobs.clone(),
+            };
+            // The thread runs no other job, so its queue has room. It can only have ended.
+            jobs.try_send(job).map_err(|_| unavailable())?;
+            drop(jobs);
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() || cancel.load(Ordering::Acquire) {
                     cancel.store(true, Ordering::Release);
-                    return Err(
-                        def.failure("execution", "cancelled or exceeded the JavaScript deadline")
-                    );
+                    return Err(timeout());
                 }
                 match rx.recv_timeout(left.min(Duration::from_millis(20))) {
                     Ok(result) => return result,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(unavailable()),
                 }
             }
         })
@@ -143,7 +228,7 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
     if matches!(job.def.origin, avenger_sql_js_functions::Source::Pending(_)) {
         return Err(job.def.failure("preparation", "unresolved npm libraries"));
     }
-    let id = job.def.id();
+    let id = job.id.clone();
     let compile = || {
         job.def
             .failure("compilation", "could not compile the JavaScript module")
