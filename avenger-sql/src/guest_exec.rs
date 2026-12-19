@@ -63,16 +63,12 @@ pub async fn plan(
     #[cfg(not(target_arch = "wasm32"))]
     let input = {
         let _ = planner;
-        let slot = avenger_sql_external_functions::admit(js, wasm).await;
-        tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(super::QueryPlanner.create_physical_plan(&plan, &state))
-        })
-        .await
-        .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))??
+        let work = async move {
+            super::QueryPlanner
+                .create_physical_plan(&plan, &state)
+                .await
+        };
+        avenger_sql_external_functions::on_guest_runtime(js, wasm, work).await?
     };
     #[cfg(target_arch = "wasm32")]
     let input = planner.create_physical_plan(&plan, &state).await?;
@@ -170,27 +166,20 @@ impl ExecutionPlan for Direct {
             let tx = result.tx();
             let js = self.js;
             let wasm = self.scope.wasm.is_some();
-            result.spawn(async move {
-                let slot = avenger_sql_external_functions::admit(js, wasm).await;
-                tokio::task::spawn_blocking(move || {
-                    let _slot = slot;
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?
-                        .block_on(async move {
-                            let mut batches = input.execute(partition, context)?;
-                            while let Some(batch) = batches.next().await {
-                                let failed = batch.is_err();
-                                if tx.send(batch).await.is_err() || failed {
-                                    break;
-                                }
-                            }
-                            Ok(())
-                        })
-                })
-                .await
-                .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?
-            });
+            result.spawn(avenger_sql_external_functions::on_guest_runtime(
+                js,
+                wasm,
+                async move {
+                    let mut batches = input.execute(partition, context)?;
+                    while let Some(batch) = batches.next().await {
+                        let failed = batch.is_err();
+                        if tx.send(batch).await.is_err() || failed {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            ));
             result.build()
         };
         #[cfg(target_arch = "wasm32")]

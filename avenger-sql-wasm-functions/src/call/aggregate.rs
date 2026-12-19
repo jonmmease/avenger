@@ -54,11 +54,9 @@ impl Groups {
         s.strip_prefix(self.header.as_slice()).ok_or_else(invalid)
     }
     fn save(&self, prepared: &Prepared<'_>) -> Result<Vec<Arc<Saved>>> {
-        let total = &self.call.binding()?.budget.state_bytes.clone();
-        let Output::States(states) = ({
-            let b = self.call.binding()?;
-            b.lease.execute(&b.budget, prepared)?
-        }) else {
+        let b = self.call.binding()?;
+        let total = &b.budget.state_bytes;
+        let Output::States(states) = b.lease.execute(&b.budget, prepared)? else {
             return Err(invalid());
         };
         if states.len() != prepared.request.groups {

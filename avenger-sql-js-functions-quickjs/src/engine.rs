@@ -99,33 +99,36 @@ impl Executor for Native {
             deadline,
             reply,
         };
-        loop {
-            if job.expired() {
-                return Err(job.timeout());
-            }
-            match sender.try_send(job) {
-                Ok(()) => break,
-                Err(TrySendError::Disconnected(_)) => return Err(disconnected()),
-                Err(TrySendError::Full(pending)) => {
-                    job = pending;
-                    std::thread::sleep(Duration::from_millis(1))
+        // The wait for the interpreter's thread, off the tasks of the plan's partitions.
+        avenger_sql_js_functions::blocking(|| {
+            loop {
+                if job.expired() {
+                    return Err(job.timeout());
+                }
+                match sender.try_send(job) {
+                    Ok(()) => break,
+                    Err(TrySendError::Disconnected(_)) => return Err(disconnected()),
+                    Err(TrySendError::Full(pending)) => {
+                        job = pending;
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
                 }
             }
-        }
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || cancel.load(Ordering::Acquire) {
-                cancel.store(true, Ordering::Release);
-                return Err(
-                    def.failure("execution", "cancelled or exceeded the JavaScript deadline")
-                );
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() || cancel.load(Ordering::Acquire) {
+                    cancel.store(true, Ordering::Release);
+                    return Err(
+                        def.failure("execution", "cancelled or exceeded the JavaScript deadline")
+                    );
+                }
+                match rx.recv_timeout(left.min(Duration::from_millis(20))) {
+                    Ok(result) => return result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+                }
             }
-            match rx.recv_timeout(left.min(Duration::from_millis(20))) {
-                Ok(result) => return result,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
-            }
-        }
+        })
     }
 }
 

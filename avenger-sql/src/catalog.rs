@@ -732,13 +732,20 @@ pub struct ModuleMount {
 }
 impl ModuleMount {
     /// Expose one batch without registering any session tables. Each name
-    /// is a single SQL identifier, including any dots it contains.
+    /// is a single SQL identifier, including any dots it contains. The table
+    /// holds the batch as slices of 8,192 rows, which the partitions of a
+    /// query share.
     pub fn from_batch(
         module: &str,
         name: &str,
         batch: datafusion::arrow::record_batch::RecordBatch,
     ) -> Result<Self> {
-        let table = datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+        let rows = batch.num_rows();
+        let slices = (0..rows.max(1))
+            .step_by(8192)
+            .map(|at| batch.slice(at, 8192.min(rows - at)))
+            .collect();
+        let table = datafusion::datasource::MemTable::try_new(batch.schema(), vec![slices])?;
         Self::new(
             vec![module.into()],
             vec![Table {

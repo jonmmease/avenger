@@ -24,8 +24,8 @@ pub const EXPORTS: [&str; 4] = ["initialState", "update", "merge", "finalize"];
 
 mod columnar;
 use avenger_sql_external_functions::table as relation;
+pub use avenger_sql_external_functions::{blocking, Kind, Parameter, ValueType};
 use avenger_sql_external_functions::{codec, decimal, nested, time};
-pub use avenger_sql_external_functions::{Kind, Parameter, ValueType};
 
 /// Only a prepared module can carry npm code across the execution boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

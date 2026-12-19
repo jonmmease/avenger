@@ -6,11 +6,11 @@ use avenger_sql_wasm_functions::{
 };
 use datafusion::common::Result;
 use wasmtime::{
-    component::{Component, Instance, Linker, Val},
+    component::{Instance, InstancePre, Val},
     Engine, ResourceLimiter, Store, UpdateDeadline,
 };
 
-struct State {
+pub(crate) struct State {
     operation: Option<(Lease, Budget)>,
     bytes: usize,
     pending: usize,
@@ -71,7 +71,7 @@ pub(crate) struct Guest {
 impl Guest {
     pub fn new(
         engine: &Engine,
-        code: &Component,
+        code: &InstancePre<State>,
         lease: &Lease,
         budget: &Budget,
         maximum: Option<usize>,
@@ -98,9 +98,7 @@ impl Guest {
                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
             Ok(UpdateDeadline::Continue(1))
         });
-        let instance = Linker::new(engine)
-            .instantiate(&mut store, code)
-            .map_err(error)?;
+        let instance = code.instantiate(&mut store).map_err(error)?;
         Ok(Self { store, instance })
     }
     pub fn attach(&mut self, lease: &Lease, budget: &Budget) {

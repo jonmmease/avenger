@@ -13,7 +13,7 @@ use std::{
 
 use async_trait::async_trait;
 use avenger_streaming::reuse::{
-    has_dynamic_filter, Cell, CellFunction, LiveTable, Reusable, Reusing,
+    has_dynamic_filter, sliced, Cell, CellFunction, LiveTable, Reusable, Reusing,
 };
 use datafusion::{
     arrow::{array::RecordBatch, compute::SortOptions, datatypes::SchemaRef},
@@ -182,8 +182,8 @@ enum Found {
 
 /// A run's use of a reused plan. When it drops, after the execution, an error, or the stop of
 /// the run's task, it empties the plan's slots and the cells of its guests, and then frees the
-/// plan for the next run. The thread that executes a plan with guest calls shares the use, so
-/// the plan stays in use until that thread ends, also when the run's task stops first.
+/// plan for the next run. The tasks that execute a plan with guest calls share the use, so the
+/// plan stays in use until they end, also when the run's task stops first.
 struct Usage {
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
@@ -217,19 +217,23 @@ impl Usage {
         for (slot, result) in self.slots.iter().zip(results) {
             *lock(slot) = result.clone();
         }
-        let context = state.task_ctx();
         #[cfg(not(target_arch = "wasm32"))]
         if self.guests.any() {
+            // Each partition's task has the context, and so the use, until it ends.
+            let config = (state.config().clone()).with_extension(Arc::new(InUse(self.clone())));
+            let context = Arc::new(TaskContext::from(state).with_session_config(config));
             let usage = self.clone();
             let (javascript, wasm) = (self.guests.javascript.is_some(), self.guests.wasm.is_some());
-            return crate::run::on_guest_thread(javascript, wasm, move || async move {
-                usage.using.collect(context).await
-            })
-            .await;
+            let work = async move { usage.using.collect(context).await };
+            return avenger_sql_external_functions::on_guest_runtime(javascript, wasm, work).await;
         }
-        self.using.collect(context).await
+        self.using.collect(state.task_ctx()).await
     }
 }
+
+/// A run's use of a reused plan, in the config of the task context that executes the plan.
+#[cfg(not(target_arch = "wasm32"))]
+struct InUse(#[allow(dead_code)] Arc<Usage>);
 
 impl Drop for Usage {
     fn drop(&mut self) {
@@ -591,7 +595,7 @@ impl ExecutionPlan for SlotExec {
     fn execute(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         if partition != 0 {
             return internal_err!(
@@ -611,7 +615,7 @@ impl ExecutionPlan for SlotExec {
             });
         }
         Ok(Box::pin(MemoryStream::try_new(
-            batches,
+            sliced(batches, context.session_config().batch_size()),
             self.projected.clone(),
             None,
         )?))
