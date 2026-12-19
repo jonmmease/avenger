@@ -818,3 +818,98 @@ fn a_shown_graticule_and_sphere_draw_their_defaults_and_hidden_ones_draw_nothing
     assert_eq!(svg(world().graticule(true).sphere(true)), defaults);
     assert_eq!(svg(world().graticule(false).sphere(false)), bare);
 }
+
+/// The bounding box of the path of `row` of a path mark, as `[x0, y0, x1, y1]`.
+fn path_box(mark: &SceneMark, row: usize) -> [f32; 4] {
+    let SceneMark::Path(path) = mark else {
+        panic!("a path mark");
+    };
+    let paths = path.path.as_vec(path.len as usize, None);
+    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for event in paths[row].iter() {
+        let at = event.from();
+        for point in [at, event.to()] {
+            bounds = [
+                bounds[0].min(point.x),
+                bounds[1].min(point.y),
+                bounds[2].max(point.x),
+                bounds[3].max(point.y),
+            ];
+        }
+    }
+    bounds
+}
+
+#[test]
+fn a_canvas_shape_draws_its_geometry_in_drawing_units() {
+    let mut builder = WkbBuilder::<i32>::new(WkbType::default());
+    let square = polygon(&[(60.0, 30.0), (100.0, 30.0), (100.0, 50.0), (60.0, 50.0)]);
+    for geometry in [
+        Geometry::Polygon(square),
+        Geometry::LineString(LineString::from(vec![(50.0, 20.0), (150.0, 70.0)])),
+        Geometry::Point((150.0, 70.0).into()),
+    ] {
+        builder.push_geometry(Some(&geometry)).unwrap();
+    }
+    let geometry = builder.finish();
+    let field = geometry.data_type().to_field("geometry", true);
+    let table = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![field])),
+        vec![geometry.into_array_ref()],
+    )
+    .unwrap();
+    let mark = || {
+        CanvasShapeMark::new("geometry")
+            .stroke(Encoding::direct_value("black"))
+            .stroke_width(2.0)
+            .size(16.0)
+    };
+    let evaluate = |options: CanvasBuilder, size: [f32; 2]| {
+        let plot = CanvasPlot::new([CanvasLayer::shape(table.clone(), mark())]).options(options);
+        let chart = Chart::builder(Plot::canvas(plot)).build().unwrap();
+        avenger_chart_eval::ChartEvaluator::new(
+            chart,
+            cascade_with("chart { padding: 0; }"),
+            engine(),
+            avenger_chart_eval::Registry::new(),
+        )
+        .unwrap()
+        .evaluate(&host(size))
+        .unwrap()
+    };
+
+    // Without a view box, a drawing unit is a pixel from the top left corner of the plot.
+    let evaluated = evaluate(Canvas::builder(), [200.0, 100.0]);
+    let [polygons, lines, SceneMark::Symbol(points)] = plot_group(&evaluated).marks.as_slice()
+    else {
+        panic!("polygons, lines, and points");
+    };
+    assert_eq!(path_box(polygons, 0), [60.0, 30.0, 100.0, 50.0]);
+    assert_eq!(path_box(lines, 1), [50.0, 20.0, 150.0, 70.0]);
+    assert_eq!(
+        (points.x.as_vec(3, None)[2], points.y.as_vec(3, None)[2]),
+        (150.0, 70.0)
+    );
+
+    // A view box from (50, 20) of 200 by 100 in a plot of half its size: the geometry, the stroke
+    // width, and the side of the symbol halve, from the origin of the view box.
+    let evaluated = evaluate(
+        Canvas::builder().view_box([50.0, 20.0, 200.0, 100.0]),
+        [100.0, 50.0],
+    );
+    let [polygons, lines, SceneMark::Symbol(points)] = plot_group(&evaluated).marks.as_slice()
+    else {
+        panic!("polygons, lines, and points");
+    };
+    assert_eq!(path_box(polygons, 0), [5.0, 5.0, 25.0, 15.0]);
+    assert_eq!(path_box(lines, 1), [0.0, 0.0, 50.0, 25.0]);
+    assert_eq!(
+        (points.x.as_vec(3, None)[2], points.y.as_vec(3, None)[2]),
+        (50.0, 25.0)
+    );
+    assert_eq!(points.size.as_vec(3, None)[2], 4.0);
+    let SceneMark::Path(lines) = lines else {
+        unreachable!()
+    };
+    assert_eq!(lines.stroke_width.as_vec(3, None)[1], 1.0);
+}

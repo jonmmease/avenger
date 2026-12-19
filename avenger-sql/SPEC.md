@@ -1069,7 +1069,8 @@ FROM one_row
 ## Drawing in canvas coordinates
 
 Use `mark_canvas_rect`, `mark_canvas_rule`, `mark_canvas_symbol`, `mark_canvas_line`,
-`mark_canvas_path`, `mark_canvas_text` and `mark_canvas_image` in an `AGGREGATE`.
+`mark_canvas_path`, `mark_canvas_text`, `mark_canvas_image` and `mark_canvas_shape` in an
+`AGGREGATE`.
 Positions are numeric expressions in drawing units. The origin is at the top left.
 The x coordinate increases to the right and y increases downwards. By default,
 one drawing unit is one CSS pixel. An unsized canvas has a natural size of 200 by 200.
@@ -1099,6 +1100,10 @@ clips it at the fitted edges. A host that supplies only the width or height
 gets the other dimension from the view box's aspect ratio. When both are fixed,
 any remaining space forms gutters. Text, strokes, images and shapes resize with
 the drawing. Symbol `size` is an area in square drawing units.
+
+`mark_canvas_shape` draws the `geometry` of each row, a [`GEOMETRY`](#geometry). The
+coordinates of the geometry are drawing units. Polygons are filled and stroked, lines
+are stroked and points draw as symbols. The mark ignores the column's CRS.
 
 Canvas positions have no scales, axes or navigation. Non-position encodings such
 as `color` retain their usual scale behavior. Use a keyed point selection or read

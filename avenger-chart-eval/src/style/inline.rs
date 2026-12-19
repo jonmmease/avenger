@@ -764,7 +764,7 @@ pub(crate) fn canvas_mark(tree: &mut Styled, node: NodeId, mark: &proto::canvas_
         }
         Mark::Text(text) => text_mark(tree, node, text),
         Mark::Image(image) => image_mark(tree, node, image),
-        Mark::Line(_) | Mark::Rule(_) | Mark::Path(_) => {}
+        Mark::Line(_) | Mark::Rule(_) | Mark::Path(_) | Mark::Shape(_) => {}
     }
 }
 

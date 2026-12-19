@@ -711,19 +711,46 @@ fn rules(rows: &LayerRows, fit: &GeoFit, canvas: bool) -> Result<Vec<Drawn>> {
 /// polygons, a path mark of lines, and a symbol mark of points, from the computed styles of the
 /// layer's `mark` node and its channels.
 fn shapes_of(rows: &LayerRows, fit: &GeoFit) -> Result<Vec<Drawn>> {
-    use avenger_common::value::ScalarOrArray;
     let geometry = geometry(rows)?;
     let projected = fit
         .projector()
         .project_geometry(geometry.as_ref())
         .map_err(geo_error)?;
+    drawn_shapes(rows, projected.as_ref(), 1.0)
+}
+
+/// The shapes of a canvas layer, whose geometry is in the drawing units of its canvas: the
+/// geometry times `scale` plus `translate`, in pixels of the drawing group, with the stroke
+/// width and the symbols of points scaled with it.
+pub(crate) fn canvas_shapes(
+    rows: &LayerRows,
+    scale: f64,
+    translate: [f64; 2],
+) -> Result<Vec<Drawn>> {
+    let geometry = geometry(rows)?;
+    let projector = Projection::planar(false, false)
+        .with_view(scale, translate)
+        .build()
+        .map_err(geo_error)?;
+    let placed = projector
+        .project_geometry(geometry.as_ref())
+        .map_err(geo_error)?;
+    drawn_shapes(rows, placed.as_ref(), scale as f32)
+}
+
+/// The marks of geometry in pixels, as `shapes_of` describes them. `scale` multiplies the
+/// lengths of the styles: the stroke width, and the area of a point's symbol by its square.
+fn drawn_shapes(rows: &LayerRows, projected: &dyn GeoArrowArray, scale: f32) -> Result<Vec<Drawn>> {
+    use avenger_common::value::ScalarOrArray;
     let (fill, stroke) = rows.paint()?;
     let (shape_list, _) = shapes(&shape_names(rows)?)?;
-    let stroke_width = match rows.numbers(Channel::StrokeWidth)? {
-        Some(widths) => crate::encode::at(&widths, 0),
-        None => style_number(rows.style, Property::StrokeWidth),
-    };
-    let point_size = rows.numbers_or(Channel::Size, Property::Size)?;
+    let stroke_width = scale
+        * match rows.numbers(Channel::StrokeWidth)? {
+            Some(widths) => crate::encode::at(&widths, 0),
+            None => style_number(rows.style, Property::StrokeWidth),
+        };
+    let point_size =
+        (rows.numbers_or(Channel::Size, Property::Size)?).map(|size| size * scale * scale);
     let style = GeometryStyle {
         fill,
         stroke,
@@ -736,8 +763,8 @@ fn shapes_of(rows: &LayerRows, fit: &GeoFit) -> Result<Vec<Drawn>> {
         },
         point_shape: shape_list.into_iter().next().expect("a layer has a shape"),
     };
-    let group = geometry_marks(projected.as_ref(), &style).map_err(geo_error)?;
-    let parts = row_parts(projected.as_ref()).map_err(geo_error)?;
+    let group = geometry_marks(projected, &style).map_err(geo_error)?;
+    let parts = row_parts(projected).map_err(geo_error)?;
     let has_polygons = (parts.polygons.iter()).any(|path| path.iter().next().is_some());
     let has_lines = (parts.lines.iter()).any(|path| path.iter().next().is_some());
     let mut names = Vec::new();
