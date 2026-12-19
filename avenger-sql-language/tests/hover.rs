@@ -344,7 +344,7 @@ fn hover_shows_a_selection_with_its_resolution() {
 #[test]
 fn hover_shows_a_widget_its_target_and_its_options() {
     let document = document(
-        "DECLARE f STRUCT<low INT64, high INT64>;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE range_slider(&f, body_mass_g, \
+        "DECLARE f STRUCT<low INT64, high INT64>;\nIMPORT MODULE avenger.native.range_slider;\nFROM penguins |> AGGREGATE range_slider(&f, body_mass_g, \
          nice => nice(enabled => TRUE), readout => '%.0f g', id => 'mass') AS chart",
     );
     assert!(

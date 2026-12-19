@@ -1312,7 +1312,7 @@ FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
 
     // A component can still write a selection, but its nested widget needs a variable.
     let with_widget = "DECLARE f SELECTION;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.range_slider;
 CREATE COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
 END;

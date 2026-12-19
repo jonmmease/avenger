@@ -2,7 +2,7 @@
 //! the extent of the input column in each group.
 //!
 //! ```sql
-//! IMPORT MODULE avenger.controls.range_slider;
+//! IMPORT MODULE avenger.native.range_slider;
 //! IMPORT MODULE avenger.native.slider;
 //! DECLARE years STRUCT<low INT64, high INT64>;
 //! DECLARE price FLOAT64;

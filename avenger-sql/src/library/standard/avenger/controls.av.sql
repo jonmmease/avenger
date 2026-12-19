@@ -410,6 +410,114 @@ BEGIN
   |> SELECT chart;
 END;
 
+CREATE PUBLIC COMPONENT range_slider<T>(
+  INOUT target STRUCT<low T, high T> OPTIONS (description = 'Numeric endpoints. NULL shows the full extent until the first edit.'),
+  col T DEFAULT NULL OPTIONS (description = 'Row expression whose minimum and maximum set the bounds.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Explicit [low, high] bounds in place of the fitted extent.'),
+  step T DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Positive increment from the low end. Defaults to one for integers and continuous dragging for floating-point values.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text above the rail. Defaults to the variable name. An empty string hides it.'),
+  readout BOOL DEFAULT TRUE NOT AGGREGATE OPTIONS (description = 'Show the two values above the rail.')
+)
+OPTIONS (
+  focusable = TRUE,
+  description = 'Drag the nearer thumb or press Space to switch ends. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
+)
+BEGIN
+  DECLARE bounds ARRAY<T>;
+  DECLARE dragging BOOL DEFAULT FALSE;
+  DECLARE saved STRUCT<low T, high T>;
+  DECLARE upper_active BOOL DEFAULT FALSE;
+  DECLARE keyboard BOOL DEFAULT FALSE;
+
+  SET bounds = (FROM GROUP ROWS |> AGGREGATE slider_bounds(col, domain, step));
+
+  CREATE EVENT STREAM actions AS (
+    FROM avenger.events
+    |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'low', 'high'))
+      OR type IN ('mouse_up', 'cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
+      OR (type = 'key_press' AND key IN (
+        'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape'))
+    |> EXTEND inverted.track.x AS pointed
+    |> SELECT IF(type = 'key_press', key, type) AS action, pointed,
+              type = 'key_press' OR (type = 'focus' AND key = 'Tab') AS show_cursor
+  );
+
+  SET keyboard = IFNULL((
+    FROM NEW_EVENTS(actions)
+    |> WHERE action != 'cursor_moved'
+    |> ORDER BY seq DESC |> LIMIT 1
+    |> SELECT show_cursor
+  ), keyboard);
+
+  SET (target, dragging, saved, upper_active) = ARRAY(
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq
+    |> SELECT slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step)
+  ).ARRAY_REDUCE(
+    STRUCT(target AS pos, dragging AS held, saved AS undo, upper_active AS top_end),
+    (s, e) -> WITH(
+      a AS GREATEST(e.start_at, LEAST(e.end_at, IFNULL(s.pos.low, e.start_at))),
+      b AS GREATEST(a, LEAST(e.end_at, IFNULL(s.pos.high, e.end_at))),
+      -- Choose once on press and keep that end captured until release.
+      use_high AS IF(e.action = 'mouse_down', e.pointed >= (CAST(a AS FLOAT64) + b) / 2, s.top_end),
+      CASE
+        WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, FALSE, NULL, s.top_end)
+        WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, FALSE, NULL, s.top_end)
+        WHEN e.lo IS NULL OR e.hi IS NULL THEN s
+        WHEN e.action = 'Space' AND NOT s.held THEN REPLACE_FIELDS(s, NOT s.top_end AS top_end)
+        WHEN e.action IN ('Escape', 'mouse_cancel', 'Space', 'focus') THEN s
+        WHEN e.action = 'cursor_moved' AND NOT s.held THEN s
+        WHEN s.held AND e.action != 'cursor_moved' THEN s
+        WHEN e.action IN ('mouse_down', 'cursor_moved') AND e.snapped IS NULL THEN s
+        ELSE WITH(
+          value_at AS IF(e.action IN ('mouse_down', 'cursor_moved'), e.snapped,
+                         slider_move(IF(s.top_end, b, a), e)),
+          STRUCT(IF(use_high, STRUCT(a AS low, GREATEST(a, value_at) AS high),
+                              STRUCT(LEAST(b, value_at) AS low, b AS high)),
+                 s.held OR e.action = 'mouse_down',
+                 IF(e.action = 'mouse_down', s.pos, s.undo), use_high)
+        )
+      END
+    )
+  );
+
+  FROM one_row
+  |> EXTEND bounds[SAFE_OFFSET(0)] AS lo, bounds[SAFE_OFFSET(1)] AS hi,
+            IFNULL(title, ARGUMENT_TITLE(target)) AS caption
+  |> EXTEND IF(lo IS NULL, NULL, GREATEST(lo, LEAST(hi, IFNULL(target.low, lo)))) AS a
+  |> EXTEND IF(hi IS NULL, NULL, GREATEST(a, LEAST(hi, IFNULL(target.high, hi)))) AS b
+  |> AGGREGATE layout(
+    IF(caption != '' OR readout, layout(
+      item(text_box(caption, syntax => 'plain'), flex_grow => 1),
+      IF(readout, text_box(
+        IF(a IS NULL, '—', CONCAT(slider_label(a), ' – ', slider_label(b))),
+        syntax => 'plain', text_align => 'end'), NULL),
+      gap => 8
+    ), NULL),
+    layer(
+      mark_rect(x => x(CAST(lo AS FLOAT64), scale => scale(zero => FALSE, nice => FALSE), axis => FALSE),
+        x2 => CAST(hi AS FLOAT64), y => value(0), y2 => value(1), fill_opacity => 0,
+        id => 'track', coord => cartesian(inset_x => 8)),
+      mark_rule(x => CAST(lo AS FLOAT64), x2 => CAST(hi AS FLOAT64), y => value(0.5),
+        stroke_width => 4, role => 'rail', interactive => FALSE),
+      mark_rule(x => CAST(a AS FLOAT64), x2 => CAST(b AS FLOAT64), y => value(0.5),
+        stroke_width => 4, role => 'fill', interactive => FALSE),
+      mark_symbol(x => CAST(a AS FLOAT64), y => value(0.5), size => 196, filled => TRUE,
+        stroke_width => 1, role => 'thumb', id => 'low'),
+      mark_symbol(x => CAST(b AS FLOAT64), y => value(0.5), size => 196, filled => TRUE,
+        stroke_width => 1, role => 'thumb', id => 'high'),
+      IF(keyboard, mark_symbol(x => CAST(IF(upper_active, b, a) AS FLOAT64), y => value(0.5),
+        size => 324, stroke_width => 2, role => 'active-end', interactive => FALSE), NULL),
+      min_width => 64, preferred_width => 200, height => 24
+    ),
+    flex_direction => 'column'
+  ) AS chart GROUP BY caption, a, b
+  |> SELECT chart;
+END;
+
 CREATE PUBLIC COMPONENT playback(
   INOUT v FLOAT64
     OPTIONS (description = 'The current value on the timeline. Starts from the caller variable `DEFAULT`, or the start of the domain when `NULL`.'),

@@ -2708,6 +2708,51 @@ show variable n",
 }
 
 #[test]
+fn sql_range_slider_captures_one_end_and_space_switches_ends() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.range_slider;
+         DECLARE n STRUCT<low INT64, high INT64>;
+         FROM one_row |> AGGREGATE range_slider(&n, domain => [1, 23], step => 3) AS chart",
+        "move 20 28
+down
+move 150 28
+show variable n
+key Escape
+up
+show variable n
+move 192 28
+down
+move 80 28
+up
+show variable n
+key Home
+show variable n
+key Space
+key End
+show variable n
+key Space
+key ArrowRight
+show variable n
+key End
+key ArrowLeft
+show variable n",
+    );
+    let values = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| &v["n"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::json!(values),
+        serde_json::json!([
+            {"low": 16, "high": 23}, null,
+            {"low": 1, "high": 10}, {"low": 1, "high": 1},
+            {"low": 1, "high": 1}, {"low": 1, "high": 4}, {"low": 1, "high": 22}
+        ])
+    );
+}
+
+#[test]
 fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
     use serde_json::json;
     let trace = replay(

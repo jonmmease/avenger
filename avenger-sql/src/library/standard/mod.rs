@@ -131,8 +131,8 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         name: "slider",
     },
     StandardBuiltin {
-        module: &["avenger", "controls"],
-        key: "#avenger.controls",
+        module: &["avenger", "native"],
+        key: "#avenger.native",
         name: "range_slider",
     },
     StandardBuiltin {

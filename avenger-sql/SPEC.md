@@ -399,6 +399,7 @@ FROM penguins
   - `crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
 - `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, `text_input`, `fps` and `playback`.
   - `playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback] > plot-area` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
+- `avenger.native`: `slider` and `range_slider` for temporal domains and native scale fitting.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -668,9 +669,11 @@ Fitting the bounds leaves the variable unchanged. The thumb stays on the rail ev
 
 Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
 
-The title defaults to the variable name. Use `title => ''` to hide it and `readout => FALSE` to hide the number. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]`.
+Use `range_slider(&mass, body_mass_g)` to edit a pair of numbers in a `STRUCT<low T, high T>`. A click or drag moves the nearer thumb. Neither thumb can pass the other. Tab focuses the whole control. The ring marks the end that the keys will move, initially the low end. Space switches ends without writing the variable.
 
-For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)`. The two modules can share a script.
+Both components use the variable name as the title. Use `title => ''` to hide it and `readout => FALSE` to hide the values. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]` or `component[module="avenger.controls"][type=range_slider]`. The range slider also has an `active-end` mark for keyboard focus.
+
+For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)` or `native.range_slider(...)`. The two modules can share a script.
 
 Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
@@ -685,7 +688,7 @@ FROM penguins
 |> AGGREGATE layout(
      checkbox(&enabled, label => 'Filter by mass'),
      range_slider(&mass, body_mass_g, title => 'Body mass (g)'),
-     flex_direction => 'column'
+     flex_direction => 'column', gap => 10
    ) AS controls;
 
 SET picked = IF(enabled AND mass IS NOT NULL,
@@ -702,7 +705,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 | Control | Variable | Display when the value is NULL |
 |---|---|---|
 | `slider` | Numeric domain type | Thumb at the low end |
-| `range_slider` | `STRUCT<low T, high T>` for domain type `T` | Thumbs at both ends |
+| `range_slider` | `STRUCT<low T, high T>` for numeric type `T` | Thumbs at both ends |
 | `radio` | Item type | No item or the clear item if supplied |
 | `checkboxes` | `ARRAY<T>` of checked items in domain order | No checks |
 | `checkbox` | `BOOL` | Unchecked |
@@ -710,8 +713,8 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration and specifying `DEFAULT NULL` have the same effect. A refit can move a thumb without assigning a value. Escape during a drag restores the original value, including `NULL`. Text input has separate initialization rules below.
 
 - Give sliders, radio groups and checkbox lists either a column expression to summarize or a `domain`. Checkboxes for a single Boolean and text inputs take neither.
-- Without `domain`, the SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
-- Fit controls over stable input rows. The SQL slider and choice components reject input that depends on their own target. For native sliders, analysis warns about direct filters and filters through a selection written from the target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
+- Without `domain`, each SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `native.range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
+- Fit controls over stable input rows. The SQL sliders and choice components reject input that depends on their own target. For native sliders, analysis warns about direct filters and filters through a selection written from the target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
 - Native widgets accept `title`, `width`, `orient` and `classes`. Native sliders also take `step` and `readout`. A title and a readout take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - Use `id` to style a widget, for example `#mass_control`. An omitted ID is generated in script order, as for a mark.
 - Declare each widget ID once across the script, including its Quarto cells. To control two charts, put one slider in a sidebar or beside the plots in a `vconcat`. Both queries can read the variable it sets.
@@ -719,7 +722,7 @@ An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration 
 - Choose the predicate in SQL. For a threshold use `score >= minimum`, for equality use `score = wanted`, and for a half-open bin use `score >= start AND score < start + 5` with a slider step of 5. A slider's step controls its motion.
 - For a global selection the last writer wins. A brush can replace the SQL clause while the checkbox stays checked and the slider retains its value. Moving the slider again writes a new clause. Use the default intersect resolution to keep both filters active.
 - One widget sets a variable. `SET` can't assign the variable, before the widget or after it, and two widgets cannot set the same variable. A `SET` of another variable can read the variable, and is computed again when the widget moves, as is each query that reads either. A `DEFAULT` that reads it keeps the value from the widget's first value. A window of `avenger view` runs the graph of its chart again with the widget's value, and so does a Quarto page, for the charts of every cell of its document.
-- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. Passing widgets in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each widget's `orient`. Widgets are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with `controls => [...]`, as `|> AGGREGATE mark_symbol(..., controls => [range_slider(&mass, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
+- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. Passing widgets in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each widget's `orient`. Widgets are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with a native widget in `controls => [...]`, as `|> AGGREGATE mark_symbol(..., controls => [native.range_slider(&mass, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
 
 ```sql
 IMPORT MODULE fixture.*;

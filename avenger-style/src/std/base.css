@@ -164,17 +164,22 @@ component[module="avenger.controls"][type=radio] layout.radio-option:hover mark[
 component[module="avenger.controls"][type=radio] layout.radio-option:active mark[role=radio-ring] { fill: color-mix(in srgb, env(accent, #4c78a8) 20%, transparent); }
 
 /* The transparent track gives the full rail a pointer target. */
-component[module="avenger.controls"][type=slider] plot > plot-area { border: none; }
-component[module="avenger.controls"][type=slider] mark[role=rail] {
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]) plot > plot-area { border: none; }
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=rail] {
   stroke: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 30%, transparent);
 }
-component[module="avenger.controls"][type=slider] mark[role=fill] { stroke: env(accent, #4c78a8); }
-component[module="avenger.controls"][type=slider] mark[role=thumb] {
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=fill] { stroke: env(accent, #4c78a8); }
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=thumb] {
   color: env(accent, #4c78a8);
   stroke: env(background, white);
 }
-component[module="avenger.controls"][type=slider]:hover mark[role=thumb],
-component[module="avenger.controls"][type=slider]:active mark[role=thumb] {
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]):hover mark[role=thumb],
+component[module="avenger.controls"]:is([type=slider], [type=range_slider]):active mark[role=thumb] {
+  stroke: env(foreground, contrast-color(env(background, white)));
+}
+
+component[module="avenger.controls"][type=range_slider] mark[role=active-end] {
+  fill: none;
   stroke: env(foreground, contrast-color(env(background, white)));
 }
 
@@ -284,9 +289,10 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
   component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-ring] { stroke: CanvasText !important; fill: Canvas !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-dot] { fill: Highlight !important; }
-  component[module="avenger.controls"][type=slider] mark[role=rail] { stroke: CanvasText !important; }
-  component[module="avenger.controls"][type=slider] mark[role=fill] { stroke: Highlight !important; }
-  component[module="avenger.controls"][type=slider] mark[role=thumb] { color: Highlight !important; stroke: CanvasText !important; }
+  component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=rail] { stroke: CanvasText !important; }
+  component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=fill] { stroke: Highlight !important; }
+  component[module="avenger.controls"]:is([type=slider], [type=range_slider]) mark[role=thumb] { color: Highlight !important; stroke: CanvasText !important; }
   component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] { stroke: Highlight !important; fill: none !important; }
+  component[module="avenger.controls"][type=range_slider] mark[role=active-end] { stroke: Highlight !important; }
   :focus-visible { outline-color: Highlight !important; }
 }

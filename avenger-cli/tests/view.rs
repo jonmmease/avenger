@@ -600,7 +600,7 @@ async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() 
     let (_directory, root) = project();
     let text = "DECLARE f SELECTION;
 DECLARE span STRUCT<low INT64, high INT64>;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.range_slider;
 IMPORT MODULE vega_datasets;
 SET f = IF(span IS NOT NULL, Horsepower BETWEEN span.low AND span.high, NULL) OPTIONS (id = 'power_filter');
 FROM vega_datasets.cars
@@ -944,7 +944,7 @@ async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     let text = format!(
         "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
 DECLARE max_weight INT64 DEFAULT 10000;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 {rows_of}
 |> AGGREGATE vconcat(
     range_slider(&power, Horsepower, id => 'power'),

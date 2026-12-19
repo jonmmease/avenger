@@ -14,7 +14,7 @@ use avenger_chart::{
 };
 
 const IMPORTS: &str = "IMPORT MODULE avenger.native.slider;
-IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.range_slider;
 IMPORT MODULE avenger.controls.text_input;
 IMPORT MODULE avenger.controls.radio;
 IMPORT MODULE avenger.controls.checkboxes;
@@ -289,7 +289,7 @@ FROM penguins |> AGGREGATE text_input(&place) AS chart";
 
 /// A mark whose channels aggregate, with two widgets attached as controls.
 const LIFTED: &str = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
@@ -335,7 +335,7 @@ FROM penguins
     assert_eq!(summary_values(&chart, widgets[1]), ["13.1", "21.5"]);
     // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
     let lifted_on_mark_sql = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 FROM penguins
 |> AGGREGATE mark_bar(
     x => species,
@@ -379,7 +379,7 @@ FROM penguins
 
 #[tokio::test]
 async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
-    let sql = "IMPORT MODULE avenger.controls.*;
+    let sql = "IMPORT MODULE avenger.native.range_slider;
         DECLARE f STRUCT<low FLOAT64, high FLOAT64>;
         FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*),
           controls => [layout(range_slider(&f, body_mass_g), text_box(COUNT(*)),
@@ -393,7 +393,7 @@ async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
 #[tokio::test]
 async fn a_layer_of_widgets_alone_has_no_plot() {
     let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 FROM penguins
 |> AGGREGATE layer(range_slider(&f, body_mass_g), slider(&depth, bill_depth_mm)) AS chart";
     let errors = pass::errors(text);
@@ -411,7 +411,7 @@ FROM penguins
         ]
     );
     let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 FROM penguins
 |> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), slider(&depth, bill_depth_mm)]) AS chart";
     let errors = pass::errors(text);
@@ -423,7 +423,7 @@ FROM penguins
     );
     // Duplicate `controls => [...]` is rejected.
     let dup = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
