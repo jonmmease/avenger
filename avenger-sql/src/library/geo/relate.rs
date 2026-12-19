@@ -55,20 +55,29 @@ pub(super) fn st_relate(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         return Ok(Arc::new(out.finish()));
     };
     let patterns = patterns.as_string_view();
-    let matches = related(arrays, rows, |i, matrix| {
-        let i = if patterns.len() == 1 { 0 } else { i };
-        if patterns.is_null(i) {
-            return Ok(None);
-        }
-        match matrix.matches(patterns.value(i)) {
-            Ok(matches) => Ok(Some(matches)),
-            Err(_) => value_err!(
-                "ST_Relate takes a pattern of nine characters, each `T`, `F`, `*`, `0`, `1` or `2`"
-            ),
-        }
-    })?;
     let mut out = BooleanBuilder::with_capacity(rows);
-    matches.into_iter().for_each(|m| out.append_option(m));
+    for i in 0..rows {
+        let pattern = if patterns.len() == 1 { 0 } else { i };
+        let (Some(a), Some(b)) = (bytes(&arrays[0], i), bytes(&arrays[1], i)) else {
+            out.append_null();
+            continue;
+        };
+        if patterns.is_null(pattern) {
+            out.append_null();
+            continue;
+        }
+        match value(a)?
+            .relate(&value(b)?)
+            .matches(patterns.value(pattern))
+        {
+            Ok(matches) => out.append_value(matches),
+            Err(_) => {
+                return value_err!(
+                "ST_Relate takes a pattern of nine characters, each `T`, `F`, `*`, `0`, `1` or `2`"
+            )
+            }
+        }
+    }
     Ok(Arc::new(out.finish()))
 }
 

@@ -123,7 +123,7 @@ fn widest(polygon: &Polygon) -> Option<(f64, Coord)> {
         heights().fold(f64::INFINITY, f64::min),
         heights().fold(f64::NEG_INFINITY, f64::max),
     );
-    let middle = (low + high) / 2.0;
+    let middle = low / 2.0 + high / 2.0;
     let (mut below, mut above) = (low, high);
     for y in heights() {
         if y <= middle {
@@ -132,7 +132,10 @@ fn widest(polygon: &Polygon) -> Option<(f64, Coord)> {
             above = above.min(y);
         }
     }
-    let y = (below + above) / 2.0;
+    let y = below / 2.0 + above / 2.0;
+    if y <= below || y >= above {
+        return None;
+    }
     let rings = std::iter::once(polygon.exterior()).chain(polygon.interiors());
     let mut crossings: Vec<f64> = (rings.flat_map(|ring| ring.lines()))
         .filter(|s| (s.start.y <= y) != (s.end.y <= y))
@@ -143,7 +146,7 @@ fn widest(polygon: &Polygon) -> Option<(f64, Coord)> {
     for part in crossings.chunks_exact(2) {
         let width = part[1] - part[0];
         if width > best.map_or(0.0, |(width, _)| width) {
-            let x = (part[0] + part[1]) / 2.0;
+            let x = part[0] / 2.0 + part[1] / 2.0;
             best = Some((width, Coord { x, y }));
         }
     }
@@ -192,21 +195,27 @@ fn areas(polygons: MultiPolygon) -> Geometry {
     }
 }
 
+/// The most segments of the arc of a quarter circle of a buffer.
+const MOST_SEGMENTS: u32 = 1024;
+
 /// The style of a buffer from the words of PostGIS, as `quad_segs=8 endcap=round join=round`.
 fn styles(distance: f64, words: &str) -> Result<[BufferStyle<f64>; 2]> {
     let mut segments = 8.0;
     let (mut cap, mut join, mut limit) = ("round", "round", 5.0);
     for word in words.split_whitespace() {
         let (key, value) = word.split_once('=').unwrap_or((word, ""));
-        let count = || value.parse::<f64>().ok().filter(|n| *n >= 1.0);
         match key.to_ascii_lowercase().as_str() {
-            "quad_segs" => match count() {
-                Some(count) => segments = count,
-                None => return value_err!("ST_Buffer takes a `quad_segs` of 1 or more"),
+            "quad_segs" => match value.parse::<u32>() {
+                Ok(count) if (1..=MOST_SEGMENTS).contains(&count) => segments = f64::from(count),
+                _ => {
+                    return value_err!(
+                        "ST_Buffer takes a whole `quad_segs` from 1 to {MOST_SEGMENTS}"
+                    )
+                }
             },
-            "mitre_limit" | "miter_limit" => match count() {
-                Some(ratio) => limit = ratio,
-                None => return value_err!("ST_Buffer takes a `mitre_limit` of 1 or more"),
+            "mitre_limit" | "miter_limit" => match value.parse::<f64>() {
+                Ok(ratio) if ratio >= 1.0 && ratio.is_finite() => limit = ratio,
+                _ => return value_err!("ST_Buffer takes a `mitre_limit` of 1 or more"),
             },
             "endcap" => match value.to_ascii_lowercase().as_str() {
                 "round" => cap = "round",
@@ -254,6 +263,10 @@ fn styles(distance: f64, words: &str) -> Result<[BufferStyle<f64>; 2]> {
 fn buffered(geometry: &Geometry, [lines, points]: &[BufferStyle<f64>; 2]) -> MultiPolygon {
     match geometry {
         Geometry::Point(_) | Geometry::MultiPoint(_) => geometry.buffer_with_style(points.clone()),
+        // A line of points at one place is a point.
+        Geometry::LineString(line) if line.0.windows(2).all(|pair| pair[0] == pair[1]) => {
+            geometry.buffer_with_style(points.clone())
+        }
         Geometry::GeometryCollection(parts) => {
             let parts = parts
                 .0
@@ -269,10 +282,13 @@ fn buffered(geometry: &Geometry, [lines, points]: &[BufferStyle<f64>; 2]) -> Mul
 /// distance of its boundary for a negative distance.
 pub(super) fn st_buffer(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let words = arrays.get(2).and_then(|array| array.as_string_view_opt());
-    derived(arrays, rows, Empty::Polygon, |i, geometry| {
+    derived(arrays, rows, Empty::Derived, |i, geometry| {
         let Some(distance) = number(&arrays[1], i) else {
             return Ok(None);
         };
+        if !distance.is_finite() {
+            return value_err!("ST_Buffer takes a distance that is not NaN or infinite");
+        }
         let style = match (words, arrays.get(2)) {
             (Some(words), _) => {
                 let i = if words.len() == 1 { 0 } else { i };
@@ -337,6 +353,10 @@ fn overlay(
     let mut out = BinaryViewBuilder::with_capacity(rows);
     let mut result = Vec::new();
     for i in 0..rows {
+        if arrays[..2].iter().any(|array| bytes(array, i).is_none()) {
+            out.append_null();
+            continue;
+        }
         let sides = (
             polygons(arrays, 0, i, function)?,
             polygons(arrays, 1, i, function)?,

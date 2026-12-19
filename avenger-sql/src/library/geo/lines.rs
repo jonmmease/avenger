@@ -83,7 +83,7 @@ pub(super) fn st_simplify(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> 
             let out = kept(&numbers, dims, &keep);
             let stays = match (path, out.len() / dims) {
                 // A line that goes down to two points at one place has no length.
-                (Path::Line, 2) => out.len() == numbers.len() || out[..dims] != out[dims..],
+                (Path::Line, 2) => out.len() == numbers.len() || out[..2] != out[dims..dims + 2],
                 (Path::Line, _) => true,
                 (_, points) => points >= 4,
             };
@@ -104,6 +104,7 @@ fn of_large_triangles(points: &[Coord], least: usize, tolerance: f64) -> Vec<usi
     let mut after: Vec<usize> = (1..=n).collect();
     // The area of the triangle of each point now, which the entries of the heap can be behind.
     let mut now = vec![f64::INFINITY; n];
+    let mut gone = vec![false; n];
     let mut heap = BinaryHeap::new();
     for (i, now) in now.iter_mut().enumerate().take(n.saturating_sub(1)).skip(1) {
         *now = area(i - 1, i, i + 1);
@@ -111,19 +112,22 @@ fn of_large_triangles(points: &[Coord], least: usize, tolerance: f64) -> Vec<usi
     }
     let mut count = n;
     while let Some(Reverse((bits, i))) = heap.pop() {
-        if now[i].to_bits() != bits {
+        if gone[i] || now[i].to_bits() != bits {
             continue;
         }
-        if count <= least || now[i] >= tolerance {
+        // An area or a tolerance that is not a number ends the work.
+        let small = now[i] < tolerance;
+        if count <= least || !small {
             break;
         }
-        now[i] = f64::INFINITY;
+        gone[i] = true;
         count -= 1;
         let (left, right) = (before[i], after[i]);
         (after[left], before[right]) = (right, left);
         for j in [left, right] {
             if j > 0 && j + 1 < n {
-                now[j] = area(before[j], j, after[j]);
+                // A point beside a point that went has no smaller area than that point had.
+                now[j] = area(before[j], j, after[j]).max(now[i]);
                 heap.push(Reverse((now[j].to_bits(), j)));
             }
         }

@@ -857,3 +857,57 @@ async fn a_null_argument_of_a_function_of_two_geometries_gives_a_null() {
     .await;
     assert_eq!(row, vec!["TRUE"; 11]);
 }
+
+#[tokio::test]
+async fn a_buffer_has_a_bounded_count_of_segments() {
+    for (style, word) in [
+        ("1000000000", "quad_segs"),
+        ("'quad_segs=inf'", "quad_segs"),
+        ("'quad_segs=2.5'", "quad_segs"),
+        ("'mitre_limit=inf'", "mitre_limit"),
+    ] {
+        let message = run_error(&format!("ST_Buffer(ST_Point(0, 0), 1, {style})")).await;
+        assert!(message.contains(word), "{style}: {message}");
+    }
+    let message = run_error("ST_Buffer(ST_Point(0, 0), CAST('NaN' AS FLOAT64))").await;
+    assert!(message.contains("distance"), "{message}");
+}
+
+#[tokio::test]
+async fn a_coordinate_that_is_not_a_number_is_an_error_or_not_valid() {
+    let line = "ST_MakeLine(ST_Point(0, 0), ST_Point(CAST('NaN' AS FLOAT64), 1))";
+    for call in [
+        format!("ST_Contains({line}, ST_Point(0, 0))"),
+        format!("ST_AsText(ST_ConvexHull({line}))"),
+        format!("ST_HausdorffDistance({line}, ST_Point(0, 0))"),
+        format!("ST_AsText(ST_Buffer({line}, 1))"),
+    ] {
+        let message = run_error(&call).await;
+        assert!(message.contains("NaN or infinite"), "{call}: {message}");
+    }
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_IsValid({line}),
+           ST_AsText(ST_SimplifyVW(ST_GeomFromText('LINESTRING(0 0,1 9,2 0)'), CAST('NaN' AS FLOAT64))),
+           ST_IsSimple(ST_Collect(ST_Point(0, 0), ST_Point(-0.0, 0)))"
+    ))
+    .await;
+    assert_eq!(row, ["FALSE", "'LINESTRING(0 0,1 9,2 0)'", "FALSE"]);
+}
+
+#[tokio::test]
+async fn a_null_argument_gives_a_null_before_an_error_of_the_other_geometry() {
+    let null = "CAST(NULL AS GEOMETRY)";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Union(ST_Point(1, 1), {null}) IS NULL,
+           ST_Difference({null}, ST_Point(1, 1)) IS NULL,
+           ST_LineInterpolatePoint(ST_Point(1, 1), CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer(ST_GeomFromText('POINT EMPTY'), CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer(ST_GeomFromText('POINT EMPTY'), 1, CAST(NULL AS STRING)) IS NULL,
+           ST_AsText(ST_Buffer(ST_GeomFromText('POINT EMPTY'), 1))"
+    ))
+    .await;
+    assert_eq!(
+        row,
+        ["TRUE", "TRUE", "TRUE", "TRUE", "TRUE", "'POLYGON EMPTY'"]
+    );
+}

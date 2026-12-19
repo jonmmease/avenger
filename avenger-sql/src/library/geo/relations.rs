@@ -128,7 +128,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(geometry: GEOMETRY, tolerance: FLOAT64) -> GEOMETRY", call("$st_simplify", GF))
             .example("ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 0,3 2)'), 0.5))", "'LINESTRING(0 0,2 0,3 2)'"),
         Function::scalar("ST_SimplifyVW", "Returns a geometry with fewer points, by the area of the triangle of a point with the points beside it.")
-            .description("The function is the algorithm of Visvalingam and Whyatt on each line and each ring, with areas in x and y. The point of the smallest triangle goes, the first of those of one area, until each triangle has the area or more. A line keeps two points and an outer ring keeps four. The result leaves out a hole that keeps fewer than four points. The points that stay keep their Z and their M.")
+            .description("The function is the algorithm of Visvalingam and Whyatt on each line and each ring, with areas in x and y. The point of the smallest triangle goes, the first of those of one area, until each triangle has the area or more. The triangle of a point beside a point that went counts as no smaller than the triangle of that point. A line keeps two points and an outer ring keeps four. The result leaves out a hole that keeps fewer than four points. The points that stay keep their Z and their M.")
             .param("geometry", "The geometry.")
             .param("tolerance", "The least area of the triangle of a point that stays.")
             .form("(geometry: GEOMETRY, tolerance: FLOAT64) -> GEOMETRY", call("$st_simplifyvw", GF))
@@ -141,7 +141,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(geometry: GEOMETRY, passes: INT64) -> GEOMETRY", call("$st_chaikinsmoothing", GI))
             .example("ST_AsText(ST_ChaikinSmoothing(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)')))", "'LINESTRING(0 0,3 0,4 1,4 4)'"),
         Function::scalar("ST_Buffer", "Returns the area within a distance of a geometry.")
-            .description("A negative distance gives a polygon without its part within the distance of its boundary, and nothing for points and lines. Arcs of 8 segments in a quarter circle round the corners and the ends of lines, or of the count of `segments`. A style has words with a space between them: `quad_segs=8`, `endcap=round`, `flat` or `square`, `join=round`, `mitre` or `bevel`, and `mitre_limit=5`. Another word is an error. The result is a polygon or a multipolygon with an x and a y only, and a polygon without rings for no area.")
+            .description("A negative distance gives a polygon without its part within the distance of its boundary, and nothing for points and lines. Arcs of 8 segments in a quarter circle round the corners and the ends of lines, or of the count of `segments`, a whole number from 1 to 1024. A style has words with a space between them: `quad_segs=8`, `endcap=round`, `flat` or `square`, `join=round`, `mitre` or `bevel`, and `mitre_limit=5`. Another word and a distance that is NaN or infinite are errors. The result is a polygon or a multipolygon with an x and a y only, and a polygon without rings for no area.")
             .param("geometry", "The geometry.")
             .param("distance", "The distance.")
             .param("segments", "The count of the segments of the arc of a quarter circle.")
@@ -174,7 +174,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_symdifference", GG))
             .example("ST_Area(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 0,3 0,3 2,1 2,1 0))')))", "4.0"),
         Function::scalar("ST_IsValid", "Returns whether a geometry is well formed.")
-            .description("A valid polygon has closed rings that do not cross themselves or each other, holes inside the outer ring, and one connected inside. A valid line has two different points or more.")
+            .description("A valid polygon has closed rings of four points or more that do not meet themselves or cross each other, holes inside the outer ring, and an inside in one piece. A valid line has two different points or more. A geometry with a coordinate that is NaN or infinite is not valid.")
             .param("geometry", "The geometry.")
             .form("(geometry: GEOMETRY) -> BOOL", call("$st_isvalid", G))
             .example("ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 2,2 0,0 2,0 0))'))", "FALSE"),
@@ -184,7 +184,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(geometry: GEOMETRY) -> BOOL", call("$st_issimple", G))
             .example("ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'))", "FALSE"),
         Function::scalar("ST_IsRing", "Returns whether a line is closed and simple.")
-            .description("A geometry that is not a line is an error.")
+            .description("A geometry without points gives `FALSE`. Another geometry that is not a line is an error.")
             .param("line", "The line.")
             .form("(line: GEOMETRY) -> BOOL", call("$st_isring", G))
             .example("ST_IsRing(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)'))", "TRUE"),

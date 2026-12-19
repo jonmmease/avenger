@@ -507,8 +507,19 @@ pub(super) fn unknown<T>() -> Result<T> {
 }
 
 /// The geometry of `bytes` as a value of the `geo` crate.
+/// The numbers of the points are finite, because the algorithms of the crate compare them.
 pub(super) fn value(bytes: &[u8]) -> Result<geo_types::Geometry> {
-    wkb::value(bytes).map_or_else(unknown, Ok)
+    let geometry = wkb::value(bytes).map_or_else(unknown, Ok)?;
+    if !finite(&geometry) {
+        return value_err!("the geometry has a coordinate that is NaN or infinite");
+    }
+    Ok(geometry)
+}
+
+/// Whether each x and each y of a geometry is a number that is not infinite.
+pub(super) fn finite(geometry: &geo_types::Geometry) -> bool {
+    use geo::CoordsIter;
+    (geometry.coords_iter()).all(|c| c.x.is_finite() && c.y.is_finite())
 }
 
 /// The header of the point of `bytes`, with the error of `function` for another geometry, or

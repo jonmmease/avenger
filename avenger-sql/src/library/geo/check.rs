@@ -7,15 +7,15 @@ use datafusion::{
     common::Result,
 };
 use geo::{
-    line_intersection::line_intersection, Closest, ClosestPoint, Distance, Euclidean,
+    line_intersection::line_intersection, Closest, ClosestPoint, CoordsIter, Distance, Euclidean,
     LineIntersection, Validation,
 };
-use geo_types::{Coord, Geometry, Line, LineString};
+use geo_types::{Coord, Geometry, Line, LineString, Polygon};
 
 use super::{
-    kernel::{bytes, number, point_xy, value},
+    kernel::{bytes, finite, number, point_xy, unknown, value},
     shape::{shapes, Body, Shape},
-    wkb::{LINE, POINT},
+    wkb::{self, LINE, POINT},
 };
 use crate::library::error::value_err;
 
@@ -32,8 +32,110 @@ fn tests(
     Ok(Arc::new(BooleanArray::from(values)))
 }
 
+/// Whether each ring of the polygons of a geometry has four points or more and ends where it
+/// starts.
+fn closed(shape: &Shape) -> bool {
+    let dims = shape.dims();
+    match &shape.body {
+        Body::Coords(_) => true,
+        Body::Rings(rings) => rings.iter().all(|ring| {
+            ring.len() >= 4 * dims && ring[..2] == ring[ring.len() - dims..ring.len() - dims + 2]
+        }),
+        Body::Parts(parts) => parts.iter().all(closed),
+    }
+}
+
+/// Whether the inside of a polygon is one piece: no chain of rings that touch each other at
+/// different points goes around a part of it.
+fn connected(polygon: &Polygon) -> bool {
+    let rings: Vec<&LineString> = std::iter::once(polygon.exterior())
+        .chain(polygon.interiors())
+        .collect();
+    // Each place where two rings touch, with each of the two rings.
+    let mut touches = Vec::new();
+    for (a, first) in rings.iter().enumerate() {
+        for (b, second) in rings.iter().enumerate().skip(a + 1) {
+            for one in first.lines() {
+                for other in second.lines() {
+                    if apart(&one, &other) {
+                        continue;
+                    }
+                    let found = line_intersection(one, other);
+                    if let Some(LineIntersection::SinglePoint { intersection, .. }) = found {
+                        let place = (
+                            (intersection.x + 0.0).to_bits(),
+                            (intersection.y + 0.0).to_bits(),
+                        );
+                        touches.extend([(place, a), (place, b)]);
+                    }
+                }
+            }
+        }
+    }
+    touches.sort_unstable();
+    touches.dedup();
+    // The rings and the places are the nodes of a graph, which has a loop when a touch joins
+    // two nodes that other touches join already.
+    let mut places: Vec<_> = touches.iter().map(|(place, _)| *place).collect();
+    places.dedup();
+    let mut group: Vec<usize> = (0..rings.len() + places.len()).collect();
+    fn top(group: &mut [usize], mut node: usize) -> usize {
+        while group[node] != node {
+            group[node] = group[group[node]];
+            node = group[node];
+        }
+        node
+    }
+    for (place, ring) in &touches {
+        let place = rings.len() + places.partition_point(|other| other < place);
+        let (a, b) = (top(&mut group, *ring), top(&mut group, place));
+        if a == b {
+            return false;
+        }
+        group[a] = b;
+    }
+    true
+}
+
+/// Whether the rings of the polygons of a geometry do not meet themselves, and the inside of
+/// each polygon is one piece.
+fn sound(geometry: &Geometry) -> bool {
+    let polygon = |polygon: &Polygon| {
+        std::iter::once(polygon.exterior())
+            .chain(polygon.interiors())
+            .all(|ring| simple_lines(&[ring]))
+            && connected(polygon)
+    };
+    match geometry {
+        Geometry::Polygon(p) => polygon(p),
+        Geometry::MultiPolygon(polygons) => polygons.0.iter().all(polygon),
+        Geometry::GeometryCollection(parts) => parts.0.iter().all(sound),
+        _ => true,
+    }
+}
+
 pub(super) fn st_isvalid(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    tests(arrays, rows, |geometry| Ok(geometry.is_valid()))
+    let test = |i| {
+        let Some(bytes) = bytes(&arrays[0], i) else {
+            return Ok(None);
+        };
+        let geometry = wkb::value(bytes).map_or_else(unknown, Ok)?;
+        let valid = finite(&geometry)
+            && closed(&Shape::of(bytes)?)
+            && geometry.is_valid()
+            && sound(&geometry);
+        Ok(Some(valid))
+    };
+    let values = (0..rows).map(test).collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(BooleanArray::from(values)))
+}
+
+/// Whether the boxes of two segments share no point.
+fn apart(a: &Line, b: &Line) -> bool {
+    a.start.x.max(a.end.x) < b.start.x.min(b.end.x)
+        || b.start.x.max(b.end.x) < a.start.x.min(a.end.x)
+        || a.start.y.max(a.end.y) < b.start.y.min(b.end.y)
+        || b.start.y.max(b.end.y) < a.start.y.min(a.end.y)
 }
 
 /// Whether lines meet only where a line may: a segment and the next at their point, the two
@@ -49,19 +151,28 @@ fn simple_lines(lines: &[&LineString]) -> bool {
         .collect();
     let first = |n: usize| n == 0 || segments[n - 1].0 != segments[n].0;
     let last = |n: usize| n + 1 == segments.len() || segments[n + 1].0 != segments[n].0;
-    for (n, (la, a)) in segments.iter().enumerate() {
-        for (m, (lb, b)) in segments.iter().enumerate().skip(n + 1) {
-            // The boxes of most pairs are apart.
-            if a.start.x.max(a.end.x) < b.start.x.min(b.end.x)
-                || b.start.x.max(b.end.x) < a.start.x.min(a.end.x)
-                || a.start.y.max(a.end.y) < b.start.y.min(b.end.y)
-                || b.start.y.max(b.end.y) < a.start.y.min(a.end.y)
-            {
+    // The segments in the order of their least x, so that the test of a segment ends at the
+    // first segment that starts after it.
+    let low = |n: usize| segments[n].1.start.x.min(segments[n].1.end.x);
+    let high = |n: usize| segments[n].1.start.x.max(segments[n].1.end.x);
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by(|a, b| low(*a).total_cmp(&low(*b)));
+    for (at, i) in order.iter().enumerate() {
+        for j in &order[at + 1..] {
+            if low(*j) > high(*i) {
+                break;
+            }
+            let (n, m) = (*i.min(j), *i.max(j));
+            let ((la, a), (lb, b)) = (&segments[n], &segments[m]);
+            if apart(a, b) {
                 continue;
             }
             let at = match line_intersection(*a, *b) {
                 None => continue,
                 Some(LineIntersection::Collinear { .. }) => return false,
+                Some(LineIntersection::SinglePoint {
+                    is_proper: true, ..
+                }) => return false,
                 Some(LineIntersection::SinglePoint { intersection, .. }) => intersection,
             };
             let allowed = if la != lb {
@@ -91,7 +202,7 @@ fn simple(geometry: &Geometry) -> bool {
         }
         Geometry::MultiPoint(points) => {
             let mut places: Vec<(u64, u64)> = (points.0.iter())
-                .map(|p| (p.x().to_bits(), p.y().to_bits()))
+                .map(|p| ((p.x() + 0.0).to_bits(), (p.y() + 0.0).to_bits()))
                 .collect();
             places.sort_unstable();
             places.windows(2).all(|pair| pair[0] != pair[1])
@@ -108,6 +219,7 @@ pub(super) fn st_issimple(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> 
 /// Whether a line is closed and simple.
 pub(super) fn st_isring(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     tests(arrays, rows, |geometry| match &geometry {
+        _ if geometry.coords_count() == 0 => Ok(false),
         Geometry::LineString(line) => {
             Ok(line.0.len() > 1 && line.0.first() == line.0.last() && simple(&geometry))
         }
@@ -120,11 +232,11 @@ pub(super) fn st_isring(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 pub(super) fn st_lineinterpolatepoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     shapes(arrays, rows, |i, shape| {
         let dims = shape.dims();
-        let (LINE, Body::Coords(numbers)) = (shape.kind, &shape.body) else {
-            return value_err!("ST_LineInterpolatePoint takes a line");
-        };
         let Some(fraction) = number(&arrays[1], i) else {
             return Ok(None);
+        };
+        let (LINE, Body::Coords(numbers)) = (shape.kind, &shape.body) else {
+            return value_err!("ST_LineInterpolatePoint takes a line");
         };
         if !(0.0..=1.0).contains(&fraction) {
             return value_err!("ST_LineInterpolatePoint takes a fraction from 0 to 1");
@@ -133,7 +245,20 @@ pub(super) fn st_lineinterpolatepoint(arrays: &[ArrayRef], rows: usize) -> Resul
         let length = |pair: &[&[f64]]| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
         let mut left = fraction * points.windows(2).map(length).sum::<f64>();
         let mut found = points.first().map(|point| point.to_vec());
-        for pair in points.windows(2) {
+        // The ends of the line are exact, and the first end comes before a segment without
+        // length.
+        let between = if fraction == 0.0 {
+            &[][..]
+        } else {
+            &points[..]
+        };
+        if fraction == 1.0 {
+            found = points.last().map(|point| point.to_vec());
+        }
+        for pair in between.windows(2) {
+            if fraction == 1.0 {
+                break;
+            }
             let piece = length(pair);
             if left <= piece && piece > 0.0 {
                 let part = left / piece;
@@ -183,9 +308,12 @@ pub(super) fn st_linelocatepoint(arrays: &[ArrayRef], rows: usize) -> Result<Arr
             }
             before += Euclidean.distance(segment.start, segment.end);
         }
-        Ok((total > 0.0 && best.is_finite())
-            .then(|| at / total)
-            .or(Some(0.0)))
+        let found = total > 0.0 && best.is_finite();
+        Ok(Some(if found {
+            (at / total).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }))
     };
     let values = (0..rows).map(row).collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Float64Array::from(values)))
