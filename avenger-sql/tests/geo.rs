@@ -45,6 +45,14 @@ fn error(text: &str) -> String {
     errors[0].0.clone()
 }
 
+/// The errors of the run of the expression `text`.
+async fn run_error(text: &str) -> String {
+    match pass::value(text).await {
+        Ok(_) => panic!("{text}: no error"),
+        Err(errors) => format!("{errors:?}"),
+    }
+}
+
 /// The first row of the result of the script `text`, each value as a literal.
 async fn first_row(text: &str) -> Vec<String> {
     let batches = pass::run(text)
@@ -489,7 +497,10 @@ fn close(a: f64, b: f64) -> bool {
 /// Whether two well-known texts are the same geometry: the same type and the same pieces, in
 /// any order and from any start, with numbers that differ by rounding.
 fn same_shape(a: &str, b: &str) -> bool {
-    if a.contains("EMPTY") || b.contains("EMPTY") {
+    if [a, b]
+        .iter()
+        .any(|text| text.contains("EMPTY") || *text == "NULL")
+    {
         return a == b;
     }
     let name = |text: &str| text.split('(').next().unwrap().trim().to_string();
@@ -526,6 +537,15 @@ async fn the_functions_give_the_values_of_postgis() {
             Some((_, ours)) => ours,
             None => postgis,
         };
+        // The area that is in one of the two geometries only is small beside the area of one.
+        let region = format!(
+            "ST_Area(ST_SymDifference({expression}, ST_GeomFromText('{want}'))) \
+             <= 1e-6 * ST_Area(ST_GeomFromText('{want}'))"
+        );
+        let (expression, want) = match kind {
+            "region" => (region.as_str(), "TRUE"),
+            _ => (expression, want),
+        };
         let found = pass::value(expression).await;
         let found = match (kind, found) {
             ("error", Err(_)) => continue,
@@ -539,7 +559,7 @@ async fn the_functions_give_the_values_of_postgis() {
         };
         let text = found.trim_matches('\'');
         let same = match kind {
-            "text" | "bool" => text == want,
+            "text" | "bool" | "region" => text == want,
             "number" => match (text.parse::<f64>(), want.parse::<f64>()) {
                 (Ok(a), Ok(b)) => close(a, b),
                 _ => text == want,
@@ -739,4 +759,101 @@ async fn a_null_argument_gives_a_null_before_an_error_of_another() {
     )
     .await;
     assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+#[tokio::test]
+async fn the_functions_of_two_polygons_take_no_other_geometry() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    for function in ["ST_Union", "ST_Difference", "ST_SymDifference"] {
+        let message = run_error(&format!("ST_AsText({function}({square}, ST_Point(1, 1)))")).await;
+        assert!(message.contains("takes polygons"), "{message}");
+        let row = first_row(&format!(
+            "FROM one |> SELECT ST_Area({function}({square}, ST_GeomFromText('POINT EMPTY'))),
+               {function}({square}, CAST(NULL AS GEOMETRY)) IS NULL"
+        ))
+        .await;
+        assert_eq!(row, ["4.0", "TRUE"]);
+    }
+}
+
+#[tokio::test]
+async fn a_pattern_or_a_style_of_other_words_is_an_error() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    for (call, word) in [
+        (format!("ST_Relate({square}, {square}, 'T*F')"), "nine"),
+        (
+            format!("ST_Relate({square}, {square}, 'T*F**F**X')"),
+            "nine",
+        ),
+        (format!("ST_Buffer({square}, 1, 'corner=round')"), "styles"),
+        (format!("ST_Buffer({square}, 1, 'join=sharp')"), "join"),
+        (
+            format!("ST_Buffer({square}, 1, 'quad_segs=0')"),
+            "quad_segs",
+        ),
+        (format!("ST_Simplify({square}, -1)"), "tolerance"),
+        (format!("ST_ChaikinSmoothing({square}, 6)"), "passes"),
+        ("ST_IsRing(ST_Point(1, 1))".to_string(), "line"),
+        (
+            "ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 1.5)".to_string(),
+            "fraction",
+        ),
+        (
+            format!("ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), {square})"),
+            "point",
+        ),
+    ] {
+        let message = run_error(&call).await;
+        assert!(message.contains(word), "{call}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn the_first_of_the_points_of_equal_triangles_goes_first() {
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_AsText(ST_SimplifyVW(ST_GeomFromText('LINESTRING(0 0,1 1,2 0,3 1,4 0)'), 1.5)),
+           ST_AsText(ST_SimplifyVW(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,-1 2,0 0))'), 100)),
+           ST_AsText(ST_SimplifyVW(ST_GeomFromText('LINESTRING(0 0,1 1,2 0)'), -1))",
+    )
+    .await;
+    assert_eq!(
+        row,
+        [
+            "'LINESTRING(0 0,3 1,4 0)'",
+            "'POLYGON((0 0,4 4,0 4,0 0))'",
+            "'LINESTRING(0 0,1 1,2 0)'"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_rectangle_of_the_least_area_can_have_each_direction() {
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_Area(ST_OrientedEnvelope(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)'))),
+           ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(2 2))'))),
+           ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,0 0)'), ST_Point(1, 1))",
+    )
+    .await;
+    assert_eq!(row, ["30.0", "'LINESTRING(0 0,2 2)'", "0.0"]);
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_function_of_two_geometries_gives_a_null() {
+    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+    let null = "CAST(NULL AS GEOMETRY)";
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_Relate({square}, {null}) IS NULL,
+           ST_Relate({square}, {square}, CAST(NULL AS STRING)) IS NULL,
+           ST_Contains({null}, {square}) IS NULL, ST_Distance({square}, {null}) IS NULL,
+           ST_Distance({square}, ST_GeomFromText('POINT EMPTY')) IS NULL,
+           ST_Buffer({square}, CAST(NULL AS FLOAT64)) IS NULL,
+           ST_Buffer({square}, 1, CAST(NULL AS STRING)) IS NULL,
+           ST_Simplify({square}, CAST(NULL AS FLOAT64)) IS NULL,
+           ST_ChaikinSmoothing({square}, CAST(NULL AS INT64)) IS NULL,
+           ST_LineInterpolatePoint({null}, 0.5) IS NULL, ST_IsValid({null}) IS NULL"
+    ))
+    .await;
+    assert_eq!(row, vec!["TRUE"; 11]);
 }

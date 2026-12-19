@@ -19,10 +19,15 @@ use super::{error::value_err, form::geometry_field, Function};
 
 mod access;
 mod build;
+mod check;
 mod declarations;
+mod derive;
 mod edit;
 mod intersection;
 mod kernel;
+mod lines;
+mod relate;
+mod relations;
 mod shape;
 mod text;
 mod wkb;
@@ -399,5 +404,6 @@ pub(super) fn functions() -> Vec<Function> {
     ]
     .into_iter()
     .chain(declarations::functions())
+    .chain(relations::functions())
     .collect()
 }
