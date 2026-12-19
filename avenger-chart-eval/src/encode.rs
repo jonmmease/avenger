@@ -519,6 +519,13 @@ impl<'a> LayerRows<'a> {
             (style.number(property))
                 .unwrap_or_else(|| property.initial().trim().parse().unwrap_or(0.0))
         };
+        if matches!(
+            channel,
+            Channel::Opacity | Channel::FillOpacity | Channel::StrokeOpacity
+        ) && self.style.important(property)
+        {
+            return Ok(scalar(of(self.style)));
+        }
         let values = match self.numbers(channel)? {
             Some(values) => values,
             // A percentage `size` that no band divides draws at the initial `size`.
@@ -653,7 +660,7 @@ impl<'a> LayerRows<'a> {
     /// the mark node's computed paint, where a paint that reads `currentColor`, `auto` included,
     /// resolves against the `color` channel of each row, as the CSS `color` of the row. A gradient
     /// of a row takes the place of the paint as it is.
-    fn paint_of(
+    pub(crate) fn paint_of(
         &self,
         property: Property,
         channel: Channel,
@@ -702,8 +709,10 @@ impl<'a> LayerRows<'a> {
         property: Property,
         channel: Channel,
     ) -> Result<ScalarOrArray<ColorOrGradient>> {
-        if let Some(values) = self.colors(channel)? {
-            return Ok(values);
+        if !self.style.important(property) {
+            if let Some(values) = self.colors(channel)? {
+                return Ok(values);
+            }
         }
         let painted = |paint: Paint| match paint {
             Paint::None => ColorOrGradient::transparent(),
@@ -713,7 +722,7 @@ impl<'a> LayerRows<'a> {
             self.style.get(property),
             Computed::Keyword("auto") | Computed::CurrentColor { .. }
         );
-        let colors = match reads_color {
+        let colors = match reads_color && !self.style.important(Property::Color) {
             true => self.colors(Channel::Color)?,
             false => None,
         };
