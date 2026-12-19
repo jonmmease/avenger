@@ -23,7 +23,7 @@ use datafusion::{
 use geo::{Centroid, Distance, Euclidean, Intersects};
 
 use super::{
-    intersection, text,
+    access, intersection, text,
     wkb::{self, apart, Boxes, Header, LINE, POINT},
 };
 use crate::library::{error::value_err, form::geometry_field, Call, CallError};
@@ -34,6 +34,7 @@ enum Out {
     Float,
     Bool,
     Text,
+    Int,
 }
 
 /// The values of the rows of a call from its arguments, each of which has a row for each row
@@ -77,6 +78,7 @@ impl ScalarUDFImpl for Kernel {
             Out::Float => DataType::Float64,
             Out::Bool => DataType::Boolean,
             Out::Text => DataType::Utf8View,
+            Out::Int => DataType::Int64,
         })
     }
 
@@ -106,6 +108,7 @@ impl ScalarUDFImpl for Kernel {
 
 const G: DataType = DataType::BinaryView;
 const F: DataType = DataType::Float64;
+const I: DataType = DataType::Int64;
 
 static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
     let kernel = |name, forms: &[&[DataType]], out, run| {
@@ -152,6 +155,27 @@ static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
             Out::Geometry,
             st_intersection,
         ),
+        kernel("$st_boundary", &[&[G]], Out::Geometry, access::st_boundary),
+        kernel(
+            "$st_exteriorring",
+            &[&[G]],
+            Out::Geometry,
+            access::st_exteriorring,
+        ),
+        kernel(
+            "$st_numgeometries",
+            &[&[G]],
+            Out::Int,
+            access::st_numgeometries,
+        ),
+        kernel(
+            "$st_geometryn",
+            &[&[G, I]],
+            Out::Geometry,
+            access::st_geometryn,
+        ),
+        kernel("$st_npoints", &[&[G]], Out::Int, access::st_npoints),
+        kernel("$st_pointn", &[&[G, I]], Out::Geometry, access::st_pointn),
     ]
 });
 
@@ -175,7 +199,7 @@ pub(super) fn call(
 }
 
 /// The well-known binary of row `i` of an argument.
-fn bytes(array: &ArrayRef, i: usize) -> Option<&[u8]> {
+pub(super) fn bytes(array: &ArrayRef, i: usize) -> Option<&[u8]> {
     let array = array.as_binary_view();
     let i = if array.len() == 1 { 0 } else { i };
     array.is_valid(i).then(|| array.value(i))
@@ -187,7 +211,7 @@ fn number(array: &ArrayRef, i: usize) -> Option<f64> {
     array.is_valid(i).then(|| array.value(i))
 }
 
-fn unknown<T>() -> Result<T> {
+pub(super) fn unknown<T>() -> Result<T> {
     value_err!("a geometry is not well-known binary")
 }
 
