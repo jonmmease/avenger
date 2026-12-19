@@ -189,6 +189,31 @@ Interaction selectors support self, child and descendant matching. They cannot u
 
 Passive layout boxes can respond without an event ID. Explicit `interactive => FALSE` excludes a mark or layout from direct targeting. A hover rule can reveal a hidden stroke at its resting `stroke-width`. Paint never changes event capture or hit geometry. Static images use the resting style.
 
+### Text input
+
+Use `component[type=text_input]` for the whole control, including its caption.
+Set the size and focus outline on the component. Its `layout#editor` child
+draws the background and border around the editable line. Its padding is
+part of the click target. For example, a field with `id => 'query'` can use
+
+```css
+component#query { width: 240px; font-size: 14px; }
+component#query layout#editor {
+  padding: 6px 12px 6px 8px;
+  background: white;
+  color: #192230;
+  border: 1px solid #8192a6;
+  border-radius: 6px;
+}
+component#query:hover layout#editor { border-color: #2453ab; }
+component#query layout#editor:active { background: #eaf2ff; }
+component#query:focus-visible { outline: 2px solid #2453ab; }
+```
+
+Use `component:hover` to include the caption or `layout#editor:hover` for the
+field alone. Text, selection, composition and the caret share the inner
+content rectangle. The native line inherits typography through the frame.
+
 ## At-rules
 
 `@import 'url'`, with an optional `layer` or `layer(name)`, imports a stylesheet. It comes before every rule except `@layer` statements, and it is valid only in a stylesheet file (`ParseOptions::allow_import`). `Sheet::load` parses a stylesheet and loads its imports, and theirs in turn, through a `Loader` that the caller gives, such as a closure that reads files. The loader receives each URL as the rule writes it, with the URL of the importing stylesheet, against which it resolves a relative URL. The standard stylesheets `std:base.css`, `std:reset.css`, and `std:vegalite.css` load without the loader. An import that does not load, of another `std:` URL, or that imports itself through other stylesheets is an error at the span of its URL, and the import loads nothing. The diagnostics of an imported stylesheet are at the spans of its own source, whose id the loader gives.

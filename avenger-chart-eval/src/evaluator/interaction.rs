@@ -22,6 +22,7 @@ pub struct Hit {
 }
 
 struct Region {
+    editor: bool,
     node: NodeId,
     bounds: avenger_layout::Rect,
     clip: Option<avenger_layout::Rect>,
@@ -142,6 +143,10 @@ impl InteractionScene {
                 _ => continue,
             }
             out.regions.push(Region {
+                editor: b
+                    .components
+                    .last()
+                    .is_some_and(|s| s.focus() == avenger_chart::proto::Focus::Delegated),
                 node,
                 identity: out.scoped(&b.path, identity),
                 bounds: region.boxed,
@@ -235,6 +240,7 @@ impl InteractionScene {
             let [x, y, w, h] = p.rect;
             let node = self.backgrounds[&format!("{}/background", p.name)];
             self.regions.push(Region {
+                editor: false,
                 node,
                 identity: self.scoped(&p.path, p.identity.clone()),
                 bounds: avenger_layout::Rect::new(x, y, w, h),
@@ -254,6 +260,14 @@ impl InteractionScene {
             .iter()
             .filter(|r| inside(r.bounds) && r.clip.is_none_or(inside))
             .max_by_key(|r| (r.order, r.node));
+        // Native text paints above its host. Keep the passive CSS path
+        // without offering the press to a mark underneath the editor.
+        if let Some(r) = region.filter(|r| r.editor) {
+            return Some(Hit {
+                node: r.node,
+                datum: None,
+            });
+        }
         let query = Query::new(QueryShape::Point(at), Relation::Intersects)
             .filter(|m| self.layers.contains_key(&m.name))
             .limit(1);
@@ -347,6 +361,12 @@ impl InteractionScene {
         self.owners
             .iter()
             .any(|o| o.id == *id && o.keys.iter().any(|k| k == name))
+    }
+
+    pub fn editor(&self, line: crate::EditorLine) -> crate::EditorLine {
+        self.current
+            .as_ref()
+            .map_or(line, |v| line.styled(&v.common))
     }
 
     pub fn outline(&self, owner: &Occurrence) -> Option<[f32; 4]> {

@@ -42,8 +42,8 @@ pub use state::{
     Views,
 };
 pub use widgets::{
-    Control, ControlState, ControlView, EvaluatedWidget, FocusRing, WidgetSpec, WidgetTarget,
-    WidgetValue,
+    Control, ControlState, ControlView, EditorLine, EvaluatedWidget, FocusRing, WidgetSpec,
+    WidgetTarget, WidgetValue,
 };
 
 /// Compiles the README's examples.

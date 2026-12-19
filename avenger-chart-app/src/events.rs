@@ -223,9 +223,18 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
         let on_widget =
             widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
+        let on_editor = on_widget
+            && input.event.position().is_some_and(|point| {
+                state.widgets().iter().any(|w| {
+                    let [x, y, width, height] = w.rect;
+                    w.editor.is_some()
+                        && avenger_layout::Rect::new(x, y, width, height).contains(point)
+                        && w.clip.is_none_or(|clip| clip.contains(point))
+                })
+            });
         state
             .interaction
-            .input(&input.event, tree, on_widget, before);
+            .input(&input.event, tree, on_widget && !on_editor, before);
         let capture = &mut state.capture;
         let mut ime = false;
         match &input.event {
@@ -552,7 +561,8 @@ fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
     state
         .boxes
         .iter()
-        .filter(|b| b.target.is_some() && b.contains(at))
+        // A hosted editor shields the plot, including under its caption.
+        .filter(|b| (b.target.is_some() || b.delegated) && b.contains(at))
         .max_by_key(|b| b.order)
 }
 
@@ -641,6 +651,14 @@ fn row(
     let plots = &state.plots;
     let hit = input.marks.get(scene).and_then(Option::as_ref);
     let (plot, button) = targets(state, at, hit.map(|h| h.name.as_str()));
+    if event.key.is_none()
+        && press.is_none()
+        && layout.is_none()
+        && button.is_some_and(|b| b.delegated)
+    {
+        event.consumed = true;
+        return Some((event, None));
+    }
     let under = button.filter(|_| !on_widget && !event.consumed);
     // The event stream knows that both ends are on the chart background.
     // A click also requires the same layout occurrence at both ends.

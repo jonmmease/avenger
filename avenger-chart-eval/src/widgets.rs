@@ -164,6 +164,8 @@ pub enum WidgetTarget {
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
     pub delegated: bool,
+    /// Inner text placement. The widget rectangle includes the frame and padding.
+    pub editor: Option<EditorLine>,
     pub occurrence: avenger_chart::resolve::Occurrence,
     pub traversal: usize,
     /// The id of the widget.
@@ -421,6 +423,33 @@ fn temporal_labels(
 type Read<State> = Arc<dyn Fn(&State) -> WidgetValue + Send + Sync>;
 type Write<State> = Arc<dyn Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync>;
 
+/// A solved line within an editor frame. Changes to paint or geometry
+/// invalidate the cached view without replacing the control or its draft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorLine {
+    pub(crate) rect: Rect,
+    pub(crate) node: NodeId,
+    pub(crate) color: [f32; 4],
+    pub(crate) background: [f32; 4],
+}
+impl EditorLine {
+    pub(crate) fn styled(mut self, styles: &ComputedStyles) -> Self {
+        let style = &styles[self.node];
+        self.color = text_color(style);
+        if let Some(c) = style.color(Property::Background).filter(|c| c[3] > 0.) {
+            self.background = c;
+        }
+        self
+    }
+    fn placed(self, p: &Placed) -> Placed {
+        Placed {
+            rect: self.rect,
+            look: p.look,
+        }
+    }
+}
+type ReadLine<State> = Box<dyn Fn(&State) -> EditorLine + Send + Sync>;
+
 /// The avenger-widgets control of a widget's spec, over a value that `State` holds: the
 /// evaluator draws one over the value alone, and an app one over its own state.
 pub enum Control<State> {
@@ -429,7 +458,7 @@ pub enum Control<State> {
     Radio(RadioGroup<State, Option<usize>>),
     Checkboxes(CheckboxList<State, usize>),
     Checkbox(Checkbox<State>),
-    TextInput(TextInput<State>),
+    TextInput(TextInput<State>, Option<ReadLine<State>>),
 }
 
 /// The interaction state of a [`Control`].
@@ -453,7 +482,7 @@ pub enum ControlView {
     Radio(RadioGroupView),
     Checkboxes(CheckboxListView),
     Checkbox(CheckboxView),
-    TextInput(TextInputView),
+    TextInput(TextInputView, Option<EditorLine>),
 }
 
 impl<State: Send + Sync + 'static> Control<State> {
@@ -601,7 +630,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                     input = input
                         .on_submit(move |state, text| settle(state, WidgetValue::Submit(text)));
                 }
-                Self::TextInput(input)
+                Self::TextInput(input, None)
             }
             WidgetSpec::ModeToggle { .. } => {
                 let mut checkbox = Checkbox::new(id);
@@ -656,7 +685,7 @@ macro_rules! each {
             Control::Radio($inner) => $body,
             Control::Checkboxes($inner) => $body,
             Control::Checkbox($inner) => $body,
-            Control::TextInput($inner) => $body,
+            Control::TextInput($inner, _) => $body,
         }
     };
 }
@@ -672,7 +701,7 @@ macro_rules! with_state {
             (Control::Radio($inner), ControlState::Radio($state)) => $body,
             (Control::Checkboxes($inner), ControlState::Checkboxes($state)) => $body,
             (Control::Checkbox($inner), ControlState::Checkbox($state)) => $body,
-            (Control::TextInput($inner), ControlState::TextInput($state)) => $body,
+            (Control::TextInput($inner,_), ControlState::TextInput($state)) => $body,
             (control, _) => each!(control, $inner => {
                 let $state = &mut Default::default();
                 $body
@@ -691,7 +720,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 | (Control::Radio(_), ControlState::Radio(_))
                 | (Control::Checkboxes(_), ControlState::Checkboxes(_))
                 | (Control::Checkbox(_), ControlState::Checkbox(_))
-                | (Control::TextInput(_), ControlState::TextInput(_))
+                | (Control::TextInput(_, _), ControlState::TextInput(_))
         );
         if !fits {
             *own = match self {
@@ -700,7 +729,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 Control::Radio(_) => ControlState::Radio(Default::default()),
                 Control::Checkboxes(_) => ControlState::Checkboxes(Default::default()),
                 Control::Checkbox(_) => ControlState::Checkbox(Default::default()),
-                Control::TextInput(_) => ControlState::TextInput(Default::default()),
+                Control::TextInput(_, _) => ControlState::TextInput(Default::default()),
             };
         }
     }
@@ -752,8 +781,8 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             (Control::Checkbox(inner), ControlState::Checkbox(own)) => {
                 ControlView::Checkbox(inner.view(app, own))
             }
-            (Control::TextInput(inner), ControlState::TextInput(own)) => {
-                ControlView::TextInput(inner.view(app, own))
+            (Control::TextInput(inner, read), ControlState::TextInput(own)) => {
+                ControlView::TextInput(inner.view(app, own), read.as_ref().map(|f| f(app)))
             }
             (Control::Slider(inner), _) => {
                 ControlView::Slider(inner.view(app, &Default::default()))
@@ -766,9 +795,10 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             (Control::Checkbox(inner), _) => {
                 ControlView::Checkbox(inner.view(app, &Default::default()))
             }
-            (Control::TextInput(inner), _) => {
-                ControlView::TextInput(inner.view(app, &Default::default()))
-            }
+            (Control::TextInput(inner, read), _) => ControlView::TextInput(
+                inner.view(app, &Default::default()),
+                read.as_ref().map(|f| f(app)),
+            ),
         }
     }
 
@@ -786,8 +816,36 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
                 inner.draw(view, placed, cx)
             }
             (Control::Checkbox(inner), ControlView::Checkbox(view)) => inner.draw(view, placed, cx),
-            (Control::TextInput(inner), ControlView::TextInput(view)) => {
-                inner.draw(view, placed, cx)
+            (Control::TextInput(inner, _), ControlView::TextInput(view, line)) => {
+                let Some(line) = line else {
+                    return inner.draw(view, placed, cx);
+                };
+                let mut style = cx.style.clone();
+                style.label.color = line.color;
+                style.background = line.background;
+                let cx = WidgetContext {
+                    style: &style,
+                    ..*cx
+                };
+                let marks = inner.draw(view, &line.placed(placed), &cx)?;
+                // An explicit short frame can leave less than a line of text.
+                let Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } = line.rect;
+                Ok(vec![avenger_scenegraph::marks::group::SceneGroup {
+                    clip: avenger_scenegraph::marks::group::Clip::Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    marks,
+                    ..Default::default()
+                }
+                .into()])
             }
             // A view of another kind draws nothing until the control's next view.
             _ => Ok(Vec::new()),
@@ -817,7 +875,7 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             (Control::Checkbox(inner), ControlState::Checkbox(own)) => {
                 inner.disposition(event, placed, app, own)
             }
-            (Control::TextInput(inner), ControlState::TextInput(own)) => {
+            (Control::TextInput(inner, _), ControlState::TextInput(own)) => {
                 inner.disposition(event, placed, app, own)
             }
             _ => each!(self, inner => inner.disposition(event, placed, app, &Default::default())),
@@ -826,16 +884,16 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
 
     fn cursor(&self, look: Look, own: &ControlState) -> Option<avenger_common::cursor::CursorIcon> {
         match (self, own) {
-            (Control::TextInput(input), ControlState::TextInput(state)) => {
+            (Control::TextInput(input, _), ControlState::TextInput(state)) => {
                 input.cursor(look, state)
             }
-            (Control::TextInput(input), _) => input.cursor(look, &Default::default()),
+            (Control::TextInput(input, _), _) => input.cursor(look, &Default::default()),
             _ => None,
         }
     }
 
     fn copy_text<'a>(&self, view: &'a ControlView) -> Option<&'a str> {
-        if let (Control::TextInput(inner), ControlView::TextInput(view)) = (self, view) {
+        if let (Control::TextInput(inner, _), ControlView::TextInput(view, _)) = (self, view) {
             inner.copy_text(view)
         } else {
             None
@@ -848,8 +906,9 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
         placed: &Placed,
         cx: &WidgetContext<'_>,
     ) -> Option<[f32; 4]> {
-        if let (Control::TextInput(inner), ControlView::TextInput(view)) = (self, view) {
-            inner.text_entry(view, placed, cx)
+        if let (Control::TextInput(inner, _), ControlView::TextInput(view, line)) = (self, view) {
+            let at = line.map(|l| l.placed(placed));
+            inner.text_entry(view, at.as_ref().unwrap_or(placed), cx)
         } else {
             None
         }
@@ -864,6 +923,11 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
         own: &mut ControlState,
     ) -> Rebuild {
         self.fit_state(own);
+        let at = match self {
+            Self::TextInput(_, Some(read)) => Some(read(app).placed(placed)),
+            _ => None,
+        };
+        let placed = at.as_ref().unwrap_or(placed);
         with_state!(self, own, inner, state => inner.event(event, placed, cx, app, state))
     }
 }
@@ -1321,7 +1385,8 @@ pub(crate) fn widgets(
         // none. A title without a text keeps that title, and a hidden title draws none.
         let declared = group.widget.title.as_ref();
         let title = match (crate::guides::authored(declared), &target, &spec) {
-            _ if inputs.styles[nodes.title].is_hidden() => Text::plain(""),
+            // The enclosing component already presents the caption.
+            _ if group.delegated || inputs.styles[nodes.title].is_hidden() => Text::plain(""),
             (Some(title), _, _) => Text::new(
                 title.text.as_str(),
                 crate::guides::title_syntax(Some(title)),
@@ -1338,9 +1403,14 @@ pub(crate) fn widgets(
         let mut appearance = widget_style(inputs.styles, nodes);
         if group.delegated {
             appearance.focus_width = 0.;
+            appearance.border_width = 0.;
+            appearance.button_padding = [0.; 2];
+            appearance.neutral.normal.fill = [0.; 4];
+            appearance.neutral.normal.border = [0.; 4];
         }
         let evaluated = EvaluatedWidget {
             delegated: group.delegated,
+            editor: None,
             occurrence: group.occurrence.clone(),
             traversal: group.traversal,
             id: group.id.clone(),
@@ -1424,6 +1494,7 @@ impl PreparedWidget {
         value: &WidgetValue,
         slot: [f32; 4],
         in_box: bool,
+        editor: Option<EditorLine>,
     ) -> Result<(Vec<SceneMark>, [f32; 4]), EvalError> {
         let cx = WidgetContext {
             engine,
@@ -1445,7 +1516,10 @@ impl PreparedWidget {
                 ..Look::default()
             },
         };
-        let view = self.control.view(value, &ControlState::None);
+        let mut view = self.control.view(value, &ControlState::None);
+        if let ControlView::TextInput(_, line) = &mut view {
+            *line = editor;
+        }
         let marks = (self.control.draw(&view, &placed, &cx))
             .map_err(|error| EvalError::Unsupported(format!("a widget that draws: {error}")))?;
         Ok((marks, rect))

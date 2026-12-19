@@ -49,6 +49,7 @@ impl WidgetControls {
             && self.widgets.iter().zip(&widgets).all(|(a, b)| {
                 a.id == b.id
                     && !appeared(&a.id)
+                    && a.editor.is_some() == b.editor.is_some()
                     && a.target == b.target
                     && a.spec == b.spec
                     && a.title == b.title
@@ -129,6 +130,13 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
         Rebuild::none()
     };
     match control {
+        Control::TextInput(input, _) if widget.editor.is_some() => Control::TextInput(
+            input,
+            Some(Box::new(move |state: &ChartAppState| {
+                let line = state.widgets()[index].editor.expect("mounted editor");
+                state.interaction.editor(line)
+            })),
+        ),
         Control::Slider(slider) => Control::Slider(slider.drag_restore(save, restore)),
         Control::Range(slider) => Control::Range(slider.drag_restore(save, restore)),
         other => other,

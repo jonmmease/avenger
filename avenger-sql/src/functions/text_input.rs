@@ -131,11 +131,16 @@ fn build(values: &[ScalarValue]) -> Result<ScalarValue> {
     if !title.is_empty() {
         children.push(TextBox::new(title).into());
     }
+    let line = line
+        .bind(FORMAT_SYNTAXES)
+        .map_err(failed)?
+        .chart(None, FORMAT_SYNTAXES)
+        .map_err(|e| plan_datafusion_err!("{e}"))?;
     children.push(
-        line.bind(FORMAT_SYNTAXES)
-            .map_err(failed)?
-            .chart(None, FORMAT_SYNTAXES)
-            .map_err(|e| plan_datafusion_err!("{e}"))?
+        Layout::builder()
+            .id("editor")
+            .flex_direction(FlexDirection::Column)
+            .children([line])
             .into(),
     );
     let layout = Layout::builder()

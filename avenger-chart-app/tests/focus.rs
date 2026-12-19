@@ -821,7 +821,11 @@ fn editor() -> Chart {
             .flex_direction(FlexDirection::Column)
             .children([
                 NodeBuilder::from(TextBox::new("Search")),
-                WidgetNode::new(line).into(),
+                Layout::builder()
+                    .id("editor")
+                    .flex_direction(FlexDirection::Column)
+                    .children([WidgetNode::new(line)])
+                    .into(),
             ]),
     )
     .variables([Variable::new("query", "initial")])
