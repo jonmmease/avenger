@@ -1018,14 +1018,14 @@ impl Lowering<'_> {
                     return Leaf::new().into();
                 }
                 let child = &c.children[0];
-                let slot = format!("{path}.children[0]");
-                let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
+                let child_slot = format!("{path}.children[0]");
+                let item = &self.styles[self.nodes.items[&node_path(child, &child_slot)]];
                 // A hidden or positioned child contributes no dimensions to
                 // its wrapper, even when the child has a definite size.
                 let content = if item.is_hidden() || position::absolute(item) {
                     Leaf::new().into()
                 } else {
-                    let child = self.node(child, &slot, true, Some(item), ids);
+                    let child = self.node(child, &child_slot, true, Some(item), ids);
                     position::relative(sized(child, item, None), item)
                 };
                 let grid = Grid::new([Track::auto()], [Track::auto()])
@@ -1038,6 +1038,7 @@ impl Lowering<'_> {
                     let (inner, key) = self.sizing_view(node, path.clone(), |_, _| {});
                     match inner {
                         Some(Node::Text(_)) => &[Direction::Horizontal, Direction::Vertical],
+                        Some(Node::Widget(_)) => &[Direction::Vertical],
                         Some(Node::Layout(_)) if !self.grids.contains_key(&key) => {
                             if self.plot_style(&key).keyword(Property::FlexDirection)
                                 == Some("column")

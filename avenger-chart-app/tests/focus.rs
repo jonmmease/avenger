@@ -717,7 +717,10 @@ async fn layout_component_has_one_focus_ring_without_a_plot() {
     .focusable();
     let mut app = capturing(view).await;
     send(&mut app, [tab()]).await;
-    assert_eq!(rings(&app).len(), 1);
+    let rings = rings(&app);
+    assert_eq!(rings.len(), 1);
+    // A root row wraps its label height, including the focus ring.
+    assert!(rings[0][3] < 60., "{rings:?}");
     let rows = app.state_mut().take_events();
     assert!(
         rows.iter()
