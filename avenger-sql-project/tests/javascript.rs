@@ -174,7 +174,7 @@ async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
     use std::{collections::BTreeMap, time::Duration};
     let p = project(authorized()).await;
     let sql = r#"DECLARE factor INT64 DEFAULT 2;
-        IMPORT MODULE avenger.controls.slider;
+        IMPORT MODULE avenger.native.slider;
         CREATE FUNCTION spin(x INT64) RETURNS INT64 LANGUAGE js AS 'while (x > 100n) {} return x';
         FROM UNNEST([1,2,3]) AS x
         |> EXTEND spin(x*factor) AS y
@@ -391,7 +391,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     use std::collections::BTreeMap;
     let p = project(authorized()).await;
     let sql = format!(
-        r#"DECLARE factor INT64 DEFAULT 2; IMPORT MODULE avenger.controls.slider; {WEIGHTED}
+        r#"DECLARE factor INT64 DEFAULT 2; IMPORT MODULE avenger.native.slider; {WEIGHTED}
       CREATE FUNCTION bump(x INT64) RETURNS INT64 LANGUAGE js AS 'return x+17n';
       CREATE FUNCTION echo_js(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return xs.toArray()';
 
@@ -981,7 +981,7 @@ async fn same_module_at_different_widths_and_types() {
     // All three readers must survive publication under a single definition ID.
     use avenger_query_graph::{chart_graph::ChartGraph, javascript};
     let reactive = format!(
-        "DECLARE factor INT64 DEFAULT 1; IMPORT MODULE avenger.controls.slider; {}
+        "DECLARE factor INT64 DEFAULT 1; IMPORT MODULE avenger.native.slider; {}
         |> AGGREGATE mark_symbol(x=>description,y=>factor,
              controls=>[slider(&factor,domain=>[1,5],step=>1)]) AS chart",
         sql.replace("[1,NULL]", "[factor,NULL]")

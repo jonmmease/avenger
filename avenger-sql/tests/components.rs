@@ -454,7 +454,7 @@ fn widgets_and_components_share_a_control_id_scope() {
     let component = "FROM one_row |> SELECT label_control(id=>'Pick') AS chart";
     for (first, second) in [(widget, component), (component, widget)] {
         let text = format!(
-            "DECLARE n INT64 DEFAULT 1; IMPORT MODULE avenger.controls.*;
+            "DECLARE n INT64 DEFAULT 1; IMPORT MODULE avenger.native.slider;
             CREATE COMPONENT label_control() BEGIN
             FROM one_row |> AGGREGATE mark_text(text=>'label') AS chart; END;
             {first}; {second}"
@@ -472,7 +472,7 @@ fn widgets_and_components_share_a_control_id_scope() {
 #[test]
 fn a_widget_of_a_view_writes_the_target_of_its_instance() {
     let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
@@ -489,7 +489,7 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
     assert_eq!(names, ["bins"]);
     // A widget of the view of a part of an instance writes the target of the instance.
     let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
@@ -570,7 +570,7 @@ FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) A
 async fn the_widgets_of_two_instances_have_ids_of_their_own() {
     let text = "DECLARE x INT64 DEFAULT 20;
 DECLARE y INT64 DEFAULT 20;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5, id => 'knob') AS chart;
 END;
@@ -2453,7 +2453,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
             "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
         ),
         (
-            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.controls.*;\nCREATE COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
+            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.native.slider;\nCREATE COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
             "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
         ),
     ];
@@ -3801,8 +3801,10 @@ async fn an_inline_toolbar_is_one_view_on_a_mark_or_a_layer() {
         let host = tree.tree.plots[0].plot;
         assert_eq!(host.controls.len(), 2);
 
-        assert_eq!(tree.widgets.len(), 1);
+        assert!(tree.widgets.is_empty());
+        assert_eq!(tree.tree.plots.len(), 3);
         assert_eq!(tree.tree.plots[1].host, Some(0));
+        assert_eq!(tree.tree.plots[2].host, Some(0));
         for node in &host.controls {
             assert_eq!(
                 node.guide.as_ref().unwrap().orient(),

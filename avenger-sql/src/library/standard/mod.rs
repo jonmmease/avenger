@@ -76,6 +76,11 @@ pub const MODULES: &[StandardModule] = &[
         family: Some(Family::Component),
         text: include_str!("avenger/controls.av.sql"),
     },
+    StandardModule {
+        path: &["avenger", "native"],
+        family: None,
+        text: include_str!("avenger/native.av.sql"),
+    },
 ];
 
 /// A Rust-implemented built-in function that belongs to a standard module rather than the
@@ -97,14 +102,13 @@ impl StandardBuiltin {
         self.module == ["avenger", "tools"]
     }
 
-    /// Whether this built-in is a widget control from `avenger.controls`.
+    /// Whether this built-in is a native widget.
     pub fn is_widget(&self) -> bool {
-        self.module == ["avenger", "controls"]
+        !self.is_tool()
     }
 }
 
-/// Rust-implemented tools and widgets that live in standard modules (`avenger.tools` and
-/// `avenger.controls`) and require an `IMPORT MODULE` to call.
+/// Rust-implemented tools and widgets that live in standard modules and require an `IMPORT MODULE` to call.
 pub const BUILTINS: &[StandardBuiltin] = &[
     StandardBuiltin {
         module: &["avenger", "tools"],
@@ -122,8 +126,8 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         name: "select",
     },
     StandardBuiltin {
-        module: &["avenger", "controls"],
-        key: "#avenger.controls",
+        module: &["avenger", "native"],
+        key: "#avenger.native",
         name: "slider",
     },
     StandardBuiltin {

@@ -1065,13 +1065,22 @@ fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
     let mut project = project();
     let options = &["domain", "sort", "clear_label", "title", "id"][..];
     for (prefix, suffix, names) in [
-        ("AGGREGATE ", " AS chart", &["radio", "checkboxes"][..]),
+        (
+            "AGGREGATE ",
+            " AS chart",
+            &["radio", "checkboxes", "slider"][..],
+        ),
         (
             "AGGREGATE mark_symbol(x => body_mass_g, controls => [",
             "]) AS chart",
-            &["radio", "checkboxes"][..],
+            &["radio", "checkboxes", "slider"][..],
         ),
         ("AGGREGATE radio(&pick, ", ") AS chart", options),
+        (
+            "AGGREGATE slider(&bins, ",
+            ") AS chart",
+            &["domain", "step", "title", "readout", "id"][..],
+        ),
         (
             "AGGREGATE checkboxes(&picks, ",
             ") AS chart",
@@ -1079,7 +1088,7 @@ fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
         ),
     ] {
         let text = format!(
-            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; DECLARE picks ARRAY<STRING>; FROM penguins |> {prefix}{suffix}"
+            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; DECLARE picks ARRAY<STRING>; DECLARE bins INT64; FROM penguins |> {prefix}{suffix}"
         );
         project.add(TYPING, FileRole::Chart, &text);
         let cursor = at(&project, TYPING, prefix, 0, prefix.len());

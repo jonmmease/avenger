@@ -536,7 +536,17 @@ impl Pass<'_> {
         {
             return id.clone();
         }
-        let id = format!("{fname}_{}", self.generated_ids.len() + 1);
+        // Component IDs are allocated before the pass visits widgets and marks.
+        // A component and a native widget can share a name across modules.
+        let mut number = self.generated_ids.len() + 1;
+        let mut id = format!("{fname}_{number}");
+        while self.instances.iter().any(|instance| {
+            instance.parent == self.instance && instance.local.eq_ignore_ascii_case(&id)
+        }) || self.generated_ids.iter().any(|(_, _, used)| used == &id)
+        {
+            number += 1;
+            id = format!("{fname}_{number}");
+        }
         self.generated_ids.push((module, range, id.clone()));
         id
     }

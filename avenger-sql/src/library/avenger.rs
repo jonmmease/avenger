@@ -904,7 +904,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "Each edit updates `search`.",
         ),
         WidgetKind::Slider => (
-            "DECLARE minimum FLOAT64; IMPORT MODULE avenger.controls.slider; FROM penguins |> AGGREGATE slider(&minimum, body_mass_g) AS chart",
+            "DECLARE minimum FLOAT64; IMPORT MODULE avenger.native.slider; FROM penguins |> AGGREGATE slider(&minimum, body_mass_g) AS chart",
             "The slider fits the body masses. The first edit sets minimum.",
         ),
         WidgetKind::RangeSlider => (
@@ -919,7 +919,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "Enter publishes the guess, increments `attempts` and clears the field.",
         ),
         WidgetKind::Slider => (
-            "DECLARE mass FLOAT64 DEFAULT 4000; IMPORT MODULE avenger.controls.slider; FROM \
+            "DECLARE mass FLOAT64 DEFAULT 4000; IMPORT MODULE avenger.native.slider; FROM \
              penguins |> AGGREGATE slider(&mass, body_mass_g) AS chart",
             "A slider over the body masses that sets the variable `mass`, which a query reads, \
              as `WHERE body_mass_g >= mass`.",

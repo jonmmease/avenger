@@ -766,7 +766,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("avenger.toml"), "").unwrap();
         let path = root.path().join("page.av.qmd");
-        let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.slider;
+        let text = "```{avenger-sql}\nIMPORT MODULE avenger.native.slider;
 DECLARE b SELECTION;
 DECLARE n INT64 DEFAULT 1;
 FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n

@@ -216,7 +216,7 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     write("plain", plot);
     write(
         "attached",
-        "DECLARE minimum INT64;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE minimum IS NULL OR Cylinders >= minimum\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE minimum INT64;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE minimum IS NULL OR Cylinders >= minimum\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
          controls => [slider(&minimum, domain => [3, 8])],\n   ) AS chart\n",
@@ -267,7 +267,7 @@ IMPORT MODULE avenger.controls.*;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
-        slider(&bins, domain => [5, 50], step => 5, readout => '%d'),
+        slider(&bins, domain => [5, 50], step => 5),
         range_slider(&power, Horsepower, readout => '%d'),
         checkboxes(&origins, Origin),
         radio(&cyl, Cylinders, clear_label => 'All'),

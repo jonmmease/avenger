@@ -135,7 +135,7 @@ FROM penguins
             t.select(&s, type => point(channels => ['x'])),
         ],
     ),
-    c.slider(&x, body_mass_g, readout => readout(format => '.0f')),
+    c.slider(&x, body_mass_g, readout => FALSE),
 ) AS chart",
         // 3. Single-item imports (with and without alias)
         "DECLARE s SELECTION;
@@ -154,6 +154,15 @@ FROM penguins
         ],
     ),
     sldr(&x, body_mass_g),
+) AS chart",
+        // A temporal widget and a SQL slider can share a script.
+        "DECLARE x INT64; DECLARE d DATE;
+IMPORT MODULE avenger.native;
+IMPORT MODULE avenger.controls.*;
+FROM one_row
+|> AGGREGATE layout(
+    slider(&x, domain => [0, 10]),
+    native.slider(&d, domain => [DATE '2025-01-01', DATE '2025-01-31'])
 ) AS chart",
         // 4. Wildcard imports
         "DECLARE s SELECTION;

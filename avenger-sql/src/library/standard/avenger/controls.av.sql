@@ -244,6 +244,118 @@ BEGIN
   ) AS chart;
 END;
 
+CREATE PUBLIC COMPONENT slider<T>(
+  INOUT target T OPTIONS (description = 'Numeric variable to edit. A NULL stays unset until the first edit.'),
+  col T DEFAULT NULL OPTIONS (description = 'Row expression whose minimum and maximum set the bounds.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Explicit [low, high] bounds in place of the fitted extent.'),
+  step T DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Positive increment from the low end. Defaults to one for integers and continuous dragging for floating-point values.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text above the rail. Defaults to the variable name. An empty string hides it.'),
+  readout BOOL DEFAULT TRUE NOT AGGREGATE OPTIONS (description = 'Show the current value above the rail.')
+)
+OPTIONS (
+  focusable = TRUE,
+  description = 'Drag to change a number. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
+)
+BEGIN
+  DECLARE bounds ARRAY<T>;
+  DECLARE dragging BOOL DEFAULT FALSE;
+  DECLARE saved T;
+
+  -- The fitted extent follows the input rows without writing the caller's variable.
+  SET bounds = (
+    FROM GROUP ROWS
+    |> WHERE NOT IS_INF(col) AND NOT IS_NAN(col)
+    |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+    |> SELECT CASE
+      WHEN step <= 0 OR IS_INF(step) OR IS_NAN(step) THEN ERROR('slider step must be positive')
+      WHEN domain IS NULL THEN [lo, hi]
+      WHEN ARRAY_LENGTH(domain) = 2 AND domain[SAFE_OFFSET(0)] <= domain[SAFE_OFFSET(1)]
+        AND NOT IS_INF(domain[SAFE_OFFSET(0)]) AND NOT IS_INF(domain[SAFE_OFFSET(1)]) THEN domain
+      ELSE ERROR('slider domain needs two ordered bounds')
+    END
+  );
+
+  CREATE EVENT STREAM actions AS (
+    FROM avenger.events
+    |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'thumb'))
+      OR type IN ('mouse_up', 'cursor_moved', 'mouse_cancel', 'blur', 'reload')
+      OR (type = 'key_press' AND key IN (
+        'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Escape'))
+    |> EXTEND inverted.track.x AS pointed
+    |> SELECT IF(type = 'key_press', key, type) AS action, pointed
+  );
+
+  -- Apply the frame in order. Keep the value before a press, including NULL.
+  SET (target, dragging, saved) = ARRAY(
+    FROM NEW_EVENTS(actions)
+    -- An integral target rounds a half to a whole number. Its default increment is one.
+    |> EXTEND CAST(bounds[SAFE_OFFSET(0)] AS FLOAT64) AS lo,
+              CAST(bounds[SAFE_OFFSET(1)] AS FLOAT64) AS hi,
+              IFNULL(CAST(step AS FLOAT64), IF(CAST(0.5 AS T) = 0.5, NULL, 1.0)) AS increment
+    |> EXTEND COALESCE(increment, NULLIF((hi - lo) / 100.0, 0.0), 1.0) AS unit,
+              GREATEST(lo, LEAST(hi, pointed)) AS point
+    |> EXTEND lo + FLOOR((point - lo) / unit) * unit AS lower
+    |> EXTEND LEAST(hi, lower + unit) AS upper
+    |> ORDER BY seq
+    |> SELECT STRUCT(action, lo, hi, unit, increment IS NULL AS continuous,
+        IF(pointed IS NULL, NULL, CAST(IF(increment IS NULL, point,
+            IF(point - lower < upper - point, lower, upper)) AS T)) AS snapped,
+        CASE action WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
+          WHEN 'ArrowLeft' THEN -1 WHEN 'ArrowDown' THEN -1 ELSE 1 END AS delta)
+  ).ARRAY_REDUCE(
+    STRUCT(target AS pos, dragging AS held, saved AS undo),
+    (s, e) -> WITH(
+      current_value AS GREATEST(e.lo, LEAST(e.hi, IFNULL(CAST(s.pos AS FLOAT64), e.lo))),
+      idx AS IF(current_value >= e.hi, CEIL((e.hi - e.lo) / e.unit - 1e-9), ROUND((current_value - e.lo) / e.unit)),
+      moved AS IF(e.continuous, current_value + e.delta * e.unit, e.lo + (idx + e.delta) * e.unit),
+      CASE
+        WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, FALSE, NULL)
+        WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, FALSE, NULL)
+        WHEN e.lo IS NULL OR e.hi IS NULL THEN s
+        WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL THEN STRUCT(e.snapped, TRUE, s.pos)
+        WHEN e.action = 'cursor_moved' AND s.held AND e.snapped IS NOT NULL
+          THEN REPLACE_FIELDS(s, e.snapped AS pos)
+        WHEN s.held OR e.action IN ('cursor_moved', 'mouse_down', 'mouse_cancel', 'Escape') THEN s
+        WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, bounds[OFFSET(0)] AS pos)
+        WHEN e.action = 'End' THEN REPLACE_FIELDS(s, bounds[OFFSET(1)] AS pos)
+        ELSE REPLACE_FIELDS(s, CAST(GREATEST(e.lo, LEAST(e.hi, moved)) AS T) AS pos)
+      END
+    )
+  );
+
+  FROM one_row
+  |> EXTEND bounds[SAFE_OFFSET(0)] AS lo, bounds[SAFE_OFFSET(1)] AS hi,
+            IFNULL(title, ARGUMENT_TITLE(target)) AS caption
+  |> EXTEND IF(lo IS NULL, NULL, GREATEST(lo, LEAST(hi, IFNULL(target, lo)))) AS thumb_at
+  |> AGGREGATE layout(
+    IF(caption != '' OR readout, layout(
+      item(text_box(caption, syntax => 'plain'), flex_grow => 1),
+      IF(readout, text_box(
+        CASE WHEN thumb_at IS NULL THEN '—'
+          WHEN CAST(0.5 AS T) = 0.5 THEN FORMAT('%.6g', CAST(thumb_at AS FLOAT64))
+          ELSE CAST(thumb_at AS STRING) END, syntax => 'plain', text_align => 'end'), NULL),
+      gap => 8
+    ), NULL),
+    layer(
+      mark_rect(x => x(CAST(lo AS FLOAT64), scale => scale(zero => FALSE, nice => FALSE), axis => FALSE),
+        x2 => CAST(hi AS FLOAT64), y => value(0), y2 => value(1), fill_opacity => 0,
+        id => 'track', coord => cartesian(inset_x => 8)),
+      mark_rule(x => CAST(lo AS FLOAT64), x2 => CAST(hi AS FLOAT64), y => value(0.5),
+        stroke_width => 4, role => 'rail', interactive => FALSE),
+      mark_rule(x => CAST(lo AS FLOAT64), x2 => CAST(thumb_at AS FLOAT64), y => value(0.5),
+        stroke_width => 4, role => 'fill', interactive => FALSE),
+      mark_symbol(x => CAST(thumb_at AS FLOAT64), y => value(0.5), size => 196, filled => TRUE,
+        stroke_width => 1, role => 'thumb', id => 'thumb'),
+      min_width => 64, preferred_width => 200, height => 24
+    ),
+    flex_direction => 'column'
+  ) AS chart GROUP BY caption, thumb_at
+  |> SELECT chart;
+END;
+
 CREATE PUBLIC COMPONENT playback(
   INOUT v FLOAT64
     OPTIONS (description = 'The current value on the timeline. Starts from the caller variable `DEFAULT`, or the start of the domain when `NULL`.'),

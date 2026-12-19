@@ -13,7 +13,7 @@ mod imported {
     use super::pass;
     use avenger_sql::analysis::Analysis;
 
-    const IMPORTS: &str = "IMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\n";
+    const IMPORTS: &str = "IMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.native.slider;\n";
 
     pub fn with_imports(text: &str) -> String {
         use avenger_sql_syntax::ast::{self, AstNode};
@@ -893,7 +893,7 @@ FROM penguins |> WHERE f
 fn a_fitted_control_only_inherits_filters_from_its_own_group_rows() {
     let sql = "DECLARE minimum FLOAT64;
 DECLARE f SELECTION;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 CREATE COMPONENT panel(INOUT n FLOAT64, mass FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE slider(&n, mass) AS control;
 END;

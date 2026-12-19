@@ -705,7 +705,7 @@ async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_sc
     use avenger_style::HostInputs;
     let (_directory, root) = project();
     let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars
 |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart
@@ -775,7 +775,7 @@ async fn a_widget_beside_its_chart_runs_the_chart_again_and_keeps_its_value() {
     use avenger_style::HostInputs;
     let (_directory, root) = project();
     let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     slider(&bins, domain => [5, 50], step => 5, id => 'bins'),
@@ -824,7 +824,7 @@ async fn a_set_that_reads_the_variable_of_a_widget_follows_the_widget() {
     let (_directory, root) = project();
     let text = "DECLARE top INT64 DEFAULT 20;
 DECLARE shown INT64;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 SET shown = top * 2;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&top, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
@@ -868,7 +868,7 @@ async fn a_brush_and_a_widget_keep_the_state_of_each_other() {
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;
 DECLARE min_hp INT64 DEFAULT 0;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&min_hp, Horsepower) AS controls;
 FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
 ";
@@ -944,7 +944,7 @@ async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     let text = format!(
         "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
 DECLARE max_weight INT64 DEFAULT 10000;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;
 {rows_of}
 |> AGGREGATE vconcat(
     range_slider(&power, Horsepower, id => 'power'),
@@ -1015,7 +1015,7 @@ async fn a_value_of_another_type_than_its_variable_leaves_the_session() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
     let text = "DECLARE least INT64 DEFAULT 3;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [3, 8], step => 1) AS controls;
 FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
@@ -1071,7 +1071,7 @@ async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
     let pairs = root.join("data/pairs.csv");
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
     let text = "DECLARE least INT64 DEFAULT 0;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 CREATE EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
 FROM pairs
 |> WHERE v >= least
@@ -1106,7 +1106,7 @@ async fn a_widget_draws_a_null_first_value_and_sets_the_variable_at_its_first_ge
     let text = "IMPORT MODULE vega_datasets; DECLARE least INT64 DEFAULT (
     FROM vega_datasets.cars |> WHERE FALSE |> AGGREGATE MAX(Cylinders)
 );
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     slider(&least, domain => [3, 8], step => 1, id => 'least'),
@@ -1421,7 +1421,7 @@ title: Cars
 DECLARE least INT64 DEFAULT 100;
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.*;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls
 ```
 
@@ -1755,7 +1755,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
 /// A chart script of a slider, a chart that reads its variable, and a chart that shares nothing.
 const QUERIES: &str = "\
 DECLARE least INT64 DEFAULT 100;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls;
 
 FROM vega_datasets.cars
@@ -2113,7 +2113,7 @@ fn publication(outcome: Outcome) -> (Option<Outcome>, Box<avenger_chart_app::Cha
 async fn a_selected_cell_shares_a_writer_with_a_control_and_a_paged_reader() {
     let (_dir, root) = project();
     let path = root.join("reports/writer.av.qmd");
-    let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.slider;
+    let text = "```{avenger-sql}\nIMPORT MODULE avenger.native.slider;
 DECLARE b SELECTION;
 DECLARE n INT64 DEFAULT 1;
 FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
@@ -2158,7 +2158,7 @@ FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
 async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_across_edits() {
     let (_dir, root) = project();
     let path = "charts/writer.av.sql";
-    let source = "IMPORT MODULE avenger.controls.slider;
+    let source = "IMPORT MODULE avenger.native.slider;
         DECLARE b SELECTION OPTIONS (resolution='global');
         DECLARE n INT64 DEFAULT 1;
         SET b = x >= n OPTIONS (id='cutoff');

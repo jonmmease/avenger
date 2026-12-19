@@ -1,7 +1,6 @@
 IMPORT MODULE avenger.controls.slider;
 DECLARE minimum INT64 DEFAULT 3;
 DECLARE picked SELECTION;
-SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
 
 FROM UNNEST([1, 2, 3, 4, 5]) AS score
 |> AGGREGATE mark_symbol(
@@ -10,4 +9,6 @@ FROM UNNEST([1, 2, 3, 4, 5]) AS score
      controls => [
        slider(&minimum, domain => [0, 6], step => 1, title => 'Minimum score')
      ]
-   ) AS chart
+   ) AS chart;
+
+SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');

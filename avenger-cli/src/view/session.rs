@@ -1518,7 +1518,7 @@ mod tests {
         std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
         std::fs::create_dir(dir.path().join("charts")).unwrap();
         let path = dir.path().join("charts/writer.av.sql");
-        let sql = "IMPORT MODULE avenger.controls.slider;
+        let sql = "IMPORT MODULE avenger.native.slider;
             DECLARE b SELECTION;
             DECLARE n INT64 DEFAULT 1;
             DECLARE runs INT64 DEFAULT 0;
