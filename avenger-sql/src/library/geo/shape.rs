@@ -33,7 +33,7 @@ pub(super) enum Body {
     Parts(Vec<Shape>),
 }
 
-fn read(bytes: &[u8], at: usize) -> Option<(Shape, usize)> {
+fn read(bytes: &[u8], at: usize, depth: usize) -> Option<(Shape, usize)> {
     let h = header(bytes, at)?;
     let numbers = |at: usize, count: usize| -> Option<(Vec<f64>, usize)> {
         let end = at.checked_add(count.checked_mul(8 * h.dimensions())?)?;
@@ -64,7 +64,7 @@ fn read(bytes: &[u8], at: usize) -> Option<(Shape, usize)> {
         _ => {
             let (mut parts, mut at) = (Vec::new(), h.body + 4);
             for _ in 0..h.word(bytes, h.body)? {
-                let (part, end) = read(bytes, at)?;
+                let (part, end) = read(bytes, at, depth.checked_sub(1)?)?;
                 parts.push(part);
                 at = end;
             }
@@ -83,7 +83,7 @@ fn read(bytes: &[u8], at: usize) -> Option<(Shape, usize)> {
 impl Shape {
     /// The geometry of well-known binary.
     pub fn of(bytes: &[u8]) -> Result<Self> {
-        read(bytes, 0).map_or_else(unknown, |(shape, _)| Ok(shape))
+        read(bytes, 0, wkb::DEPTH).map_or_else(unknown, |(shape, _)| Ok(shape))
     }
 
     /// The geometry of `kind` without points.
@@ -104,8 +104,35 @@ impl Shape {
     pub fn is_empty(&self) -> bool {
         match &self.body {
             Body::Coords(numbers) => numbers.is_empty(),
-            Body::Rings(rings) => rings.is_empty(),
+            Body::Rings(rings) => rings.iter().all(Vec::is_empty),
             Body::Parts(parts) => parts.iter().all(Self::is_empty),
+        }
+    }
+
+    /// The geometry with a Z for `z` and an M for `m` in each of its parts: the number that a
+    /// point has, or 0.
+    pub fn with_form(self, z: bool, m: bool) -> Self {
+        let (dims, has) = (self.dims(), (self.z, self.m));
+        let fit = |numbers: Vec<f64>| -> Vec<f64> {
+            let coordinate = |c: &[f64]| {
+                let third = z.then(|| if has.0 { c[2] } else { 0.0 });
+                let fourth = m.then(|| if has.1 { c[dims - 1] } else { 0.0 });
+                [c[0], c[1]].into_iter().chain(third).chain(fourth)
+            };
+            numbers.chunks(dims).flat_map(coordinate).collect()
+        };
+        let body = match self.body {
+            Body::Coords(numbers) => Body::Coords(fit(numbers)),
+            Body::Rings(rings) => Body::Rings(rings.into_iter().map(fit).collect()),
+            Body::Parts(parts) => {
+                Body::Parts(parts.into_iter().map(|p| p.with_form(z, m)).collect())
+            }
+        };
+        Self {
+            kind: self.kind,
+            z,
+            m,
+            body,
         }
     }
 

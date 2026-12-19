@@ -657,3 +657,86 @@ async fn a_null_argument_of_a_function_of_points_gives_a_null() {
     .await;
     assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
 }
+
+/// The hex text of a collection inside `depth` collections.
+fn nested(depth: usize) -> String {
+    format!("{}010700000000000000", "010700000001000000".repeat(depth))
+}
+
+#[tokio::test]
+async fn bytes_with_many_collections_inside_each_other_are_not_read() {
+    for call in [
+        "ST_IsEmpty",
+        "ST_Dimension",
+        "ST_IsClosed",
+        "ST_AsText",
+        "ST_Area",
+    ] {
+        let deep = format!("{call}(ST_GeomFromWKB(FROM_HEX('{}')))", nested(20_000));
+        let text = format!("{:?}", pass::value(&deep).await.unwrap_err());
+        assert!(text.contains("well-known binary"), "{call}: {text}");
+    }
+    let shallow = format!("ST_IsEmpty(ST_GeomFromWKB(FROM_HEX('{}')))", nested(8));
+    let array = pass::value(&shallow).await.unwrap();
+    assert_eq!(pass::values::literal(&array, 0), "TRUE");
+}
+
+#[tokio::test]
+async fn a_collection_gives_the_z_of_its_parts() {
+    // A collection whose own header names no Z, as most writers of well-known binary give it.
+    let iso = "ST_GeomFromWKB(FROM_HEX('01070000000100000001e9030000000000000000f03f\
+               00000000000000400000000000000840'))";
+    for (call, want) in [
+        (format!("CAST(ST_HasZ({iso}) AS STRING)"), "'true'"),
+        (format!("CAST(ST_CoordDim({iso}) AS STRING)"), "'3'"),
+        (format!("ST_AsText(ST_Points({iso}))"), "'MULTIPOINT Z ((1 2 3))'"),
+        (format!("ST_AsText(ST_StartPoint({iso}))"), "'POINT Z (1 2 3)'"),
+        (
+            "ST_AsText(ST_Points(ST_Collect(ST_Collect(ST_MakePoint(1, 2, 3), ST_MakePoint(4, 5, 6)), \
+             ST_Force3D(ST_Point(7, 8)))))"
+                .to_string(),
+            "'MULTIPOINT Z ((1 2 3),(4 5 6),(7 8 0))'",
+        ),
+    ] {
+        let array = pass::value(&call).await.unwrap_or_else(|e| panic!("{call}: {e:?}"));
+        assert_eq!(pass::values::literal(&array, 0), want, "{call}");
+    }
+}
+
+#[tokio::test]
+async fn a_segmentized_geometry_has_a_bounded_count_of_points() {
+    let found =
+        pass::value("ST_NPoints(ST_Segmentize(ST_GeomFromText('LINESTRING(0 0,1 0)'), 1e-9))")
+            .await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("points"), "{text}");
+}
+
+#[tokio::test]
+async fn a_small_ring_far_from_the_origin_keeps_its_direction() {
+    let ring = "ST_GeomFromText('POLYGON((100000000 100000000,100000001 100000000,\
+                100000001 100000001,100000000 100000001,100000000 100000000))')";
+    let array = pass::value(&format!("ST_AsText(ST_ForcePolygonCW({ring}))"))
+        .await
+        .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'POLYGON((100000000 100000000,100000000 100000001,100000001 100000001,\
+         100000001 100000000,100000000 100000000))'"
+    );
+}
+
+#[tokio::test]
+async fn a_null_argument_gives_a_null_before_an_error_of_another() {
+    let row = first_row(
+        "FROM one |> SELECT ST_AddPoint(ST_Point(1, 2), ST_Point(3, 4), CAST(NULL AS INT64)) IS NULL,
+         ST_RemovePoint(ST_Point(1, 2), CAST(NULL AS INT64)) IS NULL,
+         ST_SetPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), CAST(NULL AS INT64),
+           ST_GeomFromText('POINT EMPTY')) IS NULL,
+         ST_Azimuth(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Angle(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(0, 0),
+           ST_GeomFromText(CAST(NULL AS STRING))) IS NULL",
+    )
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}

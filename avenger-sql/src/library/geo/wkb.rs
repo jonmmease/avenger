@@ -123,6 +123,19 @@ pub(super) fn sequences(
     at: usize,
     each: &mut impl FnMut(&Sequence),
 ) -> Option<usize> {
+    sequences_within(bytes, at, each, DEPTH)
+}
+
+/// The most collections that a geometry can have inside each other. Bytes with more are not
+/// known, so the readers have a bounded depth for any bytes.
+pub(super) const DEPTH: usize = 32;
+
+fn sequences_within(
+    bytes: &[u8],
+    at: usize,
+    each: &mut impl FnMut(&Sequence),
+    depth: usize,
+) -> Option<usize> {
     let header = header(bytes, at)?;
     let mut at = header.body;
     let mut run = |ring: Option<usize>, start: usize, count: usize| -> Option<usize> {
@@ -152,7 +165,7 @@ pub(super) fn sequences(
             let parts = header.word(bytes, at)?;
             at += 4;
             for _ in 0..parts {
-                at = sequences(bytes, at, each)?;
+                at = sequences_within(bytes, at, each, depth.checked_sub(1)?)?;
             }
             Some(at)
         }
@@ -264,12 +277,16 @@ pub(super) fn apart(a: &[f64; 4], b: &[f64; 4]) -> f64 {
 /// polygons, and `None` of a collection without parts. Returns it with the offset after the
 /// geometry.
 pub(super) fn dimension(bytes: &[u8], at: usize) -> Option<(Option<u8>, usize)> {
+    dimension_within(bytes, at, DEPTH)
+}
+
+fn dimension_within(bytes: &[u8], at: usize, depth: usize) -> Option<(Option<u8>, usize)> {
     let header = header(bytes, at)?;
     if header.kind == COLLECTION {
         let parts = header.word(bytes, header.body)?;
         let (mut greatest, mut at) = (None, header.body + 4);
         for _ in 0..parts {
-            let (part, end) = dimension(bytes, at)?;
+            let (part, end) = dimension_within(bytes, at, depth.checked_sub(1)?)?;
             (greatest, at) = (greatest.max(part), end);
         }
         return Some((greatest, at));
@@ -384,7 +401,7 @@ fn coords(
 
 /// The geometry at `at` as a value of the `geo` crate, which has x and y only, with the offset
 /// after it. An empty point is a collection without parts, and a multipoint leaves it out.
-fn value_at(bytes: &[u8], at: usize) -> Option<(geo_types::Geometry, usize)> {
+fn value_at(bytes: &[u8], at: usize, depth: usize) -> Option<(geo_types::Geometry, usize)> {
     use geo_types::{
         Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point,
         Polygon,
@@ -422,7 +439,7 @@ fn value_at(bytes: &[u8], at: usize) -> Option<(geo_types::Geometry, usize)> {
         _ => {
             let mut parts = Vec::new();
             for _ in 0..count {
-                let (part, end) = value_at(bytes, at)?;
+                let (part, end) = value_at(bytes, at, depth.checked_sub(1)?)?;
                 at = end;
                 parts.push(part);
             }
@@ -446,5 +463,5 @@ fn value_at(bytes: &[u8], at: usize) -> Option<(geo_types::Geometry, usize)> {
 
 /// The geometry of `bytes` as a value of the `geo` crate.
 pub(super) fn value(bytes: &[u8]) -> Option<geo_types::Geometry> {
-    value_at(bytes, 0).map(|(geometry, _)| geometry)
+    value_at(bytes, 0, DEPTH).map(|(geometry, _)| geometry)
 }

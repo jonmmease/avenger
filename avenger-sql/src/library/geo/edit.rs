@@ -32,35 +32,16 @@ pub(super) fn st_flipcoordinates(arrays: &[ArrayRef], rows: usize) -> Result<Arr
     })
 }
 
-/// The geometry with an x and a y, and with a Z for `z`: the Z that it has, or 0.
-fn forced(shape: Shape, z: bool) -> Shape {
-    let dims = shape.dims();
-    let fit = |numbers: Vec<f64>| -> Vec<f64> {
-        let coordinate = |c: &[f64]| {
-            let third = z.then(|| if shape.z { c[2] } else { 0.0 });
-            [c[0], c[1]].into_iter().chain(third)
-        };
-        numbers.chunks(dims).flat_map(coordinate).collect()
-    };
-    let body = match shape.body {
-        Body::Coords(numbers) => Body::Coords(fit(numbers)),
-        Body::Rings(rings) => Body::Rings(rings.into_iter().map(fit).collect()),
-        Body::Parts(parts) => Body::Parts(parts.into_iter().map(|p| forced(p, z)).collect()),
-    };
-    Shape {
-        kind: shape.kind,
-        z,
-        m: false,
-        body,
-    }
-}
-
 pub(super) fn st_force2d(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    shapes(arrays, rows, |_, shape| Ok(Some(forced(shape, false))))
+    shapes(arrays, rows, |_, shape| {
+        Ok(Some(shape.with_form(false, false)))
+    })
 }
 
 pub(super) fn st_force3d(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    shapes(arrays, rows, |_, shape| Ok(Some(forced(shape, true))))
+    shapes(arrays, rows, |_, shape| {
+        Ok(Some(shape.with_form(true, false)))
+    })
 }
 
 /// The numbers of a line, which another geometry is not.
@@ -102,13 +83,16 @@ fn coordinate(
 pub(super) fn st_addpoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     shapes(arrays, rows, |i, mut shape| {
         let (dims, form) = (shape.dims(), (shape.z, shape.m));
-        let numbers = line(&mut shape, "ST_AddPoint")?;
         let place = match arrays.get(2) {
             Some(place) => integer(place, i),
             None => Some(-1),
         };
-        let (Some(point), Some(place)) = (coordinate(arrays, 1, i, form, "ST_AddPoint")?, place)
-        else {
+        // A `NULL` argument gives `NULL` before another argument can be an error.
+        let (Some(place), true) = (place, bytes(&arrays[1], i).is_some()) else {
+            return Ok(None);
+        };
+        let numbers = line(&mut shape, "ST_AddPoint")?;
+        let Some(point) = coordinate(arrays, 1, i, form, "ST_AddPoint")? else {
             return Ok(None);
         };
         let count = numbers.len() / dims;
@@ -126,10 +110,10 @@ pub(super) fn st_addpoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> 
 pub(super) fn st_removepoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     shapes(arrays, rows, |i, mut shape| {
         let dims = shape.dims();
-        let numbers = line(&mut shape, "ST_RemovePoint")?;
         let Some(place) = integer(&arrays[1], i) else {
             return Ok(None);
         };
+        let numbers = line(&mut shape, "ST_RemovePoint")?;
         let count = numbers.len() / dims;
         if count < 3 {
             return value_err!("ST_RemovePoint takes a line of three points or more");
@@ -146,11 +130,11 @@ pub(super) fn st_removepoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRe
 pub(super) fn st_setpoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     shapes(arrays, rows, |i, mut shape| {
         let (dims, form) = (shape.dims(), (shape.z, shape.m));
+        let (Some(place), true) = (integer(&arrays[1], i), bytes(&arrays[2], i).is_some()) else {
+            return Ok(None);
+        };
         let numbers = line(&mut shape, "ST_SetPoint")?;
-        let (Some(place), Some(point)) = (
-            integer(&arrays[1], i),
-            coordinate(arrays, 2, i, form, "ST_SetPoint")?,
-        ) else {
+        let Some(point) = coordinate(arrays, 2, i, form, "ST_SetPoint")? else {
             return Ok(None);
         };
         let count = (numbers.len() / dims) as i64;
@@ -243,11 +227,19 @@ pub(super) fn st_collectionextract(arrays: &[ArrayRef], rows: usize) -> Result<A
             7 => {
                 let mut found = Vec::new();
                 extract(shape, kind, &mut found);
+                // The parts of a collection can differ in their Z and M: the result has those
+                // of any part, and the collection's own without parts.
+                let any = |f: fn(&Shape) -> bool, own: bool| match found.is_empty() {
+                    true => own,
+                    false => found.iter().any(f),
+                };
+                let (z, m) = (any(|part| part.z, z), any(|part| part.m, m));
+                let parts = found.into_iter().map(|part| part.with_form(z, m));
                 Shape {
                     kind: kind + 3,
                     z,
                     m,
-                    body: Body::Parts(found),
+                    body: Body::Parts(parts.collect()),
                 }
             }
             own if own == kind || own == kind + 3 => shape,
@@ -265,8 +257,13 @@ fn clockwise(shape: &mut Shape) {
         Body::Rings(rings) => {
             for (n, ring) in rings.iter_mut().enumerate() {
                 let points: Vec<&[f64]> = ring.chunks(dims).collect();
+                // The sum is from the first point, so that large coordinates keep its sign.
+                let (x0, y0) = points.first().map_or((0.0, 0.0), |p| (p[0], p[1]));
                 let twice: f64 = (points.windows(2))
-                    .map(|pair| pair[0][0] * pair[1][1] - pair[1][0] * pair[0][1])
+                    .map(|pair| {
+                        (pair[0][0] - x0) * (pair[1][1] - y0)
+                            - (pair[1][0] - x0) * (pair[0][1] - y0)
+                    })
                     .sum();
                 // A ring whose area is 0 counts as clockwise.
                 if (twice > 0.0) == (n == 0) {
@@ -338,6 +335,9 @@ pub(super) fn st_removerepeatedpoints(arrays: &[ArrayRef], rows: usize) -> Resul
     })
 }
 
+/// The most points that `ST_Segmentize` adds to a geometry.
+const MOST_POINTS: usize = 1 << 24;
+
 /// The geometry with points added to its lines and its rings, so that no segment is longer in
 /// x and y than a length. The points divide a segment in equal parts, in each of its numbers.
 pub(super) fn st_segmentize(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
@@ -348,18 +348,19 @@ pub(super) fn st_segmentize(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef
         if longest.is_nan() || longest <= 0.0 {
             return value_err!("ST_Segmentize takes a length that is more than 0");
         }
-        let mut too_many = false;
+        // The points that the result can still take.
+        let mut spare = Some(MOST_POINTS);
         shape.sequences_mut(&mut |numbers, kind, dims| {
-            if kind == POINT || numbers.is_empty() {
+            if kind == POINT || numbers.is_empty() || spare.is_none() {
                 return;
             }
             let mut out = numbers[..dims].to_vec();
             for pair in numbers.windows(2 * dims).step_by(dims) {
                 let (a, b) = pair.split_at(dims);
-                let pieces = ((b[0] - a[0]).hypot(b[1] - a[1]) / longest).ceil();
-                // A segment has no more pieces than a count that a line can have.
-                if pieces > f64::from(u32::MAX) {
-                    too_many = true;
+                let pieces = ((b[0] - a[0]).hypot(b[1] - a[1]) / longest).ceil().max(1.0);
+                spare = spare
+                    .and_then(|spare| (pieces <= spare as f64).then(|| spare - pieces as usize));
+                if spare.is_none() {
                     return;
                 }
                 for piece in 1..pieces as u64 {
@@ -370,8 +371,8 @@ pub(super) fn st_segmentize(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef
             }
             *numbers = out;
         });
-        if too_many {
-            return value_err!("ST_Segmentize takes a length that gives fewer points");
+        if spare.is_none() {
+            return value_err!("ST_Segmentize gives no more than {MOST_POINTS} points");
         }
         Ok(Some(shape))
     })

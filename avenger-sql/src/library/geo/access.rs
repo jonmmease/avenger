@@ -256,8 +256,21 @@ fn numbers(
     Ok(Arc::new(Float64Array::from(each(arrays, rows, f)?)))
 }
 
+/// The header of a geometry, all of whose bytes are known.
 fn head(bytes: &[u8]) -> Result<Header> {
-    wkb::header(bytes, 0).map_or_else(unknown, Ok)
+    let header = wkb::header(bytes, 0).filter(|_| wkb::sequences(bytes, 0, &mut |_| {}).is_some());
+    header.map_or_else(unknown, Ok)
+}
+
+/// Whether a geometry has a Z, and whether it has an M: those of its header, and of the parts
+/// of a collection, whose own header can leave them out.
+fn form(bytes: &[u8]) -> Result<(bool, bool)> {
+    let header = wkb::header(bytes, 0).map_or_else(unknown, Ok)?;
+    let (mut z, mut m) = (header.z, header.m);
+    let known = wkb::sequences(bytes, 0, &mut |s| {
+        (z, m) = (z || s.header.z, m || s.header.m)
+    });
+    known.map_or_else(unknown, |_| Ok((z, m)))
 }
 
 pub(super) fn st_geometrytype(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
@@ -285,7 +298,10 @@ pub(super) fn st_dimension(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef>
 }
 
 pub(super) fn st_coorddim(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    integers(arrays, rows, |bytes| Ok(Some(head(bytes)?.dimensions())))
+    integers(arrays, rows, |bytes| {
+        let (z, m) = form(bytes)?;
+        Ok(Some(2 + usize::from(z) + usize::from(m)))
+    })
 }
 
 pub(super) fn st_isempty(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
@@ -304,7 +320,7 @@ fn closed(shape: &Shape) -> bool {
             let last = numbers.len().saturating_sub(shape.dims());
             !numbers.is_empty() && numbers[..compared] == numbers[last..last + compared]
         }
-        Body::Rings(rings) => !rings.is_empty(),
+        Body::Rings(_) => !shape.is_empty(),
         Body::Parts(parts) => !parts.is_empty() && parts.iter().all(closed),
     }
 }
@@ -318,11 +334,11 @@ pub(super) fn st_iscollection(arrays: &[ArrayRef], rows: usize) -> Result<ArrayR
 }
 
 pub(super) fn st_hasz(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    tests(arrays, rows, |bytes| Ok(head(bytes)?.z))
+    tests(arrays, rows, |bytes| Ok(form(bytes)?.0))
 }
 
 pub(super) fn st_hasm(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    tests(arrays, rows, |bytes| Ok(head(bytes)?.m))
+    tests(arrays, rows, |bytes| Ok(form(bytes)?.1))
 }
 
 /// The count of the points of a line.
@@ -361,13 +377,25 @@ fn put_point(out: &mut Vec<u8>, bytes: &[u8], sequence: &Sequence, place: usize)
     true
 }
 
-/// The first point of the first coordinate sequence of a geometry.
+/// The geometry that has the first point of a geometry, with the numbers of the point: a
+/// point, a line or the first ring of a polygon, and that of the first part of a multi geometry
+/// or a collection.
+fn first(shape: &Shape) -> Option<(&Shape, &[f64])> {
+    match &shape.body {
+        Body::Coords(numbers) => Some((shape, numbers.get(..shape.dims())?)),
+        Body::Rings(rings) => Some((shape, rings.first()?.get(..shape.dims())?)),
+        Body::Parts(parts) => first(parts.first()?),
+    }
+}
+
 pub(super) fn st_startpoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    parts(arrays, rows, false, |bytes, _, out| {
-        Ok(match sequences(bytes)?.first() {
-            Some(first) if first.count > 0 => put_point(out, bytes, first, 0),
-            _ => false,
-        })
+    super::shape::shapes(arrays, rows, |_, shape| {
+        Ok(first(&shape).map(|(part, numbers)| Shape {
+            kind: POINT,
+            z: part.z,
+            m: part.m,
+            body: Body::Coords(numbers.to_vec()),
+        }))
     })
 }
 
@@ -400,7 +428,7 @@ pub(super) fn st_interiorringn(arrays: &[ArrayRef], rows: usize) -> Result<Array
 fn side(arrays: &[ArrayRef], rows: usize, n: usize) -> Result<ArrayRef> {
     numbers(arrays, rows, |bytes| {
         let b = wkb::bounds(bytes).map_or_else(unknown, Ok)?;
-        Ok((b[0] <= b[2]).then_some(b[n]))
+        Ok((b[0] <= b[2] && b[1] <= b[3]).then_some(b[n]))
     })
 }
 
@@ -425,7 +453,7 @@ pub(super) fn st_ymax(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 pub(super) fn st_envelope(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     parts(arrays, rows, false, |bytes, _, out| {
         let [x0, y0, x1, y1] = wkb::bounds(bytes).map_or_else(unknown, Ok)?;
-        match (x0 > x1, x0 == x1, y0 == y1) {
+        match (!(x0 <= x1 && y0 <= y1), x0 == x1, y0 == y1) {
             (true, ..) => out.extend(bytes),
             (_, true, true) => wkb::put_point(out, x0, y0),
             (_, true, _) | (_, _, true) => wkb::put_line(out, [(x0, y0), (x1, y1)].into_iter()),
@@ -443,14 +471,28 @@ pub(super) fn st_envelope(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> 
 /// The points of a geometry as a multipoint, in their order, with the points that repeat.
 pub(super) fn st_points(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     parts(arrays, rows, false, |bytes, _, out| {
-        let header = head(bytes)?;
+        let (z, m) = form(bytes)?;
         let all = sequences(bytes)?;
-        wkb::put_header(out, MULTIPOINT, header.z, header.m);
+        wkb::put_header(out, MULTIPOINT, z, m);
         wkb::put_count(out, 0);
         let mut count = 0u32;
         for sequence in &all {
+            let h = sequence.header;
             for place in 0..sequence.count {
-                count += u32::from(put_point(out, bytes, sequence, place));
+                let (x, y) = sequence.xy(bytes, place);
+                if x.is_nan() && y.is_nan() {
+                    continue;
+                }
+                wkb::put_header(out, POINT, z, m);
+                wkb::put_xy(out, x, y);
+                // A point takes 0 for a Z or an M that only other parts have.
+                for (wanted, has, n) in [(z, h.z, 2), (m, h.m, 2 + usize::from(h.z))] {
+                    if wanted {
+                        let number = has.then(|| h.number(bytes, sequence.at(place, n)));
+                        out.extend(number.unwrap_or(0.0).to_le_bytes());
+                    }
+                }
+                count += 1;
             }
         }
         out[5..9].copy_from_slice(&count.to_le_bytes());
@@ -505,6 +547,10 @@ fn place(arrays: &[ArrayRef], n: usize, i: usize, function: &str) -> Result<Opti
 
 pub(super) fn st_azimuth(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let values = (0..rows).map(|i| {
+        // A `NULL` argument gives `NULL` before another argument can be an error.
+        if arrays.iter().any(|array| bytes(array, i).is_none()) {
+            return Ok(None);
+        }
         let ends = (
             place(arrays, 0, i, "ST_Azimuth")?,
             place(arrays, 1, i, "ST_Azimuth")?,
@@ -536,6 +582,9 @@ pub(super) fn st_angle(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         })
     };
     let values = (0..rows).map(|i| {
+        if arrays.iter().any(|array| bytes(array, i).is_none()) {
+            return Ok(None);
+        }
         let directions = if arrays.len() == 2 {
             (ends(0, i)?).zip(ends(1, i)?)
         } else {

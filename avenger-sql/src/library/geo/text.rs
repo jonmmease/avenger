@@ -115,7 +115,7 @@ fn coordinates(
 
 /// Appends the text of the geometry at `at`, with its name unless it is a part of a multi
 /// geometry, and returns the offset after it.
-fn geometry(out: &mut String, bytes: &[u8], at: usize, named: bool) -> Option<usize> {
+fn geometry(out: &mut String, bytes: &[u8], at: usize, named: bool, depth: usize) -> Option<usize> {
     let h = header(bytes, at)?;
     if named {
         out.push_str(match h.kind {
@@ -179,7 +179,7 @@ fn geometry(out: &mut String, bytes: &[u8], at: usize, named: bool) -> Option<us
                 if part > 0 {
                     out.push(',');
                 }
-                at = geometry(out, bytes, at, h.kind == COLLECTION)?;
+                at = geometry(out, bytes, at, h.kind == COLLECTION, depth.checked_sub(1)?)?;
             }
         }
     }
@@ -191,7 +191,7 @@ fn geometry(out: &mut String, bytes: &[u8], at: usize, named: bool) -> Option<us
 /// know.
 pub(super) fn text(bytes: &[u8]) -> Option<String> {
     let mut out = String::new();
-    geometry(&mut out, bytes, 0, true)?;
+    geometry(&mut out, bytes, 0, true, super::wkb::DEPTH)?;
     Some(out)
 }
 

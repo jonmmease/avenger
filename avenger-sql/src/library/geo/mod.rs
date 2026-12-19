@@ -42,10 +42,12 @@ pub(super) static GEOMETRY_OF_WKB: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     }))
 });
 
+/// Refuses bytes that the reader of the geometry functions does not know, which include
+/// collections inside more collections than the functions read.
 fn checked(bytes: &[u8]) -> Result<()> {
-    match ::wkb::reader::read_wkb(bytes) {
-        Ok(_) => Ok(()),
-        Err(error) => value_err!("ST_GeomFromWKB takes well-known binary: {error}"),
+    match wkb::sequences(bytes, 0, &mut |_| {}) {
+        Some(_) => Ok(()),
+        None => value_err!("ST_GeomFromWKB takes well-known binary"),
     }
 }
 
