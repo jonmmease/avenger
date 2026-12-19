@@ -216,14 +216,28 @@ impl StyleTree {
         (0..self.nodes.len() as u32).map(NodeId)
     }
 
-    pub(crate) fn element(&self, node: NodeId) -> NodeRef<'_> {
-        NodeRef { tree: self, node }
+    pub(crate) fn element<'a>(&'a self, node: NodeId, state: &'a Interaction<'a>) -> NodeRef<'a> {
+        NodeRef {
+            tree: self,
+            node,
+            state,
+        }
     }
+}
+
+/// Shared by selector matches during one cascade. Recording a read lets
+/// charts whose selectors never reach a state test skip all live bindings.
+#[derive(Default)]
+pub(crate) struct Interaction<'a> {
+    pub hover: &'a [NodeId],
+    pub active: &'a [NodeId],
+    pub read: std::cell::Cell<bool>,
 }
 
 /// A node of a tree, which selectors match.
 #[derive(Clone, Copy)]
 pub(crate) struct NodeRef<'a> {
+    state: &'a Interaction<'a>,
     tree: &'a StyleTree,
     node: NodeId,
 }
@@ -240,10 +254,7 @@ impl NodeRef<'_> {
     }
 
     fn with(&self, node: NodeId) -> Self {
-        NodeRef {
-            tree: self.tree,
-            node,
-        }
+        NodeRef { node, ..*self }
     }
 
     fn sibling(&self, offset: i64) -> Option<Self> {
@@ -332,6 +343,14 @@ impl SelectorElement for NodeRef<'_> {
             // differs from its focused self in its outline alone. Every such node matches: its
             // outline is the ring that it draws while it has focus, and nothing restyles when
             // focus moves.
+            PseudoClass::Hover => {
+                self.state.read.set(true);
+                self.state.hover.contains(&self.node)
+            }
+            PseudoClass::Active => {
+                self.state.read.set(true);
+                self.state.active.contains(&self.node)
+            }
             PseudoClass::FocusVisible => self.data().element.can_focus(),
         }
     }
