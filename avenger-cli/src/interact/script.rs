@@ -57,57 +57,16 @@ pub(super) enum Action {
 }
 
 fn key(name: &str) -> Result<Key, String> {
-    use NamedKey::*;
     if name.chars().count() == 1 {
         return Ok(Key::Character(name.chars().next().unwrap()));
     }
     if name == "Meta" {
-        return Ok(Key::Named(Super));
+        return Ok(Key::Named(NamedKey::Super));
     }
-    [
-        F1,
-        F2,
-        F3,
-        F4,
-        F5,
-        F6,
-        F7,
-        F8,
-        F9,
-        F10,
-        F11,
-        F12,
-        ArrowDown,
-        ArrowLeft,
-        ArrowRight,
-        ArrowUp,
-        End,
-        Home,
-        PageDown,
-        PageUp,
-        Backspace,
-        Delete,
-        Enter,
-        Escape,
-        Tab,
-        Space,
-        Alt,
-        CapsLock,
-        Control,
-        Shift,
-        Super,
-        MediaPlayPause,
-        MediaStop,
-        MediaTrackNext,
-        MediaTrackPrevious,
-        AudioVolumeDown,
-        AudioVolumeMute,
-        AudioVolumeUp,
-    ]
-    .into_iter()
-    .find(|k| format!("{k:?}") == name)
-    .map(Key::Named)
-    .ok_or_else(|| format!("unknown key {name:?}"))
+    name.parse()
+        .ok()
+        .map(Key::Named)
+        .ok_or_else(|| format!("unknown key {name:?}"))
 }
 
 fn frames(word: &str, fps: u32) -> Result<u64, String> {

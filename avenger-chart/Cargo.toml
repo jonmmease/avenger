@@ -14,6 +14,7 @@ descriptors = []
 functions = []
 
 [dependencies]
+avenger-keys = { path = "../avenger-keys" }
 arrow = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }

@@ -150,6 +150,14 @@ fn dom_keys_and_buttons_name_window_keys_and_buttons() {
             text: None,
         }))
     );
+    for (name, key) in [
+        ("F12", NamedKey::F12),
+        ("MediaStop", NamedKey::MediaStop),
+        ("Meta", NamedKey::Super),
+    ] {
+        assert!(matches!(input::key(name, ElementState::Pressed),
+            Some(WindowEvent::KeyboardInput(event)) if event.key == Key::Named(key)));
+    }
     assert_eq!(input::key("Unidentified", ElementState::Pressed), None);
     assert_eq!(input::button(0), MouseButton::Left);
     assert_eq!(input::button(2), MouseButton::Right);

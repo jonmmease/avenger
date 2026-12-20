@@ -800,7 +800,7 @@ fn button_name(button: MouseButton) -> &'static str {
 /// The name of a named key, as `Enter` and `ArrowLeft`, and the character of another.
 pub(super) fn key_name(key: Key) -> String {
     match key {
-        Key::Named(named) => format!("{named:?}"),
+        Key::Named(named) => named.to_string(),
         Key::Character(character) => character.to_string(),
     }
 }

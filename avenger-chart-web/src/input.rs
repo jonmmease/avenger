@@ -86,35 +86,12 @@ pub fn press(button: MouseButton, state: ElementState) -> WindowEvent {
 /// The key event of a DOM keyboard event's `key`, or `None` for a key that the window events do
 /// not name, such as `Unidentified`.
 pub fn key(key: &str, state: ElementState) -> Option<WindowEvent> {
-    let named = |named| Some(Key::Named(named));
     let key = match key {
-        "ArrowDown" => named(NamedKey::ArrowDown),
-        "ArrowLeft" => named(NamedKey::ArrowLeft),
-        "ArrowRight" => named(NamedKey::ArrowRight),
-        "ArrowUp" => named(NamedKey::ArrowUp),
-        "End" => named(NamedKey::End),
-        "Home" => named(NamedKey::Home),
-        "PageDown" => named(NamedKey::PageDown),
-        "PageUp" => named(NamedKey::PageUp),
-        "Backspace" => named(NamedKey::Backspace),
-        "Delete" => named(NamedKey::Delete),
-        "Enter" => named(NamedKey::Enter),
-        "Escape" => named(NamedKey::Escape),
-        "Tab" => named(NamedKey::Tab),
-        " " => named(NamedKey::Space),
-        "Alt" => named(NamedKey::Alt),
-        "CapsLock" => named(NamedKey::CapsLock),
-        "Control" => named(NamedKey::Control),
-        "Shift" => named(NamedKey::Shift),
-        "Meta" => named(NamedKey::Super),
-        other => {
-            let mut chars = other.chars();
-            match (chars.next(), chars.next()) {
-                (Some(char), None) => Some(Key::Character(char)),
-                _ => None,
-            }
-        }
-    }?;
+        " " => Key::Named(NamedKey::Space),
+        "Meta" => Key::Named(NamedKey::Super),
+        other if other.chars().count() == 1 => Key::Character(other.chars().next()?),
+        other => Key::Named(other.parse().ok()?),
+    };
     // A press of a key that types a character types it.
     let text = match (key, state) {
         (Key::Character(char), ElementState::Pressed) => Some(char.to_string()),
