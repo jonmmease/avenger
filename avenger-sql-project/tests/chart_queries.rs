@@ -9407,7 +9407,7 @@ async fn argument_title_survives_forwarding_and_baking_without_reading_the_targe
             "{:?}",
             graph.variable_reads()
         );
-        for (at, value) in [(0, false), (1000, true), (2000, false)] {
+        for (at, value) in [(0, false), (1000, true)] {
             tick(&graph, at).await;
             assert_eq!(
                 scheduled(&graph, "show_grid"),

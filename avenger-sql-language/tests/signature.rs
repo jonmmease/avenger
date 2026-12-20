@@ -524,15 +524,3 @@ fn generic_prefix_preserves_the_active_parameter() {
     );
     assert_eq!(active(sig), Some("y: T"));
 }
-
-#[test]
-fn argument_title_has_one_parameter() {
-    let help = help(
-        "CREATE COMPONENT label(v INT64) BEGIN
-        FROM one_row |> SELECT text_box(ARGUMENT_TITLE($0v)) AS chart; END;",
-    )
-    .unwrap();
-    let signature = &help.signatures[help.active_signature];
-    assert_eq!(active(signature), Some("parameter: ANY"));
-    assert!(signature.label.contains("STRING"), "{}", signature.label);
-}

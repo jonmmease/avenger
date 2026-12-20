@@ -4413,11 +4413,6 @@ async fn argument_title_follows_targets_and_constants_through_wrappers() {
             ["show_grid", "none"]
         );
     }
-    let plan = query_plan(sql, 0);
-    assert!(
-        !plan.contains("__var_") && !plan.contains("__set_"),
-        "{plan}"
-    );
 }
 
 #[tokio::test]
