@@ -564,6 +564,41 @@ Style `layout.button`, `layout.popup-trigger` and `layout.popup-panel` with
 ordinary selectors. The [Settings example](../examples/popups/settings.av.sql)
 combines a checkbox, text input and two buttons in a project component.
 
+### Lists and select popups
+
+`listbox(rows, selected => code, id => 'sizes')` draws a single-select list.
+Supply an ordered array of `STRUCT<token STRING, label STRING, group_label STRING, disabled BOOL>`.
+Use unique, nonempty tokens and nonblank labels. Start a section with a new group
+label. Use NULL or an empty string for an ungrouped row. A disabled row stays
+visible and navigation skips it. Set `disabled => TRUE` to disable the whole
+list or `empty_label` to change the empty message.
+
+A click, Enter or Space emits `activate`. Read the token from `keys.sizes.token`
+and look it up in the current choices. Labels can repeat and positions can
+change. `selected` is the committed token. Omit it or pass NULL for no selection.
+The [Sizes example](../examples/popups/sizes.av.sql) shows how to update a variable.
+
+```sql
+FROM one_row
+|> SELECT popup(
+     text_box('Choose size'),
+     listbox([
+       STRUCT('s' AS token, 'Small' AS label, NULL AS group_label, FALSE AS disabled),
+       STRUCT('m' AS token, 'Medium' AS label, NULL AS group_label, FALSE AS disabled)
+     ], name => 'Size', id => 'sizes'),
+     mode => 'select', id => 'menu'
+   ) AS chart;
+```
+
+With `mode => 'select'`, supply a single `listbox` as the second argument.
+The trigger keeps focus. An arrow or a typed prefix opens the list. Moving the
+cursor previews a choice and activating it closes the list. The trigger emits
+`popup_open` and `popup_close`. The list emits `activate` with the same
+`popup_session`. Set `name` for the accessible field name and `value_label`
+for the description when no option matches. Without `mode` the popup is a
+form, even with just one list. The list then takes focus and stays open after
+activation.
+
 ### Flex and Grid layout
 
 Use `layout(a, b)` to place independent charts or controls side by side. Each child keeps its scales, guides and internal layout. A nested concat can share scales within its slot. Use `flex_direction => 'column'` for a column or `flex_wrap => 'wrap'` for a wrapping row. A standalone row fills the available width and fits the height of its contents. A column fills the available height and fits the width of its contents.
@@ -693,6 +728,11 @@ FROM one_row
 |> AGGREGATE dropdown(&origin, domain => ['Europe', 'Japan', 'USA'],
                       title => 'Origin', clear_label => 'All origins') AS chart
 ```
+
+The standard `dropdown` component builds its field with `popup` and `listbox`.
+Its `domain` parameter declares `OPTIONS (excludes = ['label', 'group_label', 'option_disabled'])`.
+Component and tool authors can use `excludes` to prevent callers from supplying
+two arguments together. An explicit NULL counts as a supplied argument.
 
 The first six arguments match `radio`. Use a row expression to fit distinct non-null values, or `domain` to keep an explicit order. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
 

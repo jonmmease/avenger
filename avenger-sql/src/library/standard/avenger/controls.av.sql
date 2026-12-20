@@ -75,7 +75,8 @@ CREATE PUBLIC COMPONENT dropdown<T>(
   INOUT target T OPTIONS (description = 'Variable that holds the selected value. A clear item writes NULL.'),
   col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
+    OPTIONS (excludes = ['label', 'group_label', 'option_disabled'],
+             description = 'Explicit choices in display order, overriding the fitted choices.'),
   sort STRING DEFAULT 'ascending' NOT AGGREGATE
     OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
   clear_label STRING DEFAULT NULL NOT AGGREGATE
@@ -91,11 +92,11 @@ CREATE PUBLIC COMPONENT dropdown<T>(
   empty_label STRING DEFAULT 'No options' NOT AGGREGATE OPTIONS (description = 'Message for an empty list.')
 )
 OPTIONS (
-  focusable = TRUE,
   description = 'Choose a value from a popup list. Use dropdown(&kind, species) or dropdown(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
 )
 BEGIN
   DECLARE choices ARRAY<STRUCT<val T, caption STRING, section STRING, locked BOOL>>;
+  DECLARE options ARRAY<STRUCT<token STRING, label STRING, group_label STRING, disabled BOOL>>;
   SET choices = ARRAY_CONCAT(
     ARRAY(FROM UNNEST(ARRAY<T>[NULL]) AS v
       |> WHERE clear_label IS NOT NULL
@@ -116,34 +117,57 @@ BEGIN
       ELSE ERROR('sort must be ascending or descending')
     END
   );
+  -- Reuse the ordered tokens until the input choices change.
+  SET options = ARRAY(
+    FROM UNNEST(choices) AS v WITH OFFSET AS pos
+    |> ORDER BY pos
+    |> SELECT STRUCT(FORMAT('%T', v.val) AS token, v.caption AS label,
+                     v.section AS group_label, v.locked AS disabled)
+  );
   CREATE EVENT STREAM actions AS (
     FROM avenger.events
-    |> WHERE type = 'choose'
-    |> SELECT instance AS idx, key AS token
+    |> WHERE type = 'activate' AND mark_id = 'choices'
+    |> SELECT keys.choices.token AS token
   );
 
   SET target = ARRAY(
     FROM NEW_EVENTS(actions)
+    |> WHERE NOT disabled
     |> ORDER BY seq
-    |> SELECT STRUCT(idx, token)
-  ).ARRAY_REDUCE(target, (held, action) ->
-    IF(NOT disabled AND action.idx < ARRAY_LENGTH(choices)
-       AND NOT choices[SAFE_OFFSET(action.idx)].locked
-       AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)].val) = action.token,
-       choices[SAFE_OFFSET(action.idx)].val, held));
+    |> SELECT token
+  ).ARRAY_REDUCE(target, (held, picked) ->
+    WITH(
+      pos AS ARRAY_OFFSET(ARRAY_TRANSFORM(options, opt -> opt.token), picked),
+      IF(pos IS NOT NULL AND NOT choices[SAFE_OFFSET(pos)].locked,
+         choices[SAFE_OFFSET(pos)].val, held)));
 
   FROM one_row
-  |> SELECT layout(
-    IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
-       text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain', id => 'caption'), NULL),
-    __dropdown_view(ARRAY(
-      FROM UNNEST(choices) AS v WITH OFFSET AS pos
-      |> ORDER BY pos
-      |> SELECT STRUCT(FORMAT('%T', v.val) AS token, v.caption AS label,
-                       v.section AS section, v.locked AS locked)
-    ), FORMAT('%T', target), IFNULL(CAST(target AS STRING), ''), placeholder, empty_label,
-       COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(target)), disabled),
-    flex_direction => 'column', gap => 4
+  |> EXTEND ARRAY_FILTER(choices, v -> v.val IS NOT DISTINCT FROM target)[SAFE_OFFSET(0)] AS chosen
+  |> EXTEND CASE
+       WHEN chosen.locked THEN CONCAT(chosen.caption, ' (unavailable)')
+       WHEN chosen.caption IS NOT NULL THEN chosen.caption
+       WHEN target IS NOT NULL THEN CONCAT(CAST(target AS STRING), ' (unavailable)')
+       WHEN ARRAY_LENGTH(choices) = 0 THEN empty_label
+       ELSE placeholder
+     END AS display_text
+  |> SELECT popup(
+    layout(
+      IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
+         text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain', id => 'caption',
+                  font_size => 10), NULL),
+      layout(
+        item(text_box(display_text, syntax => 'plain', id => 'value', font_size => 13),
+             flex_grow => 1, flex_basis => 0, min_width => 0),
+        text_box('▾', syntax => 'plain', font_size => 16), align_items => 'center'
+      ),
+      flex_direction => 'column', gap => 6
+    ),
+    listbox(options, selected => FORMAT('%T', target), id => 'choices',
+       name => COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(target)),
+       value_label => display_text, empty_label => empty_label),
+    mode => 'select', id => 'trigger',
+    disabled => disabled OR ARRAY_LENGTH(ARRAY_FILTER(choices,
+      v -> NOT v.locked AND (v.val IS NOT NULL OR target IS NOT NULL))) = 0
   ) AS chart;
 END;
 

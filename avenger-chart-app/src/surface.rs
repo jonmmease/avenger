@@ -38,6 +38,10 @@ enum Press {
 }
 
 impl Form {
+    pub fn ticket(&mut self, time: i64) -> String {
+        self.serial += 1;
+        format!("{time}-{}", self.serial)
+    }
     pub fn request(&self, viewport: [f32; 2]) -> Option<PanelRequest> {
         let open = self.open.as_ref()?;
         Some(PanelRequest {
@@ -112,11 +116,11 @@ fn claims(state: &ChartAppState, event: &E) -> bool {
     }
     match event {
         E::MouseDown(e) => {
-            (form.open.is_some() && !form.contains(e.position))
+            (form.is_open() && !form.contains(e.position))
                 || (e.button == MouseButton::Left && hit(state, e.position).is_some())
         }
         E::MouseUp(_) | E::Click(_) | E::DoubleClick(_) => form.press.is_some(),
-        E::MouseWheel(e) => form.contains(e.position),
+        E::MouseWheel(e) => form.contains(e.position) && !crate::listbox::claims(state, event),
         E::KeyPress(e) => match e.key {
             Key::Named(K::Escape) => {
                 (form.open.is_some() || form.press.is_some()) && !state.capture.composing
@@ -152,8 +156,7 @@ fn activate(state: &mut ChartAppState, id: Instance, time: i64) {
         dismiss(state, time, true);
         return;
     }
-    state.form.serial += 1;
-    let ticket = format!("{time}-{}", state.form.serial);
+    let ticket = state.form.ticket(time);
     state
         .capture
         .action(&id, types::POPUP_OPEN, Some(ticket.clone()), time);
@@ -352,16 +355,16 @@ impl Tool<ChartAppState> for PopupTool {
         if !scenes.requested(SCENE) && !scenes.changed(CHART_SCENE) {
             return Ok(());
         }
-        crate::dropdown::paint(state, scenes)
+        crate::listbox::paint(state, scenes)
     }
 }
 #[async_trait::async_trait]
 impl ToolHandler<ChartAppState, ()> for PopupTool {
     fn disposition(&self, e: &E, state: &ChartAppState, _: &(), _: &SceneTrees<'_>) -> Disposition {
-        if claims(state, e) || crate::dropdown::claims(state, e) {
+        if claims(state, e) || crate::listbox::claims(state, e) {
             Disposition::Consume
         } else if state.form.observes(e)
-            || state.popup.is_open()
+            || state.popup.list().is_some()
                 && matches!(
                     e,
                     E::KeyPress(_) | E::CursorLeft | E::MouseCancel(_) | E::WindowFocused(false)

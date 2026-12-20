@@ -338,7 +338,7 @@ pub fn baked_session() -> Result<SessionContext> {
     ctx.register_udf(crate::functions::action::udf(false));
     ctx.register_udf(crate::functions::action::udf(true));
     ctx.register_udf(crate::functions::text_box::udf());
-    ctx.register_udf(crate::functions::dropdown::udf());
+    ctx.register_udf(crate::functions::listbox::udf());
     ctx.register_udf(crate::functions::text_input::udf());
     ctx.register_udf(avenger_chart_datafusion::functions::item());
     for function in Combine::all() {

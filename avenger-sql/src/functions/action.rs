@@ -57,6 +57,14 @@ impl ScalarUDFImpl for ActionView {
         let [children @ .., id, disabled] = arrays.as_slice() else {
             return plan_err!("expected action arguments");
         };
+        let (children, mode) = if self.popup {
+            let Some((mode, children)) = children.split_last() else {
+                return plan_err!("missing popup mode");
+            };
+            (children, Some(mode))
+        } else {
+            (children, None)
+        };
         let mut rows = vec![Vec::new(); n];
         for child in children {
             let charts =
@@ -80,7 +88,15 @@ impl ScalarUDFImpl for ActionView {
                 ScalarValue::Boolean(Some(true))
             );
             let mut children = children;
-            if self.popup {
+            let mode = mode
+                .map(|m| ScalarValue::try_from_array(m, i))
+                .transpose()?;
+            let select = match mode.as_ref().and_then(|v| v.try_as_str().flatten()) {
+                Some("select") => true,
+                None | Some("form") => false,
+                _ => return plan_err!("popup mode must be 'select' or 'form'"),
+            };
+            if self.popup && !select {
                 let body = children.pop().unwrap();
                 children.push(
                     Layout::builder()
@@ -90,7 +106,9 @@ impl ScalarUDFImpl for ActionView {
                 );
             }
             let layout = Layout::builder()
-                .classes([if self.popup {
+                .classes([if select {
+                    "popup-select"
+                } else if self.popup {
                     "popup-trigger"
                 } else {
                     "button"
@@ -98,7 +116,12 @@ impl ScalarUDFImpl for ActionView {
                 .id(name)
                 .interactive(true)
                 .role(if self.popup { "popup" } else { "button" })
-                .action(Action::builder().popup(self.popup).disabled(disabled))
+                .action(
+                    Action::builder()
+                        .popup(self.popup)
+                        .disabled(disabled)
+                        .select_mode(select),
+                )
                 .children(children);
             let bytes = Chart::builder(layout)
                 .build()

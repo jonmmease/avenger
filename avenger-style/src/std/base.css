@@ -137,7 +137,7 @@ component[module="avenger.controls"][type=text_input] layout#editor {
 component[module="avenger.controls"][type=text_input]:hover layout#editor { border-color: env(accent, #4c78a8); }
 component[module="avenger.controls"][type=text_input]:active layout#editor { border-color: env(foreground, contrast-color(env(background, white))); }
 
-component[module="avenger.controls"][type=dropdown] layout#trigger {
+layout.popup-select {
   width: 180px;
   min-height: 30px;
   background: env(background, white);
@@ -146,23 +146,27 @@ component[module="avenger.controls"][type=dropdown] layout#trigger {
   padding: 5px 9px;
 }
 
-component[module="avenger.controls"][type=dropdown]:open layout#trigger { border-color: env(accent, #2465ad); }
-component[module="avenger.controls"][type=dropdown]:hover layout#trigger { border-color: env(accent, #2465ad); }
-component[module="avenger.controls"][type=dropdown]:disabled layout#trigger { border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, transparent); }
-component[module="avenger.controls"][type=dropdown] layout#popup {
+layout.popup-select text-box#caption { min-width: 0px; color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 70%, env(background, white)); }
+layout.popup-select:open { border-color: env(accent, #2465ad); }
+layout.popup-select:hover { border-color: env(accent, #2465ad); }
+layout.popup-select:disabled { border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, transparent); }
+layout.popup-select > layout { flex-grow: 1; min-width: 0px; }
+layout.listbox {
+  width: 180px;
+  height: 144px;
+  border-radius: 6px;
   background: env(background, white);
   border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, transparent);
   padding: 3px 4px;
   max-height: 214px;
 }
-component[module="avenger.controls"][type=dropdown] layout.dropdown-option { padding: 7px 5px; border-radius: 3px; }
-component[module="avenger.controls"][type=dropdown] layout.dropdown-option:checked { background: color-mix(in srgb, env(accent, #2465ad) 12%, transparent); }
-component[module="avenger.controls"][type=dropdown] layout.dropdown-option:hover { background: color-mix(in srgb, env(accent, #2465ad) 20%, transparent); }
-component[module="avenger.controls"][type=dropdown] layout.dropdown-option:active { background: color-mix(in srgb, env(accent, #2465ad) 32%, transparent); }
-component[module="avenger.controls"][type=dropdown] layout.dropdown-option:disabled text-box.dropdown-label,
-component[module="avenger.controls"][type=dropdown] text-box.dropdown-group { color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 58%, env(background, white)); }
-component[module="avenger.controls"][type=dropdown] mark[role=dropdown-chevron], component[module="avenger.controls"][type=dropdown] mark[role=dropdown-unavailable] { stroke: env(foreground, contrast-color(env(background, white))); }
-component[module="avenger.controls"][type=dropdown] mark[role=dropdown-check], component[module="avenger.controls"][type=dropdown] mark[role=dropdown-cursor] { stroke: env(accent, #2465ad); }
+layout.listbox-option { padding: 7px 5px; border-radius: 3px; }
+layout.listbox-option:checked { background: color-mix(in srgb, env(accent, #2465ad) 12%, transparent); }
+layout.listbox-option:hover { background: color-mix(in srgb, env(accent, #2465ad) 20%, transparent); }
+layout.listbox-option:active { background: color-mix(in srgb, env(accent, #2465ad) 32%, transparent); }
+layout.listbox-option:disabled text-box.listbox-label,
+text-box.listbox-group { color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 58%, env(background, white)); }
+mark[role=listbox-check], mark[role=listbox-cursor] { stroke: env(accent, #2465ad); }
 
 /* The SQL checkbox is a compact row, including its label and gap. */
 component[module="avenger.controls"][type=checkbox] { align-self: start; }

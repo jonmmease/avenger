@@ -968,6 +968,39 @@ fn grid_eval(layout: avenger_chart::proto::LayoutBuilder, css: &str) -> ChartEva
 }
 
 #[test]
+fn listbox_paints_only_the_visible_rows_and_reveals_the_selection() {
+    use avenger_chart::proto::{Layout, ListBox, ListOption};
+    for n in [10, 1_000, 10_000] {
+        let last = (n - 1).to_string();
+        let rows = (0..n)
+            .map(|i| {
+                ListOption::builder()
+                    .token(i.to_string())
+                    .label(i.to_string())
+            })
+            .collect::<Vec<_>>();
+        let list = Layout::builder()
+            .id("list")
+            .interactive(true)
+            .listbox(ListBox::builder().options(rows).selected(last.clone()));
+        let mut eval = grid_eval(list, ".dashboard {display:flex}");
+        let out = eval.evaluate(&host([180., 140.])).unwrap();
+        let field = out.boxes[0].listbox.as_ref().unwrap();
+        let size = field.rect[3];
+        let visible = field.visible(field.initial_scroll(size), size);
+        assert_eq!(visible.end, n);
+        assert!(visible.len() <= 10);
+        assert_eq!(
+            field.hit(field.tops[n - 1] + field.height / 2.),
+            Some(n - 1)
+        );
+        let texts = scene_texts(&out.scene.marks);
+        assert!(texts.iter().any(|text| text == &last));
+        assert!(texts.len() <= visible.len() + 1);
+    }
+}
+
+#[test]
 fn grid_templates_from_sql_and_css_give_the_same_slots() {
     use avenger_chart::proto::{Layout, LayoutDisplay};
     let row = || Layout::builder().children([grid_tile("a"), grid_tile("b")]);

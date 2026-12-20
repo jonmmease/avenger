@@ -9689,6 +9689,53 @@ async fn radio_preserves_explicit_order_and_clears_across_graph_round_trips() {
 }
 
 #[tokio::test]
+async fn a_project_copy_of_dropdown_gets_the_same_tokens_and_argument_checks() {
+    let (root, mut project) = one_partition().await;
+    let source = include_str!("../../avenger-sql/src/library/standard/avenger/controls.av.sql");
+    let start = source
+        .find("CREATE PRIVATE AGGREGATE FUNCTION choice_list")
+        .unwrap();
+    let end = source.find("CREATE PUBLIC COMPONENT radio").unwrap();
+    let body = source[start..end].replace("COMPONENT dropdown", "COMPONENT picker");
+    write(
+        root.path(),
+        "modules/custom.av.sql",
+        &format!("MODULE custom;\n{body}"),
+    );
+    project.reload_all().await.unwrap();
+    let sql = "IMPORT MODULE custom;
+        DECLARE n INT64 DEFAULT 9;
+        FROM one_row |> AGGREGATE custom.picker(&n, domain => [20, 10], id => 'local') AS chart";
+    let q = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[q]).await {
+        first_chart(&graph).await;
+        let event = avenger_chart::events::Event {
+            ty: avenger_chart::events::types::ACTIVATE.into(),
+            mark_id: Some("local.choices".into()),
+            key_texts: vec![Some("10".into())],
+            ..Default::default()
+        };
+        deliver_input(&graph, avenger_chart::events::frame(&[event]))
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(Some(10)));
+    }
+    for arg in ["label", "group_label", "option_disabled"] {
+        let bad = sql.replace(
+            "domain => [20, 10]",
+            &format!("domain => NULL, {arg} => NULL"),
+        );
+        let err = project
+            .run_chart(CHART, &bad)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("cannot be supplied together"), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn dropdown_only_delivers_current_choices_to_their_owner() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
@@ -9703,21 +9750,20 @@ async fn dropdown_only_delivers_current_choices_to_their_owner() {
           dropdown(&m, domain => [30, 10, 20], id => 'other')
         ) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
-    let choose = |idx, token: &str| Event {
-        ty: types::CHOOSE.into(),
-        instance: Some(idx),
-        key: Some(token.into()),
-        mark_id: Some("level".into()),
+    let activate = |token: &str| Event {
+        ty: types::ACTIVATE.into(),
+        key_texts: vec![Some(token.into())],
+        mark_id: Some("level.choices".into()),
         tool_recipients: Some(vec![]),
         ..Default::default()
     };
     for graph in three_graphs(&[query]).await {
         first_chart(&graph).await;
         for (events, expected) in [
-            (vec![choose(1, "30")], Some(30)),
-            (vec![choose(2, "30"), choose(10, "NULL")], Some(30)),
-            (vec![choose(3, "20"), choose(2, "10")], Some(10)),
-            (vec![choose(0, "NULL")], None),
+            (vec![activate("30")], Some(30)),
+            (vec![activate("999")], Some(30)),
+            (vec![activate("20"), activate("10")], Some(10)),
+            (vec![activate("NULL")], None),
         ] {
             deliver_input(&graph, frame(&events)).await.unwrap();
             assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(expected));
@@ -9740,10 +9786,9 @@ async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identica
         first_chart(&graph).await;
         for (i, n) in [(1, 9), (2, 3), (0, 1)] {
             let event = Event {
-                ty: types::CHOOSE.into(),
-                instance: Some(i),
-                mark_id: Some("field".into()),
-                key: Some((i + 1).to_string()),
+                ty: types::ACTIVATE.into(),
+                mark_id: Some("field.choices".into()),
+                key_texts: vec![Some((i + 1).to_string())],
                 ..Default::default()
             };
             deliver_input(&graph, frame(&[event])).await.unwrap();

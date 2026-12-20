@@ -3616,14 +3616,6 @@ impl Pass<'_> {
         let names = path.names()?;
         let library = self.library;
         let path_range = path.syntax().text_range();
-        if names == ["__dropdown_view"] && self.in_dropdown() {
-            let values = self
-                .positional_values(call, "__dropdown_view")?
-                .iter()
-                .map(|e| self.expr(e, scope))
-                .collect::<Option<Vec<_>>>()?;
-            return Some(crate::functions::dropdown::udf().call(values));
-        }
         // A constructor of a chart's option, by the name that the parameter of its argument gives
         // it, before a temporary function and the library's functions. Standard-module tools
         // (`avenger.tools`: `tooltip`, `navigate`, `select`) are not resolved contextually without
@@ -4598,7 +4590,7 @@ impl Pass<'_> {
                             let chart_call = chart_call_name(&inner);
                             let inline = matches!(
                                 chart_call.as_deref(),
-                                Some("layout" | "text_box" | "popup" | "button")
+                                Some("layout" | "text_box" | "popup" | "button" | "listbox")
                             );
                             if let Some(name) = chart_call.filter(|_| !inline && !is_component) {
                                 self.report(
@@ -4919,10 +4911,20 @@ impl Pass<'_> {
                 true => Owner::Layer,
                 false => Owner::Composition,
             };
-            let action = matches!(function.name.as_str(), "popup" | "button");
+            let action = matches!(function.name.as_str(), "popup" | "button" | "listbox");
             let generated = (action && super::selection::named(list.as_ref(), "id").is_none())
                 .then(|| self.next_id(fname, range));
             self.owner_id(list.as_ref(), generated.as_deref(), owner, range);
+            if function.name == "listbox" {
+                self.event_mark(
+                    "listbox",
+                    list.as_ref(),
+                    generated.as_deref(),
+                    &[],
+                    arg_scope,
+                    range,
+                );
+            }
             if let Some(id) = generated {
                 args.push((
                     Some("id".into()),

@@ -145,27 +145,14 @@ impl Capture {
         std::mem::take(&mut self.rows)
     }
 
-    /// Combine adjacent moves or wheel inputs before the host takes them. Keep the latest
-    /// hit and position. Tools have already handled each input separately.
-    pub(crate) fn choose(
+    pub(crate) fn activate_row(
         &mut self,
         owner: &crate::focus::Instance,
-        index: usize,
         token: String,
+        popup_session: Option<String>,
         ts: i64,
     ) {
-        if self.on {
-            self.push(Event {
-                ts,
-                ty: types::CHOOSE.into(),
-                mark_id: Some(owner.id.clone()),
-                panel: owner.panel.clone(),
-                instance: Some(index as i64),
-                key: Some(token),
-                tool_recipients: Some(vec![]),
-                ..Default::default()
-            });
-        }
+        self.semantic(owner, types::ACTIVATE, popup_session, Some(token), ts)
     }
     pub(crate) fn action(
         &mut self,
@@ -174,19 +161,31 @@ impl Capture {
         session: Option<String>,
         ts: i64,
     ) {
+        self.semantic(id, kind, session, None, ts)
+    }
+    fn semantic(
+        &mut self,
+        id: &crate::focus::Instance,
+        kind: &str,
+        popup_session: Option<String>,
+        token: Option<String>,
+        ts: i64,
+    ) {
         if self.on {
             self.push(Event {
                 ts,
                 ty: kind.to_owned(),
                 mark_id: Some(id.id.clone()),
                 panel: id.panel.clone(),
-                popup_session: session,
+                key_texts: token.into_iter().map(Some).collect(),
+                popup_session,
                 tool_recipients: Some(vec![]),
                 ..Default::default()
             });
         }
     }
 
+    /// Combine adjacent moves or wheel inputs before the host takes them.
     fn push(&mut self, mut row: Event) {
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
@@ -247,7 +246,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.over = true;
             }
             if let Some(mut raw) = window_row(state, input, scene, inputs.time) {
-                raw.popup_session = state.form.session_for(&input.event);
+                raw.popup_session = state
+                    .form
+                    .session_for(&input.event)
+                    .or_else(|| state.popup.session());
                 raw.tool_recipients = Some(Vec::new());
                 if let Some(id) = state.keyboard.as_ref().and_then(|f| f.occurrence(state)) {
                     raw.focused = Some(id.id.clone());
@@ -264,7 +266,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 .input(&input.event, tree, false, state.keyboard.as_ref());
             continue;
         }
-        if crate::dropdown::input(state, &input.event, inputs.time, claimed) {
+        if crate::listbox::input(state, &input.event, inputs.time, claimed) {
             continue;
         }
         let before = state.keyboard.as_ref();
@@ -449,6 +451,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             .iter()
             .any(|i| matches!(&i.event,SceneGraphEvent::KeyPress(k) if k.traverses_focus())),
     );
+    crate::listbox::sync(state, inputs.time);
     if released {
         state.capture.press = None;
     }

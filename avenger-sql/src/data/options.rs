@@ -374,6 +374,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &[],
     },
     FileOption {
+        name: "excludes",
+        ty: OptionType::StringArray,
+        required: false,
+        places: &[OptionPlace::Parameter],
+        formats: &[],
+        meaning: "Other component arguments that cannot be supplied together with this parameter.",
+        values: &[],
+    },
+    FileOption {
         name: "values",
         ty: OptionType::ParameterArray,
         required: false,
@@ -1133,6 +1142,7 @@ pub(crate) fn column_syntax(
 /// The options of a parameter that the analysis reads, with the errors of the options. Its
 /// `description` is for the editor, which reads it from the syntax.
 pub(crate) struct ParameterOptions {
+    pub excludes: Vec<(String, TextRange)>,
     /// The elements of `values`, and the range of the option's value.
     pub values: Option<(Vec<ast::Expr>, TextRange)>,
 }
@@ -1154,7 +1164,14 @@ pub(crate) fn parameter_options(
         }) => Some((exprs.clone(), *value_range)),
         _ => None,
     };
-    ParameterOptions { values }
+    let excludes = match reader.entry("excludes") {
+        Some(Entry {
+            value: Value::Strings(items),
+            ..
+        }) => items.clone(),
+        _ => Vec::new(),
+    };
+    ParameterOptions { values, excludes }
 }
 
 /// The elements of the `values` of `options`, a parameter's options, as their text, without the

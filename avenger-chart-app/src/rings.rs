@@ -125,7 +125,7 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     if state.popup.showing(id) {
         return Vec::new();
     }
-    if let Some(field) = crate::dropdown::field(state, id) {
+    if let Some(field) = crate::listbox::field(state, id).filter(|f| !f.inline) {
         return boxes
             .filter_map(|b| {
                 b.ring.map(|mut ring| {
