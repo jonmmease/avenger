@@ -1249,3 +1249,311 @@ async fn a_line_that_does_not_reach_a_polygon_does_not_cut_it() {
     );
     assert_eq!(found.matches("POLYGON").count(), 1, "{found}");
 }
+
+/// The column `v` of each row of the script `text`, in a session of four partitions.
+async fn column_of_partitions(text: String) -> Vec<String> {
+    let text = text.as_str();
+    let config = datafusion::prelude::SessionConfig::new()
+        .with_target_partitions(4)
+        .with_batch_size(2);
+    let batches = pass::run_in(&pass::session_with(config), &pass::catalog(), text)
+        .await
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    (batches.iter())
+        .flat_map(|batch| {
+            let column = batch.column(0);
+            (0..column.len()).map(|i| pass::values::literal(column, i).to_string())
+        })
+        .collect()
+}
+
+/// Rows of a key `k`, an order `t` and a geometry `g`, from three inputs: one of points and
+/// `NULL`s, one of `NULL`s only, and one of empty points only.
+const KEYED: &str = "FROM UNNEST(GENERATE_ARRAY(1, 20)) AS i
+     |> SELECT MOD(i, 2) AS k, i AS t, IF(MOD(i, 3) = 0, NULL, ST_Point(i, i * i)) AS g
+     |> UNION ALL
+        (FROM UNNEST(GENERATE_ARRAY(21, 30)) AS i
+         |> SELECT MOD(i, 2) AS k, i AS t, CAST(NULL AS GEOMETRY) AS g),
+        (FROM UNNEST(GENERATE_ARRAY(31, 34)) AS i
+         |> SELECT 2 AS k, i AS t, ST_GeomFromText('POINT EMPTY') AS g),
+        (FROM UNNEST(GENERATE_ARRAY(35, 38)) AS i
+         |> SELECT 3 AS k, i AS t, CAST(NULL AS GEOMETRY) AS g)";
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_follow_the_order_of_their_arguments() {
+    let row = first_row(
+        "FROM UNNEST([STRUCT(3 AS t, ST_Point(3, 0) AS p), (1, ST_Point(0, 0)), (2, ST_Point(3, 4))])
+         |> AGGREGATE ST_AsText(ST_MakeLine_Agg(p ORDER BY t)),
+            ST_AsText(ST_MakeLine_Agg(p ORDER BY t DESC)),
+            ST_AsText(ST_Collect_Agg(p ORDER BY t DESC))",
+    )
+    .await;
+    assert_eq!(
+        row,
+        [
+            "'LINESTRING(0 0,3 4,3 0)'",
+            "'LINESTRING(3 0,3 4,0 0)'",
+            "'MULTIPOINT((3 0),(3 4),(0 0))'",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_merge_the_groups_of_partitions() {
+    let odd = "1 1,5 25,7 49,11 121,13 169,17 289,19 361";
+    let even = "2 4,4 16,8 64,10 100,14 196,16 256,20 400";
+    let multi = |points: &str| format!("({})", points.replace(',', "),("));
+    let rows = |aggregate: &str| {
+        column_of_partitions(format!(
+            "{KEYED} |> AGGREGATE ST_AsText({aggregate}) AS v GROUP BY k |> ORDER BY k |> SELECT v"
+        ))
+    };
+    assert_eq!(
+        rows("ST_MakeLine_Agg(g ORDER BY t)").await,
+        [
+            format!("'LINESTRING({even})'"),
+            format!("'LINESTRING({odd})'"),
+            "'LINESTRING EMPTY'".to_string(),
+            "NULL".to_string(),
+        ]
+    );
+    assert_eq!(
+        rows("ST_Collect_Agg(g ORDER BY t)").await,
+        [
+            format!("'MULTIPOINT({})'", multi(even)),
+            format!("'MULTIPOINT({})'", multi(odd)),
+            "'MULTIPOINT(EMPTY,EMPTY,EMPTY,EMPTY)'".to_string(),
+            "NULL".to_string(),
+        ]
+    );
+    assert_eq!(
+        rows("ST_Extent(g)").await,
+        [
+            "'POLYGON((2 4,2 400,20 400,20 4,2 4))'",
+            "'POLYGON((1 1,1 361,19 361,19 1,1 1))'",
+            "NULL",
+            "NULL",
+        ]
+    );
+    assert_eq!(
+        rows("ST_Envelope(ST_Union_Agg(ST_Buffer(g, 1, 'endcap=square')))").await,
+        [
+            "'POLYGON((1 3,1 401,21 401,21 3,1 3))'",
+            "'POLYGON((0 0,0 362,20 362,20 0,0 0))'",
+            "'POLYGON EMPTY'",
+            "NULL",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_follow_a_window_frame() {
+    let rows = |aggregate: &str| {
+        column_of_partitions(format!(
+            "FROM UNNEST(GENERATE_ARRAY(1, 6)) AS i
+             |> EXTEND IF(i = 3, NULL, ST_Point(i, 0)) AS p
+             |> EXTEND {} AS g
+             |> EXTEND ST_AsText({}) AS v
+             |> ORDER BY i |> SELECT v",
+            if aggregate.contains("Union") {
+                "ST_Buffer(p, 1, 'endcap=square')"
+            } else {
+                "p"
+            },
+            aggregate.replace(
+                "(g)",
+                "(g) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+            )
+        ))
+    };
+    assert_eq!(
+        rows("ST_MakeLine_Agg(g)").await,
+        [
+            "'LINESTRING(1 0)'",
+            "'LINESTRING(1 0,2 0)'",
+            "'LINESTRING(2 0)'",
+            "'LINESTRING(4 0)'",
+            "'LINESTRING(4 0,5 0)'",
+            "'LINESTRING(5 0,6 0)'",
+        ]
+    );
+    assert_eq!(
+        rows("ST_Collect_Agg(g)").await,
+        [
+            "'MULTIPOINT((1 0))'",
+            "'MULTIPOINT((1 0),(2 0))'",
+            "'MULTIPOINT((2 0))'",
+            "'MULTIPOINT((4 0))'",
+            "'MULTIPOINT((4 0),(5 0))'",
+            "'MULTIPOINT((5 0),(6 0))'",
+        ]
+    );
+    assert_eq!(
+        rows("ST_Extent(g)").await,
+        [
+            "'POINT(1 0)'",
+            "'LINESTRING(1 0,2 0)'",
+            "'POINT(2 0)'",
+            "'POINT(4 0)'",
+            "'LINESTRING(4 0,5 0)'",
+            "'LINESTRING(5 0,6 0)'",
+        ]
+    );
+    assert_eq!(
+        rows("ST_Envelope(ST_Union_Agg(g))").await,
+        [
+            "'POLYGON((0 -1,0 1,2 1,2 -1,0 -1))'",
+            "'POLYGON((0 -1,0 1,3 1,3 -1,0 -1))'",
+            "'POLYGON((1 -1,1 1,3 1,3 -1,1 -1))'",
+            "'POLYGON((3 -1,3 1,5 1,5 -1,3 -1))'",
+            "'POLYGON((3 -1,3 1,6 1,6 -1,3 -1))'",
+            "'POLYGON((4 -1,4 1,7 1,7 -1,4 -1))'",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_refuse_what_they_cannot_read() {
+    let of = |aggregate: &str, a: &str, b: &str| {
+        format!(
+            "(FROM UNNEST([ST_GeomFromText('{a}'), ST_GeomFromText('{b}')]) AS g \
+             |> AGGREGATE ST_AsText({aggregate}(g)))"
+        )
+    };
+    let square = "POLYGON((0 0,2 0,2 2,0 2,0 0))";
+    let error = run_error(&of("ST_Union_Agg", square, "POINT(1 1)")).await;
+    assert!(error.contains("ST_Union_Agg takes polygons"), "{error}");
+    let error = run_error(&of("ST_Collect_Agg", "POINT Z(1 1 1)", "POINT(1 1)")).await;
+    assert!(
+        error.contains("geometries of the same dimensions"),
+        "{error}"
+    );
+    let error = run_error(&of(
+        "ST_MakeLine_Agg",
+        "POINT Z(1 1 1)",
+        "LINESTRING(1 1,2 2)",
+    ))
+    .await;
+    assert!(error.contains("lines of the same dimensions"), "{error}");
+    let error = run_error(
+        "(FROM UNNEST([ST_Point(1, 1), ST_Point(1, CAST('inf' AS FLOAT64))]) AS g \
+         |> AGGREGATE ST_AsText(ST_Extent(g)))",
+    )
+    .await;
+    assert!(error.contains("NaN or infinite"), "{error}");
+    let error = run_error(
+        "(FROM UNNEST([ST_Point(1, 1), ST_Point(CAST('nan' AS FLOAT64), 1)]) AS g \
+         |> AGGREGATE ST_AsText(ST_MakeLine_Agg(g)))",
+    )
+    .await;
+    assert!(error.contains("NaN or infinite"), "{error}");
+    // An aggregate has its own name, and the name of two geometries takes two.
+    let errors = script_errors("FROM one |> AGGREGATE ST_Union(ST_Point(1, 1))");
+    assert!(errors[0].contains("ST_Union"), "{errors:?}");
+}
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_give_geometries() {
+    let batches = pass::run(
+        "FROM UNNEST([1, 2]) AS i
+         |> EXTEND ST_Point(i, i) AS p
+         |> EXTEND ST_Extent(p) OVER (ORDER BY i) AS running
+         |> AGGREGATE ST_Union_Agg(ST_Envelope(ST_Buffer(p, 1))) AS area, ST_Collect_Agg(p) AS parts,
+            ST_MakeLine_Agg(p ORDER BY i) AS line, ST_Extent(p) AS box, ANY_VALUE(running) AS running",
+    )
+    .await
+    .unwrap();
+    let schema = batches[0].schema();
+    for field in schema.fields() {
+        assert_eq!(
+            field
+                .metadata()
+                .get("ARROW:extension:name")
+                .map(String::as_str),
+            Some("geoarrow.wkb"),
+            "{}",
+            field.name()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_aggregates_of_geometries_follow_each_frame() {
+    let rows = |aggregate: &str, over: &str| {
+        column_of_partitions(format!(
+            "FROM UNNEST(GENERATE_ARRAY(1, 4)) AS i
+             |> EXTEND IF(i = 2, NULL, ST_Point(i, 0)) AS p
+             |> EXTEND {} AS g
+             |> EXTEND ST_AsText({aggregate}(g) OVER ({over})) AS v
+             |> ORDER BY i |> SELECT v",
+            if aggregate.contains("Union") {
+                "ST_Envelope(ST_Buffer(p, 1))"
+            } else {
+                "p"
+            },
+        ))
+    };
+    // The rows up to the row, which the default frame of an order gives.
+    let running = "ORDER BY i";
+    assert_eq!(
+        rows("ST_MakeLine_Agg", running).await,
+        [
+            "'LINESTRING(1 0)'",
+            "'LINESTRING(1 0)'",
+            "'LINESTRING(1 0,3 0)'",
+            "'LINESTRING(1 0,3 0,4 0)'"
+        ]
+    );
+    assert_eq!(
+        rows("ST_Extent", running).await,
+        [
+            "'POINT(1 0)'",
+            "'POINT(1 0)'",
+            "'LINESTRING(1 0,3 0)'",
+            "'LINESTRING(1 0,4 0)'"
+        ]
+    );
+    assert_eq!(
+        rows("ST_Union_Agg", running).await[2],
+        "'POLYGON((0 1,0 -1,4 -1,4 1,0 1))'"
+    );
+    // Each row of the partition.
+    assert_eq!(
+        rows("ST_Collect_Agg", "").await,
+        ["'MULTIPOINT((1 0),(3 0),(4 0))'"; 4]
+    );
+    assert_eq!(rows("ST_Extent", "").await, ["'LINESTRING(1 0,4 0)'"; 4]);
+    // The two rows before the row, which are no rows for the first row.
+    let before = "ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING";
+    assert_eq!(
+        rows("ST_MakeLine_Agg", before).await,
+        [
+            "NULL",
+            "'LINESTRING(1 0)'",
+            "'LINESTRING(1 0)'",
+            "'LINESTRING(3 0)'"
+        ]
+    );
+    assert_eq!(
+        rows("ST_Collect_Agg", before).await,
+        [
+            "NULL",
+            "'MULTIPOINT((1 0))'",
+            "'MULTIPOINT((1 0))'",
+            "'MULTIPOINT((3 0))'"
+        ]
+    );
+    assert_eq!(
+        rows("ST_Extent", before).await,
+        ["NULL", "'POINT(1 0)'", "'POINT(1 0)'", "'POINT(3 0)'"]
+    );
+    assert_eq!(
+        rows("ST_Union_Agg", before).await,
+        [
+            "NULL",
+            "'POLYGON((0 -1,0 1,2 1,2 -1,0 -1))'",
+            "'POLYGON((0 -1,0 1,2 1,2 -1,0 -1))'",
+            "'POLYGON((2 -1,2 1,4 1,4 -1,2 -1))'"
+        ]
+    );
+}

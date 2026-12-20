@@ -158,7 +158,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_delaunaytriangles", G))
             .example("ST_NumGeometries(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 3))')))", "2"),
         Function::scalar("ST_Union", "Returns the area of two polygons together.")
-            .description("The arguments are polygons, multipolygons, or geometries without points. Another geometry is an error. The result is a polygon or a multipolygon with an x and a y only.")
+            .description("The arguments are polygons, multipolygons, or geometries without points. Another geometry is an error. The result is a polygon or a multipolygon with an x and a y only. `ST_Union_Agg` gives the area of the polygons of a group.")
             .param("a", "A geometry.")
             .param("b", "The other geometry.")
             .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_union", GG))

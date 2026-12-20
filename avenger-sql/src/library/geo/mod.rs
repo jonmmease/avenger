@@ -18,6 +18,7 @@ use datafusion::{
 use super::{error::value_err, form::geometry_field, Function};
 
 mod access;
+pub(super) mod aggregate;
 mod build;
 mod check;
 mod declarations;
@@ -184,7 +185,7 @@ pub(super) fn functions() -> Vec<Function> {
             "Each geometry is a point or a line, and another geometry is an error. A line \
              leaves out its first point where the line so far ends at that point, and an empty \
              geometry adds no point. The line has a Z or an M when either geometry has it: a \
-             point without it takes 0, and a line without it is an error.",
+             point without it takes 0, and a line without it is an error. `ST_MakeLine_Agg` gives the line of the geometries of a group.",
         )
         .param("start", "The point or the line that the result starts with.")
         .param("end", "The point or the line that the result ends with.")
@@ -408,5 +409,110 @@ pub(super) fn functions() -> Vec<Function> {
     .into_iter()
     .chain(declarations::functions())
     .chain(relations::functions())
+    .chain(aggregates())
     .collect()
+}
+
+/// The declarations of the aggregates of geometries.
+fn aggregates() -> Vec<Function> {
+    use aggregate::{udaf, Kind};
+    use datafusion::arrow::datatypes::DataType::BinaryView;
+
+    use super::Planned;
+    let of = |kind: Kind| {
+        move |call: &super::Call| {
+            Ok(Planned::Aggregate {
+                func: udaf(kind),
+                args: vec![cast(call.arg(0), BinaryView)],
+                having: None,
+                filter: None,
+                result: None,
+            })
+        }
+    };
+    const POINTS: &str = "FROM UNNEST([STRUCT(2 AS t, ST_Point(3, 4) AS p), (1, ST_Point(0, 0))])";
+    const SQUARES: &str = "FROM UNNEST([ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), \
+                           ST_GeomFromText('POLYGON((2 0,4 0,4 2,2 2,2 0))')]) AS g";
+    vec![
+        Function::aggregate(
+            "ST_Union_Agg",
+            "Returns the area of the polygons of the group together.",
+        )
+        .description(
+            "The geometries are polygons, multipolygons, or geometries without points. Another \
+             geometry is an error. The result is a polygon or a multipolygon with an x and a y \
+             only, and a group of one polygon gives that polygon. Returns `NULL` when the group \
+             has no geometry that isn't `NULL`. `ST_Union` gives the area of two polygons.",
+        )
+        .param(
+            "geometry",
+            "The geometry of each row. A `NULL` geometry is left out.",
+        )
+        .form("(geometry: GEOMETRY) -> GEOMETRY", of(Kind::Union))
+        .example(
+            &format!("{SQUARES} |> AGGREGATE ST_AsText(ST_Union_Agg(g)) AS area"),
+            "area\n'POLYGON((0 2,0 0,4 0,4 2,0 2))'",
+        ),
+        Function::aggregate(
+            "ST_Collect_Agg",
+            "Returns the geometries of the group as one geometry.",
+        )
+        .description(
+            "Points, lines or polygons give a multi geometry, and other geometries give a \
+             collection. `ORDER BY` orders the parts. Geometries of which only some have a Z, or \
+             an M, are an error. Returns `NULL` when the group has no geometry that isn't \
+             `NULL`. `ST_Collect` gives two geometries as one.",
+        )
+        .param(
+            "geometry",
+            "The geometry of each row. A `NULL` geometry is left out.",
+        )
+        .form("(geometry: GEOMETRY) -> GEOMETRY", of(Kind::Collect))
+        .order_by()
+        .example(
+            &format!("{POINTS} |> AGGREGATE ST_AsText(ST_Collect_Agg(p ORDER BY t)) AS points"),
+            "points\n'MULTIPOINT((0 0),(3 4))'",
+        ),
+        Function::aggregate(
+            "ST_MakeLine_Agg",
+            "Returns the line through the points of the geometries of the group.",
+        )
+        .description(
+            "Points, multipoints and lines give their points, and `ORDER BY` orders them. Other \
+             geometries give none, and a group of them alone gives `NULL`. A line leaves out its \
+             first point where the line so far ends at that point. The line has a Z or an M \
+             when a geometry has it: a point without it takes 0, and a line without it is an \
+             error. Returns `NULL` when the group has no geometry that isn't `NULL`. \
+             `ST_MakeLine` gives the line of two geometries.",
+        )
+        .param(
+            "geometry",
+            "The geometry of each row. A `NULL` geometry is left out.",
+        )
+        .form("(geometry: GEOMETRY) -> GEOMETRY", of(Kind::MakeLine))
+        .order_by()
+        .example(
+            &format!("{POINTS} |> AGGREGATE ST_AsText(ST_MakeLine_Agg(p ORDER BY t)) AS path"),
+            "path\n'LINESTRING(0 0,3 4)'",
+        ),
+        Function::aggregate(
+            "ST_Extent",
+            "Returns the bounding box of the geometries of the group.",
+        )
+        .description(
+            "The box is a polygon with an x and a y only, from its corner of the least x and y. \
+             A box without a width or a height is a line, and without both it is a point. \
+             Returns `NULL` when the group has no geometry with a point. `ST_Envelope` gives \
+             the box of one geometry.",
+        )
+        .param(
+            "geometry",
+            "The geometry of each row. A `NULL` geometry is left out.",
+        )
+        .form("(geometry: GEOMETRY) -> GEOMETRY", of(Kind::Extent))
+        .example(
+            &format!("{POINTS} |> AGGREGATE ST_AsText(ST_Extent(p)) AS box"),
+            "box\n'POLYGON((0 0,0 4,3 4,3 0,0 0))'",
+        ),
+    ]
 }

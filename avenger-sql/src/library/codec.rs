@@ -265,6 +265,9 @@ pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     if inner.is::<super::bitwise::Masks>() || inner.is::<super::bitwise::bytes::Bytes>() {
         return Some(Ok(vec![]));
     }
+    if inner.is::<super::geo::aggregate::Geometries>() {
+        return Some(Ok(vec![]));
+    }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
     Some(Ok(vec![u8::from(percentile.respect_nulls)]))
 }
@@ -285,6 +288,12 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
             Ok(udaf)
         } else {
             Err(invalid(format!("the state of {name}")))
+        });
+    }
+    if let Some(kind) = super::geo::aggregate::Kind::of(name) {
+        return Some(match bytes {
+            [] => Ok(super::geo::aggregate::udaf(kind)),
+            _ => Err(invalid(format!("the state of {name}"))),
         });
     }
     let kind = percentile::Kind::of(name)?;

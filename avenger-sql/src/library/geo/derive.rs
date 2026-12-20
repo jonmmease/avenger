@@ -186,7 +186,7 @@ pub(super) fn st_pointonsurface(arrays: &[ArrayRef], rows: usize) -> Result<Arra
 }
 
 /// Polygons as one geometry: an empty polygon, a polygon, or a multipolygon.
-fn areas(polygons: MultiPolygon) -> Geometry {
+pub(super) fn areas(polygons: MultiPolygon) -> Geometry {
     let mut polygons = polygons.0;
     match polygons.len() {
         0 => Geometry::Polygon(Polygon::new(LineString(Vec::new()), Vec::new())),
@@ -332,16 +332,20 @@ fn polygons(
     i: usize,
     function: &str,
 ) -> Result<Option<MultiPolygon>> {
-    let Some(bytes) = bytes(&arrays[n], i) else {
-        return Ok(None);
-    };
-    Ok(Some(match value(bytes)? {
+    bytes(&arrays[n], i)
+        .map(|bytes| polygons_of(bytes, function))
+        .transpose()
+}
+
+/// The polygons of a geometry, which has no other parts that are not empty.
+pub(super) fn polygons_of(bytes: &[u8], function: &str) -> Result<MultiPolygon> {
+    Ok(match value(bytes)? {
         Geometry::Polygon(polygon) if polygon.exterior().0.is_empty() => MultiPolygon(Vec::new()),
         Geometry::Polygon(polygon) => MultiPolygon(vec![polygon]),
         Geometry::MultiPolygon(polygons) => polygons,
         _ if wkb::count(bytes) == Some(0) => MultiPolygon(Vec::new()),
         _ => return value_err!("{function} takes polygons"),
-    }))
+    })
 }
 
 fn overlay(
