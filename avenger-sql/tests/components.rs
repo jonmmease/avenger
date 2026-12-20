@@ -4539,5 +4539,8 @@ async fn argument_title_crosses_from_a_scalar_to_a_row_formal() {
             FROM one_row |> AGGREGATE badge(n) AS chart;
         END;
         FROM one_row |> SELECT layout(outer_label(quantity), outer_label()) AS chart";
-    assert_eq!(captions(sql).await, ["quantity", "none"]);
+    for value in ["n", "(n)", "x((n))"] {
+        let query = sql.replace("badge(n)", &format!("badge({value})"));
+        assert_eq!(captions(&query).await, ["quantity", "none"], "{value}");
+    }
 }

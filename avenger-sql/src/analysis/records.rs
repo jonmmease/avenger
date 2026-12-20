@@ -179,6 +179,12 @@ impl Pass<'_> {
                 .help("set it on the channel of the mark in the function's body");
                 ok = false;
             } else if option.name == "title" {
+                if given.any_column_refs() || given.contains_outer() {
+                    self.report(at, "An argument title cannot depend on individual rows")
+                        .help("Use a string literal or an expression over a scalar variable, such as title => UPPER(heading).");
+                    ok = false;
+                    continue;
+                }
                 title = Some(given.clone());
             } else {
                 carried.push(RecordOption {
@@ -304,9 +310,10 @@ impl Pass<'_> {
         let mut titled = lifting::channel_node(node, channel);
         // A constant or target can also be forwarded to a row parameter.
         if self.bodies == 0 && !matches!(value, Expr::Column(_)) {
-            if let (Some(instance), Some((name, _))) =
-                (self.instance, super::selection::single_name(&titled))
-            {
+            if let (Some(instance), Some((name, _))) = (
+                self.instance,
+                super::selection::single_name(&super::selection_set::unparen(titled.clone())?),
+            ) {
                 let component = self.instances[instance].definition.as_ref()?;
                 if let Some(i) = component
                     .params

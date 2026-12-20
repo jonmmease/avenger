@@ -18,6 +18,35 @@ fn script(body: &str, query: &str) -> String {
 const DOTS: &str = "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)";
 
 #[test]
+fn argument_title_rejects_row_dependent_titles_at_the_option() {
+    for (state, label) in [
+        ("", "ARGUMENT_TITLE(v)"),
+        (
+            "DECLARE caption STRING; SET caption = ARGUMENT_TITLE(v);",
+            "caption",
+        ),
+        (
+            "DECLARE caption STRING DEFAULT ARGUMENT_TITLE(v);",
+            "caption",
+        ),
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT badge(v INT64) BEGIN
+            {state}
+            FROM one_row |> SELECT text_box({label}) AS chart;
+            END;
+            FROM t |> AGGREGATE badge(x(x, title => UPPER(s))) AS chart"
+        );
+        let (message, found) = error(&sql);
+        assert!(
+            message.contains("title") && message.contains("row"),
+            "{message}"
+        );
+        assert_eq!(found, "title => UPPER(s)");
+    }
+}
+
+#[test]
 fn an_argument_takes_no_datum_or_value() {
     for (marker, at) in [("datum", "datum(1.0)"), ("value", "y(value(1.0))")] {
         let text = script(DOTS, &format!("FROM t |> AGGREGATE f(s, {at}) AS chart"));

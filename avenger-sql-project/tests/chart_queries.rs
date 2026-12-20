@@ -9448,7 +9448,7 @@ async fn argument_title_keeps_the_title_expression_dependency() {
             FROM one_row |> SELECT text_box(ARGUMENT_TITLE(v)) AS chart;
         END;
         FROM UNNEST([1,2,3]) AS mass |> AGGREGATE vconcat(
-            caption(x(mass, title => heading)), text_input(&heading)
+            caption(x(mass, title => UPPER(heading))), text_input(&heading)
         ) AS chart";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     for graph in three_graphs(&queries).await {
@@ -9465,7 +9465,7 @@ async fn argument_title_keeps_the_title_expression_dependency() {
                 .run(&Default::default(), &graph_values(&edits), None)
                 .await
                 .unwrap();
-            assert_eq!(first_caption(&output[0]), title);
+            assert_eq!(first_caption(&output[0]), title.to_uppercase());
         }
     }
 }
