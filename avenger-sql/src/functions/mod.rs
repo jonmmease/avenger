@@ -41,6 +41,7 @@
 //! each call of it, through `AggregateUDFImpl::simplify`, to an aggregate of its own that takes
 //! only the columns of the call, so the errors of a call are planning errors.
 
+pub(crate) mod action;
 pub(crate) mod codec;
 pub(crate) mod combine;
 pub(crate) mod composition;

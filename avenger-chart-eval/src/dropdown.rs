@@ -354,19 +354,9 @@ impl Select {
     pub fn list(&self, [_, height]: [f32; 2]) -> Bounds {
         let [x, y, w, h] = self.rect;
         let desired = self.extent.min(self.limit);
-        let below = (height - y - h).max(0.);
-        // A short canvas (e.g. one hosted field) may have no free side.
-        // Keep a scrollable list in the viewport even if it covers the field.
-        if below.max(y) < self.height + 4. {
-            let size = desired.min(height);
-            return [x, (y + h).min(height - size).max(0.), w, size];
-        }
-        if below >= desired || below >= y {
-            [x, y + h, w, below.min(desired)]
-        } else {
-            let size = y.min(desired);
-            [x, y - size, w, size]
-        }
+        let (top, height) =
+            crate::evaluator::popup_span(y, y + h, height, desired, self.height + 4.);
+        [x, top, w, height]
     }
     pub fn hit(&self, y: f32) -> Option<usize> {
         let i = self.tops.partition_point(|&top| top <= y).checked_sub(1)?;

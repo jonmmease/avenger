@@ -63,6 +63,15 @@ use crate::{
     widgets::{PreparedWidget, WidgetPlace},
 };
 
+/// The floating child is solved separately, after the trigger has a position.
+fn flow_children(layout: &proto::Layout) -> &[proto::Node] {
+    if layout.action.as_ref().is_some_and(|a| a.popup) {
+        &layout.children[..1]
+    } else {
+        &layout.children
+    }
+}
+
 /// The parts of an axis, from the plot outward, which stand in a slab each.
 pub(crate) const AXIS_PARTS: [AxisPart; 3] = [AxisPart::Ticks, AxisPart::Labels, AxisPart::Title];
 
@@ -278,10 +287,18 @@ pub(crate) struct Lowering<'a> {
     pub(crate) identities: &'a [Option<ScaleIdentity>],
 }
 
+pub(crate) struct Panel {
+    trigger: SlabId,
+    owner: avenger_chart::resolve::Occurrence,
+    layout: Layout<SlabId>,
+    layer: usize,
+}
+
 /// A lowered chart: its layout, the ids of the slabs of its guides in tree order, the id of
 /// each plot, concat, wrap, and empty cell, by its path, and the identity and the content key of
 /// each strip that keeps a floor.
 pub(crate) struct Lowered {
+    panels: Vec<Panel>,
     pub(crate) order: HashMap<SlabId, usize>,
     /// Paint layers clipped to a host's original drawing frame.
     clips: HashMap<usize, usize>,
@@ -506,6 +523,33 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
         ..Ids::default()
     };
     let layout = lowering.node(lowering.chart.root(), "root", true, None, &mut ids);
+    // Lower detached panels last. Their descendants share the chart's ids
+    // and data but contribute no dimensions to the host.
+    let mut panels = Vec::new();
+    for b in &lowering.resolved.tree.boxes {
+        let Node::Layout(p) = b.node else { continue };
+        if !p.action.as_ref().is_some_and(|a| a.popup) {
+            continue;
+        }
+        let Some(owner) = b.action_owner(&lowering.resolved.tree) else {
+            continue;
+        };
+        let Some(&trigger) = ids.nodes.get(&b.path) else {
+            continue;
+        };
+        // One layer between the host and the panel for covered widgets.
+        ids.next_layer += 2;
+        ids.layer = ids.next_layer;
+        let layer = ids.layer;
+        let slot = format!("{}.children[1]", b.path);
+        let layout = lowering.node(&p.children[1], &slot, true, None, &mut ids);
+        panels.push(Panel {
+            trigger,
+            owner,
+            layout,
+            layer,
+        });
+    }
     if let Some(error) = ids.error {
         return Err(error.into());
     }
@@ -526,6 +570,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
         .collect();
     items.sort_unstable_by_key(|(id, _, _)| *id);
     Ok(Lowered {
+        panels,
         order: ids.order,
         clips: ids.clips,
         layers: ids.next_layer,
@@ -682,13 +727,16 @@ pub(crate) fn validate_layouts(
         else {
             continue;
         };
-        let items = layout.children.iter().enumerate().filter_map(|(i, child)| {
-            let slot = format!("{path}.children[{i}]");
-            let item = &styles[nodes.items[&node_path(child, &slot)]];
-            (!position::absolute(item)
-                && (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve)))
-            .then_some((i, item))
-        });
+        let items = flow_children(layout)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, child)| {
+                let slot = format!("{path}.children[{i}]");
+                let item = &styles[nodes.items[&node_path(child, &slot)]];
+                (!position::absolute(item)
+                    && (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve)))
+                .then_some((i, item))
+            });
         if style.keyword(Property::Display) == Some("grid") {
             grids.insert(
                 path.clone(),
@@ -951,7 +999,7 @@ impl Lowering<'_> {
             }
         }
         let children = match &node.node {
-            Some(Node::Layout(p)) => Some(p.children.as_slice()),
+            Some(Node::Layout(p)) => Some(flow_children(p)),
             Some(Node::Component(c)) => Some(c.children.as_slice()),
             _ => None,
         };
@@ -1145,7 +1193,7 @@ impl Lowering<'_> {
                 .align_items(alignment(style.keyword(Property::AlignItems)))
                 .justify_content(justify(Distribute::Start));
                 let mut in_flow = false;
-                for (i, child) in p.children.iter().enumerate() {
+                for (i, child) in flow_children(p).iter().enumerate() {
                     let slot = format!("{path}.children[{i}]");
                     let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
                     if position::absolute(item) {

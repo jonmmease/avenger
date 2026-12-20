@@ -520,6 +520,50 @@ A CSS `plot` selects a coordinate plot, including marks combined with `layer()`.
 
 A plain wrap from the chart API uses `wrap`. A layout's items are direct children. For example, `layout.toolbar > text-box` selects the immediate labels of a toolbar. Facets, concats and wraps keep a `chart` wrapper around each child chart. Use `facet-column > chart > layout` for a layout inside a panel and `facet-column > facet > label` for the column headers.
 
+### Buttons and popups
+
+Use `button(content, id => 'add')` to give a label, icon or layout one keyboard
+stop. Click it or press Enter or Space to emit one `activate` event. A pointer
+press must finish on the same button. Set `disabled => TRUE` to skip the stop
+and ignore activation.
+
+`popup(trigger, content, id => 'menu')` uses the same trigger behavior and
+accepts the same `disabled` option. Only the trigger takes space in its parent.
+The panel opens below or above it, stays inside the view and scrolls when
+necessary. A trigger can contain decorative marks and text. Keep controls
+in the panel instead. Nested popups, including dropdowns, are unsupported.
+
+```sql
+DECLARE count INT64 DEFAULT 0;
+SET count = count + (
+  FROM NEW_EVENTS(avenger.events)
+  |> WHERE type = 'activate' AND mark_id = 'add'
+  |> AGGREGATE COUNT(*)
+);
+FROM one_row
+|> SELECT popup(
+     text_box(FORMAT('Count %d', count)),
+     button(text_box('Add one'), id => 'add'),
+     id => 'menu'
+   ) AS chart;
+```
+
+Opening moves focus to the first available control. Tab and Shift+Tab move
+through the panel and close it on exit. Escape returns focus to the trigger.
+An outside press dismisses the panel without activating the chart behind it.
+Edits and button actions take effect immediately and leave the panel open.
+
+`popup_open` and `popup_close` carry the trigger's `mark_id`. Each opening
+gets a fresh opaque `popup_session` string, shared by its close, input and
+button activations. A standalone button has a NULL session. The declaring
+script or component receives its own semantic events, including only the
+matching occurrence of a repeated component. Give controls explicit local
+IDs when filtering by name.
+
+Style `layout.button`, `layout.popup-trigger` and `layout.popup-panel` with
+ordinary selectors. The [Settings example](../examples/popups/settings.av.sql)
+combines a checkbox, text input and two buttons in a project component.
+
 ### Flex and Grid layout
 
 Use `layout(a, b)` to place independent charts or controls side by side. Each child keeps its scales, guides and internal layout. A nested concat can share scales within its slot. Use `flex_direction => 'column'` for a column or `flex_wrap => 'wrap'` for a wrapping row. A standalone row fills the available width and fits the height of its contents. A column fills the available height and fits the width of its contents.

@@ -334,3 +334,31 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
   component[module="avenger.controls"][type=range_slider] mark[role=active-end] { stroke: Highlight !important; }
   :focus-visible { outline-color: Highlight !important; }
 }
+
+/* Button and popup compositions keep the same dimensions in every state. */
+layout.button, layout.popup-trigger {
+  padding: 6px 10px;
+  background: env(background, white);
+  border: 1px solid color-mix(in srgb, env(foreground, black) 35%, env(background, white));
+  border-radius: 5px;
+}
+layout.button:hover, layout.popup-trigger:hover {
+  border-color: env(accent, #2465ad);
+}
+layout.popup-panel {
+  background: env(background, white);
+  border: 1px solid color-mix(in srgb, env(foreground, black) 35%, env(background, white));
+  border-radius: 5px;
+}
+
+layout.button:disabled, layout.popup-trigger:disabled {
+  border-color: color-mix(in srgb, env(foreground, black) 25%, transparent);
+  color: color-mix(in srgb, env(foreground, black) 55%, env(background, white));
+}
+@media (forced-colors: active) {
+  layout.button, layout.popup-trigger, layout.popup-panel {
+    background: Canvas !important;
+    border-color: CanvasText !important;
+  }
+  layout.button:disabled, layout.popup-trigger:disabled { border-color: GrayText !important; }
+}

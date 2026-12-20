@@ -838,6 +838,16 @@ impl Pass<'_> {
         } else {
             choose.is_not_true()
         };
+        // Match the declaring scope before projecting its local ids. The
+        // script and other components continue to receive the real raw input.
+        let owner = self.instance.map_or("", |i| self.instances[i].id.as_str());
+        let actions = field(events::ACTION_OWNER);
+        let own = self.local_event(
+            &qualifier,
+            events::PANEL,
+            actions.clone().eq(lit(owner.to_owned())),
+        );
+        let delivery = actions.is_null().and(delivery).or(own);
         let rows_of = [
             Some(delivery),
             self.instance_set_rows(&qualifier),

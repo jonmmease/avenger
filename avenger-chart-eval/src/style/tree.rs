@@ -536,6 +536,9 @@ fn composition(
         Node::Layout(p) => {
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
+            if p.action.as_ref().is_some_and(|a| a.disabled) {
+                tree.set_attribute(plot_node, "disabled", "");
+            }
             inline::layout(tree, plot_node, p);
         }
         Node::Text(p) => {

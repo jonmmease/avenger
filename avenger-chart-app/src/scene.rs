@@ -108,7 +108,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
             preferences: state.preferences.clone(),
             theme: None,
         };
-        let evaluated = match state.evaluator.evaluate(&host) {
+        let result = if let Some(panel) = state.form.request(scenes.size()) {
+            state.evaluator.evaluate_popup(&host, &panel)
+        } else {
+            state.evaluator.evaluate(&host)
+        };
+        let evaluated = match result {
             Ok(result) => result,
             Err(error @ EvalError::InvalidLayout(_)) => {
                 // Keep the chart and its data, but never dispatch into a previous
@@ -117,6 +122,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.plots.clear();
                 state.boxes.clear();
                 state.popup = Default::default();
+                state.form = Default::default();
                 state.reconcile_controls(Vec::new(), scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
                 selections::refocus(state);
@@ -140,7 +146,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.plots = evaluated.plots;
         state.boxes = evaluated.boxes;
         // Deliver blur to the previous recipients before retiring a hidden tool.
+        state.form.frame = evaluated.panel;
         state.reconcile_controls(evaluated.widgets, scenes.time());
+        crate::surface::reconcile(state, scenes.time());
         state
             .capture
             .reconcile(&state.plots, &state.boxes, || scenes.time());

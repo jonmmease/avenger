@@ -42,6 +42,8 @@ pub(super) struct Scope {
     pub(super) partition: Vec<String>,
     cell: bool,
     hosted: bool,
+    in_popup: bool,
+    in_action: bool,
 }
 
 impl Scope {
@@ -107,6 +109,19 @@ impl Checker<'_> {
             check_guide(guide, path)?;
         } else if matches!(site, Site::Guide) {
             return Err(fail(path, "a hosted view needs a guide"));
+        }
+        if scope.in_action
+            && match node.node.as_ref() {
+                Some(Node::Component(c)) => c.scope.as_ref().is_some_and(|s| s.focusable()),
+                Some(Node::Widget(_)) => true,
+                Some(Node::Layout(l)) => l.interactive(),
+                _ => false,
+            }
+        {
+            return Err(fail(
+                path,
+                "a button or popup trigger cannot contain another control",
+            ));
         }
         match node.node.as_ref() {
             Some(Node::Component(c)) => {
@@ -191,8 +206,27 @@ impl Checker<'_> {
                 {
                     return Err(fail(path, "each layout key needs one non-null value"));
                 }
-                let scope = scope.with(&p.partition, false);
+                let mut scope = scope.with(&p.partition, false);
+                if scope.in_popup && p.dropdown.is_some() {
+                    return Err(fail(path, "a popup cannot contain a dropdown"));
+                }
+                if let Some(action) = &p.action {
+                    if !p.interactive()
+                        || p.id.is_empty()
+                        || p.dropdown.is_some()
+                        || p.children.len() != if action.popup { 2 } else { 1 }
+                    {
+                        return Err(fail(path,"a named button needs one child and a popup needs a trigger and content"));
+                    }
+                    if action.popup && scope.in_popup {
+                        return Err(fail(path, "a popup cannot contain another popup"));
+                    }
+                    scope.in_popup |= action.popup;
+                }
                 for (i, child) in p.children.iter().enumerate() {
+                    if p.action.is_some() {
+                        scope.in_action = i == 0;
+                    }
                     let slot = format!("{path}.children[{i}]");
                     self.node(child, &slot, &scope, Site::LayoutItem)?;
                 }
@@ -288,6 +322,12 @@ impl Checker<'_> {
     }
 
     fn plot(&self, plot: &proto::Plot, path: &str, scope: &Scope) -> Result<()> {
+        if scope.in_action && !plot.controls.is_empty() {
+            return Err(fail(
+                path,
+                "a button or popup trigger cannot contain hosted controls",
+            ));
+        }
         if scope.hosted && !plot.controls.is_empty() {
             return Err(fail(path, "a hosted plot cannot have controls of its own"));
         }
@@ -467,6 +507,12 @@ impl Checker<'_> {
                 return Err(fail(
                     &path,
                     "a layer that declares a selection has an id, which its clauses name",
+                ));
+            }
+            if scope.in_action && layer.scopes().iter().any(|s| s.focusable()) {
+                return Err(fail(
+                    &path,
+                    "a button or popup trigger cannot contain a focusable tool",
                 ));
             }
             scopes(layer.scopes(), &path)?;

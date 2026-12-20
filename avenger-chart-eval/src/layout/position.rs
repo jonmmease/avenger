@@ -103,7 +103,7 @@ impl<'a> Scope<'a> {
             }
             if style.keyword(Property::Position) == Some("static") {
                 match &child.node {
-                    Some(Node::Layout(p)) => self.collect(l, ids, &p.children, &path),
+                    Some(Node::Layout(p)) => self.collect(l, ids, flow_children(p), &path),
                     Some(Node::Component(c)) => self.collect(l, ids, &c.children, &path),
                     _ => {}
                 }

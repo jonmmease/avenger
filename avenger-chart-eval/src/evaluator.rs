@@ -67,9 +67,46 @@ type Result<T> = std::result::Result<T, EvalError>;
 /// pixels, which the snapping of the layout stays below.
 const OVERFLOW_TOLERANCE: f32 = 0.5;
 
+/// Prefer the space below the trigger, then the larger side. When neither
+/// side can show a usable panel, let the viewport cover the trigger.
+pub(crate) fn popup_span(
+    top: f32,
+    bottom: f32,
+    height: f32,
+    desired: f32,
+    minimum: f32,
+) -> (f32, f32) {
+    let below = (height - bottom).max(0.);
+    if below.max(top) < minimum {
+        let size = desired.min(height);
+        (bottom.min(height - size).max(0.), size)
+    } else if below >= desired || below >= top {
+        (bottom, below.min(desired))
+    } else {
+        let size = top.min(desired);
+        (top - size, size)
+    }
+}
+
+/// The app requests one out-of-flow subtree by its trigger occurrence.
+pub struct PanelRequest {
+    pub owner: avenger_chart::resolve::Occurrence,
+    pub viewport: [f32; 2],
+    pub scroll: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PanelFrame {
+    pub rect: avenger_layout::Rect,
+    pub scroll: f32,
+    pub max_scroll: f32,
+    pub layer: usize,
+}
+
 /// A chart evaluated at one size: its scene, the rows behind its marks, its plots, and the
 /// warnings of preparing and evaluating it.
 pub struct EvaluatedChart {
+    pub panel: Option<PanelFrame>,
     pub interaction: Option<InteractionScene>,
     pub scene: SceneGraph,
     /// The rows of each mark's table that draw its instances, by the mark's name.
@@ -565,6 +602,24 @@ impl ChartEvaluator {
         host: &HostInputs,
         resolve: fn(&Chart) -> Resolved<'_>,
     ) -> Result<EvaluatedChart> {
+        self.evaluate_panel(host, resolve, None)
+    }
+
+    /// Include one popup without changing the chart's own measurements.
+    pub fn evaluate_popup(
+        &mut self,
+        host: &HostInputs,
+        panel: &PanelRequest,
+    ) -> Result<EvaluatedChart> {
+        self.evaluate_panel(host, Chart::resolve, Some(panel))
+    }
+
+    fn evaluate_panel(
+        &mut self,
+        host: &HostInputs,
+        resolve: fn(&Chart) -> Resolved<'_>,
+        panel: Option<&PanelRequest>,
+    ) -> Result<EvaluatedChart> {
         self.state.views.retain(|_, view| view.moved());
         self.resize(host);
         self.restyle(host);
@@ -664,8 +719,11 @@ impl ChartEvaluator {
                 measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
                 measurer.check_controls()?;
             }
-            let solution =
+            let mut solution =
                 layout::Placed::new(measured.solution(), &prepared.lowered, &mut measurer)?;
+            if let Some(request) = panel {
+                solution.place_panel(&prepared.lowered, &mut measurer, request)?;
+            }
             let raised = measurer.raised;
             // Hidden plots retain their indices but have no range to fit.
             let (rects, sizes): (Vec<_>, Vec<_>) = (0..resolved.tree.plots.len())
@@ -1184,7 +1242,13 @@ impl ChartEvaluator {
             } else {
                 SlabId::Widget(widget)
             };
-            if self.draws_widgets {
+            // While the form owns input, paint covered controls with the
+            // base chart so the floating surface can obscure them. The live
+            // widget tool still owns focus traversal and edits in the form.
+            let in_panel = solution.panel.is_some_and(|p| {
+                prepared.lowered.order.get(&id).copied().unwrap_or_default() >= p.layer
+            });
+            if self.draws_widgets || (solution.panel.is_some() && !in_panel) {
                 parts.push((
                     id,
                     SceneGroup {
@@ -1196,6 +1260,7 @@ impl ChartEvaluator {
                 ));
             }
             widgets.push(EvaluatedWidget {
+                in_panel,
                 editor,
                 rect: bounds.unwrap_or(rect),
                 clip: prepared.lowered.clip(id, &resolved, &solution),
@@ -1210,13 +1275,25 @@ impl ChartEvaluator {
         } else {
             for (id, mark) in parts {
                 let order = match id {
-                    SlabId::Widget(_) | SlabId::Leaf(_) => lowered.layers + 1,
+                    SlabId::Widget(_) | SlabId::Leaf(_) => {
+                        solution.panel.map_or(lowered.layers + 1, |p| p.layer - 1)
+                    }
                     _ => lowered.order.get(&id).copied().unwrap_or_default(),
                 };
                 let clip = lowered.clip(id, &resolved, &solution);
                 marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, clip));
             }
         }
+        // Interact flattens scenes for export. Keep the complete chart below
+        // the live widget and focus-ring scenes even after layer sorting.
+        if solution.panel.is_some() {
+            let offset = -((lowered.layers + 1) as i32) * 4;
+            marks = marks
+                .into_iter()
+                .map(|m| avenger_geometry::place_mark(m, offset, None))
+                .collect();
+        }
+        let panel = solution.panel;
         self.measured = Some(measured);
         self.sizes = sizes;
         self.fitted = positions;
@@ -1224,6 +1301,7 @@ impl ChartEvaluator {
             css.finish(&plots, &data, &marks);
         }
         Ok(EvaluatedChart {
+            panel,
             interaction,
             scene: SceneGraph {
                 marks,

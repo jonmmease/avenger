@@ -3,24 +3,16 @@
 use crate::{
     focus::{Instance, KeyboardFocus},
     state::ChartAppState,
-    CHART_SCENE, RING_SCENE,
+    surface::SCENE,
 };
-use avenger_app::{
-    app::{Scenes, Tool, ToolHandler, ToolInstall},
-    error::AvengerAppError,
-};
+use avenger_app::{app::Scenes, error::AvengerAppError};
 use avenger_chart_eval::Select;
 use avenger_eventstream::{
-    manager::SceneTrees,
-    scene::{SceneGraphEvent as E, SceneGraphEventType as Ty},
-    stream::{Disposition, EventStreamConfig, Rebuild},
+    scene::SceneGraphEvent as E,
     window::{Key, MouseButton, NamedKey as K},
 };
 use avenger_scenegraph::scene_graph::SceneGraph;
 use std::sync::Arc;
-
-pub(crate) const SCENE: &str = "dropdown";
-pub(crate) struct PopupTool;
 
 #[derive(Default)]
 pub(crate) struct Popup {
@@ -75,6 +67,9 @@ fn trigger(state: &ChartAppState, p: [f32; 2]) -> Option<Arc<Select>> {
 impl Popup {
     pub(crate) fn showing(&self, id: &Instance) -> bool {
         self.open.as_ref().is_some_and(|o| &o.field.owner == id)
+    }
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
     }
     pub(crate) fn list(&self) -> Option<[f32; 4]> {
         self.open.as_ref().map(|o| o.field.list(self.size))
@@ -221,7 +216,10 @@ fn accept(state: &mut ChartAppState, i: usize, time: i64) {
     }
 }
 
-fn claims(state: &ChartAppState, event: &E) -> bool {
+pub(crate) fn claims(state: &ChartAppState, event: &E) -> bool {
+    if state.form.is_open() {
+        return false;
+    }
     let p = &state.popup;
     let open = p.open.is_some();
     match event {
@@ -413,88 +411,28 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
     true
 }
 
-#[async_trait::async_trait]
-impl Tool<ChartAppState> for PopupTool {
-    type State = ();
-    fn install(&self, tool: &mut ToolInstall<'_, ChartAppState, ()>) {
-        tool.scene(SCENE, 5);
-        tool.stream(
-            SCENE,
-            EventStreamConfig {
-                types: vec![
-                    Ty::MouseDown,
-                    Ty::MouseUp,
-                    Ty::MouseCancel,
-                    Ty::Click,
-                    Ty::DoubleClick,
-                    Ty::MouseWheel,
-                    Ty::CursorMoved,
-                    Ty::CursorLeft,
-                    Ty::KeyPress,
-                    Ty::WindowFocused,
-                ],
-                ..Default::default()
-            },
-            PopupTool,
-        );
-    }
-    async fn update(
-        &self,
-        state: &ChartAppState,
-        _: &mut (),
-        scenes: &mut Scenes<'_>,
-    ) -> Result<(), AvengerAppError> {
-        if !scenes.requested(SCENE) && !scenes.changed(CHART_SCENE) {
-            return Ok(());
+pub(crate) fn paint(state: &ChartAppState, scenes: &mut Scenes<'_>) -> Result<(), AvengerAppError> {
+    let Some(o) = &state.popup.open else {
+        return scenes.clear(SCENE);
+    };
+    let [width, height] = scenes.size();
+    let marks = o.field.paint(
+        o.field.list(scenes.size()),
+        o.scroll,
+        o.cursor,
+        o.hover,
+        state.popup.press.is_some(),
+    );
+    scenes.set(
+        SCENE,
+        SceneGraph {
+            marks,
+            width,
+            height,
+            origin: [0.; 2],
         }
-        let Some(o) = &state.popup.open else {
-            return scenes.clear(SCENE);
-        };
-        let [width, height] = scenes.size();
-        let marks = o.field.paint(
-            o.field.list(scenes.size()),
-            o.scroll,
-            o.cursor,
-            o.hover,
-            state.popup.press.is_some(),
-        );
-        scenes.set(
-            SCENE,
-            SceneGraph {
-                marks,
-                width,
-                height,
-                origin: [0.; 2],
-            }
-            .into(),
-        )
-    }
-}
-#[async_trait::async_trait]
-impl ToolHandler<ChartAppState, ()> for PopupTool {
-    fn disposition(&self, e: &E, state: &ChartAppState, _: &(), _: &SceneTrees<'_>) -> Disposition {
-        if claims(state, e) {
-            Disposition::Consume
-        } else if state.popup.open.is_some()
-            && matches!(
-                e,
-                E::KeyPress(_) | E::CursorLeft | E::MouseCancel(_) | E::WindowFocused(false)
-            )
-        {
-            Disposition::Handle
-        } else {
-            Disposition::Ignore
-        }
-    }
-    async fn handle(
-        &self,
-        _: &E,
-        _: &mut ChartAppState,
-        _: &mut (),
-        _: &SceneTrees<'_>,
-    ) -> Rebuild {
-        Rebuild::scene(SCENE).and_scene(RING_SCENE)
-    }
+        .into(),
+    )
 }
 /// One focused field and the rows a host needs to mirror. A scrolled-off
 /// keyboard candidate remains reachable even outside the painted window.

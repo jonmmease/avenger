@@ -33,6 +33,7 @@ mod rings;
 mod scene;
 mod selections;
 mod state;
+mod surface;
 mod tools;
 mod updates;
 mod widgets;

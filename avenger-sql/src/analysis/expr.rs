@@ -4596,8 +4596,10 @@ impl Pass<'_> {
                                 continue;
                             }
                             let chart_call = chart_call_name(&inner);
-                            let inline =
-                                matches!(chart_call.as_deref(), Some("layout" | "text_box"));
+                            let inline = matches!(
+                                chart_call.as_deref(),
+                                Some("layout" | "text_box" | "popup" | "button")
+                            );
                             if let Some(name) = chart_call.filter(|_| !inline && !is_component) {
                                 self.report(
                                     inner.syntax().text_range(),
@@ -4917,7 +4919,18 @@ impl Pass<'_> {
                 true => Owner::Layer,
                 false => Owner::Composition,
             };
-            self.owner_id(list.as_ref(), None, owner, range);
+            let action = matches!(function.name.as_str(), "popup" | "button");
+            let generated = (action && super::selection::named(list.as_ref(), "id").is_none())
+                .then(|| self.next_id(fname, range));
+            self.owner_id(list.as_ref(), generated.as_deref(), owner, range);
+            if let Some(id) = generated {
+                args.push((
+                    Some("id".into()),
+                    Arg::Value(Expr::Literal(ScalarValue::from(id), None)),
+                ));
+                ranges.push(range);
+                strings.push(None);
+            }
             if matches!(function.name.as_str(), "layout" | "layout_agg") {
                 self.event_mark(fname, list.as_ref(), None, &[], arg_scope, range);
                 if let Some(keys) = super::selection::named(list.as_ref(), "keys") {

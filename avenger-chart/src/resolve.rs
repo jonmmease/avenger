@@ -341,6 +341,26 @@ pub struct BoxRef<'a> {
     pub target: Option<usize>,
 }
 
+impl BoxRef<'_> {
+    /// Like a component, a button belongs to the repeated call, independently
+    /// of any additional facet columns in its visual content.
+    pub fn action_owner(&self, tree: &Tree<'_>) -> Option<Occurrence> {
+        let Node::Layout(layout) = self.node else {
+            return None;
+        };
+        if layout.action.as_ref()?.disabled {
+            return None;
+        }
+        Some(Occurrence {
+            id: tree.nodes[self.target?].identity.given_id()?.to_owned(),
+            panel: scope_panel(
+                self.components.iter().copied(),
+                &tree.partitions[&self.path],
+            ),
+        })
+    }
+}
+
 /// The plots, the layers, the widget leaves, and the identified concats, wraps, and facets of a
 /// chart, in tree order.
 pub struct Tree<'a> {
