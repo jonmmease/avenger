@@ -287,6 +287,7 @@ fn press() -> WindowEvent {
 
 fn key() -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key: Key::Character('a'),
         state: ElementState::Pressed,

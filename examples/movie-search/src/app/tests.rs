@@ -80,6 +80,7 @@ fn typing_in_the_search_box_highlights_the_matches() {
                 ]
                 .map(|(state, text)| {
                     WindowEvent::KeyboardInput(WindowKeyboardInput {
+                        physical: None,
                         repeat: false,
                         key: Key::Character(c),
                         state,

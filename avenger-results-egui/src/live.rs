@@ -361,7 +361,7 @@ impl LiveChart {
         self.resize(ui, rect, state, runtime);
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
-        let had_focus = self.app.state().kept_keys().focused;
+        let had_focus = self.app.state().has_focus();
         let frame = self.events(ui, rect, keyboard, on_top);
         let mut events = frame.events.iter().enumerate().peekable();
         for (at, cut) in frame.clipboard {
@@ -686,15 +686,26 @@ impl ChartInput {
                 }
                 egui::Event::Key {
                     key,
+                    physical_key,
                     pressed,
                     repeat,
                     modifiers: at_input,
                     ..
                 } if keyboard => {
                     self.sync(&mut events, at_input);
+                    let physical = physical_key.unwrap_or(key);
+                    let push_key = |events: &mut Vec<WindowEvent>, logical, text| {
+                        let mut event = input::keyboard(logical, pressed, text, repeat);
+                        if let (Some(code), WindowEvent::KeyboardInput(k)) =
+                            (physical_key, &mut event)
+                        {
+                            k.physical = Some(format!("{code:?}").into());
+                        }
+                        events.push(event);
+                    };
                     if !pressed {
-                        if let Some(typed) = self.typed.remove(&key) {
-                            events.push(input::key_event(typed, false, None));
+                        if let Some(typed) = self.typed.remove(&physical) {
+                            push_key(&mut events, typed, None);
                             continue;
                         }
                     }
@@ -717,13 +728,8 @@ impl ChartInput {
                                 } else {
                                     Key::Character(c)
                                 };
-                                self.typed.insert(key, typed);
-                                events.push(input::keyboard(
-                                    typed,
-                                    true,
-                                    Some(text.clone()),
-                                    repeat,
-                                ));
+                                self.typed.insert(physical, typed);
+                                push_key(&mut events, typed, Some(text.clone()));
                                 raw.next();
                                 continue;
                             }
@@ -731,10 +737,10 @@ impl ChartInput {
                     }
                     if key == egui::Key::A && (at_input.mac_cmd || (at_input.ctrl && !at_input.alt))
                     {
-                        events.push(input::keyboard(Key::Character('a'), pressed, None, repeat));
+                        push_key(&mut events, Key::Character('a'), None);
                     }
                     if let Some(named) = named {
-                        events.push(input::keyboard(Key::Named(named), pressed, None, repeat));
+                        push_key(&mut events, Key::Named(named), None);
                     }
                 }
                 egui::Event::Text(text) if keyboard => {

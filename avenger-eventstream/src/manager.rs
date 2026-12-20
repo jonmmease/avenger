@@ -376,6 +376,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             // Keys reach the scenes whether or not the pointer has entered the window.
             WindowEvent::KeyboardInput(e) => Some(if e.state == ElementState::Pressed {
                 SceneGraphEvent::KeyPress(SceneKeyPressEvent {
+                    id: e.id(),
                     repeat: e.repeat,
                     position,
                     key: e.key,
@@ -385,6 +386,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                 })
             } else {
                 SceneGraphEvent::KeyRelease(SceneKeyReleaseEvent {
+                    id: e.id(),
                     position,
                     key: e.key,
                     mark_instance: None,

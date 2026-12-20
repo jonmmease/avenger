@@ -292,6 +292,7 @@ fn left(state: ElementState) -> WindowEvent {
 
 fn key(key: Key, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key,
         state,

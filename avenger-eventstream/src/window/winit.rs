@@ -5,7 +5,7 @@ use ::winit::{
         MouseScrollDelta as WinitMouseScrollDelta, TouchPhase as WinitTouchPhase,
         WindowEvent as WinitEvent,
     },
-    keyboard::{Key as WinitKey, NamedKey as WinitNamedKey},
+    keyboard::{Key as WinitKey, NamedKey as WinitNamedKey, NativeKeyCode, PhysicalKey},
 };
 
 impl WindowEvent {
@@ -75,6 +75,10 @@ impl WindowEvent {
                     .map(|text| text.chars().filter(|c| !c.is_control()).collect::<String>())
                     .filter(|text| !text.is_empty());
                 Some(Self::KeyboardInput(WindowKeyboardInput {
+                    physical: match event.physical_key {
+                        PhysicalKey::Unidentified(NativeKeyCode::Unidentified) => None,
+                        code => Some(format!("{code:?}").into()),
+                    },
                     repeat: event.repeat,
                     text,
                     state: match event.state {

@@ -234,8 +234,8 @@ impl WidgetsState {
         use SceneGraphEvent::*;
         let widget_focus = focus.widget();
         let held = match event {
-            KeyPress(p) if p.repeat && !p.traverses_focus() => Some(p.key),
-            KeyRelease(p) => Some(p.key),
+            KeyPress(p) if p.repeat && !p.traverses_focus() => Some(&p.id),
+            KeyRelease(p) => Some(&p.id),
             _ => None,
         };
         if let (Some(key), Some(host)) = (held, &widgets.host) {
@@ -365,7 +365,7 @@ impl<State: Send + Sync + 'static> Router<State> {
                 .widgets
                 .host
                 .as_ref()
-                .is_some_and(|h| h.canceled_key(app, press.key))
+                .is_some_and(|h| h.canceled_key(app, &press.id))
         {
             return None;
         }

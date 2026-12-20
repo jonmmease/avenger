@@ -219,6 +219,7 @@ pub struct SceneMouseWheelEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneKeyPressEvent {
+    pub id: crate::window::KeyId,
     pub repeat: bool,
     /// The pointer's last position over the window, or `None` before it first enters.
     pub position: Option<[f32; 2]>,
@@ -231,6 +232,7 @@ pub struct SceneKeyPressEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneKeyReleaseEvent {
+    pub id: crate::window::KeyId,
     /// The pointer's last position over the window, or `None` before it first enters.
     pub position: Option<[f32; 2]>,
     pub key: Key,

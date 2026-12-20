@@ -98,6 +98,7 @@ pub struct EvaluatedBox {
     pub kind: &'static str,
     pub role: String,
     pub keys: Vec<ArrayRef>,
+    pub definition: Option<crate::FocusDefinition>,
     pub component: Option<avenger_chart::resolve::Occurrence>,
     pub ring: Option<FocusRing>,
 }
@@ -213,6 +214,8 @@ pub(crate) fn draw(
                 .map(|k| chart.partition_value(k).clone())
                 .collect(),
             role: target.map(|p| p.role.clone()).unwrap_or_default(),
+            definition: scope
+                .map(|s| crate::FocusDefinition::Component(s.module.clone(), s.type_name.clone())),
             component,
             ring,
         });

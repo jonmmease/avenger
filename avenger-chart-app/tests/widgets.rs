@@ -837,6 +837,7 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
 
 fn key(key: NamedKey, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key: Key::Named(key),
         state,
@@ -960,6 +961,7 @@ async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
 
 fn keypress(key: NamedKey) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key: Key::Named(key),
         state: ElementState::Pressed,

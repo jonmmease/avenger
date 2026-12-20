@@ -16,7 +16,7 @@ use avenger_chart_eval::{EvaluatedBox, EvaluatedPlot};
 use avenger_eventstream::{
     manager::Input,
     scene::{ModifiersState, SceneGraphEvent},
-    window::{Key, MouseButton, NamedKey},
+    window::{Key, KeyId, MouseButton, NamedKey},
 };
 use avenger_geometry::rtree::SceneGraphRTree;
 
@@ -59,7 +59,7 @@ pub(crate) struct Capture {
     /// Native callbacks can move focus before the input row is captured.
     pub(crate) widget: Option<Option<avenger_widgets::WidgetFocus>>,
     /// Keys pressed since the current owner took focus.
-    held: std::collections::HashSet<Key>,
+    held: std::collections::HashSet<KeyId>,
 }
 
 impl Capture {
@@ -109,16 +109,8 @@ impl Capture {
         });
     }
 
-    // The character reported for a key can change if Shift is released first.
-    fn held_key(key: Key) -> Key {
-        match key {
-            Key::Character(c) => Key::Character(c.to_ascii_lowercase()),
-            _ => key,
-        }
-    }
-
-    pub(crate) fn canceled(&self, key: Key) -> bool {
-        !self.held.contains(&Self::held_key(key))
+    pub(crate) fn canceled(&self, id: &KeyId) -> bool {
+        !self.held.contains(id)
     }
 
     pub(crate) fn disarm(&mut self) {
@@ -129,12 +121,12 @@ impl Capture {
     fn key(&mut self, event: &SceneGraphEvent) -> bool {
         match event {
             SceneGraphEvent::KeyPress(p) if p.traverses_focus() => false,
-            SceneGraphEvent::KeyPress(p) if p.repeat => self.canceled(p.key),
+            SceneGraphEvent::KeyPress(p) if p.repeat => self.canceled(&p.id),
             SceneGraphEvent::KeyPress(p) => {
-                self.held.insert(Self::held_key(p.key));
+                self.held.insert(p.id.clone());
                 false
             }
-            SceneGraphEvent::KeyRelease(p) => !self.held.remove(&Self::held_key(p.key)),
+            SceneGraphEvent::KeyRelease(p) => !self.held.remove(&p.id),
             _ => false,
         }
     }
@@ -333,38 +325,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::MouseDown(down) => {
                 let hit =
                     (input.marks.get(scene).and_then(Option::as_ref)).map(|hit| hit.name.as_str());
-                let (plot, button) = targets(state, down.position, hit);
-                // An overflowing button or foreground mark still belongs to
-                // its component, even outside the component's base box.
-                let ancestor = |path: &str| {
-                    state
-                        .boxes
-                        .iter()
-                        .rev()
-                        .filter(|parent| within(path, &parent.path))
-                        .find_map(focus::component)
-                };
-                // A positioned label can sit over its host without having a mark.
-                let label = state
-                    .boxes
-                    .iter()
-                    .filter(|b| b.component.is_some() && b.contains(down.position))
-                    .max_by_key(|b| (b.order, b.traversal));
-                let plot = plot.map(|i| &state.plots[i]);
-                let target = button
-                    .map(|b| (&b.path, b.order))
-                    .or_else(|| plot.map(|p| (&p.path, p.order)));
-                let label = label.filter(|b| {
-                    target.is_none_or(|(path, order)| within(&b.path, path) || b.order > order)
-                });
-                let focused = label.and_then(focus::component).or_else(|| {
-                    if let Some(button) = button {
-                        return ancestor(&button.path);
-                    }
-                    let p = plot?;
-                    focus::instance_at(p, hit).or_else(|| ancestor(&p.path))
-                });
-                (Some(focused.map(KeyboardFocus::Instance)), None)
+                (
+                    Some(pointer_focus(state, down.position, hit).map(KeyboardFocus::Instance)),
+                    None,
+                )
             }
             SceneGraphEvent::KeyPress(press) if press.traverses_focus() => {
                 let next = match focus::next(state, !press.modifiers.shift) {
@@ -393,6 +357,43 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     if released {
         state.capture.press = None;
     }
+}
+
+fn pointer_focus(
+    state: &ChartAppState,
+    at: [f32; 2],
+    hit: Option<&str>,
+) -> Option<focus::Instance> {
+    let (plot, button) = targets(state, at, hit);
+    // An overflowing button or foreground mark still belongs to
+    // its component, even outside the component's base box.
+    let ancestor = |path: &str| {
+        state
+            .boxes
+            .iter()
+            .rev()
+            .filter(|parent| within(path, &parent.path))
+            .find_map(focus::component)
+    };
+    // A positioned label can sit over its host without having a mark.
+    let label = state
+        .boxes
+        .iter()
+        .filter(|b| b.component.is_some() && b.contains(at))
+        .max_by_key(|b| (b.order, b.traversal));
+    let plot = plot.map(|i| &state.plots[i]);
+    let target = button
+        .map(|b| (&b.path, b.order))
+        .or_else(|| plot.map(|p| (&p.path, p.order)));
+    let label = label
+        .filter(|b| target.is_none_or(|(path, order)| within(&b.path, path) || b.order > order));
+    label.and_then(focus::component).or_else(|| {
+        if let Some(button) = button {
+            return ancestor(&button.path);
+        }
+        let p = plot?;
+        focus::instance_at(p, hit).or_else(|| ancestor(&p.path))
+    })
 }
 
 /// Log the two sides of a handoff only after the triggering input.

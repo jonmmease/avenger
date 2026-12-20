@@ -53,6 +53,7 @@ pub(crate) struct NodeNodes {
 /// A tool occurrence and the local layer indices that contribute to it.
 #[derive(Clone, Debug)]
 pub(crate) struct ToolNode {
+    pub definition: crate::FocusDefinition,
     pub owner: avenger_chart::resolve::Occurrence,
     pub chain: Vec<NodeId>,
     pub focus: proto::Focus,
@@ -178,6 +179,10 @@ pub(crate) fn build(
                     let chain = ancestors.iter().copied().chain([node]).collect();
                     let tool = tool_keys[layer.plot].len();
                     tool_keys[layer.plot].push(ToolNode {
+                        definition: crate::FocusDefinition::Tool(
+                            scope.module.clone(),
+                            scope.type_name.clone(),
+                        ),
                         owner,
                         chain,
                         focus: scope.focus(),

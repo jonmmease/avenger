@@ -133,6 +133,7 @@ fn dom_keys_and_buttons_name_window_keys_and_buttons() {
     assert_eq!(
         input::key("a", ElementState::Pressed),
         Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
             repeat: false,
             key: Key::Character('a'),
             state: ElementState::Pressed,
@@ -142,6 +143,7 @@ fn dom_keys_and_buttons_name_window_keys_and_buttons() {
     assert_eq!(
         input::key("Escape", ElementState::Released),
         Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
             repeat: false,
             key: Key::Named(NamedKey::Escape),
             state: ElementState::Released,

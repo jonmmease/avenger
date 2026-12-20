@@ -95,6 +95,8 @@ pub struct WindowComposing {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowKeyboardInput {
+    /// Host key code, independent of modifiers and keyboard layout.
+    pub physical: Option<std::sync::Arc<str>>,
     /// True only for a repeated keydown reported by the host.
     pub repeat: bool,
     pub key: Key,
@@ -102,6 +104,25 @@ pub struct WindowKeyboardInput {
     /// The text that a key press types, such as `é` after a dead key, or `None` for a key that
     /// types nothing, such as an arrow key, and for a release.
     pub text: Option<String>,
+}
+
+/// Match a repeat or release to its press without changing the key reported to SQL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeyId {
+    Physical(std::sync::Arc<str>),
+    Logical(Key),
+}
+
+impl WindowKeyboardInput {
+    pub(crate) fn id(&self) -> KeyId {
+        match &self.physical {
+            Some(code) => KeyId::Physical(code.clone()),
+            None => KeyId::Logical(match self.key {
+                Key::Character(c) => Key::Character(c.to_ascii_lowercase()),
+                other => other,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

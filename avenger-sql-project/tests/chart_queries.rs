@@ -5371,32 +5371,13 @@ FROM one_row
 |> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
 |> AGGREGATE vconcat(
     span(&lo_n, &hi_n, &picked, &k, id => 'r'),
-    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+    mark_text(x => value(0.5), y => value(0.5), text => counts, id => 'result'),
 ) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
-        let counts = |bytes: Vec<u8>| {
-            let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-            let text = (chart.tables().iter())
-                .map(|table| {
-                    datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(
-                        table,
-                    ))
-                    .unwrap()
-                    .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            ["0 0 none none 0", "2 0 lo r 0", "2 0 lo r 1"]
-                .into_iter()
-                .find(|counts| text.contains(counts))
-                .map(String::from)
-        };
-        assert_eq!(
-            counts(first_chart(&graph).await).as_deref(),
-            Some("0 0 none none 0")
-        );
+        let counts = |bytes: Vec<u8>| mark_field(&bytes, "result", "counts");
+        assert_eq!(counts(first_chart(&graph).await), "0 0 none none 0");
         for frame in clicks_on("r.lo.thumb", 2) {
             graph
                 .update(
@@ -5409,10 +5390,7 @@ FROM one_row
                 .await
                 .unwrap();
         }
-        assert_eq!(
-            counts(first_chart(&graph).await).as_deref(),
-            Some("2 0 lo r 0")
-        );
+        assert_eq!(counts(first_chart(&graph).await), "2 0 lo r 0");
         let key = Event {
             ts: 10 * 16_667,
             ty: types::KEY_PRESS.to_string(),
@@ -5436,10 +5414,7 @@ FROM one_row
             )
             .await
             .unwrap();
-        assert_eq!(
-            counts(first_chart(&graph).await).as_deref(),
-            Some("2 0 lo r 1")
-        );
+        assert_eq!(counts(first_chart(&graph).await), "2 0 lo r 1");
     }
 }
 
@@ -5465,16 +5440,20 @@ FROM events
 }
 
 /// The text of the column `column` in the first row of the layer of the mark `mark` of `bytes`.
-fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
+fn mark_field(bytes: &[u8], mark: &str, column: &str) -> String {
     use datafusion::arrow::util::display::array_value_to_string as text;
     let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
     let resolved = chart.resolve();
     let layer = (resolved.tree.layers.iter())
-        .find(|layer| layer.identity.name() == format!("mass.{mark}"))
+        .find(|layer| layer.identity.name() == mark)
         .unwrap_or_else(|| panic!("the mark {mark}"));
     let values = (layer.table.column_by_name(column))
         .unwrap_or_else(|| panic!("{column} in {:?}", layer.table.schema()));
     text(values, 0).unwrap()
+}
+
+fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
+    mark_field(bytes, &format!("mass.{mark}"), column)
 }
 
 type DomainTexts = Vec<Option<Vec<Option<String>>>>;

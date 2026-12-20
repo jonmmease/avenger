@@ -1,7 +1,7 @@
 //! The keyboard focus of a [`Widgets`](crate::Widgets) tool, which the tool keeps itself, or
 //! which its app keeps for one focus among the tool's widgets and the app's other parts.
 
-use avenger_eventstream::window::{Key, NamedKey};
+use avenger_eventstream::window::{Key, KeyId, NamedKey};
 
 /// The focus of a widget of a tool: the widget's index in the tool, and whether the focus shows,
 /// so the widget draws its focus ring: the Tab key gave it, or a key was pressed while it held
@@ -45,7 +45,7 @@ pub trait FocusHost<State>: Send + Sync {
     fn tab_widget(&self, app: &State, forward: bool) -> Option<usize>;
 
     /// The current owner did not receive the press for this repeat or release.
-    fn canceled_key(&self, app: &State, key: Key) -> bool;
+    fn canceled_key(&self, app: &State, key: &KeyId) -> bool;
 }
 
 /// Whether a press of `key` shows the keyboard focus that a press of the pointer gave, as the

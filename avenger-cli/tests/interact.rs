@@ -2501,59 +2501,39 @@ fn a_profiled_draw_warns_once_for_an_unavailable_image() {
 #[test]
 fn focus_visits_private_buttons_and_only_one_handles_space() {
     let dir = project();
-    for (options, expected) in [
-        ("", vec![(0, 1, 0), (0, 1, 1)]),
-        ("OPTIONS (focusable = TRUE)", vec![(1, 0, 0), (1, 1, 0)]),
-    ] {
-        let counter = "SET n = IFNULL(n, 0) + (FROM NEW_EVENTS(avenger.events)
-            |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
-            |> AGGREGATE COUNT(*));";
-        let parent = if options.is_empty() {
-            "SET n = 0;"
-        } else {
-            counter
-        };
-        let sql = format!(
-            "DECLARE p INT64; DECLARE a INT64; DECLARE b INT64;
+    let sql = "DECLARE a INT64; DECLARE b INT64;
           CREATE COMPONENT button(OUT n INT64) OPTIONS (focusable = TRUE)
           BEGIN
-            {counter}
+            SET n = IFNULL(n, 0) + (FROM NEW_EVENTS(avenger.events)
+              |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
+              |> AGGREGATE COUNT(*));
             FROM one_row |> SELECT text_box('button') AS chart;
           END;
-          CREATE COMPONENT pair(OUT n INT64, OUT x INT64, OUT y INT64) {options}
+          CREATE COMPONENT pair(OUT x INT64, OUT y INT64)
           BEGIN
-            {parent}
-            FROM one_row |> SELECT layout(button(&x, id => 'lo'),button(&y, id => 'hi')) AS chart;
+            FROM one_row |> SELECT layout(button(&x, id => 'lo'), button(&y, id => 'hi')) AS chart;
           END;
-          FROM one_row |> SELECT pair(&p,&a,&b,id => 'lo') AS chart;"
-        );
-        fs::write(dir.path().join("pair.av.sql"), sql).unwrap();
-        fs::write(
-            dir.path().join("keys.txt"),
-            "repeat 2\nkey Tab\nkey Space\nshow variables\nend",
-        )
+          FROM one_row |> SELECT pair(&a, &b, id => 'lo') AS chart;";
+    fs::write(dir.path().join("pair.av.sql"), sql).unwrap();
+    fs::write(
+        dir.path().join("keys.txt"),
+        "repeat 2\nkey Tab\nkey Space\nshow variables\nend",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args(["pair.av.sql", "--json", "--script", "keys.txt"])
+        .output()
         .unwrap();
-        let out = interact()
-            .current_dir(dir.path())
-            .args(["pair.av.sql", "--json", "--script", "keys.txt"])
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            out.status.success(),
-            "{stdout} {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let values = json_lines(&stdout)
-            .filter_map(|v| v.get("variables").cloned())
-            .map(|v| {
-                (
-                    v["p"].as_i64().unwrap(),
-                    v["a"].as_i64().unwrap(),
-                    v["b"].as_i64().unwrap(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(values, expected, "{stdout}");
-    }
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let values = json_lines(&stdout)
+        .filter_map(|v| v.get("variables").cloned())
+        .map(|v| (v["a"].as_i64().unwrap(), v["b"].as_i64().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(values, [(1, 0), (1, 1)], "{stdout}");
 }

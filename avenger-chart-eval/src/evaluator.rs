@@ -141,9 +141,17 @@ impl EvaluatedPlot {
     }
 }
 
+/// A binding can change while its public id and panel stay the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FocusDefinition {
+    Component(Option<String>, String),
+    Tool(Option<String>, String),
+}
+
 /// A focusable tool on this plot. Its layers can also participate in nested tools.
 #[derive(Clone, Debug)]
 pub struct FocusTool {
+    pub definition: FocusDefinition,
     pub owner: avenger_chart::resolve::Occurrence,
     pub layers: Vec<usize>,
     pub ring: Option<FocusRing>,
@@ -1045,6 +1053,7 @@ impl ChartEvaluator {
                     .then(|| focus_ring(&styles[node], &own_widget_style(styles)))
                     .filter(|r| r.width > 0.);
                 focus_tools.push(FocusTool {
+                    definition: tool.definition.clone(),
                     owner: tool.owner.clone(),
                     layers: tool.layers.clone(),
                     ring,

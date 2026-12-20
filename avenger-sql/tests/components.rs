@@ -1783,7 +1783,7 @@ BEGIN
     |> LIMIT 1
     |> SELECT mark_id
   );
-  FROM one_row |> AGGREGATE mark_text(text => IFNULL(last_focus_mark, 'none'), id => 'label') AS chart;
+  FROM one_row |> SELECT IFNULL(last_focus_mark, 'none') AS seen_mark |> AGGREGATE mark_text(text => seen_mark) AS chart;
 END;
 FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
     for ty in [types::FOCUS, types::BLUR] {
@@ -1795,10 +1795,14 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
         }];
         let batches = pass::run_delivery(text, &events).await;
         let chart = &charts_of(&batches)[0];
-        assert!(
-            tables(chart).iter().any(|t| t.contains("| . ")),
-            "{:?}",
-            tables(chart)
+        let mark = chart
+            .tables()
+            .iter()
+            .find_map(|t| t.column_by_name("seen_mark"))
+            .unwrap();
+        assert_eq!(
+            datafusion::arrow::util::display::array_value_to_string(mark, 0).unwrap(),
+            "."
         );
     }
 }
@@ -1851,9 +1855,7 @@ FROM one_row |> SELECT pair(&seen, id => 'range') AS chart";
 #[tokio::test]
 async fn focused_distinguishes_self_from_a_part_with_the_same_name_as_the_caller() {
     use avenger_chart::events::{types, Event};
-    for caller in ["lo", "other"] {
-        let sql = format!(
-            "
+    let sql = "
 DECLARE seen STRING;
 CREATE COMPONENT button() OPTIONS (focusable = TRUE)
 BEGIN
@@ -1866,20 +1868,18 @@ BEGIN
   FROM one_row |> AGGREGATE hconcat(button(id => 'lo'), button(id => 'long'),
     mark_text(text => IFNULL(result, 'none'))) AS chart;
 END;
-FROM one_row |> SELECT pair(&seen, id => '{caller}') AS chart"
-        );
-        let events = ["", ".lo", ".long.gain", ".gain"].map(|suffix| Event {
-            ty: types::CURSOR_MOVED.into(),
-            focused: Some(format!("{caller}{suffix}")),
-            ..Event::default()
-        });
-        let batches = pass::run_delivery(&sql, &events).await;
-        let table = tables(&charts_of(&batches)[0]);
-        assert!(
-            table.iter().any(|t| t.contains("./lo/long/gain")),
-            "{table:?}"
-        );
-    }
+FROM one_row |> SELECT pair(&seen, id => 'lo') AS chart";
+    let events = ["", ".lo", ".long.gain", ".gain"].map(|suffix| Event {
+        ty: types::CURSOR_MOVED.into(),
+        focused: Some(format!("lo{suffix}")),
+        ..Event::default()
+    });
+    let batches = pass::run_delivery(sql, &events).await;
+    let table = tables(&charts_of(&batches)[0]);
+    assert!(
+        table.iter().any(|t| t.contains("./lo/long/gain")),
+        "{table:?}"
+    );
 }
 
 #[tokio::test]

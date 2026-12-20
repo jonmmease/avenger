@@ -140,11 +140,19 @@ impl ChartAppState {
     pub(crate) fn reconcile_controls(&mut self, widgets: Vec<EvaluatedWidget>, time: i64) {
         let had_widget = matches!(self.keyboard, Some(KeyboardFocus::Widget(_)));
         let old_editors = self.controls.set(widgets, &mut self.keyboard);
-        self.stops = crate::focus::stops(self);
-        let next = self
-            .keyboard
-            .clone()
-            .filter(|focus| self.stops.iter().any(|s| s.same(focus)));
+        let stops = crate::focus::stops(self);
+        let next = self.keyboard.clone().filter(|focus| {
+            let Some(next) = stops.iter().find(|s| s.focus.same(focus)) else {
+                return false;
+            };
+            // Native bindings were already reconciled by controls.set above.
+            had_widget
+                || self
+                    .stops
+                    .iter()
+                    .any(|old| old.focus.same(focus) && old.definition == next.definition)
+        });
+        self.stops = stops;
         if had_widget && next.is_none() {
             // A retired widget no longer has a binding to notify on the next input.
             self.capture.disarm();
@@ -160,6 +168,7 @@ impl ChartAppState {
             let old = old_editors.filter(|_| self.host_focused)?;
             self.stops
                 .iter()
+                .map(|s| &s.focus)
                 .find(|stop| {
                     let KeyboardFocus::Widget(f) = stop else {
                         return false;

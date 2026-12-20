@@ -49,6 +49,7 @@ pub fn key_event(key: Key, pressed: bool, text: Option<String>) -> WindowEvent {
 
 pub fn keyboard(key: Key, pressed: bool, text: Option<String>, repeat: bool) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat,
         key,
         state: if pressed {

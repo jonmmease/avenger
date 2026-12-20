@@ -2,8 +2,9 @@
 //! component or a widget holds. The widgets tool keeps the focus of the widgets here, through
 //! [`Host`], and the capture of the events moves the focus of the instances.
 
-use avenger_chart_eval::EvaluatedPlot;
+use avenger_chart_eval::{EvaluatedPlot, FocusDefinition, WidgetSpec};
 use avenger_widgets::{FocusHost, HostFocus, WidgetFocus};
+use std::sync::Arc;
 
 use crate::state::ChartAppState;
 
@@ -44,18 +45,40 @@ pub(crate) fn boxes<'a>(
         .filter(move |b| b.component.as_ref() == Some(owner) && visible(b.rect, b.clip))
 }
 
+/// Rebuilt with the layout and shared with hosts predicting queued Tab presses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stop {
+    pub focus: KeyboardFocus,
+    pub definition: Option<FocusDefinition>,
+    keys: KeyUse,
+}
+
 /// The first appearance of an owner fixes its position, even across inner facets.
-pub(crate) fn stops(state: &ChartAppState) -> Vec<KeyboardFocus> {
+pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
     let mut ordered = Vec::new();
     for b in &state.boxes {
         if let Some(owner) = component(b) {
-            ordered.push((b.traversal, KeyboardFocus::Instance(owner)));
+            ordered.push((
+                b.traversal,
+                Stop {
+                    focus: KeyboardFocus::Instance(owner),
+                    definition: b.definition.clone(),
+                    keys: KeyUse::Navigation,
+                },
+            ));
         }
     }
     for plot in &state.plots {
         if plot.input_bounds().is_some() {
             for tool in &plot.focus_tools {
-                ordered.push((plot.traversal, KeyboardFocus::Instance(tool.owner.clone())));
+                ordered.push((
+                    plot.traversal,
+                    Stop {
+                        focus: KeyboardFocus::Instance(tool.owner.clone()),
+                        definition: Some(tool.definition.clone()),
+                        keys: KeyUse::Navigation,
+                    },
+                ));
             }
         }
     }
@@ -63,10 +86,20 @@ pub(crate) fn stops(state: &ChartAppState) -> Vec<KeyboardFocus> {
         if visible_widget(w) && state.controls.list.can_focus(widget, state) {
             ordered.push((
                 w.traversal,
-                KeyboardFocus::Widget(WidgetFocus {
-                    widget,
-                    visible: true,
-                }),
+                Stop {
+                    focus: KeyboardFocus::Widget(WidgetFocus {
+                        widget,
+                        visible: true,
+                    }),
+                    definition: None,
+                    keys: match w.spec {
+                        WidgetSpec::TextInput { .. } => KeyUse::Text,
+                        WidgetSpec::Slider { .. } | WidgetSpec::RangeSlider { .. } => {
+                            KeyUse::Navigation
+                        }
+                        _ => KeyUse::Other,
+                    },
+                },
             ));
         }
     }
@@ -74,7 +107,7 @@ pub(crate) fn stops(state: &ChartAppState) -> Vec<KeyboardFocus> {
     let mut seen = std::collections::HashSet::new();
     ordered
         .into_iter()
-        .filter_map(|(_, stop)| match &stop {
+        .filter_map(|(_, stop)| match &stop.focus {
             KeyboardFocus::Instance(owner) if !seen.insert(owner.clone()) => None,
             _ => Some(stop),
         })
@@ -119,7 +152,7 @@ impl KeyboardFocus {
 
 fn position(state: &ChartAppState) -> Option<usize> {
     let focus = state.keyboard.as_ref()?;
-    state.stops.iter().position(|s| s.same(focus))
+    state.stops.iter().position(|s| s.focus.same(focus))
 }
 
 fn destination(count: usize, current: Option<usize>, forward: bool) -> Option<usize> {
@@ -135,6 +168,7 @@ pub(crate) fn next(state: &ChartAppState, forward: bool) -> Option<&KeyboardFocu
     state
         .stops
         .get(destination(state.stops.len(), position(state), forward)?)
+        .map(|s| &s.focus)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +192,7 @@ pub struct KeptKeys {
     pub text_input: bool,
     /// The focused control uses Home, End and page navigation keys.
     pub navigation: bool,
-    stops: Vec<KeyUse>,
+    stops: Arc<[Stop]>,
     current: Option<usize>,
 }
 
@@ -166,7 +200,7 @@ impl KeptKeys {
     fn select(&mut self, current: Option<usize>) {
         self.current = current;
         self.focused = current.is_some();
-        let kind = current.map(|i| self.stops[i]);
+        let kind = current.map(|i| self.stops[i].keys);
         self.text_input = kind == Some(KeyUse::Text);
         self.navigation = kind == Some(KeyUse::Navigation);
         self.tab = destination(self.stops.len(), current, true).is_some();
@@ -185,21 +219,8 @@ impl KeptKeys {
 }
 
 pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
-    use avenger_chart_eval::WidgetSpec;
-    let stops = state
-        .stops
-        .iter()
-        .map(|stop| match stop {
-            KeyboardFocus::Instance(_) => KeyUse::Navigation,
-            KeyboardFocus::Widget(f) => match state.widgets()[f.widget].spec {
-                WidgetSpec::TextInput { .. } => KeyUse::Text,
-                WidgetSpec::Slider { .. } | WidgetSpec::RangeSlider { .. } => KeyUse::Navigation,
-                _ => KeyUse::Other,
-            },
-        })
-        .collect();
     let mut keys = KeptKeys {
-        stops,
+        stops: state.stops.clone(),
         ..KeptKeys::default()
     };
     keys.select(position(state));
@@ -234,7 +255,7 @@ impl FocusHost<ChartAppState> for Host {
         }
     }
 
-    fn canceled_key(&self, app: &ChartAppState, key: avenger_eventstream::window::Key) -> bool {
+    fn canceled_key(&self, app: &ChartAppState, key: &avenger_eventstream::window::KeyId) -> bool {
         app.capture.canceled(key)
     }
 }

@@ -287,6 +287,7 @@ fn left(state: ElementState) -> WindowEvent {
 
 fn press(key: Key, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key,
         state,
@@ -301,6 +302,7 @@ fn typing(key: Key, text: Option<char>) -> WindowEvent {
         None => RELEASED,
     };
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key,
         state,

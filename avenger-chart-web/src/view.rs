@@ -1648,6 +1648,10 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
     if let Some(mut event) = input::key(&name, state) {
         if let WindowEvent::KeyboardInput(k) = &mut event {
             k.repeat = keyboard.repeat();
+            let code = keyboard.code();
+            if !code.is_empty() && code != "Unidentified" {
+                k.physical = Some(code.into());
+            }
         }
         push(view, Input::WithModifiers(event, modifiers));
     }

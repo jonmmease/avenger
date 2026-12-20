@@ -122,6 +122,7 @@ pub fn key(key: &str, state: ElementState) -> Option<WindowEvent> {
         _ => None,
     };
     Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
         repeat: false,
         key,
         state,
