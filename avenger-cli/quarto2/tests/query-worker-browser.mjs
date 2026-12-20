@@ -71,6 +71,7 @@ try {
     if (mode === "packaged") {
       await report("signal");
       await report("layout");
+      await report("dropdown");
     }
     if (process.env.STRESS) {
       await report("flights");
@@ -291,6 +292,29 @@ async function report(name) {
         return charts[i].updates > previous[i] && charts[2].updates > previous[2];
       }, { previous, i });
     }
+  }
+  if (name === "dropdown") {
+    const fields = page.locator("avenger-chart canvas");
+    const active = label => page.waitForFunction(text => {
+      const field = document.querySelector('canvas[aria-expanded="true"]');
+      return field && document.getElementById(field.getAttribute("aria-activedescendant"))?.textContent === text;
+    }, label);
+    await fields.first().click({ position: { x: 65, y: 50 } });
+    await active("New York");
+    assert.equal(await page.locator('[role=option][aria-selected=true]').textContent(), "New York");
+    await page.keyboard.press("ArrowDown");
+    await active("Seattle");
+    assert.equal(await fields.first().getAttribute("aria-label"), "Destination");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector('canvas[aria-description="Seattle"]'));
+    await fields.last().click({ position: { x: 65, y: 18 } });
+    await page.keyboard.press("End");
+    await active("100");
+    assert.equal(await fields.last().getAttribute("aria-label"), "n");
+    assert.ok(await page.locator("[role=option]").count() < 20);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector('[aria-expanded=true]'));
+    assert.equal(await fields.last().getAttribute("aria-description"), "1");
   }
   if (name === "frames") await page.waitForFunction(() => draws >= 10);
   const slider = name === "widgets" || name === "heavy";
