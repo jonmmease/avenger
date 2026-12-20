@@ -9965,3 +9965,36 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
         assert_eq!(scheduled(&graph, "editor.finished").to_string(), "C");
     }
 }
+
+#[tokio::test]
+async fn hsv_color_conversions_survive_baking() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "DECLARE swatch STRING;
+        SET swatch = (FROM NEW_EVENTS(avenger.events)
+          |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1
+          |> EXTEND COLOR_TO_HSV(mark_id) AS c
+          |> SELECT CONCAT(COLOR_HEX(mark_id), '/', COLOR_FROM_HSV(c.h,c.s,c.v,c.a)));
+        FROM one_row |> SELECT text_box(swatch) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (name, expected) in [
+            ("blue", Some("#0000ff/#0000ff")),
+            ("#abc8", Some("#aabbcc88/#aabbcc88")),
+            ("bad!", None),
+        ] {
+            deliver_input(
+                &graph,
+                frame(&[Event {
+                    ty: types::ACTIVATE.into(),
+                    mark_id: Some(name.into()),
+                    ..Default::default()
+                }]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(scheduled(&graph, "swatch").try_as_str().flatten(), expected);
+        }
+    }
+}

@@ -1374,6 +1374,21 @@ FROM one_row
   `item` sizes the entire child including its guides. For example,
   `layout(item(rail, flex_grow => 1), label)` lets the rail use spare width.
 
+## Color conversions
+
+`COLOR_HEX(color)` parses a supported CSS color and returns lowercase
+`#rrggbb` or `#rrggbbaa`. Alpha comes last. Opaque colors use six digits.
+
+`COLOR_TO_HSV(color)` returns a struct with fields `h`, `s`, `v` and `a`.
+Hue is in degrees and is zero for gray. Saturation, brightness and alpha
+range from 0 to 1. `COLOR_FROM_HSV(h, s, v[, a])` returns a hex string
+and defaults to full opacity. Hue wraps every 360 degrees. Invalid colors
+and out-of-range unit channels return NULL.
+
+The [color field](../examples/popups/color-field.av.sql) draws a saturation
+ramp under a black overlay of increasing opacity. Tab moves between the
+palette and the field. Arrow keys change the focused part.
+
 ## Drawing in canvas coordinates
 
 Use `mark_canvas_rect`, `mark_canvas_rule`, `mark_canvas_symbol`, `mark_canvas_line`,

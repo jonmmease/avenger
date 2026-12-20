@@ -24,6 +24,7 @@ farmhash2 = "1.1.5"
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart", features = ["functions"] }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
+avenger-color = { path = "../avenger-color" }
 avenger-datafusion-group-rows = { path = "../avenger-datafusion-group-rows" }
 avenger-datafusion-if = { path = "../avenger-datafusion-if" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }

@@ -3190,6 +3190,34 @@ shot changed.png",
 }
 
 #[test]
+fn color_field_and_palette_each_have_one_independent_keyboard_stop() {
+    let trace = replay_at(
+        include_str!("../../examples/popups/color-field.av.sql"),
+        r#"key Tab
+key ArrowRight
+key ArrowUp
+key Tab
+key ArrowRight
+key ArrowDown
+show variables
+move 30 115
+down
+move 220 175 over 5f
+up
+show variables"#,
+        &["--size", "320x300"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert_eq!(vars[0]["hue"], 60);
+    assert_eq!(vars[0]["saturation"], 61);
+    assert_eq!(vars[0]["brightness"], 79);
+    assert_eq!(vars[1]["hue"], 60);
+    assert!(vars[1]["saturation"].as_i64().unwrap() > 80);
+    assert!(vars[1]["brightness"].as_i64().unwrap() < 40);
+    assert_eq!(vars[1]["plane.dragging"], false);
+}
+
+#[test]
 fn controlled_text_keeps_the_caret_until_an_explicit_reset() {
     let trace = replay(
         include_str!("../../examples/popups/reset.av.sql"),
