@@ -86,6 +86,7 @@ use crate::{
 };
 
 mod blocked;
+mod empty;
 mod streams;
 mod tuples;
 mod writers;
@@ -1026,7 +1027,8 @@ pub struct ChartGraph {
     selections: Vec<ChartSelection>,
     variables: Vec<ChartVariable>,
     /// One execution plan per eligible multi-target SET, keyed by its first value.
-    tuples: BTreeMap<usize, tuples::Tuple>,
+    tuples: Arc<BTreeMap<usize, tuples::Tuple>>,
+    empty: Arc<BTreeMap<usize, empty::Empty>>,
     values: Vec<Value>,
     /// The temporary tables with a schedule, in the order of their statements.
     tables: Vec<Table>,
@@ -1166,7 +1168,8 @@ impl ChartGraph {
             charts,
             selections,
             variables: Vec::new(),
-            tuples: BTreeMap::new(),
+            tuples: Arc::default(),
+            empty: Arc::default(),
             values: Vec::new(),
             tables: Vec::new(),
             params,
@@ -1296,7 +1299,8 @@ impl ChartGraph {
             });
             plans.push(plan);
         }
-        self.tuples = tuples::compile(&self.values, store, state)?;
+        self.empty = Arc::new(empty::compile(&self.values));
+        self.tuples = Arc::new(tuples::compile(&self.values, store, state)?);
         self.variables = variables;
         self.bind_streams();
         Ok(self)
@@ -2140,7 +2144,8 @@ impl ChartGraph {
             charts,
             selections,
             variables,
-            tuples: tuples::compile(&values, &store, state)?,
+            empty: Arc::new(empty::compile(&values)),
+            tuples: Arc::new(tuples::compile(&values, &store, state)?),
             values,
             tables: scheduled,
             params: ParamValues::Map(HashMap::new()),
@@ -3188,6 +3193,9 @@ impl ChartGraph {
                         group.iter().any(|v| d.values.contains_key(&v.placeholder))
                     })
                 });
+                let empty = read
+                    .as_ref()
+                    .and_then(|binding| self.empty.get(&position)?.result(binding));
                 let next = if let Some(tuple) = tuple {
                     let inputs = Self::statement_inputs(&tuple.graph, &params, &selections);
                     let run = crate::run::run(&tuple.graph, &inputs, statement_time).await?;
@@ -3198,13 +3206,19 @@ impl ChartGraph {
                         let seeded = handoff
                             .as_ref()
                             .and_then(|d| d.values.get(&self.values[position].placeholder));
-                        next.push(match seeded {
-                            Some(v) => v.clone(),
-                            None => {
-                                self.computed(position, &params, &selections, statement_time)
-                                    .await?
+                        let cached = seeded.or_else(|| empty.and_then(|entry| entry.get()));
+                        let result = if let Some(value) = cached {
+                            value.clone()
+                        } else {
+                            let value = self
+                                .computed(position, &params, &selections, statement_time)
+                                .await?;
+                            if let Some(entry) = empty.filter(|_| value.size() <= 64 * 1024) {
+                                let _ = entry.set(value.clone());
                             }
-                        });
+                            value
+                        };
+                        next.push(result);
                     }
                     next
                 };

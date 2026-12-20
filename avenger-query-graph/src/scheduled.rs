@@ -148,6 +148,17 @@ pub(crate) struct Binding<'a> {
 }
 
 impl Binding<'_> {
+    /// Check the entire unread interval, including earlier failed deliveries.
+    pub(crate) fn excludes(&self, types: &std::collections::BTreeSet<String>) -> bool {
+        use datafusion::arrow::array::StringArray;
+        self.reader.slot.lock().unwrap().iter().all(|batch| {
+            batch
+                .column_by_name(avenger_chart::events::TYPE)
+                .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+                .is_some_and(|kinds| kinds.iter().flatten().all(|kind| !types.contains(kind)))
+        })
+    }
+
     pub fn commit(self) {
         self.reader.set_read(self.end);
     }
