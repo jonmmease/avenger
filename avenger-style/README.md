@@ -456,6 +456,25 @@ A custom property computes at the node that declares it, with the custom propert
 
 `ComputedStyles::needs_update` tells whether a render at new host inputs needs new styles: when the preferences or the host theme change, or when a condition changes its outcome. A resize within a breakpoint keeps the styles, so a renderer computes them again only when the host box crosses a breakpoint. Two `StyleTree`s are equal when their nodes have the same elements, ids, classes, attributes, inline styles, and places, so a renderer that builds the tree of an updated chart keeps the old computed styles when the trees are equal and the cascade and the host inputs are the same. On the tree of `examples/cascade_bench.rs`, the comparison takes about 1% of the time of `Cascade::compute`.
 
+## Color picker
+
+Use `component[module="avenger.controls"][type=color_picker]` to scope
+rules to the picker. Style `layout#trigger` and `layout.popup-panel` for
+the two surfaces, `layout#popup` for the content and `text-box#caption`
+and `text-box#value` for the labels. The palette draws an outline at
+`mark[role=color-cursor]`. Keep stroke changes on this mark so moving the
+cursor leaves the swatches in place.
+
+```css
+component#picker layout#trigger { border-color: #46649b; }
+component#picker text-box#value { font-weight: bold; }
+component#picker mark[role=color-cursor] { stroke: #46649b; }
+```
+
+A host below 155 px tall uses two compact rails in place of the saturation
+and brightness field. Keep the base stylesheet's display rules when
+customizing the picker so Tab reaches the visible controls.
+
 ## Palettes
 
 A palette is a named list of colors for the scales of colors, which the `scheme` property names, with an optional count and `reverse`. The built-in palettes are the color schemes of Vega 6 and `okabe-ito`, and they interpolate in sRGB:

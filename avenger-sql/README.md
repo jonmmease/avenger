@@ -215,6 +215,25 @@ Click a circle or label, or Tab to the group and use the arrow keys. Right and D
 
 The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
 
+Use `color_picker` to edit a CSS color in a string variable. In the
+[orders example](../examples/color-picker/orders.av.sql), the left half of
+the sample keeps the saved color while the right half previews the edit.
+The bars change when you choose Apply.
+
+```sql
+IMPORT MODULE avenger.controls.color_picker;
+DECLARE ink STRING DEFAULT 'steelblue';
+
+FROM one_row
+|> SELECT color_picker(&ink, title => 'Bar color', alpha => TRUE,
+                       clear_label => 'Automatic') AS chart;
+```
+
+To restrict choices, set `allow_custom => FALSE` and pass a `palette`.
+The [brand example](../examples/color-picker/brand.av.sql) commits a swatch
+as soon as you select it. See [Color picker](SPEC.md#color-picker) for
+keyboard controls, opacity and clearing.
+
 Use `dropdown` to show a single choice in a compact field. Open it with a click, Enter, Space or an arrow key. Type the start of a label to find it. Arrow keys, Home, End and Page Up or Page Down move the cursor. Click a row or press Enter or Space to commit. Tab, Escape and a click outside dismiss the preview without writing.
 
 ```sql

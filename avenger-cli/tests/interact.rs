@@ -3190,6 +3190,141 @@ shot changed.png",
 }
 
 #[test]
+fn color_picker_previews_edits_until_confirmation_and_preserves_equivalent_colors() {
+    let trace = replay_at(
+        r#"IMPORT MODULE avenger.controls.color_picker;
+        DECLARE ink STRING DEFAULT 'red';
+        FROM one_row |> SELECT color_picker(&ink, palette => ['red', '#F00', 'blue'],
+            alpha => TRUE, clear_label => 'Automatic', id => 'pick') AS chart;"#,
+        r#"key Tab
+key Enter
+key Enter
+show variables
+key Enter
+key ArrowRight
+show variables
+key Escape
+show variables
+key Enter
+key Tab
+key Tab
+key Tab
+key Tab
+type "f000"
+key Enter
+show variables
+key Enter
+key Tab
+key Tab
+key Tab
+key Tab
+type "xy"
+key Enter
+show variables
+key Tab
+key Enter
+show variables
+key Tab
+key Tab
+key Enter
+show variables"#,
+        &["--size", "440x480"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert_eq!(vars[0]["ink"], "red");
+    assert_eq!(
+        vars[0]["pick.colors"],
+        serde_json::json!(["#ff0000", "#0000ff"])
+    );
+    assert_eq!(vars[1]["pick.draft"]["paint"], "#0000ff");
+    assert_eq!(vars[1]["ink"], "red");
+    assert!(vars[2]["pick.draft"].is_null());
+    assert_eq!(vars[2]["ink"], "red");
+    assert_eq!(vars[3]["ink"], "#ff000000");
+    assert_eq!(vars[4]["pick.draft"]["line"], "xy");
+    assert_eq!(vars[4]["pick.draft"]["valid"], false);
+    assert_eq!(vars[5]["ink"], "#ff000000");
+    assert!(vars[5]["pick.draft"]["paint"].is_null());
+    assert!(vars[6]["ink"].is_null());
+    assert!(vars[6]["pick.draft"].is_null());
+}
+
+#[test]
+fn color_picker_drag_supersedes_the_last_swatch_and_apply_keeps_opacity() {
+    let trace = replay_at(
+        r#"IMPORT MODULE avenger.controls.color_picker;
+        DECLARE ink STRING DEFAULT '#356ad4';
+        FROM one_row |> SELECT color_picker(&ink, alpha => TRUE, id => 'pick') AS chart;"#,
+        r#"key Tab
+key Enter
+click 32 90
+show variables
+move 60 170
+down
+move 145 206 over 4f
+up
+show variables
+click 115 315
+show variables
+click 225 389
+show variables"#,
+        &["--size", "440x480"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert_eq!(vars[0]["pick.draft"]["paint"], "#1e293b");
+    assert_ne!(
+        vars[1]["pick.draft"]["paint"],
+        vars[0]["pick.draft"]["paint"]
+    );
+    assert!(vars[1]["pick.draft"]["drag"].is_null());
+    assert_eq!(vars[2]["ink"], "#356ad4");
+    let paint = vars[2]["pick.draft"]["paint"].as_str().unwrap();
+    assert_eq!(paint.len(), 9);
+    assert_eq!(&paint[..7], vars[1]["pick.draft"]["paint"]);
+    assert_eq!(vars[3]["ink"], paint);
+}
+
+#[test]
+fn color_picker_uses_compact_rails_in_a_short_host() {
+    let trace = replay_at(
+        r#"IMPORT MODULE avenger.controls.color_picker;
+        DECLARE ink STRING;
+        FROM one_row |> SELECT color_picker(&ink, palette => [], id => 'pick') AS chart;"#,
+        r#"key Tab
+key Enter
+show variables
+key Home
+key Tab
+key End
+key Enter
+show variables
+show events"#,
+        &["--size", "262x64"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert!(vars[0]["ink"].is_null());
+    assert_eq!(vars[0]["pick.draft"]["line"], "");
+    assert_eq!(vars[1]["ink"], "#ffffff");
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    assert!(events.iter().any(|e| e["mark"] == "pick.saturation"));
+    assert!(events.iter().any(|e| e["mark"] == "pick.brightness"));
+}
+
+#[test]
+fn color_picker_palette_only_browses_without_committing_until_space() {
+    let trace = replay_at(
+        include_str!("../../examples/color-picker/brand.av.sql"),
+        "key Tab\nkey Enter\nkey ArrowRight\nshow variables\nkey Space\nshow variables",
+        &["--size", "360x240"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert_eq!(vars[0]["brand"], "teal");
+    assert_eq!(vars[0]["brand_color.draft"]["idx"], 2);
+    assert_eq!(vars[1]["brand"], "#0284c7");
+    assert!(vars[1]["brand_color.draft"].is_null());
+}
+
+#[test]
 fn color_field_and_palette_each_have_one_independent_keyboard_stop() {
     let trace = replay_at(
         include_str!("../../examples/popups/color-field.av.sql"),

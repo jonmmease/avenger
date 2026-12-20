@@ -371,3 +371,31 @@ layout.button:disabled, layout.popup-trigger:disabled {
   }
   layout.button:disabled, layout.popup-trigger:disabled { border-color: GrayText !important; }
 }
+
+/* Color picker */
+component[module="avenger.controls"][type=color_picker] layout.popup-trigger { width: 262px; min-height: 40px; border-radius: 8px; }
+component[module="avenger.controls"][type=color_picker] layout.popup-panel { width: 262px; border-radius: 8px; }
+component[module="avenger.controls"][type=color_picker] layout#popup { width: 260px; }
+component[module="avenger.controls"][type=color_picker] text-box { font-size: 13px; }
+component[module="avenger.controls"][type=color_picker] text-box#hex_label { width: 42px; }
+component[module="avenger.controls"][type=color_picker] layout#apply { background: env(accent, #2465ad); }
+component[module="avenger.controls"][type=color_picker] layout#apply:disabled { background: color-mix(in srgb, env(foreground, black) 40%, env(background, white)); border-color: transparent; }
+component[module="avenger.controls"][type=color_picker] layout#apply text-box { color: contrast-color(env(accent, #2465ad)); }
+component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: env(accent, #2465ad); stroke-width: 2px; }
+component[module="avenger.controls"][type=color_picker] layout.color-readout { flex: 1 1 0px; min-width: 0px; }
+component[module="avenger.controls"][type=color_picker] layout.button { min-height: 32px; align-items: center; }
+component[module="avenger.controls"][type=color_picker] layout#clear { padding: 4px; border-width: 0; min-width: 0px; max-width: 240px; }
+component[module="avenger.controls"][type=color_picker] layout#clear text-box { min-width: 0px; }
+@container (width < 262px) {
+  component[module="avenger.controls"][type=color_picker] layout#clear { max-width: 145px; }
+  component[module="avenger.controls"][type=color_picker] layout#popup { min-width: 0px; }
+}
+component[module="avenger.controls"][type=color_picker] component.compact { display: none; }
+@container (height < 155px) {
+  component[module="avenger.controls"][type=color_picker] component#field { display: none; }
+  component[module="avenger.controls"][type=color_picker] component.compact { display: block; }
+}
+@media (forced-colors: active) {
+  component[module="avenger.controls"][type=color_picker] layout#apply text-box { color: CanvasText !important; }
+  component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: Highlight !important; }
+}

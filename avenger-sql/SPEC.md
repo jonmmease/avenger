@@ -867,6 +867,45 @@ FROM penguins
 |> AGGREGATE mark_bar(x => bin(flipper_length_mm, maxbins => bins), y => COUNT(*)) AS chart
 ```
 
+### Color picker
+
+Import `avenger.controls.color_picker` and call `color_picker(&ink)` with a
+`STRING` variable. The picker reads CSS colors with `COLOR_HEX`. A changed
+color writes lowercase `#rrggbb` or `#rrggbbaa` with alpha last. Selecting
+the same color keeps the original spelling, so choosing `#f00` when `ink`
+contains `'red'` leaves it as `'red'`.
+
+| Option | Effect |
+| --- | --- |
+| `palette` | An ordered array of CSS colors. NULL uses 16 swatches. An empty array hides the palette. The first of several equivalent colors wins. NULL and invalid entries report their zero-based offset. |
+| `title` | Caption above the field. Defaults to the variable name. An empty string hides it. |
+| `allow_custom` | Defaults to TRUE. FALSE requires a nonempty palette and commits immediately on selection. A current value outside the palette stays visible. |
+| `alpha` | TRUE shows the opacity rail. A translucent current color or swatch also enables opacity editing. |
+| `clear_label` | A nonblank label offers a choice that writes NULL. Omit it to hide this action. |
+| `disabled` | TRUE keeps the current value visible and skips the picker in keyboard navigation. |
+
+Click the field or press Enter or Space to open it. Tab and Shift+Tab move
+between controls. Arrows browse swatches. In palette-only mode, click or
+press Enter or Space to select one. In custom mode, preview a swatch or
+drag horizontally for saturation and vertically for brightness. Use the
+hue rail to change the hue. On a short canvas, separate S and V rails
+replace the two-dimensional field. Arrows step by one degree or percentage
+point. Page Up and Page Down step by ten. Home and End reach the limits.
+
+The hex field accepts three or six digits with an optional `#`. When
+opacity is available it also accepts four or eight digits. Invalid edits
+keep the last valid preview and disable Apply. Choose Apply or press Enter
+in the hex field to commit. Cancel, Escape, leaving the popup or clicking
+outside discards the draft. Clearing in custom mode also needs confirmation.
+
+A slashed sample means NULL. A transparent color such as `#ff000000`
+retains its RGB channels and remains distinct from NULL. An invalid
+incoming string shows a warning and remains editable. Opening the picker
+leaves both unset and invalid inputs unchanged.
+
+See [Orders](../examples/color-picker/orders.av.sql) for a hosted picker and
+[Brand](../examples/color-picker/brand.av.sql) for a restricted palette.
+
 ### Text input
 
 `text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to the variable name. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. The component ID identifies the field in focus events. Style the whole control with `component[type=text_input]` and use `layout#editor` inside it for the field background, border and padding. See the [CSS example](../avenger-style/README.md#text-input).

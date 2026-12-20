@@ -9998,3 +9998,55 @@ async fn hsv_color_conversions_survive_baking() {
         }
     }
 }
+
+#[tokio::test]
+async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(
+            CHART,
+            include_str!("../../examples/color-picker/orders.av.sql"),
+        )
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        let row = |kind: &str, part: &str, session: &str, text: Option<&str>| Event {
+            ty: kind.into(),
+            mark_id: Some(format!("picker.{part}")),
+            popup_session: Some(session.into()),
+            key_texts: text.into_iter().map(|s| Some(s.to_owned())).collect(),
+            tool_recipients: Some(vec![]),
+            ..Default::default()
+        };
+        let open = |s| row(types::POPUP_OPEN, "trigger", s, None);
+        let apply = |s| row(types::ACTIVATE, "actions.apply", s, None);
+        let edit = |s, line| row(types::INPUT, "actions.hex", s, Some(line));
+        deliver_input(
+            &graph,
+            frame(&[open("A"), edit("A", "abc"), edit("A", "xy"), apply("A")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "ink").to_string(), "#356ad4");
+        deliver_input(
+            &graph,
+            frame(&[edit("A", "f000"), apply("A"), edit("A", "fff"), apply("A")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "ink").to_string(), "#ff000000");
+        assert_eq!(scheduled(&graph, "picker.finished").to_string(), "A");
+
+        deliver_input(
+            &graph,
+            frame(&[open("B"), edit("B", "12345678"), apply("A")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "ink").to_string(), "#ff000000");
+        deliver_input(&graph, frame(&[apply("B")])).await.unwrap();
+        assert_eq!(scheduled(&graph, "ink").to_string(), "#12345678");
+    }
+}
