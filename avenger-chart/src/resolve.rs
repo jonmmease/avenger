@@ -1702,7 +1702,6 @@ fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::dat
             let variable = chart.variables().iter().find(|v| v.name == name)?;
             chart.value(variable.initial.as_ref()?).data_type().clone()
         }
-        Kind::Checkbox(_) => DataType::Boolean,
         _ => {
             let values = match widget.domain()? {
                 Domain::Explicit(values) => values,
@@ -1827,6 +1826,20 @@ fn member_widget<'a>(tree: &Tree<'a>, member: &WidgetMember) -> &'a proto::Widge
         .expect("a member is a declaration of the tree")
 }
 
+impl proto::widget::Kind {
+    /// The field name used in validation paths and the CSS widget type selector.
+    pub fn field_name(&self) -> &'static str {
+        match self {
+            Self::Slider(_) => "slider",
+            Self::RangeSlider(_) => "range_slider",
+            Self::Radio(_) => "radio",
+            Self::Checkboxes(_) => "checkboxes",
+            Self::TextInput(_) => "text_input",
+            Self::Mode(_) => "mode",
+        }
+    }
+}
+
 impl proto::Widget {
     /// The variable set by the widget, or None for mode controls.
     pub fn variable(&self) -> Option<&str> {
@@ -1836,7 +1849,6 @@ impl proto::Widget {
             Kind::RangeSlider(w) => &w.variable,
             Kind::Radio(w) => &w.variable,
             Kind::Checkboxes(w) => &w.variable,
-            Kind::Checkbox(w) => &w.variable,
             Kind::TextInput(w) => &w.variable,
             Kind::Mode(_) => return None,
         })
@@ -1885,7 +1897,7 @@ impl proto::Widget {
         )
     }
 
-    /// The domain of the widget's kind, or `None` for a check box or a mode widget, which have
+    /// The domain of the widget's kind, or `None` for a text input or a mode widget, which have
     /// none.
     pub fn domain(&self) -> Option<&proto::widget_domain::Domain> {
         use proto::widget::Kind;
@@ -1894,7 +1906,7 @@ impl proto::Widget {
             Kind::RangeSlider(slider) => slider.domain.as_ref(),
             Kind::Radio(radio) => radio.domain.as_ref(),
             Kind::Checkboxes(checkboxes) => checkboxes.domain.as_ref(),
-            Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_) => None,
+            Kind::TextInput(_) | Kind::Mode(_) => None,
         };
         domain?.domain.as_ref()
     }

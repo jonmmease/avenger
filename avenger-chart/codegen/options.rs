@@ -55,7 +55,7 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
 
 /// The widget functions set the kind, target and domain. The enclosing
 /// `item()` supplies placement. The remaining fields are widget options.
-pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
+pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
     (
         "Widget",
         &[
@@ -63,7 +63,6 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
             "range_slider",
             "radio",
             "checkboxes",
-            "checkbox",
             "text_input",
             "mode",
         ],
@@ -72,7 +71,6 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
     ("RangeSliderWidget", &["target", "domain"]),
     ("RadioWidget", &["target", "domain"]),
     ("CheckboxesWidget", &["target", "domain"]),
-    ("CheckboxWidget", &["target"]),
     ("TextInputWidget", &["target", "submissions"]),
 ];
 

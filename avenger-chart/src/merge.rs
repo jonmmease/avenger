@@ -378,7 +378,7 @@ pub(crate) fn merge_widget(
             Kind::RangeSlider(slider) => slider.domain.take(),
             Kind::Radio(radio) => radio.domain.take(),
             Kind::Checkboxes(checkboxes) => checkboxes.domain.take(),
-            Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_) => None,
+            Kind::TextInput(_) | Kind::Mode(_) => None,
         }
     };
     let restore =
@@ -388,7 +388,7 @@ pub(crate) fn merge_widget(
             Some(Kind::RangeSlider(slider)) => slider.domain = value,
             Some(Kind::Radio(radio)) => radio.domain = value,
             Some(Kind::Checkboxes(checkboxes)) => checkboxes.domain = value,
-            Some(Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_)) | None => {}
+            Some(Kind::TextInput(_) | Kind::Mode(_)) | None => {}
         };
     let mut rest = other.clone();
     let other_domain = domain(&mut rest);
@@ -430,7 +430,7 @@ fn merge_widget_domain(
             };
             summary.merge_fields(&other, same, "domain")
         }
-        // A check box has no domain, and a valid widget of another kind has one.
+        // Text inputs and mode widgets have no domain.
         _ => Ok(()),
     }
 }

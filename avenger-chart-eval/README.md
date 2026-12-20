@@ -121,10 +121,9 @@ font, the color of the text, and with `accent-color`, the color of the checked a
 
 A mode widget reflects its group or toggle. A value widget displays its variable. A slider sets
 the value at its thumb in the type of the variable, a range slider a struct of `low` and `high`, a
-radio group its chosen item, or a null for the item that clears, a check box list a list of its
-checked items in the order of its domain, and a check box a Boolean. A null draws no value: a
-slider at the start of its domain, a range slider at its ends, a check box list without a checked
-item, and a check box unchecked. The extent of a slider holds a first value outside its domain, a
+radio group its chosen item or null, and a checkbox list its checked items in domain order.
+For a null variable a slider starts at the minimum, a range slider spans the domain, and a
+checkbox list starts with no checked items. The extent of a slider holds a first value outside its domain, a
 radio group draws no chosen item for a value that is no item, and a check box list checks the
 items of its domain that the list holds. `EvaluatedChart::widgets` holds each
 widget that draws, with its id, its target, its spec, its style, and the rectangle of its

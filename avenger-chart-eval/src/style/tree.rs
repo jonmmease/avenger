@@ -309,7 +309,7 @@ pub(crate) fn build(
         };
         let node = existing.unwrap_or_else(|| tree.add(parent, Element::Widget));
         if let Some(kind) = &group.widget.kind {
-            tree.set_attribute(node, "type", crate::widgets::kind_name(kind));
+            tree.set_attribute(node, "type", kind.field_name());
         }
         identify(&mut tree, node, &group.widget.id, &group.widget.classes);
         if matches!(group.members[0].site, WidgetSite::Plot(_)) {
@@ -656,7 +656,7 @@ fn widget_nodes(tree: &mut Styled, widget: NodeId, kind: Option<&widget::Kind>) 
                 nodes.label = Some(tree.add(widget, Element::Label));
             }
         }
-        Some(widget::Kind::Checkbox(_) | widget::Kind::TextInput(_)) | None => {}
+        Some(widget::Kind::TextInput(_)) | None => {}
     }
     nodes
 }

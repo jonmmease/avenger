@@ -172,21 +172,16 @@ fn widgets_share_a_row_until_their_side_is_full() {
     let slider = Widget::slider(SliderWidget::new("weight", fit("weight")).step(100.0))
         .id("weight")
         .title("Weight at least");
-    let checkbox = |key: &str, checkbox: CheckboxWidgetBuilder, title: &str| {
-        Widget::checkbox(checkbox).id(key).title(title)
-    };
-    let eight = CheckboxWidget::new("eight");
-    let japan = CheckboxWidget::new("japan");
     let chart = cars_with(
         vec![
             slider,
-            checkbox("eight", eight, "Eight cylinders"),
-            checkbox("japan", japan, "Japan only"),
+            Widget::text_input(TextInputWidget::new("make")).width(120.0),
+            Widget::text_input(TextInputWidget::new("model")).width(120.0),
         ],
         vec![
             Variable::new("weight", 1613.0),
-            Variable::new("eight", false),
-            Variable::new("japan", false),
+            Variable::new("make", ""),
+            Variable::new("model", ""),
         ],
         None,
     );
@@ -203,8 +198,8 @@ fn widgets_share_a_row_until_their_side_is_full() {
         panic!("three widgets: {:#?}", wide.widgets);
     };
     assert!(first == second && second == third, "{:?}", rows(&wide));
-    let [slider, eight, _] = [0, 1, 2].map(|index| wide.widgets[index].rect);
-    assert!(eight[0] >= slider[0] + slider[2], "{eight:?} {slider:?}");
+    let [slider, make, _] = [0, 1, 2].map(|index| wide.widgets[index].rect);
+    assert!(make[0] >= slider[0] + slider[2], "{make:?} {slider:?}");
 
     // A narrow one moves the widgets that pass its width to a row farther out.
     let narrow = render(&chart, [320.0, 320.0], "widget-row-wrapped");
@@ -214,56 +209,6 @@ fn widgets_share_a_row_until_their_side_is_full() {
     assert!(rows[0] >= plot[1] + plot[3], "{rows:?} {plot:?}");
     let bottom = rows[0] + narrow.widgets[0].rect[3];
     assert!(rows.iter().any(|&row| row >= bottom), "{rows:?}");
-}
-
-#[test]
-fn a_widget_without_a_title_takes_its_variable_as_plain_text() {
-    let checkbox = Widget::checkbox(CheckboxWidget::new("eight")).id("eight");
-    let chart = cars_with(
-        vec![checkbox],
-        vec![Variable::new("eight", false)],
-        Some(Side::Bottom),
-    );
-    let evaluated = evaluate(&chart, [360.0, 320.0]);
-    let [widget] = &evaluated.widgets[..] else {
-        panic!("one widget: {:#?}", evaluated.widgets);
-    };
-    assert_eq!(widget.title, Text::plain("eight"));
-}
-
-#[test]
-fn a_range_slider_and_a_check_box_stand_below_their_plot() {
-    let range = Widget::range_slider(
-        RangeSliderWidget::new("mpg", WidgetDomain::explicit(vec![10.0, 50.0])).step(1.0),
-    )
-    .id("mpg")
-    .title("Miles per gallon");
-    let checkbox = Widget::checkbox(CheckboxWidget::new("eight"))
-        .id("eight")
-        .title("Eight cylinders");
-    let chart = cars_with(
-        vec![range, checkbox],
-        vec![
-            Variable::new("mpg", initial_range(20.0, 35.0)),
-            Variable::new("eight", true),
-        ],
-        Some(Side::Bottom),
-    );
-    let evaluated = render(&chart, [360.0, 320.0], "widget-range-checkbox");
-
-    assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);
-    let evaluator = evaluator(&chart);
-    let [range, checkbox] = &evaluated.widgets[..] else {
-        panic!("two widgets: {:#?}", evaluated.widgets);
-    };
-    assert_eq!(
-        evaluator.widget_value(range),
-        WidgetValue::Range([20.0, 35.0])
-    );
-    assert_eq!(evaluator.widget_value(checkbox), WidgetValue::Checked(true));
-    let plot = plot_rect(&evaluated);
-    assert!(range.rect[1] >= plot[1] + plot[3], "{range:?}");
-    assert!(checkbox.rect[1] >= range.rect[1] + range.rect[3]);
 }
 
 #[test]
@@ -902,7 +847,7 @@ fn the_style_tree_holds_a_widget_for_each_widget() {
 /// value and sets it.
 #[test]
 fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
-    use arrow::array::{AsArray, BooleanArray, Int64Array, ListArray, StringArray, StructArray};
+    use arrow::array::{AsArray, Int64Array, ListArray, StringArray, StructArray};
     use arrow::datatypes::{DataType, Field, Int32Type, Int64Type};
     use std::sync::Arc;
 
@@ -934,7 +879,6 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
         )),
         Widget::radio(RadioWidget::new("origin", items()).clear_label("All")),
         Widget::checkboxes(CheckboxesWidget::new("origins", items())),
-        Widget::checkbox(CheckboxWidget::new("trend")),
     ];
     let column = Concat::new(Direction::Column)
         .children(widgets.map(|widget| NodeBuilder::from(WidgetNode::new(widget))));
@@ -944,21 +888,20 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
             Variable::new("years", Value::scalar(Arc::new(years))),
             Variable::new("origin", "Japan"),
             Variable::new("origins", Value::scalar(Arc::new(held))),
-            Variable::new("trend", true),
         ])
         .build()
         .unwrap();
     let evaluated = render_natural(&chart, "widget-variables");
     let mut evaluator = evaluator(&chart);
-    let [bins, years, origin, origins, trend] = &evaluated.widgets[..] else {
-        panic!("five widgets: {:#?}", evaluated.widgets);
+    let [bins, years, origin, origins] = &evaluated.widgets[..] else {
+        panic!("four widgets: {:#?}", evaluated.widgets);
     };
     // A widget of a variable takes the name of its variable as its title.
     assert_eq!(bins.title, Text::plain("bins"));
     assert_eq!(bins.variable(), Some("bins"));
     // Each widget shows the first value of its variable. The check box list checks the items of
     // its domain that the list holds.
-    let shown = [bins, years, origin, origins, trend].map(|widget| evaluator.widget_value(widget));
+    let shown = [bins, years, origin, origins].map(|widget| evaluator.widget_value(widget));
     assert_eq!(
         shown,
         [
@@ -966,7 +909,6 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
             WidgetValue::Range([1972.0, 1978.0]),
             WidgetValue::Item(Some(1)),
             WidgetValue::Items(vec![1]),
-            WidgetValue::Checked(true),
         ]
     );
 
@@ -977,7 +919,6 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
     evaluator.write_widget(years, &WidgetValue::Range([1970.0, 1975.0]));
     evaluator.write_widget(origin, &WidgetValue::Item(None));
     evaluator.write_widget(origins, &WidgetValue::Items(vec![2, 0]));
-    evaluator.write_widget(trend, &WidgetValue::Checked(false));
     let variables = evaluator.variables();
     assert_eq!(
         variables["bins"].as_primitive::<Int64Type>().values(),
@@ -994,10 +935,6 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
     let checked = variables["origins"].as_list::<i32>().value(0);
     let checked: Vec<_> = checked.as_string::<i32>().iter().flatten().collect();
     assert_eq!(checked, ["Europe", "USA"]);
-    assert_eq!(
-        variables["trend"].as_boolean(),
-        &BooleanArray::from(vec![false])
-    );
     assert_eq!(evaluator.widget_value(origin), WidgetValue::Item(None));
 
     // A host sets a value of the type of the variable, and no other.
@@ -1075,7 +1012,6 @@ fn first_values_outside_a_domain_and_nulls_draw_without_a_value() {
         Widget::range_slider(RangeSliderWidget::new("years", numbers())),
         radio("All"),
         Widget::checkboxes(CheckboxesWidget::new("origins", items())),
-        Widget::checkbox(CheckboxWidget::new("trend")),
     ];
     let chart = Chart::builder(leaves(widgets))
         .variables([
@@ -1083,7 +1019,6 @@ fn first_values_outside_a_domain_and_nulls_draw_without_a_value() {
             Variable::new("years", null(&ends)),
             Variable::new("origin", null(&DataType::Utf8)),
             Variable::new("origins", null(&list)),
-            Variable::new("trend", null(&DataType::Boolean)),
         ])
         .build()
         .unwrap();
@@ -1100,7 +1035,6 @@ fn first_values_outside_a_domain_and_nulls_draw_without_a_value() {
             WidgetValue::Range([5.0, 50.0]),
             WidgetValue::Item(None),
             WidgetValue::Items(Vec::new()),
-            WidgetValue::Checked(false),
         ]
     );
     // The variables stay null until the reader moves a widget.
@@ -1454,7 +1388,7 @@ fn outer_widget_width_is_the_flex_basis_and_obeys_absolute_bounds() {
 }
 
 #[test]
-fn a_component_and_checkbox_keep_their_order_on_each_side() {
+fn a_component_and_text_input_keep_their_order_on_each_side() {
     use avenger_chart::proto::{Layout, ScopeKind, TextBox};
     for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
         let vertical = matches!(side, Side::Left | Side::Right);
@@ -1476,9 +1410,10 @@ fn a_component_and_checkbox_keep_their_order_on_each_side() {
             .as_guide(side)
             .unwrap()
         };
-        let check = Widget::checkbox(CheckboxWidget::new("eight"))
-            .id("eight")
-            .title("Eight")
+        let input = Widget::text_input(TextInputWidget::new("make"))
+            .width(90.0)
+            .id("make")
+            .title("Make")
             .orient(side);
         let base = Plot::cartesian([CartesianLayer::symbol(
             cars_dataset(),
@@ -1486,10 +1421,10 @@ fn a_component_and_checkbox_keep_their_order_on_each_side() {
         )]);
         let chart = Chart::builder(base.overlay([
             NodeBuilder::from(item("start")),
-            WidgetNode::new(check).into(),
+            WidgetNode::new(input).into(),
             item("end").into(),
         ]))
-        .variables([Variable::new("eight", false)])
+        .variables([Variable::new("make", "")])
         .build()
         .unwrap();
         let mut eval = evaluator(&chart);

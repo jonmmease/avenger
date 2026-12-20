@@ -1377,7 +1377,6 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
                 .labels(Labels::builder().font_size(14.0)),
         )
         .id("species"),
-        Widget::checkbox(CheckboxWidget::new("adelie")).id("adelie"),
         Widget::mode(ModeWidget::group("drag")).id("drag"),
         Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
     ];
@@ -1394,7 +1393,6 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
         .number_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
         .variables([
-            Variable::new("adelie", false),
             Variable::new(
                 "species",
                 Value::list(std::sync::Arc::new(arrow::array::StringArray::from(vec![
@@ -1439,7 +1437,6 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
             [
                 vec![Title, Rail, Thumb, Readout],
                 vec![Title, Label],
-                vec![Title],
                 vec![Title, Label],
                 vec![Title],
             ]

@@ -33,7 +33,7 @@ above all.
   gave it, and each change of its value sets its variable, or
   with a mode widget, turns the chart's modes on and off. A
   slider's drag reports as it moves and settles at its end, and each click of a radio group or a
-  check box settles at once. A chart update keeps focus and active drags when a widget
+  checkbox list settles at once. A chart update keeps focus and active drags when a widget
   moves in the list and retains its id, kind and target.
 - A tool that names modes of the chart is active only while one of them is on. An inactive
   navigation and

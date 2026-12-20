@@ -875,7 +875,7 @@ pub(crate) fn sphere(tree: &mut Styled, node: NodeId, geo: &proto::Geo) {
 #[derive(Clone, Debug)]
 pub(crate) struct WidgetNodes {
     pub(crate) widget: NodeId,
-    /// The title, which names the widget, and which a check box draws as its label.
+    /// The title, which names the widget, and which a mode toggle draws as its label.
     pub(crate) title: NodeId,
     /// The labels of the items of a radio group, a check box list, or a mode widget of a group.
     pub(crate) label: Option<NodeId>,

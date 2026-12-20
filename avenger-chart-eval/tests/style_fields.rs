@@ -983,7 +983,6 @@ const DEFERRED: &[(&str, &[&str])] = &[(
         "RangeSliderWidget",
         "RadioWidget",
         "CheckboxesWidget",
-        "CheckboxWidget",
         "ModeWidget",
         "WidgetDomain",
         "WidgetSummaryDomain",

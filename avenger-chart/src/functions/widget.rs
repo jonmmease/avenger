@@ -33,7 +33,6 @@ pub enum WidgetKind {
     RangeSlider,
     Radio,
     Checkboxes,
-    Checkbox,
     TextInput,
 }
 
@@ -43,14 +42,14 @@ impl WidgetKind {
         match self {
             Self::Slider | Self::RangeSlider => WidgetSummary::Extent,
             Self::Radio | Self::Checkboxes => WidgetSummary::Items,
-            Self::Checkbox | Self::TextInput => WidgetSummary::None,
+            Self::TextInput => WidgetSummary::None,
         }
     }
 
     /// The type of the value that a widget of the kind sets its variable to, over a domain of
     /// values of the type `domain`: that type for a slider and a radio group, a struct of the
     /// fields `low` and `high` of that type for a range slider, a list of that type for a check
-    /// box list, and a Boolean for a check box, which has no domain.
+    /// box list, and the declared string type for a text input.
     pub fn value_type(self, domain: &DataType) -> DataType {
         match self {
             Self::Slider | Self::Radio => domain.clone(),
@@ -60,14 +59,13 @@ impl WidgetKind {
             }
             Self::Checkboxes => DataType::List(Field::new_list_field(domain.clone(), true).into()),
             Self::TextInput => domain.clone(),
-            Self::Checkbox => DataType::Boolean,
         }
     }
 
     /// The type of the values of the domain of a widget of the kind that sets a variable of the
     /// type `variable`, the inverse of [`WidgetKind::value_type`]: the values of a column that
     /// the widget fits its domain to are of this type, and so are the constants of its domain.
-    /// For a check box, the Boolean of its variable. `None` for a variable whose type is not the
+    /// `None` for a variable whose type is not the
     /// type of a value of the kind, such as a number for a range slider.
     pub fn domain_type(self, variable: &DataType) -> Option<DataType> {
         match (self, variable) {
@@ -86,7 +84,6 @@ impl WidgetKind {
             (Self::TextInput, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8) => {
                 Some(variable.clone())
             }
-            (Self::Checkbox, DataType::Boolean) => Some(DataType::Boolean),
             _ => None,
         }
     }
@@ -138,7 +135,6 @@ pub(crate) enum KindBuilder {
     Radio(Builder<proto::RadioWidget>),
     Checkboxes(Builder<proto::CheckboxesWidget>),
     TextInput(Builder<proto::TextInputWidget>),
-    Checkbox(Builder<proto::CheckboxWidget>),
 }
 
 /// The options of a call, as the generated functions apply them: the options of every widget,
@@ -194,7 +190,6 @@ impl WidgetFunction {
             WidgetKind::Radio => KindBuilder::Radio(Builder::default()),
             WidgetKind::Checkboxes => KindBuilder::Checkboxes(Builder::default()),
             WidgetKind::TextInput => KindBuilder::TextInput(Builder::default()),
-            WidgetKind::Checkbox => KindBuilder::Checkbox(Builder::default()),
         };
         WidgetCall {
             function: self,
@@ -298,7 +293,7 @@ impl WidgetCall {
                 }
                 WidgetKind::TextInput => "a STRING",
                 WidgetKind::Checkboxes => "a list of its checked items",
-                _ => "a Boolean, whether its box is checked",
+                WidgetKind::Slider | WidgetKind::Radio => unreachable!("any scalar type is valid"),
             };
             return fail(format!(
                 "{name}() sets {sets}, and the variable `{variable}` holds {}",
@@ -309,13 +304,6 @@ impl WidgetCall {
         match (kind, column, domain) {
             (WidgetKind::TextInput, true, _) => return fail("text_input() takes no column".into()),
             (WidgetKind::TextInput, false, _) => {}
-            (WidgetKind::Checkbox, true, _) => {
-                return fail(format!(
-                    "checkbox() sets the variable `{variable}` to whether its box is \
-                             checked, so it takes its target alone, without a column"
-                ))
-            }
-            (WidgetKind::Checkbox, false, _) => {}
             (_, true, true) => {
                 return Err(ArgError::widget(format!(
                     "gives {name}() a domain, and {name}() fits the domain of the \
@@ -376,7 +364,7 @@ impl WidgetCall {
         };
         let mut summary = WidgetSummary::None;
         let domain = match (kind, scale.domain.take()) {
-            (WidgetKind::Checkbox | WidgetKind::TextInput, _) => None,
+            (WidgetKind::TextInput, _) => None,
             (_, None) => {
                 summary = kind.summary();
                 Some(summary_of(None, &scale))
@@ -448,11 +436,6 @@ impl WidgetCall {
                 kind.variable = variable;
                 widget::Kind::TextInput(kind)
             }
-            KindBuilder::Checkbox(kind) => {
-                let mut kind = parts.embed("checkbox", kind);
-                kind.variable = variable;
-                widget::Kind::Checkbox(kind)
-            }
         };
         builder.message.kind = Some(kind_message);
         let fragment = to_fragment(builder).map_err(ArgError::invalid)?;
@@ -484,20 +467,12 @@ fn fit_name(name: &str) -> &'static str {
 /// holds the invalid field, in place of the path of the field in the chart, which a call does not
 /// write.
 fn describe(error: ChartError) -> String {
-    const KINDS: [&str; 6] = [
-        "slider",
-        "range_slider",
-        "radio",
-        "checkboxes",
-        "checkbox",
-        "text_input",
-    ];
     match error {
         ChartError::Invalid { path, reason } => {
             // The path is that of the leaf, its widget, its kind, and then the kind's field.
             let option = (path.split('.'))
                 .map(|step| step.split('[').next().unwrap_or(step))
-                .find(|step| !matches!(*step, "root" | "widget") && !KINDS.contains(step));
+                .find(|step| !matches!(*step, "root" | "widget") && widget(step).is_none());
             match option {
                 Some(option) if option != "target" => format!("`{option}`: {reason}"),
                 _ => reason,
