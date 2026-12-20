@@ -3739,23 +3739,8 @@ impl Pass<'_> {
                     (true, name.clone(), refs[1].syntax().text_range())
                 }
                 [prefix, item] => {
-                    if let Some((module, _)) = library.module_functions().find(|(module, f)| {
-                        module
-                            .path
-                            .rsplit('.')
-                            .next()
-                            .is_some_and(|m| m.eq_ignore_ascii_case(prefix))
-                            && f.name
-                                .rsplit('.')
-                                .next()
-                                .is_some_and(|n| n.eq_ignore_ascii_case(item))
-                    }) {
-                        self.report_unimported_module(
-                            call,
-                            path_range,
-                            &names.join("."),
-                            &module.path,
-                        );
+                    if let Some((module, _)) = library.unique_module_export(Some(prefix), item) {
+                        self.report_unimported_module(call, path_range, &names.join("."), module);
                         return None;
                     }
                     let message = self.function_not_found(&names.join("."));
@@ -3831,16 +3816,8 @@ impl Pass<'_> {
                         Some(function) => (function, None),
                         None if component => return self.component_call(&name, call, scope),
                         None => {
-                            // Only offer a fix for a unique public standard export.
-                            let mut exports =
-                                library.module_functions().filter_map(|(module, f)| {
-                                    let canonical = f.name.rsplit('.').next()?;
-                                    canonical
-                                        .eq_ignore_ascii_case(&name)
-                                        .then_some((&module.path, canonical))
-                                });
-                            if let (Some((module, canonical)), None) =
-                                (exports.next(), exports.next())
+                            if let Some((module, canonical)) =
+                                library.unique_module_export(None, &name)
                             {
                                 self.report_unimported_item(
                                     call, name_range, &name, module, canonical,

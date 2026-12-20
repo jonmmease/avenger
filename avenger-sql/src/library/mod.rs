@@ -2089,6 +2089,23 @@ impl Library {
         (self.modules.iter()).find(|module| module.path.eq_ignore_ascii_case(path))
     }
 
+    /// Offer an import only when the written name identifies one public export.
+    pub(crate) fn unique_module_export(
+        &self,
+        qualifier: Option<&str>,
+        name: &str,
+    ) -> Option<(&str, &str)> {
+        let mut matches = self.module_functions().filter_map(|(module, function)| {
+            let alias = module.path.rsplit('.').next()?;
+            let item = function.name.rsplit('.').next()?;
+            (qualifier.is_none_or(|q| alias.eq_ignore_ascii_case(q))
+                && item.eq_ignore_ascii_case(name))
+            .then_some((module.path.as_str(), item))
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
     /// The entries of the functions of the standard modules that a script reaches only through an
     /// import, each with its module, under their paths, as `avenger.distribution.mark_boxplot`.
     pub fn module_functions(
