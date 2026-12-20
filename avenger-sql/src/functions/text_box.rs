@@ -168,8 +168,7 @@ impl ScalarUDFImpl for TextBox {
                 &opts,
             )?;
             builder.append_value(
-                chart
-                    .to_bytes()
+                avenger_chart_datafusion::functions::intermediate::encode(chart)
                     .map_err(|e| plan_datafusion_err!("text_box(): {e}"))?,
             );
         }

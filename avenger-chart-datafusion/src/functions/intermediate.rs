@@ -25,11 +25,15 @@ pub async fn with_intermediates<F: Future>(work: F) -> F::Output {
     PENDING.scope(RefCell::default(), work).await
 }
 
-pub(super) fn encode(mut chart: Chart) -> Result<Bytes, ChartError> {
-    if PENDING.try_with(|_| ()).is_err() {
+/// Encode a chart and offer it to the next constructor in the current query.
+pub fn encode(mut chart: Chart) -> Result<Bytes, ChartError> {
+    if !PENDING
+        .try_with(|slot| slot.borrow().charts.len() < MAX_CHARTS)
+        .unwrap_or(false)
+    {
         return chart.to_bytes();
     }
-    chart.retain_table_streams()?;
+    let streams = chart.retain_table_streams()?;
     let bytes = chart.to_bytes()?;
     // Tiny slices can keep large input buffers alive. Limit retained data
     // independently of the serialized size.
@@ -38,13 +42,13 @@ pub(super) fn encode(mut chart: Chart) -> Result<Bytes, ChartError> {
         .iter()
         .map(|t| t.get_array_memory_size())
         .chain(chart.values().iter().map(|v| v.get_array_memory_size()))
-        .fold(bytes.len(), usize::saturating_add);
+        .fold(bytes.len().saturating_add(streams), usize::saturating_add);
     if retained > MAX_BYTES {
         return Ok(bytes);
     }
     let _ = PENDING.try_with(|slot| {
         let mut pending = slot.borrow_mut();
-        if pending.charts.len() >= MAX_CHARTS || pending.size + retained > MAX_BYTES {
+        if pending.size + retained > MAX_BYTES {
             return;
         }
         if let Some((_, old)) = pending.charts.insert(bytes.clone(), (chart, retained)) {
@@ -55,7 +59,8 @@ pub(super) fn encode(mut chart: Chart) -> Result<Bytes, ChartError> {
     Ok(bytes)
 }
 
-pub(super) fn children(array: &dyn Array) -> Result<Vec<Option<Chart>>, ChartError> {
+/// Read chart children, consuming a matching scalar intermediate at most once.
+pub fn children(array: &dyn Array) -> Result<Vec<Option<Chart>>, ChartError> {
     if array.len() == 1 && array.is_valid(0) {
         if let Some(column) = array.as_binary_view_opt() {
             let bytes = column.value(0);

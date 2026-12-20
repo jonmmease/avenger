@@ -145,7 +145,7 @@ impl ScalarUDFImpl for ListView {
                 .listbox(menu);
             let bytes = Chart::builder(trigger)
                 .build()
-                .and_then(|chart| chart.to_bytes())
+                .and_then(avenger_chart_datafusion::functions::intermediate::encode)
                 .map_err(|e| plan_datafusion_err!("listbox: {e}"))?;
             out.append_value(bytes);
         }

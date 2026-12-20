@@ -165,8 +165,7 @@ fn build(values: &[ScalarValue]) -> Result<ScalarValue> {
         .children(children);
     let bytes = Chart::builder(layout)
         .build()
-        .map_err(|e| plan_datafusion_err!("{e}"))?
-        .to_bytes()
+        .and_then(avenger_chart_datafusion::functions::intermediate::encode)
         .map_err(|e| plan_datafusion_err!("{e}"))?;
     Ok(ScalarValue::BinaryView(Some(bytes.into())))
 }

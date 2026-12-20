@@ -616,7 +616,10 @@ async fn physical_batches(
     let physical = (state.query_planner())
         .create_physical_plan(&plan, state)
         .await?;
-    let batches = datafusion::physical_plan::collect(physical.clone(), state.task_ctx()).await?;
+    let batches = avenger_chart_datafusion::functions::with_intermediates(
+        datafusion::physical_plan::collect(physical.clone(), state.task_ctx()),
+    )
+    .await?;
     Ok((physical, batches))
 }
 

@@ -72,14 +72,17 @@ impl Chart {
     }
 
     /// Keep the encoded tables when a chart will be embedded and encoded again.
-    /// This gives the next writer the same streams as a round trip through bytes.
-    pub fn retain_table_streams(&mut self) -> Result<(), ChartError> {
+    /// Return the total length of the retained IPC streams, including existing streams.
+    pub fn retain_table_streams(&mut self) -> Result<usize, ChartError> {
+        let mut size = 0usize;
         for (table, stream) in self.tables.iter().zip(&mut self.streams) {
-            if stream.is_none() {
-                *stream = Some(Bytes::from(encode_ipc(table)?));
-            }
+            let bytes = match stream {
+                Some(bytes) => bytes,
+                None => stream.insert(Bytes::from(encode_ipc(table)?)),
+            };
+            size = size.saturating_add(bytes.len());
         }
-        Ok(())
+        Ok(size)
     }
 
     /// The bytes of [`Chart::to_bytes`] in the Arrow buffer of their allocation.

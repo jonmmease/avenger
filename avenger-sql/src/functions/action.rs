@@ -68,7 +68,7 @@ impl ScalarUDFImpl for ActionView {
         let mut rows = vec![Vec::new(); n];
         for child in children {
             let charts =
-                avenger_chart::charts_from_arrow(child.as_ref(), avenger_chart::Decode::Auto)
+                avenger_chart_datafusion::functions::intermediate::children(child.as_ref())
                     .map_err(|e| plan_datafusion_err!("{}: {e}", self.name()))?;
             for (row, chart) in rows.iter_mut().zip(charts) {
                 let Some(chart) = chart else {
@@ -130,7 +130,7 @@ impl ScalarUDFImpl for ActionView {
                 .children(children);
             let bytes = Chart::builder(layout)
                 .build()
-                .and_then(|c| c.to_bytes())
+                .and_then(avenger_chart_datafusion::functions::intermediate::encode)
                 .map_err(|e| plan_datafusion_err!("{}: {e}", self.name()))?;
             out.append_value(bytes);
         }
