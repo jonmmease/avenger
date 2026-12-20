@@ -74,7 +74,10 @@ fn projection(
     }
     let (input, rhs, _) = common?;
     let tuple = Projection::try_new(vec![rhs.alias("__tuple")], input).ok()?;
-    if !matches!(tuple.schema.field(0).data_type(), DataType::Struct(_)) {
+    let DataType::Struct(members) = tuple.schema.field(0).data_type() else {
+        return None;
+    };
+    if members.iter().any(|f| f.data_type() == &DataType::Null) {
         return None;
     }
     let fields = fields
@@ -87,17 +90,26 @@ fn projection(
 
 impl Tuple {
     pub(super) fn values(&self, batches: &[RecordBatch]) -> Result<Vec<ScalarValue>> {
-        let row = batches.iter().find(|b| b.num_rows() > 0);
         self.fields
             .iter()
-            .map(|field| match row {
-                Some(row) => match field.evaluate(row)? {
-                    ColumnarValue::Scalar(v) => Ok(v),
-                    ColumnarValue::Array(a) => ScalarValue::try_from_array(&a, 0),
-                },
-                None => ScalarValue::try_from(
-                    &field.data_type(self.graph.inner.plans[0].schema().as_arrow())?,
-                ),
+            .map(|field| {
+                let mut first = None;
+                // The original projection can report a cast error after the first row.
+                for batch in batches.iter().filter(|b| b.num_rows() > 0) {
+                    let projected = field.evaluate(batch)?;
+                    if first.is_none() {
+                        first = Some(match projected {
+                            ColumnarValue::Scalar(v) => v,
+                            ColumnarValue::Array(a) => ScalarValue::try_from_array(&a, 0)?,
+                        });
+                    }
+                }
+                match first {
+                    Some(v) => Ok(v),
+                    None => ScalarValue::try_from(
+                        &field.data_type(self.graph.inner.plans[0].schema().as_arrow())?,
+                    ),
+                }
             })
             .collect()
     }
@@ -108,6 +120,40 @@ mod tests {
     use super::*;
     use crate::instrumentation::measure_work;
     use datafusion::prelude::SessionContext;
+
+    #[tokio::test]
+    async fn empty_tuples_keep_the_output_type_and_later_batches_can_fail() -> Result<()> {
+        use datafusion::functions::core::expr_fn::get_field;
+        use datafusion::logical_expr::{cast, col};
+        let ctx = SessionContext::new();
+        let state = ctx.state();
+        let plan = ctx
+            .sql("SELECT named_struct('x', '1') AS __tuple")
+            .await?
+            .into_unoptimized_plan();
+        let field = state.create_physical_expr(
+            cast(get_field(col("__tuple"), "x"), DataType::Int64),
+            plan.schema(),
+        )?;
+        let tuple = Tuple {
+            graph: ResultStore::new(STORE).compile(&state, vec![plan])?,
+            fields: vec![field],
+        };
+        assert_eq!(tuple.values(&[])?, [ScalarValue::Int64(None)]);
+        let batch = |s: &str| {
+            let row = ScalarValue::from(vec![("x", ScalarValue::from(s))]);
+            Ok::<_, datafusion::common::DataFusionError>(RecordBatch::try_from_iter([(
+                "__tuple",
+                row.to_array()?,
+            )])?)
+        };
+        assert_eq!(
+            tuple.values(&[batch("1")?, batch("2")?])?,
+            [ScalarValue::from(1_i64)]
+        );
+        assert!(tuple.values(&[batch("1")?, batch("bad")?]).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn shared_tuple_runs_once_and_preserves_casts_and_snapshot() -> Result<()> {

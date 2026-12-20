@@ -697,9 +697,7 @@ pub(crate) fn providers(plan: &LogicalPlan) -> Result<Vec<usize>> {
     let mut providers = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::TableScan(scan) = node {
-            if let Ok(provider) = source_as_provider(&scan.source) {
-                providers.push(address(&provider));
-            }
+            providers.push(address(&source_as_provider(&scan.source)?));
         }
         Ok(TreeNodeRecursion::Continue)
     })?;
