@@ -83,37 +83,14 @@ impl Pass<'_> {
             self.error(call.range(), HELP);
             return None;
         };
-        self.bound_title(instance, *index)
+        let title = self.bindings[instance].as_ref()?.titles[*index].clone();
+        Some(title.unwrap_or(Expr::Literal(ScalarValue::Utf8View(None), None)))
     }
 
-    pub(super) fn bound_title(&self, instance: usize, index: usize) -> Option<Expr> {
-        let missing = || Expr::Literal(ScalarValue::Utf8View(None), None);
-        let binding = self.bindings[instance].as_ref()?;
-        let definition = self.instances[instance].definition.as_ref()?;
-        let name = &definition.params[index].name;
-        if definition.params[index].row {
-            let field = binding
-                .fields
-                .iter()
-                .find(|f| f.param.eq_ignore_ascii_case(name))?;
-            return Some(match self.records[field.record].argument_title() {
-                // Mark records also carry inferred labels as Arrow Utf8.
-                Some(Expr::Literal(ScalarValue::Utf8(value), _)) => {
-                    Expr::Literal(ScalarValue::Utf8View(value), None)
-                }
-                Some(title) => title,
-                None => missing(),
-            });
-        }
-        // Targets and constant inputs bind before the view. Retain the source
-        // spelling, including for private locals, and stop at omitted arguments.
-        let Some((source, _)) = binding.args[index]
-            .as_ref()
-            .and_then(|(value, _)| super::selection_set::unparen(value.clone()))
-            .and_then(|value| single_name(&value))
-        else {
-            return Some(missing());
-        };
+    /// Capture the caller's spelling once. Forwarded parameters keep the
+    /// original binding, including a missing title for an omitted argument.
+    pub(super) fn scalar_title(&self, instance: usize, value: &ast::Expr) -> Option<Expr> {
+        let (source, _) = single_name(&super::selection_set::unparen(value.clone())?)?;
         if let Some(parent) = self.instances[instance].parent {
             if let Some(i) = self.instances[parent]
                 .definition
@@ -122,7 +99,7 @@ impl Pass<'_> {
                 .iter()
                 .position(|p| p.name.eq_ignore_ascii_case(&source))
             {
-                return self.bound_title(parent, i);
+                return self.bindings[parent].as_ref()?.titles[i].clone();
             }
         }
         Some(self.string_literal(&source))

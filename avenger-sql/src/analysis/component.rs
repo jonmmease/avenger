@@ -780,7 +780,9 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
     options: CallOptions,
-    pub(super) args: Vec<Option<Argument>>,
+    args: Vec<Option<Argument>>,
+    /// In parameter order. Row titles are filled when the caller's rows bind.
+    pub(super) titles: Vec<Option<datafusion::logical_expr::Expr>>,
     // The final view can add row types before deferred state is planned.
     pub(super) early_types: generic::TypeScope,
     /// Each variable name that the body reads, a target's or a declared variable's, with the
@@ -801,7 +803,7 @@ pub(crate) struct Bindings {
 #[derive(Clone, Debug)]
 pub(super) struct RowField {
     pub param: String,
-    pub(super) record: usize,
+    record: usize,
     pub source: Option<(String, DataType)>,
 }
 
@@ -2469,7 +2471,20 @@ impl super::Pass<'_> {
         if self.diagnostics.len() != errors {
             return plans;
         }
+        let titles = component
+            .params
+            .iter()
+            .zip(&args)
+            .map(|(param, arg)| {
+                if param.row {
+                    return None;
+                }
+                let (value, _) = arg.as_ref()?;
+                self.scalar_title(instance, value)
+            })
+            .collect();
         self.bindings[instance] = Some(Bindings {
+            titles,
             options,
             args,
             early_types: component.generics.scope(&component.types),
@@ -3110,7 +3125,7 @@ impl super::Pass<'_> {
         let mut made = Vec::new();
         let mut fields = Vec::new();
         let mut evidence = Evidence::fixed(&definition.types);
-        for (param, arg) in definition.params.iter().zip(args) {
+        for (index, (param, arg)) in definition.params.iter().zip(args).enumerate() {
             if !param.row {
                 if let (Some(pattern), Some((syntax, _))) = (&param.pattern, arg) {
                     if param.mode == Mode::In && param.ty.is_none() {
@@ -3132,6 +3147,7 @@ impl super::Pass<'_> {
             let first = self.records.len();
             let (planned, record) =
                 self.argument_record(&definition.name, value, planned, arg_scope)?;
+            self.bindings[instance].as_mut()?.titles[index] = self.records[record].argument_title();
             fields.push(RowField {
                 param: param.name.clone(),
                 record,
@@ -3245,7 +3261,7 @@ impl super::Pass<'_> {
             return None;
         }
         if !definition.state_rows {
-            self.resume_children(instance);
+            self.resume_deferred(instance);
         }
         if definition.nested_rows || self.projects_input(instance) {
             self.project_input(instance, columns, &records, range)?;
