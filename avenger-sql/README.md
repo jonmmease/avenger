@@ -215,6 +215,20 @@ Click a circle or label, or Tab to the group and use the arrow keys. Right and D
 
 The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
 
+Use `dropdown` to show a single choice in a compact field. Open it with a click, Enter, Space or an arrow key. Type the start of a label to find it. Arrow keys, Home, End and Page Up or Page Down move the cursor. Click a row or press Enter or Space to commit. Tab, Escape and a click outside dismiss the preview without writing.
+
+```sql
+IMPORT MODULE avenger.controls.dropdown;
+DECLARE origin STRING;
+FROM one_row
+|> AGGREGATE dropdown(&origin, domain => ['Europe', 'Japan', 'USA'],
+                      title => 'Origin', clear_label => 'All origins') AS chart
+```
+
+The first six arguments match `radio`. Use a row expression to fit distinct non-null values, or `domain` to keep an explicit order. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
+
+`clear_label` adds a first row that writes `NULL`. Without that row a null value shows `placeholder` (default `Choose…`), or `empty_label` (default `No options`) if the list is empty. Set `disabled => TRUE` to skip the field during Tab traversal. A missing or unavailable choice stays in the variable until the user picks another. Set `title => ''` to hide the caption. The variable name still identifies the field.
+
 For multiple choices, use `checkboxes` with an array variable. Supply a column or an explicit `domain`. As with `radio`, the domain takes precedence if you supply both. Use `sort` to order choices from a column and `title` for a plain-text heading.
 
 ```sql

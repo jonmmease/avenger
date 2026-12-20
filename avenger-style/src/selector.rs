@@ -62,6 +62,9 @@ impl PrecomputedHash for Name {
 /// Interaction pseudo-classes of the style language.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PseudoClass {
+    Open,
+    Checked,
+    Disabled,
     Hover,
     Active,
     FocusVisible,
@@ -70,6 +73,9 @@ pub enum PseudoClass {
 impl ToCss for PseudoClass {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
         dest.write_str(match self {
+            Self::Open => ":open",
+            Self::Checked => ":checked",
+            Self::Disabled => ":disabled",
             Self::Hover => ":hover",
             Self::Active => ":active",
             Self::FocusVisible => ":focus-visible",
@@ -161,6 +167,9 @@ impl<'i> Parser<'i> for Hooks {
         name: &str,
     ) -> Result<PseudoClass, ParseError<Self::Error>> {
         match name.to_ascii_lowercase().as_str() {
+            "open" => Ok(PseudoClass::Open),
+            "checked" => Ok(PseudoClass::Checked),
+            "disabled" => Ok(PseudoClass::Disabled),
             "hover" => Ok(PseudoClass::Hover),
             "active" => Ok(PseudoClass::Active),
             "focus-visible" => Ok(PseudoClass::FocusVisible),
@@ -404,7 +413,13 @@ fn compound_facts(
                 }
                 own.focus_visible = true;
             }
-            Component::NonTSPseudoClass(PseudoClass::Hover | PseudoClass::Active)
+            Component::NonTSPseudoClass(
+                PseudoClass::Hover
+                | PseudoClass::Active
+                | PseudoClass::Checked
+                | PseudoClass::Open
+                | PseudoClass::Disabled,
+            )
             | Component::Root
             | Component::Nth(_) => {}
             Component::NthOf(nth) => {
@@ -486,9 +501,13 @@ pub(crate) fn interaction(list: &SelectorList<Selectors>) -> Result<bool, Proble
         use selectors::parser::Combinator;
         for part in selector.iter_raw_match_order() {
             match part {
-                Component::NonTSPseudoClass(PseudoClass::Active | PseudoClass::Hover) => {
-                    *dynamic = true
-                }
+                Component::NonTSPseudoClass(
+                    PseudoClass::Hover
+                    | PseudoClass::Active
+                    | PseudoClass::Checked
+                    | PseudoClass::Open
+                    | PseudoClass::Disabled,
+                ) => *dynamic = true,
                 Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling) => {
                     *relational = true
                 }

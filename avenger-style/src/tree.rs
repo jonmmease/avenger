@@ -343,6 +343,9 @@ impl SelectorElement for NodeRef<'_> {
             // differs from its focused self in its outline alone. Every such node matches: its
             // outline is the ring that it draws while it has focus, and nothing restyles when
             // focus moves.
+            PseudoClass::Open => self.data().attribute("open").is_some(),
+            PseudoClass::Checked => self.data().attribute("checked").is_some(),
+            PseudoClass::Disabled => self.data().attribute("disabled").is_some(),
             PseudoClass::Hover => {
                 self.state.read.set(true);
                 self.state.hover.contains(&self.node)

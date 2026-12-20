@@ -81,19 +81,41 @@ CREATE PUBLIC COMPONENT dropdown<T>(
   clear_label STRING DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Label of the optional first item that clears the variable.'),
   title STRING DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Plain text above the choices. Defaults to the variable name. An empty string hides it.')
+    OPTIONS (description = 'Plain text above the choices. Defaults to the variable name. An empty string hides it.'),
+  placeholder STRING DEFAULT 'Choose…' NOT AGGREGATE
+    OPTIONS (description = 'Prompt for NULL when there is no clear item.'),
+  label STRING DEFAULT NULL OPTIONS (description = 'Display label of the row. Defaults to its value.'),
+  group_label STRING DEFAULT NULL OPTIONS (description = 'Section heading above related items.'),
+  option_disabled BOOL DEFAULT NULL OPTIONS (description = 'Show the row but skip it during selection.'),
+  disabled BOOL DEFAULT FALSE NOT AGGREGATE OPTIONS (description = 'Prevent interaction with the field.'),
+  empty_label STRING DEFAULT 'No options' NOT AGGREGATE OPTIONS (description = 'Message for an empty list.')
 )
 OPTIONS (
   focusable = TRUE,
   description = 'Choose a value from a popup list. Use dropdown(&kind, species) or dropdown(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
 )
 BEGIN
-  DECLARE choices ARRAY<T>;
+  DECLARE choices ARRAY<STRUCT<val T, caption STRING, section STRING, locked BOOL>>;
   SET choices = ARRAY_CONCAT(
-    IF(clear_label IS NULL, ARRAY<T>[], ARRAY<T>[NULL]),
-    (FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))
+    ARRAY(FROM UNNEST(ARRAY<T>[NULL]) AS v
+      |> WHERE clear_label IS NOT NULL
+      |> SELECT STRUCT(v AS val, clear_label AS caption, '' AS section, FALSE AS locked)),
+    CASE
+      WHEN domain IS NOT NULL THEN ARRAY(
+        FROM UNNEST((FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))) AS v WITH OFFSET AS pos
+        |> ORDER BY pos
+        |> SELECT STRUCT(v AS val, CAST(v AS STRING) AS caption, '' AS section, FALSE AS locked))
+      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
+        FROM GROUP ROWS
+        |> WHERE col IS NOT NULL
+        |> SELECT DISTINCT col AS val,
+             IF(TRIM(IFNULL(label, '')) = '', CAST(col AS STRING), label) AS caption,
+             COALESCE(group_label, '') AS section, COALESCE(option_disabled, FALSE) AS locked
+        |> ORDER BY section, IF(sort = 'descending', val, NULL) DESC, val
+        |> SELECT STRUCT(val, caption, section, locked))
+      ELSE ERROR('sort must be ascending or descending')
+    END
   );
-
   CREATE EVENT STREAM actions AS (
     FROM avenger.events
     |> WHERE type = 'choose'
@@ -105,9 +127,10 @@ BEGIN
     |> ORDER BY seq
     |> SELECT STRUCT(idx, token)
   ).ARRAY_REDUCE(target, (held, action) ->
-    IF(action.idx < ARRAY_LENGTH(choices)
-       AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)]) = action.token,
-       choices[SAFE_OFFSET(action.idx)], held));
+    IF(NOT disabled AND action.idx < ARRAY_LENGTH(choices)
+       AND NOT choices[SAFE_OFFSET(action.idx)].locked
+       AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)].val) = action.token,
+       choices[SAFE_OFFSET(action.idx)].val, held));
 
   FROM one_row
   |> SELECT layout(
@@ -116,10 +139,10 @@ BEGIN
     __dropdown_view(ARRAY(
       FROM UNNEST(choices) AS v WITH OFFSET AS pos
       |> ORDER BY pos
-      |> SELECT STRUCT(FORMAT('%T', v) AS token, IFNULL(CAST(v AS STRING), clear_label) AS label,
-                       '' AS section, FALSE AS locked)
-    ), FORMAT('%T', target), IFNULL(CAST(target AS STRING), ''), 'Choose…', 'No options',
-       COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(target)), FALSE),
+      |> SELECT STRUCT(FORMAT('%T', v.val) AS token, v.caption AS label,
+                       v.section AS section, v.locked AS locked)
+    ), FORMAT('%T', target), IFNULL(CAST(target AS STRING), ''), placeholder, empty_label,
+       COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(target)), disabled),
     flex_direction => 'column', gap => 4
   ) AS chart;
 END;

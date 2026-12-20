@@ -219,6 +219,21 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     let mut ordered = others.chain(inputs.inputs.iter().filter(click)).peekable();
     while let Some(input) = ordered.next() {
         let claimed = input.consumed && inputs.scene(crate::dropdown::SCENE) == Some(input.lowest);
+        // Preserve real window inputs for document listeners, but never expose
+        // marks or tool recipients underneath the popup.
+        if claimed && state.capture.on {
+            if input.event.position().is_some() {
+                state.capture.over = true;
+            }
+            if let Some(mut raw) = window_row(state, input, scene, inputs.time) {
+                raw.tool_recipients = Some(Vec::new());
+                if let Some(id) = state.keyboard.as_ref().and_then(|f| f.occurrence(state)) {
+                    raw.focused = Some(id.id.clone());
+                    raw.focus_panel = id.panel.clone();
+                }
+                state.capture.push(raw);
+            }
+        }
         if crate::dropdown::input(state, &input.event, inputs.time, claimed) {
             continue;
         }
@@ -590,14 +605,7 @@ fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
         .max_by_key(|b| b.order)
 }
 
-fn row(
-    state: &ChartAppState,
-    input: &Input,
-    scene: usize,
-    tree: &SceneGraphRTree,
-    time: i64,
-    on_widget: bool,
-) -> Option<(Event, Option<usize>)> {
+fn window_row(state: &ChartAppState, input: &Input, scene: usize, time: i64) -> Option<Event> {
     let hears = input.hears.get(scene).copied().unwrap_or(false);
     let none = ModifiersState::default();
     let (ty, button, key, modifiers) = match &input.event {
@@ -654,6 +662,19 @@ fn row(
         event.wheel_x = Some(x);
         event.wheel_y = Some(y);
     }
+    Some(event)
+}
+
+fn row(
+    state: &ChartAppState,
+    input: &Input,
+    scene: usize,
+    tree: &SceneGraphRTree,
+    time: i64,
+    on_widget: bool,
+) -> Option<(Event, Option<usize>)> {
+    let mut event = window_row(state, input, scene, time)?;
+    let at = input.event.position().filter(|_| state.capture.over);
     let (press, layout) = match state.capture.press.as_ref().and_then(|p| p.target.as_ref()) {
         Some(Press::Plot(id)) => (Some(id), None),
         Some(Press::Layout(id)) => (None, Some(id)),

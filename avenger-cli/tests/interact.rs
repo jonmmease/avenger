@@ -2960,3 +2960,48 @@ show variable market",
         "{trace:?}"
     );
 }
+
+#[test]
+fn dropdown_navigates_grouped_labels_and_skips_disabled_rows() {
+    let dir = project();
+    fs::write(
+        dir.path().join("field.av.sql"),
+        include_str!("../../examples/dropdown/destinations.av.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "key Tab
+key ArrowDown
+key ArrowDown
+key Enter
+show variable airport
+key b
+key Enter
+show variable airport",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "field.av.sql",
+            "--size",
+            "430x340",
+            "--json",
+            "--script",
+            "steps.txt",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let values: Vec<_> = json_lines(&stdout)
+        .filter(|r| r["kind"] == "report")
+        .map(|r| r["variables"]["airport"].clone())
+        .collect();
+    assert_eq!(values, vec![Value::from(4), Value::from(1)], "{stdout}");
+}

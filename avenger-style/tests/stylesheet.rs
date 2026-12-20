@@ -774,3 +774,14 @@ fn a_geo_plot_has_a_sphere() {
         parse("plot[type=geo] > sphere { fill: #eef; stroke: gray; stroke-width: 0.5; }");
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }
+
+#[test]
+fn dropdown_states_can_repaint_without_changing_geometry() {
+    let (_,diagnostics)=parse("component:open layout#popup {background:white} layout.dropdown-option:checked:disabled text-box {color:gray}");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for state in ["open", "checked", "disabled"] {
+        assert!(!parse(&format!("layout:{state} {{padding:10px}}"))
+            .1
+            .is_empty());
+    }
+}

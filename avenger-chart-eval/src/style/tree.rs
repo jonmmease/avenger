@@ -39,6 +39,7 @@ pub(crate) enum GuideNodes {
 /// The style element of a plot or composition, its title and its supporting nodes.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
+    pub(crate) dropdown: Option<Box<crate::dropdown::Parts>>,
     pub(crate) plot: NodeId,
     pub(crate) title: Option<NodeId>,
     pub(crate) subtitle: Option<NodeId>,
@@ -573,6 +574,13 @@ fn composition(
     nodes.insert(
         path.clone(),
         NodeNodes {
+            dropdown: match kind {
+                Node::Layout(l) => l
+                    .dropdown
+                    .as_ref()
+                    .map(|menu| Box::new(crate::dropdown::Parts::build(tree, plot_node, menu))),
+                _ => None,
+            },
             plot: plot_node,
             title: title_node,
             subtitle: subtitle_node,

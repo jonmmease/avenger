@@ -11,6 +11,157 @@ use avenger_scenegraph::marks::{mark::SceneMark, rect::SceneRectMark, text::Scen
 use avenger_style::{ComputedStyle, Property};
 use avenger_typst_label::LabelWidth;
 
+use avenger_style::{Cascade, ComputedStyles, Element, HostInputs, NodeId, StyleTree};
+
+fn disabled(menu: &Dropdown) -> bool {
+    menu.disabled
+        || !menu
+            .options
+            .iter()
+            .any(|r| !r.disabled && (r.token != "NULL" || menu.selected != "NULL"))
+}
+
+// Reuse the same descendant templates for every value. The first two bits
+// encode clear and checked. The remaining bits select the interaction state.
+const DISABLED: usize = 1;
+const HOVER: usize = 2;
+const ACTIVE: usize = 3;
+fn variant(clear: bool, checked: bool, state: usize) -> usize {
+    usize::from(clear) + 2 * usize::from(checked) + 4 * state
+}
+#[derive(Debug, Clone)]
+pub(crate) struct Parts {
+    owner: NodeId,
+    trigger: NodeId,
+    value: NodeId,
+    chevron: NodeId,
+    unavailable: NodeId,
+    popup: NodeId,
+    group: NodeId,
+    check: NodeId,
+    cursor: NodeId,
+    rows: [(NodeId, NodeId); 16],
+}
+fn icon(tree: &mut StyleTree, parent: NodeId, role: &str) -> NodeId {
+    let plot = tree.add(parent, Element::Plot);
+    let mark = tree.add(plot, Element::Mark);
+    tree.set_attribute(mark, "role", role);
+    mark
+}
+impl Parts {
+    pub(crate) fn build(tree: &mut StyleTree, trigger: NodeId, menu: &Dropdown) -> Self {
+        let root = tree.parent(trigger).unwrap();
+        let owner = tree
+            .parent(root)
+            .filter(|id| tree.node(*id).element == Element::Component)
+            .unwrap_or(root);
+        if disabled(menu) {
+            tree.set_attribute(owner, "disabled", "");
+        }
+        let value = tree.add(trigger, Element::TextBox);
+        let prompt = menu.selected == "NULL" && !menu.options.iter().any(|r| r.token == "NULL");
+        tree.set_id(
+            value,
+            if !prompt {
+                "value"
+            } else if menu.options.is_empty() {
+                "empty"
+            } else {
+                "placeholder"
+            },
+        );
+        let chevron = icon(tree, trigger, "dropdown-chevron");
+        let unavailable = icon(tree, trigger, "dropdown-unavailable");
+        let popup = tree.add(root, Element::Layout);
+        tree.set_id(popup, "popup");
+        let group = tree.add(popup, Element::TextBox);
+        tree.add_class(group, "dropdown-group");
+        let check = icon(tree, popup, "dropdown-check");
+        let cursor = icon(tree, popup, "dropdown-cursor");
+        let rows = std::array::from_fn(|i| {
+            let row = tree.add(popup, Element::Layout);
+            tree.add_class(row, "dropdown-option");
+            if i & 1 != 0 {
+                tree.add_class(row, "dropdown-clear");
+            }
+            if i & 2 != 0 {
+                tree.set_attribute(row, "checked", "");
+            }
+            if i / 4 == DISABLED {
+                tree.set_attribute(row, "disabled", "");
+            }
+            let label = tree.add(row, Element::TextBox);
+            tree.add_class(label, "dropdown-label");
+            (row, label)
+        });
+        Self {
+            owner,
+            trigger,
+            value,
+            chevron,
+            unavailable,
+            popup,
+            group,
+            check,
+            cursor,
+            rows,
+        }
+    }
+}
+pub(crate) type OpenStyles = ComputedStyles;
+pub(crate) fn open_styles(
+    nodes: &crate::style::tree::StyleNodes,
+    tree: &StyleTree,
+    cascade: &Cascade,
+    host: &HostInputs,
+) -> Option<OpenStyles> {
+    let mut parts = nodes
+        .nodes
+        .values()
+        .filter_map(|n| n.dropdown.as_ref())
+        .peekable();
+    parts.peek()?;
+    // Resolve all row states in a single additional cascade, without any
+    // dependence on option count, scroll position or the current cursor.
+    let mut tree = tree.clone();
+    let mut hover = Vec::new();
+    let mut active = Vec::new();
+    for p in parts {
+        tree.set_attribute(p.owner, "open", "");
+        hover.extend([p.owner, p.popup]);
+        for (i, &(row, label)) in p.rows.iter().enumerate() {
+            if i / 4 >= HOVER {
+                hover.extend([row, label]);
+            }
+            if i / 4 == ACTIVE {
+                active.extend([row, label]);
+            }
+        }
+    }
+    Some(cascade.compute_with_state(&tree, host, &hover, &active))
+}
+
+#[derive(Debug, Clone)]
+struct RowStyle {
+    label: SceneTextMark,
+    color: Color,
+    fill: Color,
+    radius: f32,
+}
+fn label(style: &ComputedStyle) -> SceneTextMark {
+    SceneTextMark {
+        name: "dropdown-label".into(),
+        interactive: Some(false),
+        wrap: false,
+        ellipsis: true,
+        font: font_family(style).into(),
+        font_weight: font_weight(style).into(),
+        font_size: style.font_size().into(),
+        baseline: TextBaseline::Middle.into(),
+        ..Default::default()
+    }
+}
+
 type Color = [f32; 4];
 type Bounds = [f32; 4];
 
@@ -27,6 +178,18 @@ pub struct Select {
     pub disabled: bool,
     label: SceneTextMark,
     foreground: Color,
+    chevron: Color,
+    unavailable: Color,
+    check: Color,
+    cursor: Color,
+    divider: Color,
+    group: SceneTextMark,
+    group_color: Color,
+    rows: Box<[RowStyle; 16]>,
+    inset: f32,
+    left: f32,
+    trigger_left: f32,
+    trigger: Color,
     background: Color,
     accent: Color,
     radius: f32,
@@ -58,10 +221,20 @@ impl Select {
         owner: Occurrence,
         menu: &Dropdown,
         rect: Bounds,
-        style: &ComputedStyle,
+        styles: &ComputedStyles,
+        parts: &Parts,
+        open: &ComputedStyles,
     ) -> Self {
-        let height = (style.font_size() + 14.).max(26.);
-        let mut extent = 3.;
+        use Property::*;
+        let style = &styles[parts.trigger];
+        let popup = &open[parts.popup];
+        let option = &open[parts.rows[0].0];
+        let padding = |s: &ComputedStyle, k| s.number(k).unwrap_or_default();
+        let height = (open[parts.rows[0].1].font_size()
+            + padding(option, PaddingTop)
+            + padding(option, PaddingBottom))
+        .max(16.);
+        let mut extent = padding(popup, PaddingTop);
         let mut group = "";
         let mut tops = Vec::with_capacity(menu.options.len());
         for row in &menu.options {
@@ -73,48 +246,60 @@ impl Select {
             extent += height;
         }
         let selected = menu.options.iter().position(|r| r.token == menu.selected);
-        let disabled = menu.disabled
-            || !menu
-                .options
-                .iter()
-                .any(|r| !r.disabled && (r.token != "NULL" || menu.selected != "NULL"));
+        let disabled = disabled(menu);
+        let icon = |id| crate::guides::paint_color(&open[id], Stroke);
+        let rows = Box::new(parts.rows.map(|(id, text)| RowStyle {
+            label: label(&open[text]),
+            color: text_color(&open[text]),
+            fill: open[id].color(Background).unwrap_or([0.; 4]),
+            radius: padding(&open[id], BorderRadius),
+        }));
         Self {
             owner,
             menu: menu.clone(),
             rect,
             tops,
             height,
-            extent: extent + 3.,
-            limit: height * 8. + 6.,
+            extent: extent + padding(popup, PaddingBottom),
+            limit: popup.number(MaxHeight).unwrap_or(height * 8. + 6.),
             selected,
             disabled,
-            foreground: text_color(style),
-            background: style.color(Property::Background).unwrap_or([1.; 4]),
-            accent: style
-                .color(Property::AccentColor)
+            rows,
+            label: label(&styles[parts.value]),
+            foreground: text_color(&styles[parts.value]),
+            chevron: icon(parts.chevron),
+            unavailable: icon(parts.unavailable),
+            check: icon(parts.check),
+            cursor: icon(parts.cursor),
+            group: label(&open[parts.group]),
+            group_color: text_color(&open[parts.group]),
+            divider: popup.color(BorderColor).unwrap_or([0.; 4]),
+            trigger: open[parts.trigger].color(Background).unwrap_or([1.; 4]),
+            background: popup.color(Background).unwrap_or([1.; 4]),
+            accent: open[parts.trigger]
+                .color(BorderColor)
                 .unwrap_or([0.18, 0.45, 0.75, 1.]),
-            radius: style.number(Property::BorderRadius).unwrap_or(6.),
-            label: SceneTextMark {
-                name: "dropdown-label".into(),
-                interactive: Some(false),
-                wrap: false,
-                ellipsis: true,
-                font: font_family(style).into(),
-                font_weight: font_weight(style).into(),
-                font_size: style.font_size().into(),
-                baseline: TextBaseline::Middle.into(),
-                ..Default::default()
-            },
+            radius: padding(style, BorderRadius),
+            inset: padding(popup, PaddingLeft),
+            left: padding(option, PaddingLeft),
+            trigger_left: padding(style, PaddingLeft) + padding(style, BorderWidth),
         }
     }
-    fn text(&self, x: f32, y: f32, width: f32, s: &str, color: Color) -> SceneMark {
+    fn text(
+        template: &SceneTextMark,
+        x: f32,
+        y: f32,
+        width: f32,
+        s: &str,
+        color: Color,
+    ) -> SceneMark {
         SceneTextMark {
             x: x.into(),
             y: y.into(),
             width: LabelWidth::Max(width.max(1.)).into(),
             text: s.to_owned().into(),
             color: color.into(),
-            ..self.label.clone()
+            ..template.clone()
         }
         .into()
     }
@@ -139,15 +324,30 @@ impl Select {
             value.to_owned()
         };
         let muted = self.selected.is_none() || self.disabled || unavailable;
-        let color = alpha(self.foreground, if muted { 0.65 } else { 1. });
+        let color = alpha(
+            if unavailable {
+                self.unavailable
+            } else {
+                self.foreground
+            },
+            if muted { 0.65 } else { 1. },
+        );
         [
-            self.text(x + 10., y + h / 2., w - 38., &message, color),
-            self.text(
+            Self::text(
+                &self.label,
+                x + self.trigger_left,
+                y + h / 2.,
+                w - self.trigger_left - 28.,
+                &message,
+                color,
+            ),
+            Self::text(
+                &self.label,
                 x + w - 21.,
                 y + h / 2.,
                 18.,
                 if open { "▴" } else { "▾" },
-                color,
+                self.chevron,
             ),
         ]
     }
@@ -155,6 +355,12 @@ impl Select {
         let [x, y, w, h] = self.rect;
         let desired = self.extent.min(self.limit);
         let below = (height - y - h).max(0.);
+        // A short canvas (e.g. one hosted field) may have no free side.
+        // Keep a scrollable list in the viewport even if it covers the field.
+        if below.max(y) < self.height + 4. {
+            let size = desired.min(height);
+            return [x, (y + h).min(height - size).max(0.), w, size];
+        }
         if below >= desired || below >= y {
             [x, y + h, w, below.min(desired)]
         } else {
@@ -186,13 +392,33 @@ impl Select {
             ),
             rect(
                 [x + 2., y.max(top), w - 4., 1.],
-                alpha(self.foreground, 0.3),
+                self.divider,
                 [0.; 4],
                 0.,
                 0.,
             ),
         ];
-        marks.extend(self.face(true));
+        marks.insert(
+            1,
+            rect(
+                [x + 2., y + 2., w - 4., h - 4.],
+                self.trigger,
+                [0.; 4],
+                0.,
+                (self.radius - 2.).max(0.),
+            ),
+        );
+        if top < y + h - 0.01 && top + size > y + 0.01 {
+            marks = vec![rect(
+                [x + 1., top + 1., w - 2., size - 2.],
+                self.background,
+                self.accent,
+                2.,
+                self.radius,
+            )];
+        } else {
+            marks.extend(self.face(true));
+        }
         let clip = Some(avenger_layout::Rect::new(
             x + 2.,
             top + 2.,
@@ -210,41 +436,58 @@ impl Select {
             let y = top + offset;
             let mid = y + self.height / 2.;
             if !row.group.is_empty() && (i == 0 || row.group != self.menu.options[i - 1].group) {
-                add(self.text(
+                add(Self::text(
+                    &self.group,
                     x + 11.,
                     mid - self.height,
                     w - 22.,
                     &row.group,
-                    alpha(self.foreground, 0.7),
+                    self.group_color,
                 ));
             }
             let selected = self.selected == Some(i);
             let over = hover == Some(i);
-            let color = if row.disabled {
-                alpha(self.foreground, 0.48)
-            } else {
-                self.foreground
-            };
-            let fill = if over && pressed {
-                0.25
+            let state = if row.disabled {
+                DISABLED
+            } else if over && pressed {
+                ACTIVE
             } else if over {
-                0.16
-            } else if selected {
-                0.1
+                HOVER
             } else {
-                0.
+                0
             };
+            let style = &self.rows[variant(row.token == "NULL", selected, state)];
             add(rect(
-                [x + 4., y + 1., w - 8., self.height - 2.],
-                alpha(self.accent, fill),
-                self.accent,
+                [
+                    x + self.inset,
+                    y + 1.,
+                    w - 2. * self.inset,
+                    self.height - 2.,
+                ],
+                style.fill,
+                self.cursor,
                 if cursor == i { 1. } else { 0. },
-                3.,
+                style.radius,
             ));
             if selected {
-                add(self.text(x + 9., mid, 17., "✓", self.accent));
+                add(Self::text(
+                    &style.label,
+                    x + self.inset + self.left,
+                    mid,
+                    17.,
+                    "✓",
+                    self.check,
+                ));
             }
-            add(self.text(x + 27., mid, w - 40., &row.label, color));
+            let start = self.inset + self.left + 18.;
+            add(Self::text(
+                &style.label,
+                x + start,
+                mid,
+                w - start - 12.,
+                &row.label,
+                style.color,
+            ));
         }
         if self.extent > size {
             add(rect(

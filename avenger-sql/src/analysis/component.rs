@@ -1872,6 +1872,10 @@ impl super::Pass<'_> {
         else {
             return false;
         };
+        Self::is_dropdown(def)
+    }
+
+    fn is_dropdown(def: &Component) -> bool {
         def.name.eq_ignore_ascii_case("dropdown")
             && def
                 .body
@@ -2260,6 +2264,23 @@ impl super::Pass<'_> {
         ) else {
             return Vec::new();
         };
+        if Self::is_dropdown(&component) {
+            let provided = |name: &str| {
+                component
+                    .params
+                    .iter()
+                    .zip(&args)
+                    .any(|(p, v)| p.name == name && v.is_some())
+            };
+            if provided("domain")
+                && ["label", "option_disabled", "group_label"]
+                    .into_iter()
+                    .any(provided)
+            {
+                self.error(call.syntax().text_range(), "Use FROM UNNEST with label, group_label or option_disabled instead of a dropdown domain");
+                return Vec::new();
+            }
+        }
         // Account for all target markers even if another argument cannot be typed.
         for (param, arg) in component.params.iter().zip(&args) {
             if param.mode != Mode::In {
