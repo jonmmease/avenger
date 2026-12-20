@@ -154,11 +154,74 @@ impl AggregateUDFImpl for MarkDeclaration {
     }
 }
 
-/// The call `call` of the mark `spec`, bound to an instance that takes only its columns, or the
-/// call as it is while it holds a variable that no run bound.
+/// The bound mark forwards the filter unchanged. Keep predicates that can
+/// fail (such as a guarded cast) on the path that folds variables first.
+fn simple_filter(expr: &Expr, schema: &DFSchema) -> bool {
+    use datafusion::logical_expr::Operator;
+    // The analyzer inserts casts even for ordinary comparisons of integer
+    // columns with FLOAT64 variables and UTF-8 columns with STRING variables.
+    // Only admit conversions that succeed for every input of the source type.
+    let unsafe_part = expr.exists(|part| {
+        let allowed = match part {
+            Expr::Column(_)
+            | Expr::Literal(_, _)
+            | Expr::Placeholder(_)
+            | Expr::Not(_)
+            | Expr::IsNull(_)
+            | Expr::IsNotNull(_) => true,
+            Expr::BinaryExpr(binary) => matches!(
+                binary.op,
+                Operator::And
+                    | Operator::Or
+                    | Operator::Eq
+                    | Operator::NotEq
+                    | Operator::Lt
+                    | Operator::LtEq
+                    | Operator::Gt
+                    | Operator::GtEq
+                    | Operator::IsDistinctFrom
+                    | Operator::IsNotDistinctFrom
+            ),
+            Expr::Cast(cast) => matches!(
+                (cast.expr.get_type(schema)?, cast.field.data_type()),
+                (DataType::Utf8 | DataType::LargeUtf8, DataType::Utf8View)
+                    | (
+                        DataType::Int8 | DataType::Int16 | DataType::Int32,
+                        DataType::Int64
+                    )
+                    | (
+                        DataType::Int8
+                            | DataType::Int16
+                            | DataType::Int32
+                            | DataType::Int64
+                            | DataType::Float32,
+                        DataType::Float64
+                    )
+            ),
+            Expr::ScalarFunction(f) if f.func == datafusion::functions::core::get_field() => {
+                f.args.len() >= 2
+                    && matches!(f.args[0].get_type(schema)?, DataType::Struct(_))
+                    && f.args[1..].iter().all(|field| {
+                        matches!(field,
+                    Expr::Literal(value, _) if value.try_as_str().flatten().is_some())
+                    })
+            }
+            _ => false,
+        };
+        Ok(!allowed)
+    });
+    matches!(unsafe_part, Ok(false))
+}
+
+/// Bind the template as soon as its configuration is known. Simple row
+/// filters can still read variables when the bound aggregate runs.
 fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext) -> Result<Expr> {
     let name = spec.name;
-    if super::unbound(&call.params) {
+    if super::unbound_arguments(&call.params)
+        || call.params.filter.as_deref().is_some_and(|filter| {
+            super::holds_variable(filter) && !simple_filter(filter, context.schema())
+        })
+    {
         return Ok(Expr::AggregateFunction(call));
     }
     let params = call.params;

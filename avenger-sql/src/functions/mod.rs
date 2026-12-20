@@ -59,27 +59,28 @@ use datafusion::{
     logical_expr::{expr::AggregateFunctionParams, Expr},
 };
 
-/// Whether a call with the parameters `params` holds the placeholder of a variable, which a run
-/// binds. The declaration of a mark, a widget, or a composition leaves such a call as it is, and
-/// binds it once the run bound the variable and the plan folded: a constant of the call that
-/// reads the variable has its value then, as the title of a mark, the value of a channel, and
-/// the first value of the variable of a widget have. So one binding plans a call in the session
-/// of its script, where every run binds the variables first, and where a plan that bakes runs,
-/// such as a page, whose runs bind the variables that its widgets set.
-pub(crate) fn unbound(params: &AggregateFunctionParams) -> bool {
-    let holds = |expr: &Expr| {
-        expr.exists(|expr| {
-            Ok(matches!(
-                expr,
-                Expr::Placeholder(placeholder)
-                    if crate::analysis::is_variable_placeholder(&placeholder.id)
-            ))
-        })
-        .expect("the walk does not fail")
-    };
-    (params.args.iter()).any(holds)
-        || params.filter.as_deref().is_some_and(holds)
-        || (params.order_by.iter()).any(|sort| holds(&sort.expr))
+fn holds_variable(expr: &Expr) -> bool {
+    expr.exists(|expr| {
+        Ok(matches!(
+            expr,
+            Expr::Placeholder(placeholder)
+                if crate::analysis::is_variable_placeholder(&placeholder.id)
+        ))
+    })
+    .expect("the walk does not fail")
+}
+
+/// Wait for the values that configure the aggregate, including its sort order.
+fn unbound_arguments(params: &AggregateFunctionParams) -> bool {
+    params.args.iter().any(holds_variable)
+        || params
+            .order_by
+            .iter()
+            .any(|sort| holds_variable(&sort.expr))
+}
+
+fn unbound(params: &AggregateFunctionParams) -> bool {
+    unbound_arguments(params) || params.filter.as_deref().is_some_and(holds_variable)
 }
 
 /// The argument of the constant `value`, or `None` for `NULL`.

@@ -328,3 +328,128 @@ async fn range_tool_trace() {
         }
     }
 }
+
+/// Compile a chart with one interactive variable as the project loader does.
+async fn mark_graph(text: &str) -> (SessionContext, ChartGraph) {
+    use avenger_sql::{
+        analysis::{analyze, Options, Overrides},
+        catalog::MemoryCatalog,
+        library::Library,
+    };
+    let ctx = avenger_sql::bake::baked_session().unwrap();
+    let script = avenger_sql_syntax::parse(text);
+    let analysis = analyze(
+        &script.syntax(),
+        &MemoryCatalog::new(),
+        &Library::new(),
+        &Options::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let query = analysis
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
+        .await
+        .unwrap();
+    let cutoff = &query.variables[0];
+    // Use the same pre-graph simplification and named input as the project loader.
+    let placeholder = avenger_sql::analysis::variable_placeholder(&cutoff.name);
+    let plan = avenger_sql::bake::bake_plan(
+        query.plan,
+        &HashMap::from([(
+            cutoff.id.clone(),
+            avenger_sql::bake::Bound::Placeholder(placeholder.clone()),
+        )]),
+        &ctx.state(),
+    )
+    .unwrap();
+    let store = ResultStore::new(StoreConfig {
+        budget: 1 << 20,
+        max_result: 1 << 20,
+    });
+    let live = ChartGraph::new(
+        &store,
+        &ctx.state(),
+        vec![plan],
+        ParamValues::Map(HashMap::new()),
+        vec![],
+        None,
+    )
+    .unwrap()
+    .with_variables(
+        vec![ChartVariable {
+            name: cutoff.name.clone(),
+            placeholder,
+            value: cutoff.value.clone(),
+        }],
+        vec![],
+    )
+    .unwrap();
+    (ctx, live)
+}
+
+#[tokio::test]
+async fn a_mark_filter_does_not_disable_an_upstream_guard() {
+    let sql = "DECLARE cutoff INT64 DEFAULT 0;
+        FROM UNNEST(['1', 'bad']) AS s WITH OFFSET AS i
+        |> WHERE cutoff > 0 AND CAST(s AS INT64) > 0
+        |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff) AS chart;";
+    let (_, graph) = mark_graph(sql).await;
+    let run = async |n: i64| {
+        let vars = BTreeMap::from([("cutoff".into(), ScalarValue::from(n))]);
+        graph.run(&BTreeMap::new(), &vars, None).await
+    };
+    run(0).await.unwrap();
+    let err = run(1).await.unwrap_err().to_string();
+    assert!(err.contains("bad"), "{err}");
+    run(-1).await.unwrap();
+}
+
+/// A mark can reuse its template as its row filter changes.
+#[tokio::test]
+async fn a_mark_reuses_its_plan_across_filter_values() {
+    let sql = "DECLARE cutoff STRUCT<max_id INT64> DEFAULT STRUCT(0 AS max_id);
+         FROM UNNEST(GENERATE_ARRAY(1, 300)) AS i
+         |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff.max_id ORDER BY i) AS chart;";
+    // Component state often changes as a whole struct, including a typed NULL.
+    let cutoff = |id: i64| ScalarValue::from(vec![("max_id", ScalarValue::from(id))]);
+    let variables = |n: Option<i64>| {
+        let value = match n {
+            Some(id) => cutoff(id),
+            None => ScalarValue::try_from(&cutoff(0).data_type()).unwrap(),
+        };
+        BTreeMap::from([("cutoff".into(), value)])
+    };
+    let (ctx, live) = mark_graph(sql).await;
+    let baked = live.bake(&ctx.state()).await.unwrap();
+    let decoded = ChartGraph::decode(&baked.encode().await.unwrap().bytes, &ctx.state()).unwrap();
+    for (name, graph) in [("live", &live), ("baked", &baked), ("decoded", &decoded)] {
+        let empty = BTreeMap::new();
+        // Use a fresh input so the warmup cannot hit cached initial results.
+        graph.run(&empty, &variables(Some(-1)), None).await.unwrap();
+        let (_, work) = measure_work(async {
+            for n in (1..=300).map(Some).chain([None]) {
+                let rows = graph.run(&empty, &variables(n), None).await.unwrap();
+                let column = rows[0][0].column(0);
+                let charts =
+                    avenger_chart::charts_from_arrow(column, avenger_chart::Decode::Auto).unwrap();
+                let chart = charts[0].as_ref().unwrap();
+                let ids = chart.tables()[0].column(0).as_primitive::<Int64Type>();
+                assert!(
+                    ids.iter().eq((1..=n.unwrap_or_default()).map(Some)),
+                    "{name}, cutoff {n:?}"
+                );
+            }
+        })
+        .await;
+        assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
+        assert_eq!(work.execute, 301, "{name}: {work:?}");
+        assert_eq!(work.prepare, 0, "{name}: {work:?}");
+        // Retained tables can require a physical rebuild in baked graphs.
+        if name == "live" {
+            assert_eq!(work.physical, 0, "{work:?}");
+        }
+    }
+}

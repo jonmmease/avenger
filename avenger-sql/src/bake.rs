@@ -270,9 +270,9 @@ pub fn variable_placeholders(plan: &LogicalPlan) -> BTreeSet<String> {
 /// analyzed, and with its expressions simplified. The simplification binds each call of a mark,
 /// a widget, and a composition to its aggregate, which holds the call's options as its state,
 /// and folds the constants of the calls' arguments. So the plan holds no declaration or
-/// constructor of avenger-sql's chart functions, apart from the calls that hold a placeholder
-/// that `variables` keeps: such a call stays a declaration, which the plan's codec writes with
-/// [`host`], and which the session that runs the plan binds once a run binds the variable.
+/// constructor of avenger-sql's chart functions unless a call still needs a variable to bind.
+/// For example, a variable in a mark title keeps the declaration until the run supplies its
+/// value. A simple row filter can stay parameterized on the bound mark.
 ///
 /// The rest of the optimizer does not run. It would move a filter by a selection, whose
 /// `selected` call names no column until a state binds it, and drop the columns that the
