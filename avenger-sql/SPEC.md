@@ -330,6 +330,8 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_Project(point, distance, azimuth)`, `ST_Project(point, towards, distance)` | The point at a distance from a point, in the direction of an azimuth or past a second point |
 | `ST_Split(geometry, blade)` | The pieces of a line or of a polygon that another geometry cuts, as a collection |
 | `ST_Dump(geometry)` | The points, the lines and the polygons of a geometry, as an array of a `path` and a `geom` for each |
+| `ST_Union_Agg(geometry)`, `ST_Collect_Agg(geometry)`, `ST_MakeLine_Agg(geometry)` | Aggregates: the area of the polygons of a group together, its geometries as a multi-geometry or a collection, and the line through its points and lines |
+| `ST_Extent(geometry)` | An aggregate: the bounding box of the geometries of a group, as `ST_Envelope` gives the box of one |
 
 The results of `ST_Intersection`, the hulls, `ST_PointOnSurface`, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference` and `ST_SymDifference` take polygons (including polygon-only geometry collections), and another geometry with points is an error. The nearest functions and the pieces of a polygon that `ST_Split` cuts have an x and a y only. To read the parts of a geometry as rows, write `CROSS JOIN UNNEST(ST_Dump(g)) AS part`, and read `part.path` and `part.geom`. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error. `ST_CollectionExtract` takes only kinds 1, 2 or 3; `ST_Segmentize` requires `max_length > 0` for every geometry and preserves existing repeated points; `ST_ForcePolygonCCW` leaves lines unchanged.
 

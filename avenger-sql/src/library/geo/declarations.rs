@@ -123,7 +123,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(geometry: GEOMETRY) -> FLOAT64", call("$st_ymax", G))
             .example("ST_YMax(ST_GeomFromText('LINESTRING(0 0,3 4,3 0)'))", "4.0"),
         Function::scalar("ST_Envelope", "Returns the bounding box of a geometry.")
-            .description("The box is a polygon with an x and a y only, from its corner of the least x and y. A box without a width or a height is a line, and without both it is a point. An empty geometry gives itself.")
+            .description("The box is a polygon with an x and a y only, from its corner of the least x and y. A box without a width or a height is a line, and without both it is a point. An empty geometry gives itself. `ST_Extent` gives the box of the geometries of a group.")
             .param("geometry", "The geometry.")
             .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_envelope", G))
             .example("ST_AsText(ST_Envelope(ST_GeomFromText('LINESTRING(0 0,3 4,3 0)')))", "'POLYGON((0 0,0 4,3 4,3 0,0 0))'"),
@@ -187,7 +187,7 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(ring: GEOMETRY) -> GEOMETRY", call("$st_makepolygon", G))
             .example("ST_AsText(ST_MakePolygon(ST_GeomFromText('LINESTRING(0 0,4 0,4 3,0 0)')))", "'POLYGON((0 0,4 0,4 3,0 0))'"),
         Function::scalar("ST_Collect", "Returns two geometries as one geometry.")
-            .description("Two points, two lines or two polygons give a multi geometry, and other geometries give a collection. A `NULL` gives the other geometry. Geometries of which only one has a Z, or an M, are an error.")
+            .description("Two points, two lines or two polygons give a multi geometry, and other geometries give a collection. A `NULL` gives the other geometry. Geometries of which only one has a Z, or an M, are an error. `ST_Collect_Agg` gives the geometries of a group as one.")
             .param("a", "A geometry.")
             .param("b", "The other geometry.")
             .form("(a: GEOMETRY, b: GEOMETRY) -> GEOMETRY", call("$st_collect", GG))

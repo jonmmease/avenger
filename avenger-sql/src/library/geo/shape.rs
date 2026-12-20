@@ -93,6 +93,21 @@ impl Shape {
         }
     }
 
+    /// Whether every x and y coordinate of this geometry is finite.
+    pub fn is_finite(&self) -> bool {
+        let dims = self.dims();
+        let coords_ok = |numbers: &[f64]| {
+            numbers
+                .chunks_exact(dims)
+                .all(|c| c[0].is_finite() && c[1].is_finite())
+        };
+        match &self.body {
+            Body::Coords(numbers) => coords_ok(numbers),
+            Body::Rings(rings) => rings.iter().all(|ring| coords_ok(ring)),
+            Body::Parts(parts) => parts.iter().all(Self::is_finite),
+        }
+    }
+
     /// Whether this geometry or any of its descendants have a Z and an M.
     pub fn effective_form(&self) -> (bool, bool) {
         let (mut z, mut m) = (self.z, self.m);
