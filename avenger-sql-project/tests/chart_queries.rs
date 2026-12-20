@@ -9516,7 +9516,10 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                     vec![&down, &escape, &up, &click, &press, &blur, &release],
                     initial,
                 ),
-                (vec![&press, &cancel, &release, &down, &up], initial),
+                // A held Space repeats in a later frame after Escape.
+                (vec![&press, &escape], initial),
+                (vec![&press, &release], initial),
+                (vec![&press, &cancel, &press, &release, &down, &up], initial),
                 (vec![&down, &up, &click, &down, &up, &click, &double], even),
                 (vec![&press, &press, &down], even),
                 (vec![&release, &release], odd),

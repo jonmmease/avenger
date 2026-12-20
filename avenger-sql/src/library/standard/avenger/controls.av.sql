@@ -13,14 +13,15 @@ OPTIONS (
 )
 BEGIN
   -- Capture can deliver a release outside the row. Only a click completes it.
-  -- Keep cancellation rows in each stream so they break a partial match.
+  -- Escape breaks a click. For Space, keep cancellation in the match until
+  -- release so an autorepeat cannot start a new gesture.
   CREATE EVENT STREAM clicks AS (
     FROM avenger.events
     |> WHERE type IN ('blur', 'reload', 'mouse_cancel')
       OR (type = 'key_press' AND key = 'Escape')
       OR (type IN ('mouse_down', 'mouse_up', 'click') AND button = 'left')
     |> MATCH_RECOGNIZE(
-      MEASURES FIRST(type) AS source
+      MEASURES TRUE AS completed
       PATTERN (press lift tap)
       DEFINE press AS type = 'mouse_down' AND mark_id = 'row',
         lift AS type = 'mouse_up',
@@ -33,9 +34,10 @@ BEGIN
       OR (type = 'key_press' AND key IN ('Escape', 'Space'))
       OR (type = 'key_release' AND key = 'Space')
     |> MATCH_RECOGNIZE(
-      MEASURES FIRST(type) AS source
-      PATTERN (press+ lift)
+      MEASURES COUNTIF(type = 'mouse_cancel' OR key = 'Escape') = 0 AS completed
+      PATTERN (press held* lift)
       DEFINE press AS type = 'key_press' AND key = 'Space',
+        held AS type IN ('key_press', 'mouse_cancel'),
         lift AS type = 'key_release'
     )
   );
@@ -43,7 +45,7 @@ BEGIN
 
   -- Two edits of NULL leave FALSE. No edit preserves NULL.
   SET target = (
-    FROM NEW_EVENTS(activations) |> AGGREGATE COUNT(*) AS n
+    FROM NEW_EVENTS(activations) |> AGGREGATE COUNTIF(completed) AS n
     |> SELECT IF(n = 0, target, IFNULL(target, FALSE) != (MOD(n, 2) = 1))
   );
 
