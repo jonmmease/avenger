@@ -32,6 +32,7 @@ pub struct Tooltips<State> {
     z: i32,
     targets: Targets<State>,
     style: Style<State>,
+    suppressed: fn(&State) -> bool,
 }
 
 /// The style of the tooltips from the app's state.
@@ -44,6 +45,7 @@ impl<State> Clone for Tooltips<State> {
             z: self.z,
             targets: self.targets.clone(),
             style: self.style.clone(),
+            suppressed: self.suppressed,
         }
     }
 }
@@ -62,6 +64,7 @@ impl<State> Tooltips<State> {
             z,
             targets: Arc::new(|_| Vec::new()),
             style: Arc::new(|_| TooltipStyle::default()),
+            suppressed: |_| false,
         }
     }
 
@@ -79,6 +82,13 @@ impl<State> Tooltips<State> {
         targets: impl Fn(&State) -> Vec<InstanceTarget> + Send + Sync + 'static,
     ) -> Self {
         self.targets = Arc::new(targets);
+        self
+    }
+
+    /// Hide the tooltip and forget its pointer while another surface owns hover.
+    /// A fresh pointer move resumes targeting once the surface closes.
+    pub fn suppress_when(mut self, suppressed: fn(&State) -> bool) -> Self {
+        self.suppressed = suppressed;
         self
     }
 
@@ -191,11 +201,8 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
             ],
             ..Default::default()
         };
-        let pointer = FollowPointer {
-            scene: self.scene.clone(),
-        };
         tool.scene(&self.scene, self.z)
-            .stream(&self.scene, follow, pointer);
+            .stream(&self.scene, follow, self.clone());
     }
 
     /// Update the tooltip when requested or when a lower scene changes.
@@ -207,6 +214,13 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
         own: &mut TooltipState,
         scenes: &mut Scenes<'_>,
     ) -> Result<(), AvengerAppError> {
+        // A popup can open from the keyboard without changing any lower scene.
+        if (self.suppressed)(app) {
+            if own.pointer.take().is_some() {
+                scenes.clear(&self.scene)?;
+            }
+            return Ok(());
+        }
         let below_changed = scenes.below(&self.scene).any(|below| below.changed());
         if !scenes.requested(&self.scene) && !below_changed {
             return Ok(());
@@ -242,21 +256,17 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
 /// Tracks pointer changes and requests tooltip updates.
 /// Ignoring repeated positions avoids scheduling a redundant render before a wheel
 /// event, which the host could then drop while that render is pending.
-struct FollowPointer {
-    scene: String,
-}
-
 #[async_trait]
-impl<State: Send + Sync + 'static> ToolHandler<State, TooltipState> for FollowPointer {
+impl<State: Send + Sync + 'static> ToolHandler<State, TooltipState> for Tooltips<State> {
     async fn handle(
         &self,
         event: &SceneGraphEvent,
-        _app: &mut State,
+        app: &mut State,
         own: &mut TooltipState,
         _trees: &SceneTrees<'_>,
     ) -> Rebuild {
         let position = event.position();
-        if own.pointer == position {
+        if (self.suppressed)(app) || own.pointer == position {
             return Rebuild::none();
         }
         own.pointer = position;
