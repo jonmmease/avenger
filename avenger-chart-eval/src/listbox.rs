@@ -391,7 +391,7 @@ impl Select {
                 x + 11.,
                 top + self.height / 2.,
                 w - 22.,
-                &self.menu.empty_label,
+                &self.menu.no_options_label,
                 self.group_color,
             ));
         }

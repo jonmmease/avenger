@@ -106,7 +106,7 @@ fn build(args: &[ArrayRef], i: usize) -> Result<avenger_chart::proto::ListBoxBui
     }
     Ok(menu
         .value_label(text(fallback, i)?)
-        .empty_label(if empty.is_null(i) {
+        .no_options_label(if empty.is_null(i) {
             "No options".into()
         } else {
             text(empty, i)?
