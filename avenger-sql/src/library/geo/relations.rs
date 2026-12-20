@@ -18,6 +18,7 @@ const GFI: &[DataType] = &[B, F, I];
 const GFT: &[DataType] = &[B, F, T];
 const GFF: &[DataType] = &[B, F, F];
 const GGF: &[DataType] = &[B, B, F];
+const GFB: &[DataType] = &[B, F, DataType::Boolean];
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -170,6 +171,31 @@ pub(super) fn functions() -> Vec<Function> {
             .param("fraction", "The fraction of the length, from 0 to 1.")
             .form("(line: GEOMETRY, fraction: FLOAT64) -> GEOMETRY", call("$st_lineinterpolatepoint", GF))
             .example("ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), 0.75))", "'POINT(4 2)'"),
+        Function::scalar("ST_LineSubstring", "Returns the part of a line between two fractions of its length.")
+            .description("The length is in x and y. The ends of the part are the points that `ST_LineInterpolatePoint` gives for the two fractions, and the points of the line between them stay. A point that equals the point before it in each number is not repeated. Equal fractions give a point. Returns `NULL` for a line without points. A geometry that is not a line, a fraction that is not from 0 to 1, and a start after the end are errors.")
+            .param("line", "The line.")
+            .param("start", "The fraction of the length at which the part starts, from 0 to 1.")
+            .param("end", "The fraction of the length at which the part ends, from the start to 1.")
+            .form("(line: GEOMETRY, start: FLOAT64, end: FLOAT64) -> GEOMETRY", call("$st_linesubstring", GFF))
+            .example("ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), 0.25, 0.75))", "'LINESTRING(2 0,4 0,4 2)'"),
+        Function::scalar("ST_LineInterpolatePoints", "Returns the points at each multiple of a fraction of the length of a line.")
+            .description("Each point is the point that `ST_LineInterpolatePoint` gives. The count of the points is `1 / fraction` without its fraction part, so a fraction of 0.3 gives the points at 0.3, 0.6 and 0.9. One point is a point, and more points are a multipoint. With a `repeat` of `FALSE`, or with a fraction of 0, the result is the one point at the fraction. A line without points gives a point without coordinates. A geometry that is not a line, a fraction that is not from 0 to 1, and a fraction that gives more than 1,048,576 points are errors.")
+            .param("line", "The line.")
+            .param("fraction", "The fraction of the length between the points, from 0 to 1.")
+            .param("repeat", "Whether the result has a point at each multiple of the fraction. The default is `TRUE`.")
+            .form("(line: GEOMETRY, fraction: FLOAT64) -> GEOMETRY", call("$st_lineinterpolatepoints", GF))
+            .form("(line: GEOMETRY, fraction: FLOAT64, repeat: BOOL) -> GEOMETRY", call("$st_lineinterpolatepoints", GFB))
+            .example("ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,4 0,4 4)'), 0.25))", "'MULTIPOINT((2 0),(4 0),(4 2),(4 4))'"),
+        Function::scalar("ST_LineMerge", "Returns the lines of a geometry, joined where their ends meet.")
+            .description("Two lines join at a place where exactly two ends of lines meet. Lines that meet where more ends meet, and lines that cross, stay apart. A closed line has its two ends at one place. A joined line has the direction of most of its parts. With as many parts each way, it starts at its end with the lower x, then the lower y. The lines lose their repeated points, and a line at one place is left out. The result is a line, or a multiline of lines in the order of their points, with the Z of the lines and without an M. Of the points of a line at one place, the result keeps the point nearer the end of the line with the lower x, then the lower y, with its Z. The points and the polygons of the geometry are left out, and a geometry without lines gives an empty collection. A geometry without points gives itself. Lines of which only some have a Z are an error.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_linemerge", G))
+            .example("ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,2 0),(0 0,1 0),(5 5,6 6))')))", "'MULTILINESTRING((0 0,1 0,2 0),(5 5,6 6))'"),
+        Function::scalar("ST_UnaryUnion", "Returns the area of the polygons of a geometry together.")
+            .description("The result is that of `ST_Union_Agg` for a group of the one geometry: the polygons of a multipolygon or polygon-only collection that overlap are joined. The argument is a polygon, a multipolygon, a polygon-only collection, or a geometry without points, and another geometry is an error. The result has an x and a y only. A geometry that is one polygon is the result as it is.")
+            .param("geometry", "The geometry.")
+            .form("(geometry: GEOMETRY) -> GEOMETRY", call("$st_unaryunion", G))
+            .example("ST_Area(ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((1 0,3 0,3 2,1 2,1 0)))')))", "6.0"),
         Function::scalar("ST_LineLocatePoint", "Returns the fraction of the length of a line at its point that is nearest to a point.")
             .description("The first of the nearest points counts. A line without a length gives 0, and an empty point gives `NULL`. A first argument that is not a line and a second that is not a point are errors.")
             .param("line", "The line.")

@@ -324,8 +324,11 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_Buffer(geometry, distance)` | The area within a distance of a geometry. A third argument is the count of the segments of a quarter circle, or a style such as `'endcap=flat join=mitre'` |
 | `ST_DelaunayTriangles(geometry)` | The Delaunay triangles of the points, as a collection |
 | `ST_Union(a, b)`, `ST_Difference(a, b)`, `ST_SymDifference(a, b)` | The area of two polygons together, of the first only, and of one only |
+| `ST_UnaryUnion(geometry)` | The area of the polygons of one geometry together, as `ST_Union_Agg` gives a group of the one geometry |
 | `ST_IsValid(geometry)`, `ST_IsSimple(geometry)`, `ST_IsRing(line)` | Whether a geometry is well formed, does not meet itself, and is a closed simple line |
 | `ST_LineInterpolatePoint(line, fraction)`, `ST_LineLocatePoint(line, point)` | The point at a fraction of the length of a line, and the fraction at the point nearest to a point |
+| `ST_LineSubstring(line, start, end)`, `ST_LineInterpolatePoints(line, fraction)` | The part of a line between two fractions of its length, and the points at each multiple of a fraction. A third argument of `FALSE` gives the one point at the fraction |
+| `ST_LineMerge(geometry)` | The lines of a geometry, joined at each place where exactly two of their ends meet |
 | `ST_ShortestLine(a, b)`, `ST_ClosestPoint(a, b)` | The shortest line between two geometries, and the point of the first that is nearest to the second |
 | `ST_Project(point, distance, azimuth)`, `ST_Project(point, towards, distance)` | The point at a distance from a point, in the direction of an azimuth or past a second point |
 | `ST_Split(geometry, blade)` | The pieces of a line or of a polygon that another geometry cuts, as a collection |

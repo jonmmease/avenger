@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray, Float64Array},
+        array::{Array, ArrayRef, AsArray, BinaryViewBuilder, Float64Array},
         datatypes::{DataType, Field, FieldRef, Float64Type},
     },
     common::{Result, ScalarValue},
@@ -181,7 +181,7 @@ impl Accumulator for Collected {
         let rows = rows.as_ref().map(|rows| rows.as_binary_view());
         let geometries: Vec<&[u8]> = rows.iter().flat_map(|rows| rows.iter().flatten()).collect();
         let result = match self.kind {
-            Kind::Union => union(&geometries)?,
+            Kind::Union => union(&geometries, "ST_Union_Agg")?,
             Kind::Collect => collect(&geometries)?,
             Kind::MakeLine => line(&geometries)?,
             Kind::Extent => unreachable!("a bounding box keeps no geometries"),
@@ -197,12 +197,11 @@ impl Accumulator for Collected {
 /// The area of the polygons of the geometries together: a polygon or a multipolygon with an x
 /// and a y only. One geometry that is a polygon with points is the result, and geometries
 /// without points give a geometry without points.
-fn union(geometries: &[&[u8]]) -> Result<Option<Vec<u8>>> {
-    const NAME: &str = "ST_Union_Agg";
+fn union(geometries: &[&[u8]], name: &str) -> Result<Option<Vec<u8>>> {
     let mut polygons: Vec<Polygon> = Vec::new();
     for bytes in geometries {
         // The union reads the direction of a ring: a hole goes against its polygon.
-        let oriented = polygons_of(bytes, NAME)?.orient(Direction::Default);
+        let oriented = polygons_of(bytes, name)?.orient(Direction::Default);
         polygons.extend(oriented.0);
     }
     Ok(match geometries {
@@ -221,6 +220,18 @@ fn union(geometries: &[&[u8]]) -> Result<Option<Vec<u8>>> {
             Some(result)
         }
     })
+}
+
+/// The area of the polygons of a geometry together, as the union of a group of one geometry.
+pub(super) fn st_unaryunion(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let mut out = BinaryViewBuilder::with_capacity(rows);
+    for i in 0..rows {
+        match super::kernel::bytes(&arrays[0], i) {
+            Some(bytes) => out.append_option(union(&[bytes], "ST_UnaryUnion")?),
+            None => out.append_null(),
+        }
+    }
+    Ok(Arc::new(out.finish()))
 }
 
 /// The kind of a geometry, from its header.

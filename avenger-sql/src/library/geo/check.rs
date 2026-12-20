@@ -13,9 +13,9 @@ use geo::{
 use geo_types::{Coord, Geometry, Line, LineString, Polygon};
 
 use super::{
-    kernel::{bytes, finite, non_finite, number, point_xy, unknown, value},
+    kernel::{bytes, finite, non_finite, flag, number, point_xy, unknown, value},
     shape::{shapes, Body, Shape},
-    wkb::{self, LINE, POINT},
+    wkb::{self, LINE, MULTIPOINT, POINT},
 };
 use crate::library::error::value_err;
 
@@ -226,58 +226,175 @@ pub(super) fn st_isring(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     })
 }
 
+/// The points of a line with the length in x and y of the line before each of them.
+struct Along<'a> {
+    points: Vec<&'a [f64]>,
+    before: Vec<f64>,
+}
+
+impl<'a> Along<'a> {
+    fn of(numbers: &'a [f64], dims: usize) -> Result<Self> {
+        let points: Vec<&[f64]> = numbers.chunks(dims).collect();
+        let mut before = Vec::with_capacity(points.len());
+        let mut length = 0.0;
+        for (i, point) in points.iter().enumerate() {
+            if let Some(last) = i.checked_sub(1).map(|i| points[i]) {
+                length += (point[0] - last[0]).hypot(point[1] - last[1]);
+            }
+            before.push(length);
+        }
+        if points
+            .iter()
+            .any(|p| !(p[0].is_finite() && p[1].is_finite()))
+        {
+            return non_finite();
+        }
+        if !length.is_finite() {
+            return value_err!("the length of the line is infinite");
+        }
+        Ok(Self { points, before })
+    }
+
+    /// The point at a fraction of the length, with the Z and M between those of the points of
+    /// its segment, and the count of the points of the line up to it. A line without points
+    /// gives none.
+    fn at(&self, fraction: f64) -> Option<(Vec<f64>, usize)> {
+        let n = self.points.len();
+        let total = *self.before.last()?;
+        // The ends of the line are exact, and the first end comes before a segment without
+        // length.
+        if fraction == 0.0 {
+            return Some((self.points[0].to_vec(), 1));
+        }
+        if fraction == 1.0 || total == 0.0 {
+            return Some((self.points[n - 1].to_vec(), n));
+        }
+        let target = fraction * total;
+        // The first segment with a length that reaches the place.
+        let mut i = self.before[1..].partition_point(|length| *length < target);
+        while i + 2 < n && self.before[i + 1] == self.before[i] {
+            i += 1;
+        }
+        let (from, to) = (self.points[i], self.points[i + 1]);
+        let part = (target - self.before[i]) / (to[0] - from[0]).hypot(to[1] - from[1]);
+        if part >= 1.0 {
+            return Some((to.to_vec(), i + 2));
+        }
+        let point = from.iter().zip(to).map(|(a, b)| a + (b - a) * part);
+        Some((point.collect(), i + 1))
+    }
+}
+
+/// The numbers of the line of a function, with the error of the function for another geometry.
+fn line_of<'a>(shape: &'a Shape, function: &str) -> Result<&'a [f64]> {
+    match (shape.kind, &shape.body) {
+        (LINE, Body::Coords(numbers)) => Ok(numbers),
+        _ => value_err!("{function} takes a line"),
+    }
+}
+
 /// The point at a fraction of the length in x and y of a line, with the Z and M between those
 /// of the points of its segment.
 pub(super) fn st_lineinterpolatepoint(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     shapes(arrays, rows, |i, shape| {
-        let dims = shape.dims();
         let Some(fraction) = number(&arrays[1], i) else {
             return Ok(None);
         };
-        let (LINE, Body::Coords(numbers)) = (shape.kind, &shape.body) else {
-            return value_err!("ST_LineInterpolatePoint takes a line");
-        };
+        let numbers = line_of(&shape, "ST_LineInterpolatePoint")?;
         if !(0.0..=1.0).contains(&fraction) {
             return value_err!("ST_LineInterpolatePoint takes a fraction from 0 to 1");
         }
-        let points: Vec<&[f64]> = numbers.chunks(dims).collect();
-        if !points.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
-            return non_finite();
-        }
-        let length = |pair: &[&[f64]]| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
-        let mut left = fraction * points.windows(2).map(length).sum::<f64>();
-        let mut found = points.first().map(|point| point.to_vec());
-        // The ends of the line are exact, and the first end comes before a segment without
-        // length.
-        let between = if fraction == 0.0 {
-            &[][..]
-        } else {
-            &points[..]
-        };
-        if fraction == 1.0 {
-            found = points.last().map(|point| point.to_vec());
-        }
-        for pair in between.windows(2) {
-            if fraction == 1.0 {
-                break;
-            }
-            let piece = length(pair);
-            if left <= piece && piece > 0.0 {
-                let part = left / piece;
-                found = Some(
-                    (0..dims)
-                        .map(|n| pair[0][n] + (pair[1][n] - pair[0][n]) * part)
-                        .collect(),
-                );
-                break;
-            }
-            left -= piece;
-            found = Some(pair[1].to_vec());
-        }
+        let found = Along::of(numbers, shape.dims())?.at(fraction);
         Ok(Some(Shape {
             kind: POINT,
-            body: Body::Coords(found.unwrap_or_default()),
+            body: Body::Coords(found.map(|found| found.0).unwrap_or_default()),
             ..shape
+        }))
+    })
+}
+
+/// The part of a line between two fractions of its length in x and y: the points that
+/// `ST_LineInterpolatePoint` gives for the fractions, and the points of the line between them.
+pub(super) fn st_linesubstring(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    shapes(arrays, rows, |i, shape| {
+        let (Some(start), Some(end)) = (number(&arrays[1], i), number(&arrays[2], i)) else {
+            return Ok(None);
+        };
+        let numbers = line_of(&shape, "ST_LineSubstring")?;
+        if !((0.0..=1.0).contains(&start) && (0.0..=1.0).contains(&end)) {
+            return value_err!("ST_LineSubstring takes fractions from 0 to 1");
+        }
+        if start > end {
+            return value_err!("ST_LineSubstring takes a start that is not after the end");
+        }
+        let dims = shape.dims();
+        let along = Along::of(numbers, dims)?;
+        let (Some((first, after)), Some((last, up_to))) = (along.at(start), along.at(end)) else {
+            return Ok(None);
+        };
+        let mut out = first;
+        if start < end {
+            let between = along.points.get(after..up_to).unwrap_or_default();
+            for point in between.iter().copied().chain([&last[..]]) {
+                if out[out.len() - dims..] != *point {
+                    out.extend_from_slice(point);
+                }
+            }
+        }
+        let kind = if out.len() == dims { POINT } else { LINE };
+        let body = Body::Coords(out);
+        Ok(Some(Shape {
+            kind,
+            body,
+            ..shape
+        }))
+    })
+}
+
+/// The most points that `ST_LineInterpolatePoints` gives.
+const MOST_POINTS: f64 = (1 << 20) as f64;
+
+/// The points at the multiples of a fraction of the length in x and y of a line, or the one
+/// point at the fraction.
+pub(super) fn st_lineinterpolatepoints(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    shapes(arrays, rows, |i, shape| {
+        let repeat = match arrays.get(2) {
+            Some(repeat) => flag(repeat, i),
+            None => Some(true),
+        };
+        let (Some(fraction), Some(repeat)) = (number(&arrays[1], i), repeat) else {
+            return Ok(None);
+        };
+        let numbers = line_of(&shape, "ST_LineInterpolatePoints")?;
+        if !(0.0..=1.0).contains(&fraction) {
+            return value_err!("ST_LineInterpolatePoints takes a fraction from 0 to 1");
+        }
+        let count = match repeat && fraction > 0.0 {
+            true => (1.0 / fraction).floor(),
+            false => 1.0,
+        };
+        if count > MOST_POINTS {
+            return value_err!("ST_LineInterpolatePoints gives no more than {MOST_POINTS} points");
+        }
+        let along = Along::of(numbers, shape.dims())?;
+        let point = |k: usize| Shape {
+            kind: POINT,
+            z: shape.z,
+            m: shape.m,
+            body: Body::Coords(match along.at((k as f64 * fraction).min(1.0)) {
+                Some((point, _)) => point,
+                None => Vec::new(),
+            }),
+        };
+        if count == 1.0 || numbers.is_empty() {
+            return Ok(Some(point(1)));
+        }
+        let points = (1..=count as usize).map(point).collect();
+        Ok(Some(Shape {
+            kind: MULTIPOINT,
+            z: shape.z,
+            m: shape.m,
+            body: Body::Parts(points),
         }))
     })
 }

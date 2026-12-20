@@ -592,6 +592,10 @@ async fn the_functions_give_the_values_of_postgis() {
     // - ST_SnapToGrid rejects negative grid sizes as an error (PostGIS leaves coordinates unchanged).
     // - ST_Split preserves M on lines cut by lines, and does not emit a 1-point piece when a point
     //   blade sits at a repeated endpoint of a line.
+    // - ST_LineSubstring / ST_LineInterpolatePoints agree with ST_LineInterpolatePoint at
+    //   zero-length segments.
+    // - ST_LineMerge orders unjoined lines by coordinates and merges multilines inside collections.
+    // - ST_UnaryUnion returns 2D on multi-polygon unions and preserves single polygons as-is.
     let differences = [
         (
             "ST_AsText(ST_Intersection(ST_GeomFromText('LINESTRING Z (0 0 0,2 2 4)'), \
@@ -623,6 +627,54 @@ async fn the_functions_give_the_values_of_postgis() {
             "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING(0 0,2 0,2 0)'), \
              ST_GeomFromText('POINT(2 0)')))",
             "GEOMETRYCOLLECTION(LINESTRING(0 0,2 0,2 0))",
+        ),
+        (
+            "ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 10,10 0 20)'), 0.5, 1))",
+            "LINESTRING Z (5 0 5,10 0 10,10 0 20)",
+        ),
+        (
+            "ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 10,10 0 20)'), 1, 1))",
+            "POINT Z (10 0 20)",
+        ),
+        (
+            "ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,0 0 10,10 0 20)'), 0, 0))",
+            "POINT Z (0 0 0)",
+        ),
+        (
+            "ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,0 0 10,10 0 20)'), 0, 0.5))",
+            "LINESTRING Z (0 0 0,0 0 10,5 0 15)",
+        ),
+        (
+            "ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.5))",
+            "MULTIPOINT Z ((5 0 1),(10 0 8))",
+        ),
+        (
+            "ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.25))",
+            "MULTIPOINT Z ((2.5 0 0.5),(5 0 1),(7.5 0 7.5),(10 0 8))",
+        ),
+        (
+            "ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(1 0,1 1))')))",
+            "MULTILINESTRING((0 0,1 0),(1 0,1 1),(1 0,2 0))",
+        ),
+        (
+            "ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(1 0,1 1),(1 0,1 -1))')))",
+            "MULTILINESTRING((0 0,1 0),(1 0,1 -1),(1 0,1 1),(1 0,2 0))",
+        ),
+        (
+            "ST_AsText(ST_LineMerge(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,1 0),POLYGON((1 0,2 0,2 1,1 0)),MULTILINESTRING((1 0,2 0),(7 7,8 8)))')))",
+            "MULTILINESTRING((0 0,1 0,2 0),(7 7,8 8))",
+        ),
+        (
+            "ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON M((0 0 1,1 0 2,1 1 3,0 0 1))')))",
+            "POLYGON M ((0 0 1,1 0 2,1 1 3,0 0 1))",
+        ),
+        (
+            "ST_AsText(ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON Z(((0 0 1,1 0 2,1 1 3,0 0 1)))')))",
+            "POLYGON((1 1,0 0,1 0,1 1))",
+        ),
+        (
+            "ST_AsText(ST_UnaryUnion(ST_GeomFromText('POINT Z EMPTY')))",
+            "POINT EMPTY",
         ),
     ];
     let mut failures = Vec::new();
@@ -2080,7 +2132,7 @@ async fn the_aggregates_of_geometries_follow_each_frame() {
 
 #[tokio::test]
 async fn union_agg_accepts_polygon_collections_and_collect_agg_respects_iso_z() {
-    // ST_Union_Agg accepts polygon-only GEOMETRYCOLLECTIONs (such as ST_Split output).
+    // ST_Union_Agg and ST_UnaryUnion accept polygon-only GEOMETRYCOLLECTIONs (such as ST_Split output).
     let row = first_row(
         "FROM UNNEST([
            ST_Split(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('LINESTRING(2 -1,2 5)')),
@@ -2090,14 +2142,26 @@ async fn union_agg_accepts_polygon_collections_and_collect_agg_respects_iso_z() 
     )
     .await;
     assert_eq!(row, ["20.0"]);
+    let row = first_row(
+        "FROM one |> SELECT ROUND(ST_Area(ST_UnaryUnion(ST_Split(
+           ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'),
+           ST_GeomFromText('LINESTRING(2 -1,2 5)')))), 6)",
+    )
+    .await;
+    assert_eq!(row, ["16.0"]);
 
-    // Mixed-kind collections still error in ST_Union_Agg.
+    // Mixed-kind collections still error in ST_Union_Agg and ST_UnaryUnion.
     let err = run_error(
         "(FROM UNNEST([ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,1 0,1 1,0 0)),POINT(5 5))')]) AS g \
           |> AGGREGATE ST_AsText(ST_Union_Agg(g)))",
     )
     .await;
     assert!(err.contains("ST_Union_Agg takes polygons"), "{err}");
+    let err = run_error(
+        "ST_AsText(ST_UnaryUnion(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,1 0,1 1,0 0)),POINT(5 5))')))",
+    )
+    .await;
+    assert!(err.contains("ST_UnaryUnion takes polygons"), "{err}");
 
     // ST_Collect_Agg checks effective Z/M across ISO collections whose outer header omits Z.
     let iso = "ST_GeomFromWKB(FROM_HEX('01070000000100000001e9030000000000000000f03f\
@@ -2110,5 +2174,162 @@ async fn union_agg_accepts_polygon_collections_and_collect_agg_respects_iso_z() 
     assert_eq!(
         row,
         ["'GEOMETRYCOLLECTION Z (GEOMETRYCOLLECTION(POINT Z (1 2 3)),POINT Z (4 5 6))'"]
+    );
+}
+
+#[tokio::test]
+async fn a_part_of_a_line_has_the_ends_of_its_points_along_the_line() {
+    let lines = [
+        "LINESTRING(0 0,5 0,5 5)",
+        "LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)",
+        "LINESTRING Z(0 0 0,0 0 10,10 0 20,10 0 30)",
+        "LINESTRING ZM(5 5 1 2,5 5 9 8)",
+    ];
+    for line in lines {
+        let line = format!("ST_GeomFromText('{line}')");
+        for fraction in ["0", "0.25", "0.5", "0.75", "1"] {
+            let row = first_row(&format!(
+                "FROM one |> SELECT ST_AsText(ST_LineSubstring({line}, {fraction}, {fraction})),
+                   ST_AsText(ST_LineInterpolatePoint({line}, {fraction})),
+                   ST_Length(ST_LineSubstring({line}, 0, {fraction}))
+                     + ST_Length(ST_LineSubstring({line}, {fraction}, 1)) = ST_Length({line})"
+            ))
+            .await;
+            assert_eq!(row[0], row[1], "{line} {fraction}");
+            assert_eq!(row[2], "TRUE", "{line} {fraction}");
+        }
+        for (start, end) in [("0", "0.5"), ("0.25", "0.75"), ("0.5", "1"), ("0", "1")] {
+            let row = first_row(&format!(
+                "FROM one |> SELECT ST_AsText(ST_StartPoint(ST_LineSubstring({line}, {start}, {end}))),
+                   ST_AsText(ST_LineInterpolatePoint({line}, {start})),
+                   ST_AsText(ST_EndPoint(ST_LineSubstring({line}, {start}, {end}))),
+                   ST_AsText(ST_LineInterpolatePoint({line}, {end}))"
+            ))
+            .await;
+            if row[1] != row[3] {
+                assert_eq!(row[0], row[1], "{line} {start} {end}");
+                assert_eq!(row[2], row[3], "{line} {start} {end}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_points_along_a_line_without_a_length_are_its_point() {
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(5 5,5 5)'), 0.25)),
+           ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(5 5 1,5 5 9)'), 0.5))",
+    )
+    .await;
+    assert_eq!(
+        row,
+        [
+            "'MULTIPOINT((5 5),(5 5),(5 5),(5 5))'",
+            "'MULTIPOINT Z ((5 5 9),(5 5 9))'"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_functions_of_the_places_along_a_line_refuse_what_they_cannot_read() {
+    let line = "ST_GeomFromText('LINESTRING(0 0,10 0)')";
+    let nan = "CAST('NaN' AS FLOAT64)";
+    for (call, words) in [
+        (
+            format!("ST_LineSubstring({line}, {nan}, 1)"),
+            "fractions from 0 to 1",
+        ),
+        (
+            format!("ST_LineSubstring({line}, 0, {nan})"),
+            "fractions from 0 to 1",
+        ),
+        (
+            format!("ST_LineInterpolatePoints({line}, {nan})"),
+            "a fraction from 0 to 1",
+        ),
+        (
+            format!("ST_LineInterpolatePoints({line}, 1e-9)"),
+            "no more than 1048576 points",
+        ),
+        (
+            "ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,1e308 0,0 0,1e308 0)'), 0, 1)".into(),
+            "length",
+        ),
+        (
+            "ST_LineMerge(ST_GeomFromText(
+               'GEOMETRYCOLLECTION(LINESTRING Z(0 0 1,1 0 2),LINESTRING(1 0,2 0))'))"
+                .into(),
+            "the same dimensions",
+        ),
+        (
+            "ST_UnaryUnion(ST_GeomFromText('LINESTRING(0 0,1 1)'))".into(),
+            "ST_UnaryUnion takes polygons",
+        ),
+    ] {
+        let text = run_error(&format!("ST_AsText({call})")).await;
+        assert!(text.contains(words), "{call}: {text}");
+    }
+    // A fraction that gives the most points is not an error.
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_NPoints(ST_LineInterpolatePoints({line}, 1 / 1048576))"
+    ))
+    .await;
+    assert_eq!(row, ["1048576"]);
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_function_of_lines_gives_a_null_before_an_error() {
+    let (null, number) = ("CAST(NULL AS GEOMETRY)", "CAST(NULL AS FLOAT64)");
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_LineSubstring(ST_Point(0, 0), {number}, 0.5) IS NULL,
+           ST_LineSubstring(ST_Point(0, 0), 2, {number}) IS NULL,
+           ST_LineSubstring({null}, 2, 1) IS NULL,
+           ST_LineInterpolatePoints(ST_Point(0, 0), {number}) IS NULL,
+           ST_LineInterpolatePoints(ST_Point(0, 0), 2, CAST(NULL AS BOOL)) IS NULL,
+           ST_LineInterpolatePoints({null}, 2) IS NULL,
+           ST_LineMerge({null}) IS NULL,
+           ST_UnaryUnion({null}) IS NULL"
+    ))
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+#[tokio::test]
+async fn a_closed_line_of_as_many_parts_each_way_follows_its_first_part() {
+    let row = first_row(
+        "FROM one |> SELECT
+           ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,0 0,0 1),(1 0,1 1,0 1))'))),
+           ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,1 1,0 1),(1 0,0 0,0 1))'))),
+           ST_AsText(ST_LineMerge(ST_GeomFromText(
+             'MULTILINESTRING Z((0 0 1,1 0 2),(1 0 3,1 1 4),(1 1 5,0 0 6))')))",
+    )
+    .await;
+    assert_eq!(
+        row,
+        [
+            "'LINESTRING(0 1,1 1,1 0,0 0,0 1)'",
+            "'LINESTRING(0 1,0 0,1 0,1 1,0 1)'",
+            "'LINESTRING Z (0 0 1,1 0 2,1 1 4,0 0 6)'"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn many_lines_in_any_order_join_into_one_line() {
+    // The parts of a line of 5,000 segments, in an order that is not that of the line.
+    let count = 5_000;
+    let part = |i: usize| format!("({} 0,{} 0)", i, i + 1);
+    let parts: Vec<String> = (0..count).map(|i| part(i * 1009 % count)).collect();
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_LineMerge(ST_GeomFromText('MULTILINESTRING({})')) AS merged
+         |> SELECT ST_NPoints(merged), ST_Length(merged), ST_GeometryType(merged),
+              ST_AsText(ST_StartPoint(merged))",
+        parts.join(",")
+    ))
+    .await;
+    assert_eq!(
+        row,
+        ["5001", "5000.0", "'ST_LineString'", "'POINT(0 0)'"]
     );
 }
