@@ -115,6 +115,7 @@ pub fn key(key: &str, state: ElementState) -> Option<WindowEvent> {
 /// its own.
 #[derive(Debug, Default)]
 pub struct Touches {
+    scroll: Option<(i32, [f32; 2])>,
     /// The pointers that are down, by their `pointerId`, in the order that they went down.
     down: Vec<(i32, [f32; 2])>,
     /// The pointer of a tap while it can still be one: down alone, and not far from its start.
@@ -132,7 +133,17 @@ struct Pinch {
 /// How far a tap's finger moves before it no longer taps, in CSS pixels.
 const TAP_DISTANCE: f32 = 8.0;
 
+pub fn in_list(list: Option<[f32; 4]>, [px, py]: [f32; 2]) -> bool {
+    list.is_some_and(|[x, y, w, h]| px >= x && py >= y && px < x + w && py < y + h)
+}
 impl Touches {
+    pub fn in_popup(&self) -> bool {
+        self.scroll.is_some()
+    }
+    pub fn start(&mut self, id: i32, at: [f32; 2], list: Option<[f32; 4]>) -> Vec<WindowEvent> {
+        self.scroll = (self.down.is_empty() && in_list(list, at)).then_some((id, at));
+        self.down(id, at)
+    }
     /// Whether two fingers drag the chart, while the page must not scroll or zoom.
     pub fn pinching(&self) -> bool {
         self.pinch.is_some()
@@ -166,10 +177,17 @@ impl Touches {
         let Some(index) = self.down.iter().position(|(down, _)| *down == id) else {
             return Vec::new();
         };
+        let previous = self.down[index].1;
         self.down[index].1 = position;
         if let Some((tap, start)) = self.tap {
             if tap == id && distance(start, position) > TAP_DISTANCE {
                 self.tap = None;
+            }
+        }
+        if let Some((finger, origin)) = self.scroll {
+            if finger == id && self.tap.is_none() {
+                let dy = (previous[1] - position[1]) as f64;
+                return vec![moved(origin), wheel(0., dy, 0)];
             }
         }
         let (Some(pinch), [(_, a), (_, b), ..]) = (self.pinch, self.down.as_slice()) else {
@@ -197,6 +215,7 @@ impl Touches {
 
     /// A finger goes up at `position`.
     pub fn up(&mut self, id: i32, position: [f32; 2]) -> Vec<WindowEvent> {
+        self.scroll = None;
         let tapped = self.tap.take().is_some_and(|(tap, _)| tap == id);
         let ended = self.end(id);
         if tapped {
@@ -212,6 +231,7 @@ impl Touches {
 
     /// The browser takes a finger, as when one finger scrolls the page.
     pub fn cancel(&mut self, id: i32) -> Vec<WindowEvent> {
+        self.scroll = None;
         if self.tap.is_some_and(|(tap, _)| tap == id) {
             self.tap = None;
         }

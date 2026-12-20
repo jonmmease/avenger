@@ -496,3 +496,49 @@ impl ToolHandler<ChartAppState, ()> for PopupTool {
         Rebuild::scene(SCENE).and_scene(RING_SCENE)
     }
 }
+/// One focused field and the rows a host needs to mirror. A scrolled-off
+/// keyboard candidate remains reachable even outside the painted window.
+#[derive(Clone)]
+pub struct DropdownSnapshot {
+    pub field: Arc<Select>,
+    pub cursor: Option<usize>,
+    pub visible: std::ops::Range<usize>,
+}
+
+impl DropdownSnapshot {
+    pub fn same_window(&self, other: &Self) -> bool {
+        let extra = |s: &Self| s.cursor.filter(|i| !s.visible.contains(i));
+        Arc::ptr_eq(&self.field, &other.field)
+            && self.visible == other.visible
+            && extra(self) == extra(other)
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.cursor == other.cursor && self.same_window(other)
+    }
+}
+
+impl ChartAppState {
+    pub fn focused_dropdown(&self) -> Option<DropdownSnapshot> {
+        let field = focused(self)?;
+        let mut cursor = None;
+        let mut visible = 0..0;
+        if let Some(o) = self
+            .popup
+            .open
+            .as_ref()
+            .filter(|o| o.field.owner == field.owner)
+        {
+            let height = field.list(self.popup.size)[3];
+            cursor = Some(o.cursor);
+            visible = field
+                .tops
+                .partition_point(|t| *t + field.height <= o.scroll)
+                ..field.tops.partition_point(|t| *t < o.scroll + height);
+        }
+        Some(DropdownSnapshot {
+            field,
+            cursor,
+            visible,
+        })
+    }
+}

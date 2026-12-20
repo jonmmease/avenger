@@ -25,6 +25,7 @@
 
 mod app;
 mod dropdown;
+pub use dropdown::DropdownSnapshot;
 mod events;
 mod focus;
 mod interaction;
