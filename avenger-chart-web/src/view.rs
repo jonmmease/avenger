@@ -1676,7 +1676,14 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
     if state == ElementState::Pressed {
         let kept = match name.as_str() {
             "Tab" if !modifiers.allows_tab() => false,
+            "ArrowDown" | "ArrowUp"
+                if keys.dropdown && modifiers.alt && !modifiers.control && !modifiers.meta =>
+            {
+                name == "ArrowDown" || keys.expanded
+            }
             _ if !modifiers.allows_tab() && !keys.text_input => false,
+            "Escape" | "PageUp" | "PageDown" if keys.dropdown => keys.expanded,
+            "Enter" if keys.dropdown => true,
             "Escape" => keys.focused,
             "Home" | "End" => keys.navigation || keys.text_input,
             "PageUp" | "PageDown" => keys.navigation,

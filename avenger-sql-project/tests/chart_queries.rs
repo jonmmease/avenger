@@ -9687,3 +9687,42 @@ async fn radio_preserves_explicit_order_and_clears_across_graph_round_trips() {
         }
     }
 }
+
+#[tokio::test]
+async fn dropdown_only_delivers_current_choices_to_their_owner() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE avenger.controls.dropdown;
+        DECLARE n INT64;
+        DECLARE m INT64 DEFAULT 20;
+        DECLARE seen INT64 DEFAULT 0;
+        CREATE EVENT STREAM public_rows AS (FROM avenger.events |> SELECT type);
+        SET seen = seen + (FROM NEW_EVENTS(public_rows) |> AGGREGATE COUNT(*));
+        FROM one_row |> AGGREGATE layout(
+          dropdown(&n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level'),
+          dropdown(&m, domain => [30, 10, 20], id => 'other')
+        ) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let choose = |idx, token: &str| Event {
+        ty: types::CHOOSE.into(),
+        instance: Some(idx),
+        key: Some(token.into()),
+        mark_id: Some("level".into()),
+        tool_recipients: Some(vec![]),
+        ..Default::default()
+    };
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (events, expected) in [
+            (vec![choose(1, "30")], Some(30)),
+            (vec![choose(2, "30"), choose(10, "NULL")], Some(30)),
+            (vec![choose(3, "20"), choose(2, "10")], Some(10)),
+            (vec![choose(0, "NULL")], None),
+        ] {
+            deliver_input(&graph, frame(&events)).await.unwrap();
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(expected));
+            assert_eq!(scheduled(&graph, "m"), ScalarValue::Int64(Some(20)));
+            assert_eq!(scheduled(&graph, "seen"), ScalarValue::Int64(Some(0)));
+        }
+    }
+}

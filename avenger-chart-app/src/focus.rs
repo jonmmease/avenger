@@ -55,15 +55,27 @@ pub(crate) struct Stop {
 
 /// The first appearance of an owner fixes its position, even across inner facets.
 pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
+    let dropdowns: std::collections::HashSet<_> = state
+        .boxes
+        .iter()
+        .filter_map(|b| b.dropdown.as_deref())
+        .filter(|d| !d.disabled)
+        .map(|d| &d.owner)
+        .collect();
     let mut ordered = Vec::new();
     for b in state.boxes.iter().filter(|b| !b.delegated) {
         if let Some(owner) = component(b) {
+            let keys = if dropdowns.contains(&owner) {
+                KeyUse::Dropdown
+            } else {
+                KeyUse::Navigation
+            };
             ordered.push((
                 b.traversal,
                 Stop {
                     focus: KeyboardFocus::Instance(owner),
                     definition: b.definition.clone(),
-                    keys: KeyUse::Navigation,
+                    keys,
                 },
             ));
         }
@@ -187,6 +199,7 @@ pub(crate) fn next(state: &ChartAppState, forward: bool) -> Option<&KeyboardFocu
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyUse {
+    Dropdown,
     Text,
     Navigation,
     Other,
@@ -206,6 +219,8 @@ pub struct KeptKeys {
     pub text_input: bool,
     /// The focused control uses Home, End and page navigation keys.
     pub navigation: bool,
+    pub dropdown: bool,
+    pub expanded: bool,
     stops: Arc<[Stop]>,
     current: Option<usize>,
 }
@@ -216,7 +231,9 @@ impl KeptKeys {
         self.focused = current.is_some();
         let kind = current.map(|i| self.stops[i].keys);
         self.text_input = kind == Some(KeyUse::Text);
-        self.navigation = kind == Some(KeyUse::Navigation);
+        self.dropdown = kind == Some(KeyUse::Dropdown);
+        self.navigation = self.dropdown || kind == Some(KeyUse::Navigation);
+        self.expanded = false;
         self.tab = destination(self.stops.len(), current, true).is_some();
         self.shift_tab = destination(self.stops.len(), current, false).is_some();
     }
@@ -238,6 +255,7 @@ pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
         ..KeptKeys::default()
     };
     keys.select(position(state));
+    keys.expanded = state.popup.list().is_some();
     keys
 }
 

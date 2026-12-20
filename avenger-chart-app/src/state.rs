@@ -431,6 +431,7 @@ pub struct ChartAppState {
     /// Whether the focus of an instance shows its ring: the Tab key gave it the focus, or a key
     /// was pressed while it had the focus.
     pub(crate) visible: bool,
+    pub(crate) popup: crate::dropdown::Popup,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
     pub(crate) stops: Arc<[crate::focus::Stop]>,
 }
@@ -476,6 +477,7 @@ impl ChartAppState {
             host_focused: false,
             keyboard: None,
             visible: false,
+            popup: Default::default(),
             stops: Arc::default(),
         })
     }
@@ -556,6 +558,11 @@ impl ChartAppState {
     /// Pass `None` when the pointer lies outside the chart.
     pub fn set_style_pointer(&mut self, at: Option<[f32; 2]>) {
         self.interaction.reposition(at);
+    }
+
+    /// The popup bounds in chart pixels, for hosts with their own scroll region.
+    pub fn popup_bounds(&self) -> Option<[f32; 4]> {
+        self.popup.list()
     }
 
     /// The keys that the chart keeps from its page after its last inputs, as

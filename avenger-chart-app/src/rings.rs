@@ -122,6 +122,19 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     };
     // Components own box rings. Only tools need the layer lookup below.
     let mut boxes = crate::focus::boxes(state, id).peekable();
+    if state.popup.showing(id) {
+        return Vec::new();
+    }
+    if let Some(field) = crate::dropdown::field(state, id) {
+        return boxes
+            .filter_map(|b| {
+                b.ring.map(|mut ring| {
+                    ring.offset = -ring.width;
+                    (field.rect, paint(ring), b.clip)
+                })
+            })
+            .collect();
+    }
     if boxes.peek().is_some() {
         return boxes
             .filter_map(|b| b.ring.map(|ring| (b.rect, paint(ring), b.clip)))

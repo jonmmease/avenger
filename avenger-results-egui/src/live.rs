@@ -536,7 +536,12 @@ impl LiveChart {
         } else {
             egui::Modifiers::NONE
         };
-        let takes_wheel = on_top && self.takes_wheel();
+        let popup = self.app.state().popup_bounds().is_some_and(|[x, y, w, h]| {
+            ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h)).contains(p)
+            })
+        });
+        let takes_wheel = on_top && (popup || self.takes_wheel());
         let mut frame = self
             .input
             .translate(raw, modifiers, rect, keyboard, on_top, takes_wheel);

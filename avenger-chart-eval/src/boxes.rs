@@ -88,6 +88,7 @@ pub(crate) fn labels(
 /// A layout target or a focusable component view, in tree order.
 #[derive(Clone, Debug)]
 pub struct EvaluatedBox {
+    pub dropdown: Option<std::sync::Arc<crate::Select>>,
     pub path: String,
     pub traversal: usize,
     pub order: usize,
@@ -202,7 +203,15 @@ pub(crate) fn draw(
                 .into(),
             ));
         }
+        let dropdown = target.and_then(|l| l.dropdown.as_ref()).map(|menu| {
+            let owner =
+                avenger_chart::resolve::Occurrence::of(item.components.iter().copied(), partition);
+            let select = crate::Select::new(owner, menu, rect, &styles[nodes.nodes[path].plot]);
+            marks.extend(select.face(false).map(|mark| (*id, mark)));
+            std::sync::Arc::new(select)
+        });
         boxes.push(EvaluatedBox {
+            dropdown,
             path: path.clone(),
             traversal: item.traversal,
             order,
@@ -226,6 +235,17 @@ pub(crate) fn draw(
             delegated: scope.is_some_and(|s| s.focus() == avenger_chart::proto::Focus::Delegated),
             ring,
         });
+    }
+    let disabled: Vec<_> = boxes
+        .iter()
+        .filter_map(|b| b.dropdown.as_ref())
+        .filter(|d| d.disabled)
+        .map(|d| d.owner.clone())
+        .collect();
+    for b in &mut boxes {
+        if b.component.as_ref().is_some_and(|id| disabled.contains(id)) {
+            b.component = None;
+        }
     }
     boxes
 }

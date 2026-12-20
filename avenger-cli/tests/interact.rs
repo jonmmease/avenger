@@ -2922,3 +2922,64 @@ fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
         .collect::<Vec<_>>();
     assert_eq!(states, [(false, true), (true, true)], "{trace:?}");
 }
+
+#[test]
+fn dropdown_previews_cancel_and_clicks_over_an_editor_belong_to_the_popup() {
+    let dir = project();
+    fs::write(
+        dir.path().join("field.av.sql"),
+        include_str!("../../examples/dropdown/filters.av.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "key Tab
+key ArrowDown
+key Home
+key Escape
+show variable market
+click 40 26
+click 70 106
+show variable market
+key Space
+key ArrowDown
+key Enter
+show variable market
+key Home
+key Enter
+show variable market",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "field.av.sql",
+            "--size",
+            "430x300",
+            "--json",
+            "--script",
+            "steps.txt",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let values: Vec<_> = json_lines(&stdout)
+        .filter(|r| r["kind"] == "report")
+        .map(|r| r["variables"]["market"].clone())
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            Value::from("Pacific"),
+            Value::from("Atlantic"),
+            Value::from("Central"),
+            Value::Null
+        ],
+        "{stdout}"
+    );
+}
