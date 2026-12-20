@@ -1,5 +1,5 @@
-//! The aggregates of geometries: the area of the polygons of a group together, the geometries of
-//! a group as one geometry, the line through them, and their bounding box. A `NULL` geometry is
+//! The aggregates of geometries: the geometries of a group together, the geometries of a
+//! group as one geometry, the line through them, and their bounding box. A `NULL` geometry is
 //! left out, and a group without a geometry gives `NULL`.
 
 use std::{collections::VecDeque, sync::Arc};
@@ -25,8 +25,11 @@ use geo_types::Polygon;
 
 use super::{
     derive::{areas, polygons_of},
+    intersection::Side,
+    kernel::value,
+    overlay,
     shape::{Body, Shape},
-    wkb::{self, COLLECTION, LINE, MULTIPOINT, POINT, POLYGON},
+    wkb::{self, COLLECTION, LINE, MULTIPOINT, MULTIPOLYGON, POINT, POLYGON},
 };
 use crate::library::{error::value_err, form::geometry_field};
 
@@ -193,11 +196,25 @@ impl Accumulator for Collected {
     }
 }
 
-/// The area of the polygons of the geometries together: a polygon or a multipolygon with an x
-/// and a y only. One geometry that is a polygon with points is the result, and geometries
+/// The geometries together, with an x and a y only: the area of their polygons, the pieces of
+/// their lines outside the area, and their points outside both. One geometry that is a polygon with points is the result, and geometries
 /// without points give a geometry without points.
 fn union(geometries: &[&[u8]]) -> Result<Option<Vec<u8>>> {
     const NAME: &str = "ST_Union_Agg";
+    let pointless = |bytes: &[u8]| wkb::count(bytes) == Some(0);
+    let area = |bytes: &[u8]| matches!(kind_of(bytes), Some(POLYGON | MULTIPOLYGON));
+    if !(geometries.iter()).all(|bytes| pointless(bytes) || area(bytes)) {
+        // Geometries of other kinds give their areas, the pieces of their lines outside the
+        // areas, and their points outside both.
+        let mut side = Side::default();
+        for bytes in geometries.iter().filter(|bytes| !pointless(bytes)) {
+            side.add(&value(bytes)?);
+        }
+        side.gathered = true;
+        let mut result = Vec::new();
+        overlay::union(&[&side], true).write(&mut result, COLLECTION);
+        return Ok(Some(result));
+    }
     let mut polygons: Vec<Polygon> = Vec::new();
     for bytes in geometries {
         // The union reads the direction of a ring: a hole goes against its polygon.

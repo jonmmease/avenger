@@ -4625,3 +4625,549 @@ text	(FROM UNNEST([ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText(
 text	(FROM UNNEST([ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTIPOINT EMPTY
 text	(FROM UNNEST([ST_GeomFromText('MULTIPOLYGON EMPTY'), ST_GeomFromText('MULTIPOLYGON EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTIPOLYGON EMPTY
 region	(FROM UNNEST([ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_Union_Agg(g))	POLYGON((0 0,1 0,1 1,0 0))
+# The union, the difference and the symmetric difference of geometries of every kind.
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,3 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	MULTILINESTRING((-1 1,0 1),(2 1,3 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,3 1)')))	POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,3 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(-1 0,3 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(-1 0,0 0),LINESTRING(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 0,3 0)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(-1 0,0 0),LINESTRING(2 0,3 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(-1 0,3 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	MULTILINESTRING((-1 0,0 0),(2 0,3 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 0,3 0)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(-1 0,3 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(-1 0,0 0),LINESTRING(2 0,3 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 0,3 0)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(-1 0,0 0),LINESTRING(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0.5 1,1.5 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0.5 1,1.5 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0.5 1,1.5 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	LINESTRING(0.5 1,1.5 1)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0.5 1,1.5 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0.5 1,1.5 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0.5 1,1.5 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(2 2,3 3)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(2 2,3 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(2 2,3 3)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(2 2,3 3))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(2 2,3 3)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	LINESTRING(2 2,3 3)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(2 2,3 3)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(2 2,3 3)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(2 2,3 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(2 2,3 3)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),LINESTRING(2 2,3 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(-1 1,0 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 0,0 0,0 1)),LINESTRING(-1 1,0 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,0 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 0,0 0,0 1)),LINESTRING(-1 1,0 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(-1 1,0 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	LINESTRING(-1 1,0 1)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,0 1)')))	POLYGON((0 1,0 2,2 2,2 0,0 0,0 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(-1 1,0 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 0,0 0,0 1)),LINESTRING(-1 1,0 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,0 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 0,0 0,0 1)),LINESTRING(-1 1,0 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0,2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0,2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0,2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(4 5,6 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),LINESTRING(4 5,6 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(4 5,6 5)')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),LINESTRING(4 5,6 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(4 5,6 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	LINESTRING(4 5,6 5)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(4 5,6 5)')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(4 5,6 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),LINESTRING(4 5,6 5))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(4 5,6 5)')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),LINESTRING(4 5,6 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(-1 5,11 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 5,0 10,10 10,10 5,10 0,0 0,0 5),(2 2,8 2,8 5,8 8,2 8,2 5,2 2)),LINESTRING(-1 5,0 5),LINESTRING(2 5,8 5),LINESTRING(10 5,11 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(-1 5,11 5)')))	GEOMETRYCOLLECTION(POLYGON((0 5,0 10,10 10,10 5,10 0,0 0,0 5),(2 2,8 2,8 5,8 8,2 8,2 5,2 2)),LINESTRING(-1 5,0 5),LINESTRING(2 5,8 5),LINESTRING(10 5,11 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(-1 5,11 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	MULTILINESTRING((-1 5,0 5),(2 5,8 5),(10 5,11 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(-1 5,11 5)')))	POLYGON((0 5,0 10,10 10,10 5,10 0,0 0,0 5),(2 2,8 2,8 5,8 8,2 8,2 5,2 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(-1 5,11 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 5,0 10,10 10,10 5,10 0,0 0,0 5),(2 2,8 2,8 5,8 8,2 8,2 5,2 2)),LINESTRING(-1 5,0 5),LINESTRING(2 5,8 5),LINESTRING(10 5,11 5))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(-1 5,11 5)')))	GEOMETRYCOLLECTION(POLYGON((0 5,0 10,10 10,10 5,10 0,0 0,0 5),(2 2,8 2,8 5,8 8,2 8,2 5,2 2)),LINESTRING(-1 5,0 5),LINESTRING(2 5,8 5),LINESTRING(10 5,11 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(2 2,8 2)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 8,2 8,2 2,8 2,8 8))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(2 2,8 2)')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 8,2 8,2 2,8 2,8 8))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(2 2,8 2)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(2 2,8 2)')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 8,2 8,2 2,8 2,8 8))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(2 2,8 2)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 8,2 8,2 2,8 2,8 8))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('LINESTRING(2 2,8 2)')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 8,2 8,2 2,8 2,8 8))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(-1 1,6 1)'), ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),POLYGON((3 1,3 2,5 2,5 1,5 0,3 0,3 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),LINESTRING(5 1,6 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))'), ST_GeomFromText('LINESTRING(-1 1,6 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),POLYGON((3 1,3 2,5 2,5 1,5 0,3 0,3 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),LINESTRING(5 1,6 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(-1 1,6 1)'), ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))')))	MULTILINESTRING((-1 1,0 1),(2 1,3 1),(5 1,6 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))'), ST_GeomFromText('LINESTRING(-1 1,6 1)')))	MULTIPOLYGON(((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),((3 1,3 2,5 2,5 1,5 0,3 0,3 1)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(-1 1,6 1)'), ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),POLYGON((3 1,3 2,5 2,5 1,5 0,3 0,3 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),LINESTRING(5 1,6 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((3 0,5 0,5 2,3 2,3 0)))'), ST_GeomFromText('LINESTRING(-1 1,6 1)')))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),POLYGON((3 1,3 2,5 2,5 1,5 0,3 0,3 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),LINESTRING(5 1,6 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 1)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POINT(5 5),POLYGON((0 0,2 0,2 2,0 2,0 0)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),POINT(5 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT(5 5)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(5 5)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POINT(5 5),POLYGON((0 0,2 0,2 2,0 2,0 0)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 0)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 0)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(1 0)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(2 2)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT(2 2)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),POINT(5 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	POINT(5 5)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('POINT(5 5)')))	POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),POINT(5 5))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),POINT(5 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT(5 5)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)')))	POLYGON((0 2,2 2,2 0,0 0,0 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),POINT(5 5))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT(1 1,5 5,5 5,2 0)')))	GEOMETRYCOLLECTION(POLYGON((0 2,2 2,2 0,0 0,0 2)),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(0 2,2 0)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 2,2 0)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(0 2,2 0)')))	MULTILINESTRING((0 0,1 1),(1 1,2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 2,2 0)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	MULTILINESTRING((0 2,1 1),(1 1,2 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(0 2,2 0)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 2,2 0)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,3 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,3 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,3 0)')))	LINESTRING(0 0,1 0)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,3 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(2 0,3 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,3 0)')))	MULTILINESTRING((0 0,1 0),(2 0,3 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,3 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	MULTILINESTRING((0 0,1 0),(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	LINESTRING(0 0,1 0)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING(1 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING(0 0,1 0)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,0 0)')))	LINESTRING(0 0,1 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING(1 0,0 0)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,0 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,0 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,1 1)')))	MULTILINESTRING((0 0,1 0),(1 0,1 1),(1 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,1 1),(1 0,2 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,1 1)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(1 0,1 1)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,1 1)')))	MULTILINESTRING((0 0,1 0),(1 0,1 1),(1 0,2 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,1 1),(1 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,3 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,3 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,3 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	MULTILINESTRING((0 0,1 0),(2 0,3 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,3 0)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,3 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))	MULTILINESTRING((0 0,1 0),(2 0,3 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,2 0)'), ST_GeomFromText('LINESTRING(0 0,3 0)')))	MULTILINESTRING((0 0,1 0),(2 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)'), ST_GeomFromText('LINESTRING(0.5 0,2.5 0)')))	MULTILINESTRING((0 0,0.5 0),(0.5 0,1 0),(1 0,2 0),(2 0,2.5 0),(2.5 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0.5 0,2.5 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)')))	MULTILINESTRING((0 0,0.5 0),(0.5 0,1 0),(1 0,2 0),(2 0,2.5 0),(2.5 0,3 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)'), ST_GeomFromText('LINESTRING(0.5 0,2.5 0)')))	MULTILINESTRING((0 0,0.5 0),(2.5 0,3 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0.5 0,2.5 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)'), ST_GeomFromText('LINESTRING(0.5 0,2.5 0)')))	MULTILINESTRING((0 0,0.5 0),(2.5 0,3 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0.5 0,2.5 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,2 0,3 0)')))	MULTILINESTRING((0 0,0.5 0),(2.5 0,3 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,4 0)'), ST_GeomFromText('LINESTRING(0 1,4 1)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,2 2,3 1),(1 1,3 1),(3 1,4 0),(3 1,4 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 1,4 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,4 0)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,2 2,3 1),(1 1,3 1),(3 1,4 0),(3 1,4 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,4 0)'), ST_GeomFromText('LINESTRING(0 1,4 1)')))	MULTILINESTRING((0 0,1 1),(1 1,2 2,3 1),(3 1,4 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 1,4 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,4 0)')))	MULTILINESTRING((0 1,1 1),(1 1,3 1),(3 1,4 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,4 0)'), ST_GeomFromText('LINESTRING(0 1,4 1)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,2 2,3 1),(1 1,3 1),(3 1,4 0),(3 1,4 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 1,4 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,4 0)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,2 2,3 1),(1 1,3 1),(3 1,4 0),(3 1,4 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))'), ST_GeomFromText('LINESTRING(2 0,3 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0),(5 5,6 6))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(2 0,3 0)'), ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0),(5 5,6 6))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))'), ST_GeomFromText('LINESTRING(2 0,3 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(2 0,3 0)'), ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))')))	LINESTRING(2 0,3 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))'), ST_GeomFromText('LINESTRING(2 0,3 0)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0),(5 5,6 6))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(2 0,3 0)'), ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(5 5,6 6))')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0),(5 5,6 6))
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))'), ST_GeomFromText('LINESTRING(1 0,1 2)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 0,1 1),(1 1,1 2),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 0,1 2)'), ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 0,1 1),(1 1,1 2),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))'), ST_GeomFromText('LINESTRING(1 0,1 2)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 0,1 2)'), ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')))	MULTILINESTRING((1 0,1 1),(1 1,1 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))'), ST_GeomFromText('LINESTRING(1 0,1 2)')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 0,1 1),(1 1,1 2),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 0,1 2)'), ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 0,1 1),(1 1,1 2),(1 1,2 0),(1 1,2 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 -1,1 1),(1 1,1 3),(1 1,2 2,2 0,1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 -1,1 1),(1 1,1 3),(1 1,2 2,2 0,1 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 1,2 2,2 0,1 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((1 -1,1 1),(1 1,1 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 -1,1 1),(1 1,1 3),(1 1,2 2,2 0,1 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 -1,1 1),(1 1,1 3),(1 1,2 2,2 0,1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(0 1,3 1)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,0 2),(2 1,2 0,1 1),(1 1,2 1),(1 1,2 2,2 1),(2 1,3 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 1,3 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,0 2),(2 1,2 0,1 1),(1 1,2 1),(1 1,2 2,2 1),(2 1,3 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(0 1,3 1)')))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(2 1,2 0,1 1),(1 1,2 2,2 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 1,3 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((0 1,1 1),(1 1,2 1),(2 1,3 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING(0 1,3 1)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,0 2),(2 1,2 0,1 1),(1 1,2 1),(1 1,2 2,2 1),(2 1,3 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 1,3 1)'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTILINESTRING((0 0,1 1),(0 1,1 1),(1 1,0 2),(2 1,2 0,1 1),(1 1,2 1),(1 1,2 2,2 1),(2 1,3 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 -1,1 0),(1 0,1 1),(1 0,2 0,2 2,1 1),(1 1,1 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 -1,1 0),(1 0,1 1),(1 0,2 0,2 2,1 1),(1 1,1 3))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 0,2 0,2 2,1 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)')))	MULTILINESTRING((1 -1,1 0),(1 0,1 1),(1 1,1 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)'), ST_GeomFromText('LINESTRING(1 -1,1 3)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 -1,1 0),(1 0,1 1),(1 0,2 0,2 2,1 1),(1 1,1 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 -1,1 3)'), ST_GeomFromText('LINESTRING(0 0,2 0,2 2,0 0)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 -1,1 0),(1 0,1 1),(1 0,2 0,2 2,1 1),(1 1,1 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 0)')))	LINESTRING(0 0,2 0)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 1)')))	GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(1 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	POINT(1 1)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 1)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(1 1)')))	GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(0 0)')))	LINESTRING(0 0,2 0)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(0 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('LINESTRING(0 0,2 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(0 0)')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)'), ST_GeomFromText('POINT(1 1)')))	MULTIPOINT((0 0),(1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)')))	MULTIPOINT((1 1),(0 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)'), ST_GeomFromText('POINT(1 1)')))	POINT(0 0)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)')))	POINT EMPTY
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)'), ST_GeomFromText('POINT(1 1)')))	POINT(0 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,1 1)')))	POINT(0 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('POINT(1 1)')))	MULTIPOINT((0 0),(1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(0 0)')))	MULTIPOINT((1 1),(0 0))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('POINT(1 1)')))	POINT(0 0)
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(0 0)')))	POINT(1 1)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('POINT(1 1)')))	MULTIPOINT((0 0),(1 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(0 0)')))	MULTIPOINT((1 1),(0 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)')))	POINT EMPTY
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)'), ST_GeomFromText('MULTIPOINT(1 1,3 3)')))	MULTIPOINT((0 0),(1 1),(2 2),(3 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT(1 1,3 3)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)')))	MULTIPOINT((1 1),(3 3),(0 0),(2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)'), ST_GeomFromText('MULTIPOINT(1 1,3 3)')))	MULTIPOINT((0 0),(2 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT(1 1,3 3)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)')))	POINT(3 3)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)'), ST_GeomFromText('MULTIPOINT(1 1,3 3)')))	MULTIPOINT((0 0),(2 2),(3 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT(1 1,3 3)'), ST_GeomFromText('MULTIPOINT(0 0,1 1,2 2)')))	MULTIPOINT((3 3),(0 0),(2 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))')))	POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,3 1))')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((5 5,6 6,6 5,5 5)),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))')))	GEOMETRYCOLLECTION(LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)),POLYGON((5 5,6 6,6 5,5 5)))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((5 5,6 6,6 5,5 5)))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))')))	POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION(LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((5 5,6 6,6 5,5 5)),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(-1 1,3 1),POLYGON((5 5,6 5,6 6,5 5)))')))	GEOMETRYCOLLECTION(LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1),POLYGON((2 1,2 0,0 0,0 1,0 2,2 2,2 1)),POLYGON((5 5,6 6,6 5,5 5)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))')))	GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,2 0))
+parts	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))')))	GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,2 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))')))	POINT EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))'), ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(9 9))'), ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),POINT(1 0))')))	LINESTRING(0 0,2 0)
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))')))	POLYGON((0 2,1 2,1 3,3 3,3 1,2 1,2 0,0 0,0 2))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 2,1 2,1 3,3 3,3 1,2 1,2 0,0 0,0 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))')))	POLYGON((0 2,1 2,1 1,2 1,2 0,0 0,0 2))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((1 3,3 3,3 1,2 1,2 2,1 2,1 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))')))	MULTIPOLYGON(((0 2,1 2,1 1,2 1,2 0,0 0,0 2)),((1 3,3 3,3 1,2 1,2 2,1 2,1 3)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	MULTIPOLYGON(((0 2,1 2,1 1,2 1,2 0,0 0,0 2)),((1 3,3 3,3 1,2 1,2 2,1 2,1 3)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))'), ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))')))	GEOMETRYCOLLECTION(LINESTRING(0 3,1 3),POLYGON((2 1,2 0,0 0,0 2,1 2,1 3,1 4,3 4,3 3,3 1,2 1)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))'), ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))')))	GEOMETRYCOLLECTION(LINESTRING(0 3,1 3),POLYGON((3 3,3 1,2 1,2 0,0 0,0 2,1 2,1 3,1 4,3 4,3 3)))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))'), ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))')))	GEOMETRYCOLLECTION(LINESTRING(0 3,1 3),POLYGON((2 1,2 0,0 0,0 2,1 2,1 1,2 1)))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))'), ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))')))	POLYGON((3 3,3 1,2 1,2 2,1 2,1 3,1 4,3 4,3 3))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))'), ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))')))	GEOMETRYCOLLECTION(LINESTRING(0 3,1 3),POLYGON((2 1,2 0,0 0,0 2,1 2,1 1,2 1)),POLYGON((2 1,2 2,1 2,1 3,1 4,3 4,3 3,3 1,2 1)))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((1 1,3 1,3 4,1 4,1 1))'), ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(0 3,3 3))')))	GEOMETRYCOLLECTION(LINESTRING(0 3,1 3),POLYGON((1 1,2 1,2 0,0 0,0 2,1 2,1 1)),POLYGON((3 3,3 1,2 1,2 2,1 2,1 3,1 4,3 4,3 3)))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(LINESTRING(1 1,1 1),POINT(5 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,1 1))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('POINT(5 5)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	POINT(5 5)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('POINT(5 5)')))	GEOMETRYCOLLECTION(LINESTRING(1 1,1 1),POINT(5 5))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	LINESTRING(0 0,2 2)
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	LINESTRING(0 0,2 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	LINESTRING(0 0,2 2)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('LINESTRING(0 0,2 2)')))	LINESTRING(0 0,2 2)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(1 1,1 1)')))	LINESTRING(0 0,2 2)
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	MULTILINESTRING((0 0,2 0,1 0),(0 5,1 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	MULTILINESTRING((0 0,1 0),(1 0,2 0))
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	MULTILINESTRING((0 0,2 0,1 0),(0 5,1 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	MULTILINESTRING((0 0,1 0,1 0,2 0),(0 5,1 5))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	LINESTRING(0 0,1 0,2 0)
+parts	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))	MULTILINESTRING((0 0,1 0,1 0,2 0),(0 5,1 5))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)')))	MULTILINESTRING((0 0,1 0),(1 1,0 0),(1 0,1 1))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)')))	MULTILINESTRING((1 0,0 0),(0 0,1 1),(1 1,1 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1,1 0,0 0)'), ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)')))	LINESTRING EMPTY
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(-1 1 5,3 1 9)'), ST_GeomFromText('POLYGON Z((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))')))	GEOMETRYCOLLECTION Z (POLYGON Z ((0 1 3.5,0 2 1,2 2 1,2 1 4.5,2 0 1,0 0 1,0 1 3.5)),LINESTRING Z (-1 1 5,0 1 3.5),LINESTRING Z (2 1 4.5,3 1 9))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(-1 1 5,3 1 9)'), ST_GeomFromText('POLYGON Z((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))')))	MULTILINESTRING Z ((-1 1 5,0 1 3.5),(2 1 4.5,3 1 9))
+parts	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,2 2 3)'), ST_GeomFromText('LINESTRING Z(0 2 10,2 0 20)')))	MULTILINESTRING Z ((0 0 1,1 1 8.5),(0 2 10,1 1 8.5),(1 1 8.5,2 0 20),(1 1 8.5,2 2 3))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,2 2 3)'), ST_GeomFromText('LINESTRING Z(0 2 10,2 0 20)')))	MULTILINESTRING Z ((0 0 1,1 1 8.5),(1 1 8.5,2 2 3))
+parts	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(5 5 7)'), ST_GeomFromText('POINT Z(1 1 9)')))	MULTIPOINT Z ((5 5 7),(1 1 9))
+parts	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(5 5 7)'), ST_GeomFromText('POINT Z(1 1 9)')))	POINT Z (5 5 7)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POLYGON EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Union(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	POINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT(1 1)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT(1 1)')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POLYGON EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	POLYGON EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT(1 1)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Difference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('LINESTRING EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('POLYGON EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('POLYGON EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')))	MULTIPOINT EMPTY
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT(1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,1 1)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('MULTIPOINT EMPTY')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING(0 0,2 2,2 0,0 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('POINT Z(1 1 5)')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('POINT Z(1 1 5)'), ST_GeomFromText('MULTIPOINT EMPTY')))	POINT Z (1 1 5)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOINT EMPTY'), ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)')))	LINESTRING Z (0 0 1,1 1 2)
+text	ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING Z(0 0 1,1 1 2)'), ST_GeomFromText('MULTIPOINT EMPTY')))	LINESTRING Z (0 0 1,1 1 2)
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(0 0,1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	LINESTRING(0 0,1 1)
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(0 0,2 2,2 0,0 2)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTILINESTRING((0 0,1 1),(1 1,0 2),(1 1,2 2,2 0,1 1))
+parts	(FROM UNNEST([ST_GeomFromText('MULTIPOINT(1 1,0 0,1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTIPOINT((0 0),(1 1))
+parts	(FROM UNNEST([ST_GeomFromText('MULTILINESTRING((0 0,2 0),(1 0,3 0))')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3 0))
+parts	(FROM UNNEST([ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,2 2))')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	LINESTRING(0 0,2 2)
+parts	(FROM UNNEST([ST_GeomFromText('POINT(1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	POINT(1 1)
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION(POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	(FROM UNNEST([ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('LINESTRING(-1 1,3 1)'), ST_GeomFromText('POINT(1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION(POINT(5 5),POLYGON((0 1,0 2,2 2,2 1,2 0,0 0,0 1)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(0 0,2 2)'), ST_GeomFromText('LINESTRING(0 2,2 0)'), ST_GeomFromText('LINESTRING(1 0,1 2)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 0,1 1),(1 1,1 2),(1 1,2 0),(1 1,2 2))
+parts	(FROM UNNEST([ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(0 0)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTIPOINT((0 0),(1 1))
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('LINESTRING(1 0,3 0)'), ST_GeomFromText('POINT(1 0)'), ST_GeomFromText('POINT(9 9)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,1 0),LINESTRING(1 0,2 0),LINESTRING(2 0,3 0))
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(-1 1,6 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), ST_GeomFromText('POLYGON((1 0,5 0,5 2,1 2,1 0))')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION(POLYGON((5 0,2 0,1 0,0 0,0 1,0 2,1 2,2 2,5 2,5 1,5 0)),LINESTRING(-1 1,0 1),LINESTRING(5 1,6 1))
+parts	(FROM UNNEST([ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	LINESTRING(0 0,1 1)
+parts	(FROM UNNEST([ST_GeomFromText('LINESTRING(4 5,6 5)'), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))'), ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POINT(1 1)')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10),(8 2,8 8,2 8,2 2,8 2)),LINESTRING(4 5,6 5))

@@ -1,6 +1,6 @@
 //! The functions that give a new geometry from the algorithms of the `geo` crate: hulls, a
 //! point on a geometry, simpler and smoother lines, buffers, triangles, and the overlays of
-//! polygons. The results have an x and a y only.
+//! two geometries. The results have an x and a y only.
 
 use std::sync::Arc;
 
@@ -21,8 +21,10 @@ use geo_types::{
 
 use super::{
     access::integer,
+    intersection::Side,
     kernel::{bytes, number, unknown, value},
-    wkb,
+    overlay::{self, Overlay},
+    wkb::{self, COLLECTION, LINE, POINT, POLYGON},
 };
 use crate::library::error::value_err;
 
@@ -325,18 +327,6 @@ pub(super) fn st_delaunaytriangles(arrays: &[ArrayRef], rows: usize) -> Result<A
     })
 }
 
-/// The polygons of the geometry of argument `n`, which has no other parts that are not empty.
-fn polygons(
-    arrays: &[ArrayRef],
-    n: usize,
-    i: usize,
-    function: &str,
-) -> Result<Option<MultiPolygon>> {
-    bytes(&arrays[n], i)
-        .map(|bytes| polygons_of(bytes, function))
-        .transpose()
-}
-
 /// The polygons of a geometry, which has no other parts that are not empty.
 pub(super) fn polygons_of(bytes: &[u8], function: &str) -> Result<MultiPolygon> {
     Ok(match value(bytes)? {
@@ -348,42 +338,73 @@ pub(super) fn polygons_of(bytes: &[u8], function: &str) -> Result<MultiPolygon> 
     })
 }
 
-fn overlay(
-    arrays: &[ArrayRef],
-    rows: usize,
-    function: &str,
-    f: impl Fn(&MultiPolygon, &MultiPolygon) -> MultiPolygon,
-) -> Result<ArrayRef> {
+/// The result of `overlay` of the geometries of two arguments. A side without points gives
+/// the other side or itself, as it is. Two sides of polygons give the area of the polygons.
+fn overlaid(arrays: &[ArrayRef], rows: usize, overlay: Overlay) -> Result<ArrayRef> {
     let mut out = BinaryViewBuilder::with_capacity(rows);
     let mut result = Vec::new();
     for i in 0..rows {
-        if arrays[..2].iter().any(|array| bytes(array, i).is_none()) {
-            out.append_null();
-            continue;
-        }
-        let sides = (
-            polygons(arrays, 0, i, function)?,
-            polygons(arrays, 1, i, function)?,
-        );
-        let (Some(a), Some(b)) = sides else {
+        let (Some(a), Some(b)) = (bytes(&arrays[0], i), bytes(&arrays[1], i)) else {
             out.append_null();
             continue;
         };
+        let (value_a, value_b) = (value(a)?, value(b)?);
+        let (empty_a, empty_b) = (wkb::count(a) == Some(0), wkb::count(b) == Some(0));
+        let unchanged = match overlay {
+            Overlay::Difference => (empty_a || empty_b).then_some(a),
+            Overlay::Union if empty_a => Some(b),
+            Overlay::SymDifference if empty_b => Some(a),
+            _ if empty_b => Some(a),
+            _ if empty_a => Some(b),
+            _ => None,
+        };
+        if let Some(unchanged) = unchanged {
+            out.append_value(unchanged);
+            continue;
+        }
+        let (mut side_a, mut side_b) = (Side::default(), Side::default());
+        side_a.add(&value_a);
+        side_b.add(&value_b);
         result.clear();
-        wkb::put_value(&mut result, &areas(f(&a, &b)));
+        let polygons = |side: &Side| match (&side.points[..], &side.lines[..], side.gathered) {
+            ([], [], false) => Some(MultiPolygon(side.areas.clone())),
+            _ => None,
+        };
+        match (polygons(&side_a), polygons(&side_b)) {
+            (Some(a), Some(b)) => {
+                let area = match overlay {
+                    Overlay::Union => a.union(&b),
+                    Overlay::Difference => a.difference(&b),
+                    Overlay::SymDifference => a.xor(&b),
+                };
+                wkb::put_value(&mut result, &areas(area));
+            }
+            _ => {
+                // A result without pieces has the dimension of the first geometry, or with
+                // both geometries the greater of their dimensions.
+                let dimension = |bytes| wkb::dimension(bytes, 0).and_then(|d| d.0);
+                let dimension = match overlay {
+                    Overlay::Difference => dimension(a),
+                    _ => dimension(a).max(dimension(b)),
+                };
+                let empty =
+                    dimension.map_or(COLLECTION, |d| [POINT, LINE, POLYGON][usize::from(d)]);
+                overlay::overlay(overlay, &side_a, &side_b).write(&mut result, empty);
+            }
+        }
         out.append_value(&result);
     }
     Ok(Arc::new(out.finish()))
 }
 
 pub(super) fn st_union(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    overlay(arrays, rows, "ST_Union", |a, b| a.union(b))
+    overlaid(arrays, rows, Overlay::Union)
 }
 
 pub(super) fn st_difference(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    overlay(arrays, rows, "ST_Difference", |a, b| a.difference(b))
+    overlaid(arrays, rows, Overlay::Difference)
 }
 
 pub(super) fn st_symdifference(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    overlay(arrays, rows, "ST_SymDifference", |a, b| a.xor(b))
+    overlaid(arrays, rows, Overlay::SymDifference)
 }

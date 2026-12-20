@@ -979,7 +979,12 @@ fn st_intersection(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
             true => intersection::Parts::default(),
             false => intersection::intersection(&value(a)?, &value(b)?),
         };
-        parts.write(&mut result, dim_a, dim_b);
+        // A result without pieces has the lesser of the dimensions of the two geometries.
+        let empty = match dim_a.zip(dim_b) {
+            Some((a, b)) => [POINT, LINE, wkb::POLYGON][usize::from(a.min(b))],
+            None => wkb::COLLECTION,
+        };
+        parts.write(&mut result, empty);
         out.append_value(&result);
     }
     Ok(Arc::new(out.finish()))

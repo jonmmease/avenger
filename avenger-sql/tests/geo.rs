@@ -517,6 +517,13 @@ fn same_shape(a: &str, b: &str) -> bool {
         })
 }
 
+/// Whether two well-known texts are geometries of the same type with the same pieces, in any
+/// order.
+fn same_parts(a: &str, b: &str) -> bool {
+    let name = |text: &str| text.split('(').next().unwrap().trim().to_string();
+    name(a) == name(b) && same_pieces(a, b)
+}
+
 /// Whether two well-known texts of collections have the same pieces: the same lines, and
 /// polygons of the same regions, where the points of a ring can differ.
 fn same_pieces(a: &str, b: &str) -> bool {
@@ -530,8 +537,13 @@ fn same_pieces(a: &str, b: &str) -> bool {
     }
     let split = |text: &str| -> (Vec<Polygon>, String) {
         let geometry = wkt::Wkt::<f64>::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        let Ok(Geometry::GeometryCollection(parts)) = Geometry::try_from(geometry) else {
-            panic!("{text}");
+        let parts = match Geometry::try_from(geometry) {
+            Ok(Geometry::GeometryCollection(parts)) => parts,
+            Ok(Geometry::MultiPolygon(polygons)) => {
+                GeometryCollection(polygons.into_iter().map(Geometry::Polygon).collect())
+            }
+            Ok(other) => GeometryCollection(vec![other]),
+            Err(_) => panic!("{text}"),
         };
         let (mut polygons, mut others) = (Vec::new(), Vec::new());
         for part in parts {
@@ -581,7 +593,62 @@ async fn the_functions_give_the_values_of_postgis() {
         "ST_AsText(ST_Split(ST_GeomFromText('LINESTRING(0 0,2 0,2 0)'), \
          ST_GeomFromText('POINT(2 0)')))",
         "GEOMETRYCOLLECTION(LINESTRING(0 0,2 0,2 0))",
-    )];
+    ),
+    // A result has an x and a y only, where PostGIS gives a Z from the Z of the geometries.
+    (
+        "ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(-1 1 5,3 1 9)'), ST_GeomFromText('POLYGON Z((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))')))",
+        "GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(-1 1,0 1),LINESTRING(2 1,3 1))",
+    ),
+    (
+        "ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(-1 1 5,3 1 9)'), ST_GeomFromText('POLYGON Z((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))')))",
+        "MULTILINESTRING((-1 1,0 1),(2 1,3 1))",
+    ),
+    (
+        "ST_AsText(ST_Union(ST_GeomFromText('LINESTRING Z(0 0 1,2 2 3)'), ST_GeomFromText('LINESTRING Z(0 2 10,2 0 20)')))",
+        "MULTILINESTRING((0 0,1 1),(0 2,1 1),(1 1,2 0),(1 1,2 2))",
+    ),
+    (
+        "ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING Z(0 0 1,2 2 3)'), ST_GeomFromText('LINESTRING Z(0 2 10,2 0 20)')))",
+        "MULTILINESTRING((0 0,1 1),(1 1,2 2))",
+    ),
+    (
+        "ST_AsText(ST_Union(ST_GeomFromText('POINT Z(5 5 7)'), ST_GeomFromText('POINT Z(1 1 9)')))",
+        "MULTIPOINT((1 1),(5 5))",
+    ),
+    (
+        "ST_AsText(ST_Difference(ST_GeomFromText('POINT Z(5 5 7)'), ST_GeomFromText('POINT Z(1 1 9)')))",
+        "POINT(5 5)",
+    ),
+    // A line that turns back along itself, or that repeats a point, is cut and loses the
+    // repeated point also where the other geometry does not meet it, where PostGIS leaves it.
+    (
+        "ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))",
+        "MULTILINESTRING((0 0,1 0),(0 5,1 5),(1 0,2 0))",
+    ),
+    (
+        "ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,2 0,1 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))",
+        "MULTILINESTRING((0 0,1 0),(0 5,1 5),(1 0,2 0))",
+    ),
+    (
+        "ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))",
+        "MULTILINESTRING((0 0,1 0,2 0),(0 5,1 5))",
+    ),
+    (
+        "ST_AsText(ST_SymDifference(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)'), ST_GeomFromText('LINESTRING(0 5,1 5)')))",
+        "MULTILINESTRING((0 0,1 0,2 0),(0 5,1 5))",
+    ),
+    // A line inside a polygon has no part outside it, where PostGIS gives the line.
+    (
+        "ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(0.5 1,1.5 1)'), ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))",
+        "LINESTRING EMPTY",
+    ),
+    // A line of one point that nothing covers stays, where PostGIS leaves it out of a
+    // difference only.
+    (
+        "ST_AsText(ST_Difference(ST_GeomFromText('LINESTRING(1 1,1 1)'), ST_GeomFromText('POINT(5 5)')))",
+        "LINESTRING(1 1,1 1)",
+    ),
+    ];
     let mut failures = Vec::new();
     let lines = include_str!("data/postgis_geometry.tsv").lines();
     for line in lines.filter(|line| !line.starts_with('#')) {
@@ -622,6 +689,7 @@ async fn the_functions_give_the_values_of_postgis() {
             },
             "shape" => same_shape(text, want),
             "pieces" => same_pieces(text, want),
+            "parts" => same_parts(text, want),
             _ => false,
         };
         if !same {
@@ -819,17 +887,145 @@ async fn a_null_argument_gives_a_null_before_an_error_of_another() {
 }
 
 #[tokio::test]
-async fn the_functions_of_two_polygons_take_no_other_geometry() {
-    let square = "ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')";
+async fn a_geometry_without_points_gives_the_other_geometry_of_an_overlay() {
+    let square = "ST_GeomFromText('POLYGON Z((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))')";
     for function in ["ST_Union", "ST_Difference", "ST_SymDifference"] {
-        let message = run_error(&format!("ST_AsText({function}({square}, ST_Point(1, 1)))")).await;
-        assert!(message.contains("takes polygons"), "{message}");
+        // The geometry is the result as it is, with its Z.
         let row = first_row(&format!(
-            "FROM one |> SELECT ST_Area({function}({square}, ST_GeomFromText('POINT EMPTY'))),
+            "FROM one |> SELECT ST_AsText({function}({square}, ST_GeomFromText('POINT EMPTY'))),
                {function}({square}, CAST(NULL AS GEOMETRY)) IS NULL"
         ))
         .await;
-        assert_eq!(row, ["4.0", "TRUE"]);
+        assert_eq!(
+            row,
+            ["'POLYGON Z ((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))'", "TRUE"]
+        );
+        let inf = "ST_Point(1, CAST('inf' AS FLOAT64))";
+        let message = run_error(&format!(
+            "ST_AsText({function}(ST_GeomFromText('POINT EMPTY'), {inf}))"
+        ))
+        .await;
+        assert!(message.contains("NaN or infinite"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn the_overlays_of_lines_and_points_keep_exact_places() {
+    let text = |call: String| async move {
+        let row = first_row(&format!("FROM one |> SELECT {call}")).await;
+        row[0].trim_matches('\'').to_string()
+    };
+    let g = |wkt: &str| format!("ST_GeomFromText('{wkt}')");
+    // A point very near a line and not on it stays, at large and at small coordinates.
+    for (line, point) in [
+        (
+            "LINESTRING(10000000 10000000,10000002 10000000)",
+            "POINT(10000001 10000000.001)",
+        ),
+        (
+            "LINESTRING(0 0,0.0000000002 0)",
+            "POINT(0.0000000001 0.00000000001)",
+        ),
+    ] {
+        let (point, line) = (g(point), g(line));
+        let found = text(format!(
+            "ST_Equals(ST_Difference({point}, {line}), {point})"
+        ))
+        .await;
+        assert_eq!(found, "TRUE");
+        let found = text(format!("ST_NumGeometries(ST_Union({point}, {line}))")).await;
+        assert_eq!(found, "2");
+    }
+    // Three lines through one point that is not a binary fraction give six pieces.
+    let lines = "MULTILINESTRING((0 0,1 1),(0 1,1 0))";
+    let third = "LINESTRING(0 0.5,1 0.5)";
+    let found = text(format!(
+        "ST_NumGeometries(ST_Union({}, {}))",
+        g(lines),
+        g(third)
+    ))
+    .await;
+    assert_eq!(found, "6");
+    // A polygon with a clockwise outer ring covers a line as another polygon does.
+    let clockwise = "POLYGON((0 0,0 2,2 2,2 0,0 0))";
+    let across = "LINESTRING(-1 1,3 1)";
+    let found = text(format!(
+        "ST_AsText(ST_Difference({}, {}))",
+        g(across),
+        g(clockwise)
+    ))
+    .await;
+    assert_eq!(found, "MULTILINESTRING((-1 1,0 1),(2 1,3 1))");
+    // A short line along the end of a very long line is cut out of it.
+    let long = "LINESTRING(-10000000000000000 0,1 0)";
+    let short = "LINESTRING(0.5 0,0.8 0)";
+    let found = text(format!(
+        "ST_AsText(ST_Difference({}, {}))",
+        g(long),
+        g(short)
+    ))
+    .await;
+    assert_eq!(found, "MULTILINESTRING((-1e+16 0,0.5 0),(0.8 0,1 0))");
+    // A line of one point is not in a geometry without a point or a line at its place.
+    let dot = "LINESTRING(1 1,1 1)";
+    let found = text(format!(
+        "ST_AsText(ST_Difference({}, {}))",
+        g(dot),
+        g("POINT(1 1)")
+    ))
+    .await;
+    assert_eq!(found, "LINESTRING EMPTY");
+    let found = text(format!(
+        "ST_AsText(ST_Union({}, {}))",
+        g(dot),
+        g("POINT(1 1)")
+    ))
+    .await;
+    assert_eq!(found, "LINESTRING(1 1,1 1)");
+    // A zero with a minus sign is the place of a zero.
+    let found = text(format!(
+        "ST_AsText(ST_Union({}, {}))",
+        g("POINT(-0.0 1)"),
+        g("POINT(0 1)")
+    ))
+    .await;
+    assert_eq!(found, "POINT(0 1)");
+}
+
+#[tokio::test]
+async fn the_overlays_follow_the_rules_of_sets() {
+    let shapes = [
+        "POLYGON((0 0,2 0,2 2,0 2,0 0))",
+        "LINESTRING(-1 1,3 1)",
+        "LINESTRING(0 0,2 2,2 0,0 2)",
+        "LINESTRING(1 1,1 1)",
+        "MULTIPOINT(1 1,5 5)",
+        "GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 -1,1 3),POLYGON((3 0,4 0,4 1,3 0)))",
+    ];
+    let g = |wkt: &str| format!("ST_GeomFromText('{wkt}')");
+    for a in shapes {
+        // A geometry without itself has no points.
+        let row = first_row(&format!(
+            "FROM one |> SELECT ST_IsEmpty(ST_Difference({a}, {a})), \
+             ST_IsEmpty(ST_SymDifference({a}, {a}))",
+            a = g(a)
+        ))
+        .await;
+        assert_eq!(row, ["TRUE", "TRUE"], "{a}");
+        for b in shapes {
+            let (a, b) = (g(a), g(b));
+            // The order of the two geometries does not change a union or what is in one only.
+            // No line of a result is in an area of the result.
+            let row = first_row(&format!(
+                "FROM one |> SELECT ST_AsText(ST_Union({a}, {b})) = ST_AsText(ST_Union({b}, {a})), \
+                 ST_AsText(ST_SymDifference({a}, {b})) = ST_AsText(ST_SymDifference({b}, {a})), \
+                 ST_Length(ST_Intersection(\
+                   ST_CollectionExtract(ST_Union({a}, {b}), 2), \
+                   ST_CollectionExtract(ST_Union({a}, {b}), 3))) = 0"
+            ))
+            .await;
+            assert_eq!(row, ["TRUE", "TRUE", "TRUE"], "{a} {b}");
+        }
     }
 }
 
@@ -1413,6 +1609,49 @@ async fn the_aggregates_of_geometries_follow_a_window_frame() {
 }
 
 #[tokio::test]
+async fn the_union_of_a_group_takes_each_kind_of_geometry() {
+    // Rows of a square, a line across it, a point in it and a point outside it, over several
+    // partitions, with rows of `NULL` and of geometries without points.
+    let rows = "FROM UNNEST(GENERATE_ARRAY(1, 24)) AS i
+         |> SELECT i, CASE MOD(i, 6)
+              WHEN 0 THEN ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')
+              WHEN 1 THEN ST_GeomFromText('LINESTRING(-1 1,3 1)')
+              WHEN 2 THEN ST_Point(1, 1)
+              WHEN 3 THEN ST_Point(5, 5)
+              WHEN 4 THEN ST_GeomFromText('LINESTRING EMPTY')
+              ELSE NULL END AS g";
+    let together = column_of_partitions(format!(
+        "{rows} |> AGGREGATE ST_AsText(ST_Union_Agg(g)) AS v"
+    ))
+    .await;
+    assert_eq!(
+        together,
+        [
+            "'GEOMETRYCOLLECTION(POLYGON((0 2,0 0,2 0,2 2,0 2)),LINESTRING(-1 1,0 1),\
+          LINESTRING(2 1,3 1),POINT(5 5))'"
+        ]
+    );
+    // A frame of the row and the row before it.
+    let frames = column_of_partitions(format!(
+        "{rows} |> WHERE i <= 5
+         |> EXTEND ST_AsText(ST_Union_Agg(g) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND \
+            CURRENT ROW)) AS v
+         |> ORDER BY i |> SELECT v"
+    ))
+    .await;
+    assert_eq!(
+        frames,
+        [
+            "'LINESTRING(-1 1,3 1)'",
+            "'LINESTRING(-1 1,3 1)'",
+            "'MULTIPOINT((1 1),(5 5))'",
+            "'POINT(5 5)'",
+            "'LINESTRING EMPTY'",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_aggregates_of_geometries_refuse_what_they_cannot_read() {
     let of = |aggregate: &str, a: &str, b: &str| {
         format!(
@@ -1421,8 +1660,12 @@ async fn the_aggregates_of_geometries_refuse_what_they_cannot_read() {
         )
     };
     let square = "POLYGON((0 0,2 0,2 2,0 2,0 0))";
-    let error = run_error(&of("ST_Union_Agg", square, "POINT(1 1)")).await;
-    assert!(error.contains("ST_Union_Agg takes polygons"), "{error}");
+    let error = run_error(&format!(
+        "(FROM UNNEST([ST_GeomFromText('{square}'), ST_Point(1, CAST('inf' AS FLOAT64))]) AS g \
+         |> AGGREGATE ST_AsText(ST_Union_Agg(g)))"
+    ))
+    .await;
+    assert!(error.contains("NaN or infinite"), "{error}");
     let error = run_error(&of("ST_Collect_Agg", "POINT Z(1 1 1)", "POINT(1 1)")).await;
     assert!(
         error.contains("geometries of the same dimensions"),

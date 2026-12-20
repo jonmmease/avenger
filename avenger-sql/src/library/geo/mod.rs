@@ -29,6 +29,7 @@ mod intersection;
 mod kernel;
 mod lines;
 mod nearest;
+mod overlay;
 mod relate;
 mod relations;
 mod shape;
@@ -436,13 +437,14 @@ fn aggregates() -> Vec<Function> {
     vec![
         Function::aggregate(
             "ST_Union_Agg",
-            "Returns the area of the polygons of the group together.",
+            "Returns the geometries of the group together.",
         )
         .description(
-            "The geometries are polygons, multipolygons, or geometries without points. Another \
-             geometry is an error. The result is a polygon or a multipolygon with an x and a y \
-             only, and a group of one polygon gives that polygon. Returns `NULL` when the group \
-             has no geometry that isn't `NULL`. `ST_Union` gives the area of two polygons.",
+            "The result has the areas of the polygons, the pieces of the lines that no area \
+             covers, and the points that no area and no line covers, as `ST_Union` gives of two \
+             geometries. A line is cut where it meets a line or the edge of a polygon. The \
+             result has an x and a y only, and a group of one polygon gives that polygon. \
+             Returns `NULL` when the group has no geometry that isn't `NULL`.",
         )
         .param(
             "geometry",

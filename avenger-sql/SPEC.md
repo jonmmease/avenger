@@ -324,17 +324,17 @@ The geometry functions have the names and the results of PostGIS. A `NULL` argum
 | `ST_Simplify(geometry, tolerance)`, `ST_SimplifyVW(geometry, tolerance)`, `ST_ChaikinSmoothing(geometry, passes)` | The geometry with fewer points, by a distance or by the area of a triangle, and with its corners cut |
 | `ST_Buffer(geometry, distance)` | The area within a distance of a geometry. A third argument is the count of the segments of a quarter circle, or a style such as `'endcap=flat join=mitre'` |
 | `ST_DelaunayTriangles(geometry)` | The Delaunay triangles of the points, as a collection |
-| `ST_Union(a, b)`, `ST_Difference(a, b)`, `ST_SymDifference(a, b)` | The area of two polygons together, of the first only, and of one only |
+| `ST_Union(a, b)`, `ST_Difference(a, b)`, `ST_SymDifference(a, b)` | Two geometries together, the part of the first that is not in the second, and the part that is in one only: areas, lines and points, as one geometry, a multi-geometry or a collection |
 | `ST_IsValid(geometry)`, `ST_IsSimple(geometry)`, `ST_IsRing(line)` | Whether a geometry is well formed, does not meet itself, and is a closed simple line |
 | `ST_LineInterpolatePoint(line, fraction)`, `ST_LineLocatePoint(line, point)` | The point at a fraction of the length of a line, and the fraction at the point nearest to a point |
 | `ST_ShortestLine(a, b)`, `ST_ClosestPoint(a, b)` | The shortest line between two geometries, and the point of the first that is nearest to the second |
 | `ST_Project(point, distance, azimuth)`, `ST_Project(point, towards, distance)` | The point at a distance from a point, in the direction of an azimuth or past a second point |
 | `ST_Split(geometry, blade)` | The pieces of a line or of a polygon that another geometry cuts, as a collection |
 | `ST_Dump(geometry)` | The points, the lines and the polygons of a geometry, as an array of a `path` and a `geom` for each |
-| `ST_Union_Agg(geometry)`, `ST_Collect_Agg(geometry)`, `ST_MakeLine_Agg(geometry)` | Aggregates: the area of the polygons of a group together, its geometries as a multi-geometry or a collection, and the line through its points and lines |
+| `ST_Union_Agg(geometry)`, `ST_Collect_Agg(geometry)`, `ST_MakeLine_Agg(geometry)` | Aggregates: the geometries of a group together as `ST_Union` gives two, its geometries as a multi-geometry or a collection, and the line through its points and lines |
 | `ST_Extent(geometry)` | An aggregate: the bounding box of the geometries of a group, as `ST_Envelope` gives the box of one |
 
-The results of `ST_Intersection`, the hulls, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference` and `ST_SymDifference` take polygons, and another geometry with points is an error. The nearest functions and the pieces of a polygon that `ST_Split` cuts have an x and a y only. To read the parts of a geometry as rows, write `CROSS JOIN UNNEST(ST_Dump(g)) AS part`, and read `part.path` and `part.geom`. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
+The results of `ST_Intersection`, the hulls, `ST_Buffer`, the triangles and the functions of two polygons have an x and a y only. `ST_Union`, `ST_Difference`, `ST_SymDifference` and `ST_Union_Agg` take each kind of geometry. A result has the areas of the polygons, the pieces of the lines that no area covers, and the points that no area and no line covers. A line is cut where it meets a line or the edge of a polygon, and a point does not cut a line. A geometry without points gives the other geometry as it is. The nearest functions and the pieces of a polygon that `ST_Split` cuts have an x and a y only. To read the parts of a geometry as rows, write `CROSS JOIN UNNEST(ST_Dump(g)) AS part`, and read `part.path` and `part.geom`. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
 
 ```sql
 FROM UNNEST([1.0, 3.0, 9.0]) AS x
