@@ -8,11 +8,12 @@ use avenger_geometry::{
     query::{Query, QueryShape, Relation},
     rtree::SceneGraphRTree,
 };
-use avenger_style::{NodeId, Paint};
+use avenger_style::NodeId;
 use std::collections::HashMap;
 
 mod paint;
-use paint::Channels;
+use crate::encode::PaintChannels;
+use paint::RowPaint;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -33,7 +34,10 @@ struct LayerPaint {
     order: usize,
     identity: Identity,
     keys: Vec<String>,
-    channels: Channels,
+    channels: Arc<PaintChannels>,
+    variants: crate::variants::Variants,
+    interactive: bool,
+    hidden_width: Option<f32>,
     rows: PaintRows,
 }
 
@@ -59,7 +63,7 @@ pub struct InteractionScene {
     data: SceneData,
     original: Vec<SceneMark>,
     current: Option<Variants>,
-    previous: Vec<(String, usize)>,
+    previous: Vec<(String, usize, RowPaint)>,
 }
 
 impl InteractionScene {
@@ -191,7 +195,15 @@ impl InteractionScene {
         order: usize,
         drawn: &[Drawn],
     ) -> Result<()> {
-        let channels = Channels::new(rows)?;
+        let channels = Arc::new(PaintChannels::new(rows)?);
+        // A hidden stroke has zero geometric width. Only the painted scene
+        // needs its CSS width when an interaction reveals it.
+        let hidden_width = (!rows.has(Channel::StrokeWidth)
+            && !channels.strokes(rows.styles, rows.len()))
+        .then(|| {
+            crate::style::number(rows.style, Property::StrokeWidth)
+                * rows.canvas.map_or(1., |c| c.scale())
+        });
         for mark in drawn {
             self.layers.insert(
                 mark.mark.mark_name().to_string(),
@@ -201,6 +213,9 @@ impl InteractionScene {
                     identity: self.scoped(&layer.path, layer.identity.clone()),
                     keys: layer.layer.keys().to_vec(),
                     channels: channels.clone(),
+                    variants: rows.variants,
+                    interactive: layer.layer.interactive(),
+                    hidden_width,
                     rows: mark.paint_rows.clone(),
                 },
             );
@@ -266,7 +281,10 @@ impl InteractionScene {
             let previous = old.data.rows(name)?;
             let mut found = None;
             for (next_name, layer) in &self.layers {
-                if layer.identity != before.identity || layer.keys != before.keys {
+                if !layer.interactive
+                    || layer.identity != before.identity
+                    || layer.keys != before.keys
+                {
                     continue;
                 }
                 let rows = self.data.rows(next_name)?;
@@ -338,13 +356,13 @@ impl InteractionScene {
         path
     }
 
-    pub fn repaint(
+    pub fn repaint<'a>(
         &mut self,
         scene: &mut SceneGraph,
         hover: Option<&Hit>,
         press: Option<&Hit>,
         keyboard: Option<&Occurrence>,
-        keys: &[String],
+        keys: impl Iterator<Item = &'a str> + Clone,
     ) {
         let shared = |hit: Option<&Hit>| {
             hit.map(|hit| {
@@ -363,7 +381,11 @@ impl InteractionScene {
             down: press.filter(|h| h.datum.is_some()).map(|h| h.node),
         };
         for owner in &self.owners {
-            if keyboard == Some(&owner.id) && keys.iter().any(|k| owner.keys.contains(k)) {
+            if keyboard == Some(&owner.id)
+                && keys
+                    .clone()
+                    .any(|k| owner.keys.iter().any(|name| name == k))
+            {
                 state.active.extend(self.path(owner.node));
             }
         }
@@ -377,15 +399,23 @@ impl InteractionScene {
         let over = hover.and_then(|h| h.datum.as_ref());
         let down = press.and_then(|h| h.datum.as_ref());
         let variants = self.current.as_ref().unwrap();
+        let hits = match (over, down) {
+            (Some(a), Some(b)) if a == b => [variants.both.as_ref().map(|s| (a, s)), None],
+            _ => [
+                over.zip(variants.over.as_ref()),
+                down.zip(variants.down.as_ref()),
+            ],
+        };
+        let mut next = Vec::new();
         self.update(
             &mut scene.marks,
             &self.original,
-            variants,
+            &variants.common,
             changed,
-            over,
-            down,
+            &hits,
+            &mut next,
         );
-        self.previous = over.into_iter().chain(down).cloned().collect();
+        self.previous = next;
     }
 }
 

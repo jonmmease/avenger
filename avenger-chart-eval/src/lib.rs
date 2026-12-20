@@ -32,8 +32,7 @@ mod widgets;
 pub use error::{EvalError, EvalWarning};
 pub use evaluator::{
     ChartEvaluator, EvaluatedChart, EvaluatedLayer, EvaluatedPlot, EvaluatedScale, FocusDefinition,
-    FocusTool, Hit,
-    InteractionScene, PreparedChart,
+    FocusTool, Hit, InteractionScene, PreparedChart,
 };
 pub use geo::{ProjectionNavigation, ProjectionView};
 pub use lumps::lump_label_values;

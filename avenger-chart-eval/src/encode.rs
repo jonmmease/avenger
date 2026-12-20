@@ -2,10 +2,7 @@
 //! constant, or, without an encoding, from the computed property of the same name of the layer's
 //! `mark` node, with the first conditional value that a row's predicate selects.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use arrow::{
     array::{new_null_array, Array, ArrayRef, AsArray, Float64Array, RecordBatch, UInt32Array},
@@ -20,7 +17,7 @@ use avenger_chart::{
     resolve::scale_channel,
     Chart, FitKind,
 };
-use avenger_color::{apply_opacity_to_color, ColorOrGradient};
+use avenger_color::ColorOrGradient;
 use avenger_common::{
     pattern::PatternFill,
     value::{ScalarOrArray, ScalarOrArrayValue},
@@ -29,7 +26,7 @@ use avenger_scales::scales::{
     band, coerce::Coercer, nested_band::NestedBandLayout, ConfiguredScale,
 };
 use avenger_selection::{Condition, SelectionState};
-use avenger_style::{Computed, ComputedStyle, ComputedStyles, NodeId, Paint, Property};
+use avenger_style::{Computed, ComputedStyle, ComputedStyles, NodeId, Property};
 use avenger_typst_label::LabelEngine;
 
 use crate::{
@@ -37,6 +34,9 @@ use crate::{
     variants::{Variant, Variants},
     EvalError, EvalWarning,
 };
+
+mod paint;
+pub(crate) use paint::PaintChannels;
 
 pub(crate) type Result<T> = std::result::Result<T, EvalError>;
 
@@ -385,29 +385,6 @@ impl<'a> LayerRows<'a> {
         })
     }
 
-    pub(crate) fn colors(
-        &self,
-        channel: Channel,
-    ) -> Result<Option<ScalarOrArray<ColorOrGradient>>> {
-        let Some(colors) = self.resolve(channel, &colors)? else {
-            return Ok(None);
-        };
-        // A row of the Other group of a lump or of a NULL category that the channel reads takes
-        // the color or the paint of its variant node in place of the scale's.
-        let mut colors = colors;
-        for (variant, node) in self.variants.nodes() {
-            let replacement = match channel {
-                Channel::Fill => self.variant_paint(variant, Property::Fill),
-                Channel::Stroke => self.variant_paint(variant, Property::Stroke),
-                _ => ColorOrGradient::Color(
-                    (self.styles[node].color(Property::Color)).unwrap_or([0.0, 0.0, 0.0, 1.0]),
-                ),
-            };
-            colors = self.with_variant(variant, colors, channel, replacement);
-        }
-        Ok(Some(colors))
-    }
-
     /// Whether each row takes the value of `channel` of the `variant` node in place of the
     /// mark's: the rows of the variant in every column that the layer reads, without an encoding
     /// of the channel, or in the column that the channel's encoding reads, except the rows that a
@@ -519,13 +496,6 @@ impl<'a> LayerRows<'a> {
             (style.number(property))
                 .unwrap_or_else(|| property.initial().trim().parse().unwrap_or(0.0))
         };
-        if matches!(
-            channel,
-            Channel::Opacity | Channel::FillOpacity | Channel::StrokeOpacity
-        ) && self.style.important(property)
-        {
-            return Ok(scalar(of(self.style)));
-        }
         let values = match self.numbers(channel)? {
             Some(values) => values,
             // A percentage `size` that no band divides draws at the initial `size`.
@@ -656,141 +626,22 @@ impl<'a> LayerRows<'a> {
         Ok(self.numbers(channel)?.unwrap_or_else(|| scalar(center)))
     }
 
-    /// The paint of `property`, `fill` or `stroke`, for each row: the channel of the same name, or
-    /// the mark node's computed paint, where a paint that reads `currentColor`, `auto` included,
-    /// resolves against the `color` channel of each row, as the CSS `color` of the row. A gradient
-    /// of a row takes the place of the paint as it is.
-    pub(crate) fn paint_of(
-        &self,
-        property: Property,
-        channel: Channel,
-    ) -> Result<ScalarOrArray<ColorOrGradient>> {
-        let mut paint = self.mark_paint_of(property, channel)?;
-        // Without an encoding of the channel, the rows of a variant take its node's paint, of
-        // their own colors, where the mark node's applies. An encoding's colors have their
-        // variant rows already.
-        if self.encoding(channel).is_some() {
-            return Ok(paint);
-        }
-        let painted = |paint: Paint| match paint {
-            Paint::None => ColorOrGradient::transparent(),
-            Paint::Color(color) => ColorOrGradient::Color(color),
-        };
-        for (variant, node) in self.variants.nodes() {
-            let Some(rows) = self.styled_rows(variant, channel) else {
-                continue;
-            };
-            let row_colors = self
-                .colors(Channel::Color)?
-                .map(|colors| colors.as_vec(self.len(), None));
-            let known = paint.as_vec(self.len(), None);
-            paint = ScalarOrArray::new_array(
-                (known.into_iter().zip(rows).enumerate())
-                    .map(|(row, (known, styled))| match (styled, &row_colors) {
-                        (false, _) => known,
-                        (true, Some(colors)) => match &colors[row] {
-                            ColorOrGradient::Color(color) => {
-                                painted(self.styles.paint_with(node, property, *color))
-                            }
-                            _ => self.variant_paint(variant, property),
-                        },
-                        (true, None) => self.variant_paint(variant, property),
-                    })
-                    .collect(),
-            );
-        }
-        Ok(paint)
-    }
-
-    /// The paint of `property` for each row from the channel or the mark node, as `paint_of`
-    /// gives it before the rows of the Other group.
-    fn mark_paint_of(
-        &self,
-        property: Property,
-        channel: Channel,
-    ) -> Result<ScalarOrArray<ColorOrGradient>> {
-        if !self.style.important(property) {
-            if let Some(values) = self.colors(channel)? {
-                return Ok(values);
-            }
-        }
-        let painted = |paint: Paint| match paint {
-            Paint::None => ColorOrGradient::transparent(),
-            Paint::Color(color) => ColorOrGradient::Color(color),
-        };
-        let reads_color = matches!(
-            self.style.get(property),
-            Computed::Keyword("auto") | Computed::CurrentColor { .. }
-        );
-        let colors = match reads_color && !self.style.important(Property::Color) {
-            true => self.colors(Channel::Color)?,
-            false => None,
-        };
-        let Some(colors) = colors else {
-            return Ok(scalar(painted(self.style.paint(property))));
-        };
-        let mut resolved: HashMap<[u32; 4], ColorOrGradient> = HashMap::new();
-        let mut resolve = |color: &ColorOrGradient| match color {
-            ColorOrGradient::Color(color) => resolved
-                .entry(color.map(f32::to_bits))
-                .or_insert_with(|| painted(self.styles.paint_with(self.node, property, *color)))
-                .clone(),
-            gradient => gradient.clone(),
-        };
-        Ok(match colors.value() {
-            ScalarOrArrayValue::Scalar(color) => scalar(resolve(color)),
-            ScalarOrArrayValue::Array(colors) => {
-                ScalarOrArray::new_array(colors.iter().map(resolve).collect())
-            }
-        })
-    }
-
-    /// The computed paint of `property` of the `variant` node, as a color: `auto` and
-    /// `currentColor` read the node's own `color`.
-    fn variant_paint(&self, variant: Variant, property: Property) -> ColorOrGradient {
-        let Some(node) = self.variants.node(variant) else {
-            return ColorOrGradient::transparent();
-        };
-        let style = &self.styles[node];
-        let color = style.color(Property::Color).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        match self.styles.paint_with(node, property, color) {
-            Paint::None => ColorOrGradient::transparent(),
-            Paint::Color(color) => ColorOrGradient::Color(color),
-        }
-    }
-
-    /// The fill and the stroke of each row, with their alphas times the opacities.
+    /// Resolve paint with the same cascade and row masks used for interactive updates.
     pub(crate) fn paint(
         &self,
     ) -> Result<(
         ScalarOrArray<ColorOrGradient>,
         ScalarOrArray<ColorOrGradient>,
     )> {
-        let fill = self.paint_of(Property::Fill, Channel::Fill)?;
-        let stroke = self.paint_of(Property::Stroke, Channel::Stroke)?;
-        let opacity = self.numbers_or(Channel::Opacity, Property::Opacity)?;
-        let fill = fade(
-            fade(fill, &opacity),
-            &self.numbers_or(Channel::FillOpacity, Property::FillOpacity)?,
-        );
-        let stroke = fade(
-            fade(stroke, &opacity),
-            &self.numbers_or(Channel::StrokeOpacity, Property::StrokeOpacity)?,
-        );
-        Ok((fill, stroke))
+        let channels = PaintChannels::new(self)?;
+        Ok((
+            channels.all(self.styles, self.len(), false),
+            channels.all(self.styles, self.len(), true),
+        ))
     }
 
-    /// Whether the mark of each row strokes: its stroke is not transparent.
     pub(crate) fn strokes(&self) -> Result<bool> {
-        let (_, stroke) = self.paint()?;
-        let visible = |color: &ColorOrGradient| match color {
-            ColorOrGradient::Color(color) => color[3] > 0.0,
-            ColorOrGradient::GradientIndex(_) => true,
-        };
-        Ok(match stroke.value() {
-            ScalarOrArrayValue::Scalar(color) => visible(color),
-            ScalarOrArrayValue::Array(colors) => colors.iter().any(visible),
-        })
+        Ok(PaintChannels::new(self)?.strokes(self.styles, self.len()))
     }
 
     /// The rows of each series of a line, a trail, or an area, in the order of their first rows:
@@ -987,31 +838,6 @@ fn patterns(
         Some(scale) => scale.scale_to_pattern(values)?,
         None => Coercer::default().to_pattern(values)?,
     })
-}
-
-/// `colors` with their alpha times `opacity`.
-pub(crate) fn fade(
-    colors: ScalarOrArray<ColorOrGradient>,
-    opacity: &ScalarOrArray<f32>,
-) -> ScalarOrArray<ColorOrGradient> {
-    match (colors.value(), opacity.value()) {
-        (_, ScalarOrArrayValue::Scalar(opacity)) if *opacity == 1.0 => colors,
-        (ScalarOrArrayValue::Scalar(color), ScalarOrArrayValue::Scalar(opacity)) => {
-            scalar(apply_opacity_to_color(color, *opacity))
-        }
-        _ => {
-            let len = match (colors.value(), opacity.value()) {
-                (ScalarOrArrayValue::Array(values), _) => values.len(),
-                (_, ScalarOrArrayValue::Array(values)) => values.len(),
-                _ => 1,
-            };
-            ScalarOrArray::new_array(
-                (0..len)
-                    .map(|row| apply_opacity_to_color(&at(&colors, row), at(opacity, row)))
-                    .collect(),
-            )
-        }
-    }
 }
 
 /// The computed `stroke-dasharray` of a node, or `None` for `none`.

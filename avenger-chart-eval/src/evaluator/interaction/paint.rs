@@ -2,88 +2,7 @@
 //! channels won by a different CSS declaration need a replacement.
 use super::*;
 use crate::encode::at;
-use avenger_color::apply_opacity_to_color;
-
-type Colors = ScalarOrArray<ColorOrGradient>;
-#[derive(Clone)]
-pub(super) struct Channels {
-    color: Option<Colors>,
-    paint: [(Colors, bool); 2],
-    opacity: [Option<ScalarOrArray<f32>>; 3],
-}
-fn get<T: Sync + Clone>(array: &ScalarOrArray<T>, row: usize) -> T {
-    at(array, if row < array.len() { row } else { 0 })
-}
-
-impl Channels {
-    pub(super) fn new(rows: &LayerRows) -> Result<Self> {
-        let paint = |p, c| -> Result<_> {
-            if let Some(colors) = rows.colors(c)? {
-                return Ok((colors, true));
-            }
-            Ok((rows.paint_of(p, c)?, false))
-        };
-        Ok(Self {
-            color: rows.colors(Channel::Color)?,
-            paint: [
-                paint(Property::Fill, Channel::Fill)?,
-                paint(Property::Stroke, Channel::Stroke)?,
-            ],
-            opacity: [
-                rows.numbers(Channel::Opacity)?,
-                rows.numbers(Channel::FillOpacity)?,
-                rows.numbers(Channel::StrokeOpacity)?,
-            ],
-        })
-    }
-    fn value(
-        &self,
-        node: NodeId,
-        styles: &ComputedStyles,
-        base: &ComputedStyle,
-        row: usize,
-        stroke: bool,
-    ) -> ColorOrGradient {
-        let style = &styles[node];
-        let i = usize::from(stroke);
-        let prop = [Property::Fill, Property::Stroke][i];
-        let (encoded, inline) = &self.paint[i];
-        let paint = if (*inline && !style.important(prop))
-            || (!*inline
-                && base.get(prop) == style.get(prop)
-                && base.get(Property::Color) == style.get(Property::Color)
-                && base.important(prop) == style.important(prop)
-                && base.important(Property::Color) == style.important(Property::Color))
-        {
-            get(encoded, row)
-        } else {
-            let color = self
-                .color
-                .as_ref()
-                .filter(|_| !style.important(Property::Color))
-                .map(|a| get(a, row));
-            let paint = match color {
-                Some(ColorOrGradient::Color(c)) => styles.paint_with(node, prop, c),
-                _ => style.paint(prop),
-            };
-            match paint {
-                Paint::Color(c) => ColorOrGradient::Color(c),
-                Paint::None => ColorOrGradient::transparent(),
-            }
-        };
-        let opacity = |index: usize, p| {
-            self.opacity[index]
-                .as_ref()
-                .filter(|_| !style.important(p))
-                .map_or_else(|| style.number(p).unwrap_or(1.), |v| get(v, row))
-        };
-        apply_opacity_to_color(
-            &paint,
-            opacity(0, Property::Opacity)
-                * opacity(i + 1, [Property::FillOpacity, Property::StrokeOpacity][i]),
-        )
-    }
-}
+use std::mem;
 
 fn differs(base: &ComputedStyle, style: &ComputedStyle) -> bool {
     [
@@ -98,41 +17,42 @@ fn differs(base: &ComputedStyle, style: &ComputedStyle) -> bool {
     .any(|&p| base.get(p) != style.get(p) || base.important(p) != style.important(p))
 }
 
-fn set<T: Clone + Sync + PartialEq>(
+/// Save the exact paint displaced by a row override, including any
+/// ancestor styles. Moving within the layer restores it without recascading.
+#[derive(Clone)]
+pub(super) struct RowPaint {
+    fill: ColorOrGradient,
+    stroke: ColorOrGradient,
+    width: Option<f32>,
+}
+
+fn replace<T: Clone + Sync + PartialEq>(
     values: &mut ScalarOrArray<T>,
     len: usize,
     row: usize,
     value: T,
-) {
-    if row < len && get(values, row) != value {
+) -> T {
+    let old = at(values, row);
+    if old != value {
         if len == 1 {
             *values = ScalarOrArray::new_scalar(value);
         } else {
             values.set_at(len, row, value);
         }
     }
+    old
 }
 
-impl LayerPaint {
-    fn patch(
-        &self,
-        mark: &mut SceneMark,
-        row: usize,
-        styles: &ComputedStyles,
-        base: &ComputedStyle,
-    ) {
-        let index = match &self.rows {
-            PaintRows::All => row,
-            PaintRows::One(first) => *first,
-            #[cfg(feature = "geo")]
-            PaintRows::Points(indices) => indices[row],
-        };
-        let color = |stroke| self.channels.value(self.node, styles, base, index, stroke);
+impl RowPaint {
+    fn swap(mut self, mark: &mut SceneMark, row: usize) -> Self {
         macro_rules! pair {
             ($m:expr) => {{
                 let len = $m.len as usize;
-                set(&mut $m.fill, len, row, color(false));
-                set(&mut $m.stroke, len, row, color(true));
+                self.fill = replace(&mut $m.fill, len, row, self.fill);
+                self.stroke = replace(&mut $m.stroke, len, row, self.stroke);
+                self.width = self
+                    .width
+                    .map(|w| replace(&mut $m.stroke_width, len, row, w));
             }};
         }
         match mark {
@@ -140,69 +60,105 @@ impl LayerPaint {
             SceneMark::Arc(m) => pair!(m),
             SceneMark::Symbol(m) => pair!(m),
             SceneMark::Path(m) => pair!(m),
-            SceneMark::Rule(m) => set(&mut m.stroke, m.len as usize, row, color(true)),
+            SceneMark::Rule(m) => {
+                self.stroke = replace(&mut m.stroke, m.len as usize, row, self.stroke)
+            }
             SceneMark::Text(m) => {
-                if let ColorOrGradient::Color(c) = color(false) {
+                if let ColorOrGradient::Color(c) = self.fill {
                     let m = Arc::make_mut(m);
-                    set(&mut m.color, m.len as usize, row, c);
+                    self.fill =
+                        ColorOrGradient::Color(replace(&mut m.color, m.len as usize, row, c));
                 }
             }
             SceneMark::Area(m) => {
-                m.fill = color(false);
-                m.stroke = color(true);
+                mem::swap(&mut m.fill, &mut self.fill);
+                mem::swap(&mut m.stroke, &mut self.stroke);
+                if let Some(width) = &mut self.width {
+                    mem::swap(&mut m.stroke_width, width);
+                }
             }
-            SceneMark::Line(m) => m.stroke = color(true),
-            SceneMark::Trail(m) => m.stroke = color(true),
+            SceneMark::Line(m) => mem::swap(&mut m.stroke, &mut self.stroke),
+            SceneMark::Trail(m) => mem::swap(&mut m.stroke, &mut self.stroke),
             _ => {}
+        }
+        self
+    }
+}
+
+impl LayerPaint {
+    fn changed(&self, a: &ComputedStyles, b: &ComputedStyles) -> bool {
+        differs(&a[self.node], &b[self.node])
+            || self
+                .variants
+                .nodes()
+                .any(|(_, node)| differs(&a[node], &b[node]))
+    }
+
+    fn paint<'a>(&'a self, styles: &'a ComputedStyles) -> impl FnMut(usize) -> RowPaint + 'a {
+        let mut fill = self.channels.resolver(styles, false);
+        let mut stroke = self.channels.resolver(styles, true);
+        move |row| {
+            let index = match &self.rows {
+                PaintRows::All => row,
+                PaintRows::One(first) => *first,
+                #[cfg(feature = "geo")]
+                PaintRows::Points(indices) => indices[row],
+            };
+            let stroke = stroke(index);
+            let width = self.hidden_width.map(|w| match stroke {
+                ColorOrGradient::Color(c) if c[3] == 0. => 0.,
+                _ => w,
+            });
+            RowPaint {
+                fill: fill(index),
+                stroke,
+                width,
+            }
         }
     }
 }
+
+type Override<'a> = Option<(&'a (String, usize), &'a ComputedStyles)>;
 
 impl InteractionScene {
     pub(super) fn update(
         &self,
         marks: &mut [SceneMark],
         original: &[SceneMark],
-        variants: &Variants,
+        common: &ComputedStyles,
         changed: bool,
-        over: Option<&(String, usize)>,
-        down: Option<&(String, usize)>,
+        hits: &[Override<'_>; 2],
+        next: &mut Vec<(String, usize, RowPaint)>,
     ) {
-        let common = &variants.common;
         for (mark, source) in marks.iter_mut().zip(original) {
             if let (SceneMark::Group(g), SceneMark::Group(b)) = (&mut *mark, source) {
-                self.update(&mut g.marks, &b.marks, variants, changed, over, down);
+                self.update(&mut g.marks, &b.marks, common, changed, hits, next);
                 continue;
             }
             let name = source.mark_name();
             if let Some(layer) = self.layers.get(name) {
-                let node = layer.node;
-                let base = &self.base[node];
                 if changed {
                     *mark = source.clone();
-                    if differs(base, &common[node]) {
+                    if layer.changed(&self.base, common) {
                         let count = if matches!(layer.rows, PaintRows::One(_)) {
                             1
                         } else {
                             self.data.rows(name).map_or(1, |rows| rows.num_rows())
                         };
+                        let mut paint = layer.paint(common);
                         for row in 0..count {
-                            layer.patch(mark, row, common, base);
+                            paint(row).swap(mark, row);
                         }
                     }
                 } else {
-                    for (_, row) in self.previous.iter().filter(|(n, _)| n == name) {
-                        layer.patch(mark, *row, common, base);
+                    for (_, row, saved) in self.previous.iter().filter(|(n, _, _)| n == name) {
+                        saved.clone().swap(mark, *row);
                     }
                 }
-                for hit in over.into_iter().chain(down).filter(|(n, _)| n == name) {
-                    let styles = match (over == Some(hit), down == Some(hit)) {
-                        (true, true) => variants.both.as_ref(),
-                        (true, false) => variants.over.as_ref(),
-                        _ => variants.down.as_ref(),
-                    };
-                    if let Some(styles) = styles.filter(|s| differs(&common[node], &s[node])) {
-                        layer.patch(mark, hit.1, styles, base);
+                for ((n, row), styles) in hits.iter().flatten() {
+                    if n == name && layer.changed(common, styles) {
+                        let saved = layer.paint(styles)(*row).swap(mark, *row);
+                        next.push((n.clone(), *row, saved));
                     }
                 }
             } else if changed {

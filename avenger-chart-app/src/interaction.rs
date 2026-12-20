@@ -89,10 +89,9 @@ impl Interaction {
                 self.dirty |= self.pressed != self.hover;
                 self.pressed = self.hover.clone();
             }
-            Event::MouseUp(p) if p.button == MouseButton::Left => {
-                self.dirty |= self.pressed.take().is_some()
-            }
-            Event::WindowFocused(false) | Event::MouseCancel(_) => self.cancel(),
+            Event::MouseUp(p) if p.button == MouseButton::Left => self.release_pointer(),
+            Event::MouseCancel(_) => self.release_pointer(),
+            Event::WindowFocused(false) => self.cancel(),
             Event::KeyPress(p) if p.key == Key::Named(NamedKey::Escape) => self.cancel(),
             Event::KeyPress(p) if !p.repeat => {
                 if let Some(KeyboardFocus::Instance(owner)) = keyboard {
@@ -112,9 +111,12 @@ impl Interaction {
             _ => {}
         }
     }
+    fn release_pointer(&mut self) {
+        self.dirty |= self.pressed.take().is_some();
+    }
     fn cancel(&mut self) {
         self.blur();
-        self.dirty |= self.pressed.take().is_some();
+        self.release_pointer();
     }
     pub fn outline(&self, owner: &Instance) -> Option<[f32; 4]> {
         self.bindings.as_ref()?.outline(owner)
@@ -142,17 +144,12 @@ impl Interaction {
             Some(KeyboardFocus::Instance(id)) => Some(id),
             _ => None,
         };
-        let keys = self
-            .keys
-            .iter()
-            .map(|(_, name)| name.clone())
-            .collect::<Vec<_>>();
         css.repaint(
             scenes.paint(CHART_SCENE),
             self.hover.as_ref(),
             self.pressed.as_ref(),
             owner,
-            &keys,
+            self.keys.iter().map(|(_, name)| name.as_str()),
         );
     }
 }
