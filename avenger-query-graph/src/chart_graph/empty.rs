@@ -51,7 +51,7 @@ impl Empty {
         plan.apply_with_subqueries(|node| {
             match node {
                 LogicalPlan::Filter(f) if direct(&f.input, reader) => {
-                    if let Some(kinds) = allowed(&f.predicate) {
+                    if let Some(kinds) = allowed(&f.predicate).filter(|_| safe(&f.predicate)) {
                         types.extend(kinds);
                         return Ok(TreeNodeRecursion::Jump);
                     }
@@ -83,8 +83,14 @@ impl Empty {
 // Never infer through a renamed column, fallible computation or row limit.
 fn direct(node: &LogicalPlan, reader: &NewEvents) -> bool {
     match node {
-        LogicalPlan::Projection(p) if p.expr.iter().all(|e| matches!(e, Expr::Column(_))) => {
-            direct(&p.input, reader)
+        LogicalPlan::Projection(p) => {
+            p.expr.iter().zip(p.schema.fields()).all(|(expr, field)| {
+                if field.name() == avenger_chart::events::TYPE {
+                    matches!(expr.clone().unalias(), Expr::Column(c) if c.name == avenger_chart::events::TYPE)
+                } else {
+                    safe(expr)
+                }
+            }) && direct(&p.input, reader)
         }
         LogicalPlan::Filter(f) if safe(&f.predicate) => direct(&f.input, reader),
         LogicalPlan::TableScan(scan) => {
@@ -96,21 +102,42 @@ fn direct(node: &LogicalPlan, reader: &NewEvents) -> bool {
     }
 }
 
+// The event router projects local IDs with CASE and removes the instance prefix.
+// An arbitrary alias could instead hide a failing cast or a subquery.
 fn safe(e: &Expr) -> bool {
-    match e {
-        Expr::IsNull(child) | Expr::IsNotNull(child) => matches!(child.as_ref(), Expr::Column(_)),
-        Expr::BinaryExpr(b) if matches!(b.op, Operator::And | Operator::Or) => {
-            safe(&b.left) && safe(&b.right)
-        }
-        Expr::BinaryExpr(b) if b.op == Operator::Eq => {
-            matches!(b.left.as_ref(), Expr::Column(c) if c.name=="action_owner")
-                && matches!(
-                    b.right.as_ref(),
-                    Expr::Literal(ScalarValue::Utf8(_) | ScalarValue::Utf8View(_), _)
-                )
-        }
-        _ => false,
-    }
+    use datafusion::functions::{string::starts_with, unicode::substr};
+    let unsafe_part = e.exists(|part| {
+        Ok(!match part {
+            Expr::Column(_)
+            | Expr::Literal(..)
+            | Expr::Alias(_)
+            | Expr::Case(_)
+            | Expr::IsNull(_)
+            | Expr::IsNotNull(_)
+            | Expr::IsFalse(_)
+            | Expr::IsNotTrue(_) => true,
+            Expr::BinaryExpr(b) => matches!(b.op, Operator::Eq | Operator::And | Operator::Or),
+            Expr::InList(list) => list.list.iter().all(|v| matches!(v, Expr::Literal(..))),
+            // DataFusion can simplify starts_with(id, 'panel.') to LIKE 'panel.%'.
+            Expr::Like(like) => {
+                like.escape_char.is_none()
+                    && matches!(
+                like.pattern.as_ref(), Expr::Literal(pattern, _) if pattern.try_as_str().flatten()
+                    .and_then(|s| s.strip_suffix(".%"))
+                    .is_some_and(|id| !id.contains(['%', '_', '\\'])))
+            }
+            Expr::ScalarFunction(f) => {
+                f.func == starts_with()
+                    || (f.func == substr()
+                        && matches!(
+                            f.args.as_slice(),
+                            [_, Expr::Literal(ScalarValue::Int64(Some(1..)), _)]
+                        ))
+            }
+            _ => false,
+        })
+    });
+    matches!(unsafe_part, Ok(false))
 }
 
 fn allowed(expr: &Expr) -> Option<Vec<String>> {
@@ -125,6 +152,14 @@ fn allowed(expr: &Expr) -> Option<Vec<String>> {
         _ => None,
     };
     match expr {
+        Expr::BinaryExpr(b) if b.op == Operator::And => {
+            allowed(&b.left).or_else(|| allowed(&b.right))
+        }
+        Expr::BinaryExpr(b) if b.op == Operator::Or => {
+            let mut kinds = allowed(&b.left)?;
+            kinds.extend(allowed(&b.right)?);
+            Some(kinds)
+        }
         Expr::BinaryExpr(b) if b.op == Operator::Eq && kind(&b.left) => {
             Some(vec![literal(&b.right)?])
         }
@@ -174,8 +209,12 @@ mod tests {
 
     #[tokio::test]
     async fn empty_result_is_committed_after_matches_and_reused_across_misses() -> Result<()> {
-        let graph =
-            counter("SELECT count(*) FROM delta WHERE type IN ('click', 'key_press')").await?;
+        let graph = counter(
+            "SELECT count(*) FROM delta
+                WHERE (type = 'click' AND (mark_id IS NULL OR mark_id LIKE 'panel.%'))
+                   OR type IN ('key_press')",
+        )
+        .await?;
         let mut delivered = 0;
         for (kinds, expected, jobs) in [
             (vec!["cursor_moved"], 0, 1),
@@ -217,6 +256,7 @@ mod tests {
     async fn every_scan_needs_a_direct_guard_and_no_other_inputs() -> Result<()> {
         for sql in [
             "SELECT count(*) FROM delta WHERE type='click' OR consumed",
+            "SELECT count(*) FROM (SELECT type, CAST(key AS BIGINT) AS id FROM delta) WHERE type='click'",
             "SELECT count(*) FROM (SELECT key AS type FROM delta) WHERE type='click'",
             "SELECT count(*) FROM delta WHERE type='click' AND CAST(key AS BIGINT)>0",
             "SELECT (SELECT count(*) FROM delta WHERE type='click') + (SELECT count(*) FROM delta)",
