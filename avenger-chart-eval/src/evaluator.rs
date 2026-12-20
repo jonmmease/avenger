@@ -1407,17 +1407,12 @@ impl ChartEvaluator {
             }
         }
         let projections = self.carry_projections(&projection_identities, options);
-        let states = if self.state.selections.is_empty() {
-            states
-        } else {
-            carry_states(
-                &self.state.selections,
-                states,
-                &old_resolved,
-                &new_resolved,
-                options,
-            )
-        };
+        let states = carry_states(
+            &self.state.selections,
+            states,
+            || (clause_owners(&old_resolved), clause_owners(&new_resolved)),
+            options,
+        );
         drop(old_resolved);
         drop(new_resolved);
         // An equal style tree keeps the computed styles, which the same cascade computed.
@@ -2227,39 +2222,31 @@ fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
         .collect()
 }
 
-/// The states of the selections of a new chart, whose models are `new`, by `options`, from the
-/// states `states` of the old chart, whose models are `old`, and the initial states `initial` of
-/// the new chart. A clause of a selection that is not global carries unless its owner was a plot,
+/// Carry selection states across chart updates. Resolve owner IDs only for retained local
+/// clauses. A clause of a selection that is not global carries unless its owner was a plot,
 /// a layer, a node, or a widget of the old chart and is none of the new chart, which could not
 /// draw or clear it. So the clause of an owner outside both charts carries, such as the clause of
 /// another chart of a document, which a host set.
 fn carry_states(
     states: &BTreeMap<String, SelectionState>,
     initial: BTreeMap<String, SelectionState>,
-    old: &Resolved,
-    new: &Resolved,
+    owners: impl FnOnce() -> (BTreeSet<String>, BTreeSet<String>),
     options: &UpdateOptions,
 ) -> BTreeMap<String, SelectionState> {
-    let (old, new) = (clause_owners(old), clause_owners(new));
-    let names: BTreeSet<String> = states.keys().chain(initial.keys()).cloned().collect();
-    let mut carried = BTreeMap::new();
-    for name in names {
-        let state = match (options.carry_for(&name), states.get(&name)) {
-            (Carry::Keep, Some(kept)) => {
-                let global = kept.resolution == avenger_selection::Resolution::Global;
-                let mut kept = kept.clone();
-                if !global {
-                    (kept.clauses).retain(|clause| {
-                        !old.contains(&clause.owner) || new.contains(&clause.owner)
-                    });
-                }
-                Some(kept)
-            }
-            (Carry::Keep, None) | (Carry::Reset, _) => initial.get(&name).cloned(),
-        };
-        if let Some(state) = state {
-            carried.insert(name, state);
+    let owners = std::cell::LazyCell::new(owners);
+    let mut carried = initial;
+    for (name, state) in states {
+        if matches!(options.carry_for(name), Carry::Reset) {
+            continue;
         }
+        let mut kept = state.clone();
+        if kept.resolution != avenger_selection::Resolution::Global {
+            kept.clauses.retain(|clause| {
+                let (old, new) = &*owners;
+                !old.contains(&clause.owner) || new.contains(&clause.owner)
+            });
+        }
+        carried.insert(name.clone(), kept);
     }
     carried
 }
