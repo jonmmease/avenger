@@ -3004,3 +3004,55 @@ show variable airport",
         "{trace:?}"
     );
 }
+
+#[test]
+fn dropdown_preview_and_selection_keep_the_same_painted_row_bounds() {
+    let dir = project();
+    fs::write(
+        dir.path().join("field.av.sql"),
+        include_str!("../../examples/dropdown/destinations.av.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "key Tab
+key ArrowDown
+shot selected.png
+key ArrowUp
+shot cursor.png
+move 80 157
+shot hover.png
+key Enter
+key ArrowDown
+shot changed.png",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args(["field.av.sql", "--size", "410x340", "--script", "steps.txt"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Sample a vertical strip beyond the text. Move the cursor from New York
+    // to Boston, hover New York and then commit Boston and reopen the list.
+    let span = |file: &str, y: u32| {
+        let image = image::open(dir.path().join(file)).unwrap().to_rgb8();
+        let painted = |y| image.get_pixel(145, y)[0] < 254;
+        let top = (y - 16..=y)
+            .rev()
+            .take_while(|&v| painted(v))
+            .last()
+            .unwrap();
+        let bottom = (y..y + 16).take_while(|&v| painted(v)).last().unwrap();
+        (top, bottom)
+    };
+    let ny = span("selected.png", 157);
+    assert_eq!(ny, span("cursor.png", 157));
+    assert_eq!(ny, span("hover.png", 157));
+    let boston = span("changed.png", 132);
+    assert_eq!(ny.1 - ny.0, boston.1 - boston.0);
+}
