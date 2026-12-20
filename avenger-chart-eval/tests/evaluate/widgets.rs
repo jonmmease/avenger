@@ -175,8 +175,8 @@ fn widgets_share_a_row_until_their_side_is_full() {
     let chart = cars_with(
         vec![
             slider,
-            Widget::text_input(TextInputWidget::new("make")).width(120.0),
-            Widget::text_input(TextInputWidget::new("model")).width(120.0),
+            Widget::text_input(TextInputWidget::builder().variable("make")).width(120.0),
+            Widget::text_input(TextInputWidget::builder().variable("model")).width(120.0),
         ],
         vec![
             Variable::new("weight", 1613.0),
@@ -1410,7 +1410,7 @@ fn a_component_and_text_input_keep_their_order_on_each_side() {
             .as_guide(side)
             .unwrap()
         };
-        let input = Widget::text_input(TextInputWidget::new("make"))
+        let input = Widget::text_input(TextInputWidget::builder().variable("make"))
             .width(90.0)
             .id("make")
             .title("Make")

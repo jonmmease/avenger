@@ -818,6 +818,7 @@ enum Every {
 /// tick changed what a chart reads, until a run or the next tick takes them.
 #[derive(Default)]
 struct Held {
+    edit_revision: u64,
     blocked: Arc<blocked::Blocked>,
     first: Option<FirstDraw>,
     generation: u64,
@@ -1484,10 +1485,24 @@ impl ChartGraph {
         let producers = &events.producers;
         let mut accepted = vec![];
         let mut refused = None;
-        for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
+        for mut frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
+            // Consume transport metadata before the log checks its fixed schema.
+            let revision = avenger_chart::events::edit_revision(&frame);
+            if revision != 0 {
+                frame
+                    .schema_metadata_mut()
+                    .remove(avenger_chart::events::EDIT_REVISION);
+            }
             match events.log.append_numbered(frame) {
-                Ok(rows) if !producers.is_empty() => accepted.push(rows),
-                Ok(_) => (),
+                Ok(rows) => {
+                    if revision != 0 {
+                        let mut held = self.held();
+                        held.edit_revision = held.edit_revision.max(revision);
+                    }
+                    if !producers.is_empty() {
+                        accepted.push(rows);
+                    }
+                }
                 Err(error) => {
                     refused = Some(error);
                     break;
@@ -4667,14 +4682,26 @@ impl ChartGraph {
             }
             None => Vec::new(),
         };
+        let revision = self.held().edit_revision;
         (self.charts.iter().enumerate())
-            .map(|(position, chart)| match (chart.plan, &chart.first) {
-                (Some(plan), _) => Ok(std::mem::take(&mut batches[plan])),
-                (None, Some(first)) => {
-                    let columns: Vec<usize> = (0..chart.schema.fields().len()).collect();
-                    first.project(&columns, chart.schema.clone())
+            .map(|(position, chart)| {
+                let mut output = match (chart.plan, &chart.first) {
+                    (Some(plan), _) => Ok(std::mem::take(&mut batches[plan])),
+                    (None, Some(first)) => {
+                        let columns: Vec<usize> = (0..chart.schema.fields().len()).collect();
+                        first.project(&columns, chart.schema.clone())
+                    }
+                    (None, None) => internal_err!("the chart {position} has no plan and no rows"),
+                }?;
+                if revision != 0 {
+                    for batch in &mut output {
+                        batch.schema_metadata_mut().insert(
+                            avenger_chart::events::EDIT_REVISION.into(),
+                            revision.to_string(),
+                        );
+                    }
                 }
-                (None, None) => internal_err!("the chart {position} has no plan and no rows"),
+                Ok(output)
             })
             .collect()
     }

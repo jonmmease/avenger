@@ -815,7 +815,7 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
 
 fn editor() -> Chart {
     use avenger_chart::proto::{FlexDirection, Focus, Layout, Scope, ScopeKind, TextBox};
-    let line = Widget::text_input(TextInputWidget::new("query")).id("line");
+    let line = Widget::text_input(TextInputWidget::builder().variable("query")).id("line");
     Chart::builder(
         Layout::builder()
             .flex_direction(FlexDirection::Column)
@@ -1455,7 +1455,9 @@ async fn autofocus_waits_for_the_previous_owner_to_disappear() {
             send(&mut app, [tab()]).await;
         }
         app.state_mut().take_events();
-        let editor = Widget::text_input(TextInputWidget::new("name").autofocus(true)).id("editor");
+        let editor =
+            Widget::text_input(TextInputWidget::builder().variable("name").autofocus(true))
+                .id("editor");
         let mut children = vec![];
         if keep {
             children.push(NodeBuilder::from(button));

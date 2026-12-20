@@ -4881,6 +4881,16 @@ impl Pass<'_> {
             let explicit = widget_call.id.clone();
             let generated = self.widget_writes(list.as_ref(), spec, widget_call, range);
             if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
+                if super::selection::named(list.as_ref(), "value").is_some() {
+                    self.event_mark(
+                        spec.name,
+                        list.as_ref(),
+                        generated.as_deref(),
+                        &[],
+                        arg_scope,
+                        range,
+                    );
+                }
                 let options = self.bind_options(None, call)?;
                 let hosted =
                     super::component::in_host_array(call, library::avenger::CONTROLS, self.library);

@@ -179,7 +179,9 @@ pub(crate) fn draw(
                 partition,
             )
         });
-        let action = target.and_then(|p| p.action).filter(|a| !a.select_mode);
+        let action = target
+            .and_then(|p| p.action.clone())
+            .filter(|a| !a.select_mode);
         let component = component.or_else(|| item.action_owner(&resolved.tree));
         let show_ring = component.is_some() && scope.is_none()
             || scope.is_some_and(|s| {
@@ -254,7 +256,7 @@ pub(crate) fn draw(
                 parts.listbox.as_ref().unwrap(),
                 popup.unwrap(),
             );
-            select.disabled |= p.action.is_some_and(|a| a.disabled);
+            select.disabled |= p.action.as_ref().is_some_and(|a| a.disabled);
             if select.inline {
                 marks.extend(
                     select

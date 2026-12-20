@@ -49,6 +49,10 @@ pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
     pub(crate) composing: bool,
+    // Editor callbacks precede dispatch. Stamp their rows with the window
+    // input time before processing subsequent activations.
+    pub(crate) edits: Vec<Event>,
+    edited: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
@@ -163,6 +167,13 @@ impl Capture {
     ) {
         self.semantic(id, kind, session, None, ts)
     }
+    pub(crate) fn next_edit(&mut self) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.edited = true;
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn semantic(
         &mut self,
         id: &crate::focus::Instance,
@@ -172,7 +183,11 @@ impl Capture {
         ts: i64,
     ) {
         if self.on {
+            // A button can replace a draft with the very same text as an
+            // older edit. Order its result independently of the text.
+            let edit_revision = if self.edited { self.next_edit() } else { 0 };
             self.push(Event {
+                edit_revision,
                 ts,
                 ty: kind.to_owned(),
                 mark_id: Some(id.id.clone()),
@@ -222,6 +237,17 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     // Native dispatch precedes capture. Its focus request belongs to this window input
     // only, including when an IME consumes the key or a blur first cancels a press.
     let mut pending = state.capture.widget.take();
+    for mut edit in std::mem::take(&mut state.capture.edits) {
+        if edit.ty == types::SUBMIT && inputs.inputs.iter().any(|input| {
+            matches!(&input.event, SceneGraphEvent::KeyPress(p) if p.key == Key::Named(NamedKey::Enter) && p.repeat)
+        }) {
+            continue;
+        }
+        if state.capture.on {
+            edit.ts = inputs.time;
+            state.capture.push(edit);
+        }
+    }
     let (Some(scene), Some(tree)) = (inputs.scene(CHART_SCENE), inputs.tree(CHART_SCENE)) else {
         return;
     };

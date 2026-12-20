@@ -69,6 +69,23 @@ impl Checker<'_> {
         if let widget::Kind::Mode(mode) = kind {
             return self.mode_widget(mode, &kind_path);
         }
+        if let widget::Kind::TextInput(input) = kind {
+            if let Some(value) = &input.value {
+                if !input.variable.is_empty()
+                    || input.submissions.is_some()
+                    || input.initial_text.is_some()
+                    || input.clear_on_submit.is_some()
+                    || !matches!(
+                        proto::TextInputUpdate::try_from(input.update),
+                        Ok(proto::TextInputUpdate::Unspecified | proto::TextInputUpdate::Input)
+                    )
+                    || value.contains(['\r', '\n'])
+                {
+                    return Err(fail(&kind_path, "a controlled field requires a single-line value without variable or submission bindings"));
+                }
+                return Ok(());
+            }
+        }
         let name = declared.variable().expect(REQUIRED);
         let initial = self.variable_initial(name, &format!("{kind_path}.variable"))?;
         let value_type = match kind {

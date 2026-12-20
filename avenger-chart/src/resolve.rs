@@ -1880,7 +1880,7 @@ impl proto::widget::Kind {
 }
 
 impl proto::Widget {
-    /// The variable set by the widget, or None for mode controls.
+    /// The variable set by the widget, or None for mode controls and controlled editors.
     pub fn variable(&self) -> Option<&str> {
         use proto::widget::Kind;
         Some(match self.kind.as_ref()? {
@@ -1888,6 +1888,7 @@ impl proto::Widget {
             Kind::RangeSlider(w) => &w.variable,
             Kind::Radio(w) => &w.variable,
             Kind::Checkboxes(w) => &w.variable,
+            Kind::TextInput(w) if w.value.is_some() => return None,
             Kind::TextInput(w) => &w.variable,
             Kind::Mode(_) => return None,
         })

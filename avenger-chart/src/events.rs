@@ -133,6 +133,8 @@ pub mod types {
     pub const MOUSE_WHEEL: &str = "mouse_wheel";
     pub const KEY_PRESS: &str = "key_press";
     pub const KEY_RELEASE: &str = "key_release";
+    pub const INPUT: &str = "input";
+    pub const SUBMIT: &str = "submit";
     pub const ACTIVATE: &str = "activate";
     pub const POPUP_OPEN: &str = "popup_open";
     pub const POPUP_CLOSE: &str = "popup_close";
@@ -183,6 +185,18 @@ pub fn tool_key(id: &str, panel: Option<&[u8]>) -> String {
         }
     }
     key
+}
+
+/// Transported by Arrow IPC with the input frame and the corresponding result.
+pub const EDIT_REVISION: &str = "avenger.edit_revision";
+
+pub fn edit_revision(batch: &RecordBatch) -> u64 {
+    batch
+        .schema_ref()
+        .metadata()
+        .get(EDIT_REVISION)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default()
 }
 
 /// The columns of the rows of a frame of events, without `seq`.
@@ -271,6 +285,8 @@ pub struct Event {
     pub domain_texts: Vec<Option<Vec<Option<String>>>>,
     pub value_text: Option<String>,
     pub popup_session: Option<String>,
+    /// Delivery metadata, never a column of the SQL event log.
+    pub edit_revision: u64,
 }
 
 /// The frame of `events`, in their order.
@@ -358,7 +374,11 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         flag(&|e| e.canceled_key),
         text(&|e| e.popup_session.as_deref()),
         text(&|e| match e.ty.as_str() {
-            types::ACTIVATE | types::POPUP_OPEN | types::POPUP_CLOSE => Some(
+            types::INPUT
+            | types::SUBMIT
+            | types::ACTIVATE
+            | types::POPUP_OPEN
+            | types::POPUP_CLOSE => Some(
                 e.mark_id
                     .as_deref()?
                     .rsplit_once('.')
@@ -367,7 +387,19 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             _ => None,
         }),
     ];
-    RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
+    let mut batch =
+        RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema");
+    if let Some(revision) = events
+        .iter()
+        .map(|e| e.edit_revision)
+        .max()
+        .filter(|r| *r != 0)
+    {
+        batch
+            .schema_metadata_mut()
+            .insert(EDIT_REVISION.into(), revision.to_string());
+    }
+    batch
 }
 
 /// Canonical event names for held-key feedback. Escape cancels, Tab traverses.

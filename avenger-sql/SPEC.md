@@ -560,6 +560,17 @@ script or component receives its own semantic events, including only the
 matching occurrence of a repeated component. Give controls explicit local
 IDs when filtering by name.
 
+Use `close_session => finished` to close a form after validation. Set
+`finished` to the `popup_session` of the accepted action. A match closes
+the panel and returns focus to the trigger, even when the saved value stays
+the same. NULL and a receipt from a previous opening leave the panel open.
+Select popups close on selection and reject this option.
+
+The [title editor](../examples/popups/title.av.sql) processes edits and
+actions in `seq` order. Apply accepts a nonblank title. Clear writes NULL.
+Cancel and Escape discard the draft. A `popup_close` event reports dismissal
+and never requests a commit.
+
 Style `layout.button`, `layout.popup-trigger` and `layout.popup-panel` with
 ordinary selectors. The [Settings example](../examples/popups/settings.av.sql)
 combines a checkbox, text input and two buttons in a project component.
@@ -891,6 +902,25 @@ The submitted text and count change together. Two submissions of `apple` leave `
 The [todo example](../examples/todo/README.md) uses a single editor for different tasks. A change to the submission count commits the latest text to the previously active task. If several submissions arrive before the next evaluation, the count includes each one and only the last text is available.
 
 Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`. Type `z` in the filter to clear the results, then delete it to bring them back. In the second field, submit the same title twice to see the count advance.
+
+#### SQL-owned drafts
+
+Use `text_input(value => draft, id => 'field')` when several actions can
+change one string. Supply a non-null single-line `STRING` expression that
+does not read the input rows. This form has no default caption. Omit
+`&target`, `submissions`, `initial_text` and `clear_on_submit`. The field
+always delivers edits immediately.
+
+Each edit emits `input` with the full string in `keys.field.text`.
+Enter emits `submit` with the current text once outside composition.
+Both events carry `mark_id = 'field'` and reach the declaring scope.
+Keep partial input in the draft, even if it fails validation. Returning
+the same text preserves the caret and selection. A different value replaces
+the text.
+
+The [Reset example](../examples/popups/reset.av.sql) uses one `SET`
+statement to apply typing and restore the original title. The field and
+button each supply events to that statement.
 
 ## Components
 

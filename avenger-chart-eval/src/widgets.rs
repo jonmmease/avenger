@@ -109,6 +109,7 @@ pub enum WidgetSpec {
         labels: Vec<String>,
     },
     TextInput {
+        value: Option<String>,
         placeholder: String,
         initial_text: Option<String>,
         autofocus: bool,
@@ -153,6 +154,8 @@ pub enum WidgetTarget {
         variable: String,
         data_type: DataType,
     },
+    /// The owning SQL expression receives the editor's semantic events.
+    Controlled,
     /// The chart's modes.
     Modes,
 }
@@ -192,11 +195,11 @@ pub struct EvaluatedWidget {
 }
 
 impl EvaluatedWidget {
-    /// The name of the variable, or None for a mode widget.
+    /// The name of the variable, or None for a mode widget or controlled editor.
     pub fn variable(&self) -> Option<&str> {
         match &self.target {
             WidgetTarget::Variable { variable, .. } => Some(variable),
-            WidgetTarget::Modes => None,
+            WidgetTarget::Modes | WidgetTarget::Controlled => None,
         }
     }
 
@@ -216,7 +219,10 @@ impl EvaluatedWidget {
                 let null = new_null_array(data_type, 1);
                 spec.variable_value(variable.unwrap_or(&null))
             }
-            (WidgetTarget::Modes, _) => WidgetValue::Item(None),
+            (WidgetTarget::Controlled, WidgetSpec::TextInput { value: Some(s), .. }) => {
+                WidgetValue::Text(s.clone())
+            }
+            (WidgetTarget::Controlled | WidgetTarget::Modes, _) => WidgetValue::Item(None),
         }
     }
 
@@ -607,6 +613,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 )
             }
             WidgetSpec::TextInput {
+                value,
                 placeholder,
                 initial_text,
                 autofocus: _,
@@ -632,7 +639,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                     input =
                         input.on_change(move |state, text| write(state, WidgetValue::Text(text)));
                 }
-                if *submit || submissions.is_some() {
+                if *submit || submissions.is_some() || value.is_some() {
                     input = input
                         .on_submit(move |state, text| settle(state, WidgetValue::Submit(text)));
                 }
@@ -1320,6 +1327,7 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
             }
         }
         widget::Kind::TextInput(input) => WidgetSpec::TextInput {
+            value: input.value.clone(),
             placeholder: input.placeholder.clone(),
             initial_text: input.initial_text.clone(),
             autofocus: input.autofocus(),
@@ -1383,6 +1391,7 @@ pub(crate) fn widgets(
                 variable: variable.to_string(),
                 data_type,
             },
+            None if matches!(spec, WidgetSpec::TextInput { .. }) => WidgetTarget::Controlled,
             None => WidgetTarget::Modes,
         };
         let style = &inputs.styles[nodes.widget];
@@ -1403,7 +1412,7 @@ pub(crate) fn widgets(
                     .find(|declared| &declared.name == mode)
                     .map_or_else(|| Text::plain(mode.as_str()), mode_label)
             }
-            (None, WidgetTarget::Modes, _) => Text::plain(""),
+            (None, WidgetTarget::Controlled | WidgetTarget::Modes, _) => Text::plain(""),
         };
         let side = crate::guides::side(style);
         let mut appearance = widget_style(inputs.styles, nodes);

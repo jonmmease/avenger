@@ -26,6 +26,21 @@ pub fn with_external_writers(
     charts_to_arrow(charts.iter().map(Option::as_ref))
 }
 
+/// A browser passes the encoded chart directly to its canvas. Append just the
+/// delivery field so embedded Arrow buffers retain their original alignment.
+pub fn attach_edit_revision(batch: &RecordBatch, bytes: &mut Vec<u8>) {
+    use prost::Message;
+    let edit_revision = crate::events::edit_revision(batch);
+    if edit_revision != 0 {
+        proto::Chart {
+            edit_revision,
+            ..Default::default()
+        }
+        .encode(bytes)
+        .expect("a Vec grows");
+    }
+}
+
 /// How a host shows a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -76,10 +91,14 @@ impl QueryResult {
             }
             let mut column = Vec::with_capacity(total);
             for batch in &batches {
-                column.extend(charts_from_arrow(
-                    batch.column(index).as_ref(),
-                    Decode::Auto,
-                )?);
+                let mut values = charts_from_arrow(batch.column(index).as_ref(), Decode::Auto)?;
+                let revision = crate::events::edit_revision(batch);
+                if revision != 0 {
+                    for chart in values.iter_mut().flatten() {
+                        chart.message.edit_revision = revision;
+                    }
+                }
+                column.extend(values);
             }
             charts.insert(index, column);
         }

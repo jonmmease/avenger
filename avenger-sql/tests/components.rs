@@ -4736,6 +4736,25 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
 }
 
 #[tokio::test]
+async fn controlled_editors_have_one_source_of_truth() {
+    for (args, reason) in [
+        ("&s, value => 'x'", "exactly one"),
+        ("value => 'x', submissions => &n", "cannot be combined"),
+        ("value => 'x', update => 'submit'", "cannot be combined"),
+        ("value => 'x', initial_text => 'y'", "cannot be combined"),
+        ("value => NULL", "non-null single-line"),
+    ] {
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.text_input;
+            DECLARE s STRING DEFAULT ''; DECLARE n INT64 DEFAULT 0;
+            FROM one_row |> SELECT text_input({args}) AS chart"
+        );
+        let errors = pass::run(&sql).await.unwrap_err().join(" ");
+        assert!(errors.contains(reason), "{args}: {errors}");
+    }
+}
+
+#[tokio::test]
 async fn popup_and_listbox_reject_invalid_children_and_options() {
     for (expr, reason) in [
         (
@@ -4746,6 +4765,7 @@ async fn popup_and_listbox_reject_invalid_children_and_options() {
             "popup(text_box('Open'), popup(text_box('More'), text_box('Contents')))",
             "a popup cannot contain another popup",
         ),
+        ("popup(text_box('Open'),text_box('Content'),mode=>'select',close_session=>'x')","requires a form popup"),
         ("popup(text_box('Open'),text_box('Content'),mode=>'select')","requires one direct listbox"),
         ("listbox([STRUCT('a' AS token,'A' AS label,NULL AS group_label,FALSE AS disabled), STRUCT('a' AS token,'B' AS label,NULL AS group_label,FALSE AS disabled)])","conflicting option metadata"),
         ("listbox([STRUCT(1 AS token,'A' AS label,NULL AS group_label,FALSE AS disabled)])","listbox expects STRUCT"),

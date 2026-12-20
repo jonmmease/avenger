@@ -304,6 +304,11 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 Import `avenger.controls.text_input` and declare `search STRING DEFAULT ''`. Use `FROM one_row |> SELECT text_input(&search, placeholder => 'Find a movie') AS chart` for a live filter. The scalar component uses the native single-line editor. Give it a literal ID, a class or a plain title. Use `title => ''` to hide the caption. Size the component with CSS or `item()`. Use `text_input(&guess, update => 'submit', submissions => &attempts)` to publish on Enter. The optional count starts at zero and changes even when the text repeats. See the [SQL contract](SPEC.md#text-input) and the [example](../examples/text-input/fields.av.sql).
 
+For a draft shared with other controls, use `text_input(value => draft, id => 'field')`.
+Read `keys.field.text` on `input` and `submit`. The [Reset example](../examples/popups/reset.av.sql)
+combines typing and a button in one `SET` statement. The [title editor](../examples/popups/title.av.sql)
+validates the draft before closing its popup with `close_session`.
+
 ## Event streams
 
 See the [SQL guide](SPEC.md#events) for gesture patterns, ordered merges, reader

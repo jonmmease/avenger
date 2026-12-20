@@ -352,6 +352,9 @@ pub(crate) fn merge_widget(
         return Err("have different targets".to_string());
     }
     if let (Some(Kind::TextInput(a)), Some(Kind::TextInput(b))) = (&merged.kind, &other.kind) {
+        if a.value != b.value {
+            return Err("have different text values".into());
+        }
         if a.submissions != b.submissions {
             return Err(differ("submissions"));
         }

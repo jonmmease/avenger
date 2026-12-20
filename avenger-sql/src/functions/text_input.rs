@@ -80,8 +80,8 @@ impl ScalarUDFImpl for TextInput {
 
 fn build(values: &[ScalarValue]) -> Result<ScalarValue> {
     let spec = widget("text_input").unwrap();
-    let [target, count, options @ ..] = values else {
-        return plan_err!("text_input requires two constant bindings");
+    let [target, count, value, options @ ..] = values else {
+        return plan_err!("missing text_input arguments");
     };
     let binding = |value: &ScalarValue| {
         let Some(Target {
@@ -93,15 +93,28 @@ fn build(values: &[ScalarValue]) -> Result<ScalarValue> {
         };
         Ok((name, initial.to_array()?))
     };
-    let (name, initial) = binding(target)?;
     let mut line = spec.call();
-    line.variable(&name, initial, false);
+    let mut title = String::new();
+    let controlled = if target.is_null() {
+        let Some(text) = value
+            .try_as_str()
+            .flatten()
+            .filter(|s| !s.contains(['\r', '\n']))
+        else {
+            return plan_err!("text_input(): value must be a non-null single-line STRING");
+        };
+        Some(text.to_owned())
+    } else {
+        let (name, initial) = binding(target)?;
+        line.variable(&name, initial, false);
+        title = name;
+        None
+    };
     let failed = |e: avenger_chart::functions::ArgError| plan_datafusion_err!("text_input(): {e}");
     if !count.is_null() {
         let (name, initial) = binding(count)?;
         line.output("submissions", &name, initial).map_err(failed)?;
     }
-    let mut title = name;
     let options = spec
         .params
         .iter()
@@ -131,11 +144,14 @@ fn build(values: &[ScalarValue]) -> Result<ScalarValue> {
     if !title.is_empty() {
         children.push(TextBox::new(title).into());
     }
-    let line = line
-        .bind(FORMAT_SYNTAXES)
-        .map_err(failed)?
-        .chart(None, FORMAT_SYNTAXES)
-        .map_err(|e| plan_datafusion_err!("{e}"))?;
+    let line = match controlled {
+        Some(text) => line.controlled(text, FORMAT_SYNTAXES),
+        None => line
+            .bind(FORMAT_SYNTAXES)
+            .map_err(failed)?
+            .chart(None, FORMAT_SYNTAXES),
+    }
+    .map_err(|e| plan_datafusion_err!("{e}"))?;
     children.push(
         Layout::builder()
             .id("editor")

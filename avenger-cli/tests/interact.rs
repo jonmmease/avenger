@@ -3190,6 +3190,76 @@ shot changed.png",
 }
 
 #[test]
+fn controlled_text_keeps_the_caret_until_an_explicit_reset() {
+    let trace = replay(
+        include_str!("../../examples/popups/reset.av.sql"),
+        r#"key Tab
+type "aBc"
+key ArrowLeft
+type "x"
+show variables
+key Tab
+key Enter
+show variables"#,
+    );
+    let drafts: Vec<_> = trace
+        .iter()
+        .filter_map(|row| row["variables"]["draft"].as_str())
+        .collect();
+    assert_eq!(drafts, ["aBxc", "Orders"]);
+}
+
+#[test]
+fn form_validates_before_dismissing_and_restores_the_trigger() {
+    let trace = replay_at(
+        include_str!("../../examples/popups/title.av.sql"),
+        r#"key Tab
+key Enter
+type "New"
+show variables
+key Enter
+show variables
+key Enter
+type " "
+key Tab
+key Enter
+show variables
+key Tab
+key Enter
+show variables
+key Tab
+key Enter
+show variables
+key Enter
+type "Discard"
+key Escape
+key Enter
+show variables
+show events"#,
+        &["--size", "430x330"],
+    );
+    let vars: Vec<_> = trace.iter().filter_map(|r| r.get("variables")).collect();
+    assert_eq!(vars[0]["caption"], "Orders");
+    assert_eq!(vars[0]["editor.draft"], "New");
+    assert_eq!(vars[1]["caption"], "New");
+    assert_eq!(vars[2]["editor.draft"], " ");
+    assert!(vars[2]["editor.active"].is_string());
+    assert_eq!(vars[3]["editor.draft"], "Orders");
+    assert_eq!(vars[3]["caption"], "New");
+    assert!(vars[4]["caption"].is_null());
+    assert_eq!(vars[5]["editor.draft"], "");
+    let events = trace
+        .iter()
+        .find_map(|row| row["events"].as_array())
+        .unwrap();
+    assert_eq!(events.iter().filter(|e| e["type"] == "submit").count(), 1);
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "popup_close").count(),
+        3
+    );
+}
+
+#[test]
 fn popup_settings_edit_and_activate_only_in_the_open_surface() {
     let trace = replay(
         include_str!("../../examples/popups/settings.av.sql"),

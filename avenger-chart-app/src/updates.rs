@@ -120,7 +120,7 @@ pub(crate) struct PreparedUpdate {
 // Track text-field lifetimes when charts arrive. A newer chart can overtake
 // preparation of an intermediate chart where the editor was absent.
 #[derive(Clone, Default)]
-pub(crate) struct Editors(Arc<BTreeMap<String, Editor>>);
+pub(crate) struct Editors(Arc<BTreeMap<String, Editor>>, u64);
 
 #[derive(Clone)]
 struct Editor {
@@ -131,9 +131,6 @@ struct Editor {
 impl Editors {
     fn next(chart: &Chart, previous: &Self, generation: u64) -> Self {
         use avenger_chart::proto::{widget::Kind, TextInputUpdate};
-        if chart.variables().is_empty() {
-            return Self::default();
-        }
         let mut editors = BTreeMap::new();
         for declaration in chart.tree().widgets {
             let widget = declaration.widget;
@@ -141,7 +138,7 @@ impl Editors {
                 continue;
             };
             let binding = (
-                widget.variable().unwrap().to_owned(),
+                input.variable.clone(),
                 input.submissions.clone(),
                 input.update() == TextInputUpdate::Submit,
                 input.clear_on_submit(),
@@ -157,7 +154,11 @@ impl Editors {
                 });
             editors.insert(declaration.id, editor);
         }
-        Self(Arc::new(editors))
+        Self(Arc::new(editors), chart.message().edit_revision)
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.1
     }
 
     pub(crate) fn generation(&self, id: &str) -> Option<u64> {
@@ -287,6 +288,14 @@ impl ChartUpdates {
         } = update.into();
         let (waker, request) = {
             let mut queue = self.queue();
+            // An asynchronous host can deliver a pre-reset echo after the
+            // replacement. An unversioned chart still permits a fresh load.
+            if chart.as_ref().is_some_and(|c| {
+                let r = c.message().edit_revision;
+                r != 0 && r < queue.editors.revision()
+            }) {
+                return;
+            }
             let sequence = chart.as_ref().map(|_| {
                 let sequence = queue.next;
                 queue.next += 1;
