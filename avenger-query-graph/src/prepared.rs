@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use avenger_chart_datafusion::functions::MarkInstance;
+use avenger_chart_datafusion::functions::simple_filter;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::bind_selections;
 use datafusion::{
@@ -72,24 +72,25 @@ impl Binding {
     pub fn of(plan: &LogicalPlan, params: &[String]) -> Result<Self> {
         let mut early = BTreeSet::new();
         let mut prepares = true;
-        let mut mark_filters = BTreeSet::new();
-        let mut row_filters = BTreeSet::new();
         plan.apply_with_subqueries(|op| {
-            if let LogicalPlan::Filter(filter) = op {
-                placeholders(&filter.predicate, &mut row_filters);
-            }
+            let schema = std::cell::LazyCell::new(|| {
+                datafusion::logical_expr::utils::merge_schema(&op.inputs())
+            });
             op.apply_expressions(|expr| {
                 expr.apply(|expr| {
                     if rewrites(expr) {
                         placeholders(expr, &mut early);
-                    } else if let Expr::AggregateFunction(call) = expr {
-                        if let Some(filter) = call
-                            .params
-                            .filter
-                            .as_deref()
-                            .filter(|_| call.func.inner().is::<MarkInstance>())
+                    } else if let Expr::BinaryExpr(binary) = expr {
+                        use datafusion::logical_expr::Operator;
+                        if matches!(binary.op, Operator::And | Operator::Or)
+                            && !expr.column_refs().is_empty()
+                            && !simple_filter(expr, &schema)
                         {
-                            placeholders(filter, &mut mark_filters);
+                            for side in [&binary.left, &binary.right] {
+                                if side.column_refs().is_empty() {
+                                    placeholders(side, &mut early);
+                                }
+                            }
                         }
                     }
                     for constant in (avenger_sql_wasm_functions::constant_arguments(expr).iter())
@@ -107,10 +108,6 @@ impl Binding {
                 })
             })
         })?;
-        // A mark can forward its filter without binding it. But if the same
-        // value guards an upstream WHERE, the optimizer must still be able
-        // to fold e.g. false AND CAST(s AS INT64) > 0 before evaluating s.
-        early.extend(mark_filters.intersection(&row_filters).cloned());
         early.retain(|id| params.contains(id));
         Ok(Self { early, prepares })
     }

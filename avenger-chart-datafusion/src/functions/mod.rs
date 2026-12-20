@@ -11,7 +11,7 @@ mod bytes;
 mod chart;
 mod combine;
 mod composition;
-mod intermediate;
+pub mod intermediate;
 mod item;
 pub use intermediate::with_intermediates;
 mod mark;
@@ -24,7 +24,7 @@ pub use chart::CHART;
 pub use combine::{combine, Combine};
 pub use composition::{aggregate_name, CompositionInstance};
 pub use item::{control_children, is_layout_item, item, ITEM_OPTIONS};
-pub use mark::MarkInstance;
+pub use mark::{simple_filter, MarkInstance};
 pub use variable::variable_value;
 pub use widget::WidgetInstance;
 

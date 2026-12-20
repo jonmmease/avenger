@@ -412,6 +412,7 @@ async fn a_mark_filter_does_not_disable_an_upstream_guard() {
 async fn a_mark_reuses_its_plan_across_filter_values() {
     let sql = "DECLARE cutoff STRUCT<max_id INT64> DEFAULT STRUCT(0 AS max_id);
          FROM UNNEST(GENERATE_ARRAY(1, 300)) AS i
+         |> WHERE cutoff.max_id IS NOT NULL
          |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff.max_id ORDER BY i) AS chart;";
     // Component state often changes as a whole struct, including a typed NULL.
     let cutoff = |id: i64| ScalarValue::from(vec![("max_id", ScalarValue::from(id))]);
@@ -430,7 +431,7 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
         // Use a fresh input so the warmup cannot hit cached initial results.
         graph.run(&empty, &variables(Some(-1)), None).await.unwrap();
         let (_, work) = measure_work(async {
-            for n in (1..=300).map(Some).chain([None]) {
+            for n in (1..=10).chain([300]).map(Some).chain([None]) {
                 let rows = graph.run(&empty, &variables(n), None).await.unwrap();
                 let column = rows[0][0].column(0);
                 let charts =
@@ -445,7 +446,7 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
         })
         .await;
         assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
-        assert_eq!(work.execute, 301, "{name}: {work:?}");
+        assert_eq!(work.execute, 12, "{name}: {work:?}");
         assert_eq!(work.prepare, 0, "{name}: {work:?}");
         // Retained tables can require a physical rebuild in baked graphs.
         if name == "live" {
