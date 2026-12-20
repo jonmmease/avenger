@@ -23,8 +23,10 @@ fn scatter() -> Chart {
 
 #[test]
 fn a_chart_round_trips_through_bytes() {
-    let chart = scatter();
+    let mut chart = scatter();
     let bytes = chart.to_bytes().unwrap();
+    chart.retain_table_streams().unwrap();
+    assert_eq!(chart.to_bytes().unwrap(), bytes);
     let decoded = Chart::from_bytes(bytes.clone()).unwrap();
     assert_eq!(decoded, chart);
     assert_eq!(decoded.to_bytes().unwrap(), bytes);

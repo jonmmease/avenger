@@ -7,11 +7,10 @@ use arrow::{
     datatypes::{DataType, Field, FieldRef},
 };
 use avenger_chart::{
-    chart_field, charts_from_arrow,
+    chart_field,
     functions::{Child, Composition},
     proto::{layout_item::Basis, ItemAlignment, LayoutItem},
     results::is_chart_field,
-    Decode,
 };
 use datafusion_common::{
     exec_datafusion_err, exec_err, plan_datafusion_err, plan_err, Result, ScalarValue,
@@ -328,7 +327,7 @@ fn decode_children(
     let charts = if values.data_type() == &DataType::Null {
         vec![None; values.len()]
     } else {
-        charts_from_arrow(values.as_ref(), Decode::Auto)
+        super::intermediate::children(values.as_ref())
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?
     };
     charts

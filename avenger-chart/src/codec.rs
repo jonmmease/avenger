@@ -71,9 +71,20 @@ impl Chart {
         Ok(Bytes::from_owner(BufferOwner(self.to_buffer()?)))
     }
 
+    /// Keep the encoded tables when a chart will be embedded and encoded again.
+    /// This gives the next writer the same streams as a round trip through bytes.
+    pub fn retain_table_streams(&mut self) -> Result<(), ChartError> {
+        for (table, stream) in self.tables.iter().zip(&mut self.streams) {
+            if stream.is_none() {
+                *stream = Some(Bytes::from(encode_ipc(table)?));
+            }
+        }
+        Ok(())
+    }
+
     /// The bytes of [`Chart::to_bytes`] in the Arrow buffer of their allocation.
     fn to_buffer(&self) -> Result<Buffer, ChartError> {
-        let mut message = self.message().clone();
+        let message = self.message();
         // The tables are canonical: one copy of each, in the order of the first layer that refers
         // to each. A table that was read from a stream is written as that stream.
         let streams: Vec<Bytes> = (self.tables().iter().zip(&self.streams))
@@ -84,16 +95,16 @@ impl Chart {
             .collect::<Result<_, ArrowError>>()?;
         // The fields after the values, which no padding depends on.
         let tail = proto::Chart {
-            number_format_syntax: std::mem::take(&mut message.number_format_syntax),
-            datetime_format_syntax: std::mem::take(&mut message.datetime_format_syntax),
-            width: message.width.take(),
-            height: message.height.take(),
-            padding_top: message.padding_top.take(),
-            padding_right: message.padding_right.take(),
-            padding_bottom: message.padding_bottom.take(),
-            padding_left: message.padding_left.take(),
-            modes: std::mem::take(&mut message.modes),
-            variables: std::mem::take(&mut message.variables),
+            number_format_syntax: message.number_format_syntax.clone(),
+            datetime_format_syntax: message.datetime_format_syntax.clone(),
+            width: message.width,
+            height: message.height,
+            padding_top: message.padding_top,
+            padding_right: message.padding_right,
+            padding_bottom: message.padding_bottom,
+            padding_left: message.padding_left,
+            modes: message.modes.clone(),
+            variables: message.variables.clone(),
             edit_revision: message.edit_revision,
             ..Default::default()
         };

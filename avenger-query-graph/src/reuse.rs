@@ -227,7 +227,10 @@ impl Usage {
             let work = async move { usage.using.collect(context).await };
             return avenger_sql_external_functions::on_guest_runtime(javascript, wasm, work).await;
         }
-        self.using.collect(state.task_ctx()).await
+        avenger_chart_datafusion::functions::with_intermediates(
+            self.using.collect(state.task_ctx()),
+        )
+        .await
     }
 }
 
