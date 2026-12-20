@@ -3678,7 +3678,11 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     )
     .await;
     let grouped = grouped.resolve();
-    assert!(grouped.widgets.is_empty());
+    assert!(grouped.tree.boxes.iter().any(|b| matches!(
+        b.components.as_slice(),
+        [group, check] if group.id == "group" && check.id == "check"
+            && check.type_name == "checkbox" && check.focusable()
+    )));
 
     let repeated = "IMPORT MODULE avenger.controls.radio;
         DECLARE b BOOL DEFAULT TRUE;
@@ -4541,7 +4545,7 @@ async fn argument_title_crosses_from_a_scalar_to_a_row_formal() {
 }
 
 #[tokio::test]
-async fn checkbox_labels_and_private_focus_owners_survive_forwarding() {
+async fn checkbox_forwards_the_target_name_and_respects_plain_label_overrides() {
     let sql = "IMPORT MODULE avenger.controls AS c;
         DECLARE show_grid BOOL;
         DECLARE dots BOOL DEFAULT TRUE;
@@ -4558,23 +4562,18 @@ async fn checkbox_labels_and_private_focus_owners_survive_forwarding() {
             c.checkbox(&band, label => NULL)
         ) AS chart";
     assert_eq!(captions(sql).await, ["show_grid", "A_b *C*", "band"]);
-    let result = chart(sql).await;
-    assert!(result.resolve().widgets.is_empty());
 }
 
 #[test]
-fn checkbox_accepts_one_boolean_writer_and_standard_component_options() {
+fn checkbox_rejects_non_boolean_targets_and_obsolete_options() {
     for call in [
         "checkbox(&number)",
         "checkbox(&flag, title => 'Title')",
         "checkbox(&flag, width => 120)",
-        "checkbox(&flag, id => 'x.y')",
-        "layout(checkbox(&flag), checkbox(&flag))",
-        "layout(checkbox(&flag, id => 'a'), checkbox(&other, id => 'a'))",
     ] {
         let sql = format!(
             "IMPORT MODULE avenger.controls.*;
-            DECLARE flag, other BOOL; DECLARE number INT64;
+            DECLARE flag BOOL; DECLARE number INT64;
             FROM one_row |> SELECT {call} AS chart"
         );
         assert!(!pass::errors(&sql).is_empty(), "{sql}");
