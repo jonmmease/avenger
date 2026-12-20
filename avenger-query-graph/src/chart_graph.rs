@@ -87,6 +87,7 @@ use crate::{
 
 mod blocked;
 mod streams;
+mod tuples;
 mod writers;
 pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
@@ -1024,6 +1025,8 @@ pub struct ChartGraph {
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
     variables: Vec<ChartVariable>,
+    /// One execution plan per eligible multi-target SET, keyed by its first value.
+    tuples: BTreeMap<usize, tuples::Tuple>,
     values: Vec<Value>,
     /// The temporary tables with a schedule, in the order of their statements.
     tables: Vec<Table>,
@@ -1163,6 +1166,7 @@ impl ChartGraph {
             charts,
             selections,
             variables: Vec::new(),
+            tuples: BTreeMap::new(),
             values: Vec::new(),
             tables: Vec::new(),
             params,
@@ -1292,6 +1296,7 @@ impl ChartGraph {
             });
             plans.push(plan);
         }
+        self.tuples = tuples::compile(&self.values, store, state)?;
         self.variables = variables;
         self.bind_streams();
         Ok(self)
@@ -2135,6 +2140,7 @@ impl ChartGraph {
             charts,
             selections,
             variables,
+            tuples: tuples::compile(&values, &store, state)?,
             values,
             tables: scheduled,
             params: ParamValues::Map(HashMap::new()),
@@ -3177,19 +3183,31 @@ impl ChartGraph {
                 };
                 // All output graphs of one SET see the same CURRENT_TIMESTAMP().
                 let statement_time = (group.len() > 1).then(Utc::now);
-                let mut next = Vec::with_capacity(end - position);
-                for position in position..end {
-                    let seeded = handoff
-                        .as_ref()
-                        .and_then(|d| d.values.get(&self.values[position].placeholder));
-                    next.push(match seeded {
-                        Some(v) => v.clone(),
-                        None => {
-                            self.computed(position, &params, &selections, statement_time)
-                                .await?
-                        }
-                    });
-                }
+                let tuple = self.tuples.get(&position).filter(|_| {
+                    !handoff.as_ref().is_some_and(|d| {
+                        group.iter().any(|v| d.values.contains_key(&v.placeholder))
+                    })
+                });
+                let next = if let Some(tuple) = tuple {
+                    let inputs = Self::statement_inputs(&tuple.graph, &params, &selections);
+                    let run = crate::run::run(&tuple.graph, &inputs, statement_time).await?;
+                    tuple.values(&run.batches[0])?
+                } else {
+                    let mut next = Vec::with_capacity(end - position);
+                    for position in position..end {
+                        let seeded = handoff
+                            .as_ref()
+                            .and_then(|d| d.values.get(&self.values[position].placeholder));
+                        next.push(match seeded {
+                            Some(v) => v.clone(),
+                            None => {
+                                self.computed(position, &params, &selections, statement_time)
+                                    .await?
+                            }
+                        });
+                    }
+                    next
+                };
                 let mut assigned = Vec::with_capacity(next.len());
                 for (value, next) in group.iter().zip(next) {
                     let was = params.insert(value.placeholder.clone(), next.clone().into());
@@ -4506,6 +4524,7 @@ impl ChartGraph {
     /// The query graphs of charts, computed values and held tables.
     fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
         (self.graph.iter())
+            .chain(self.tuples.values().map(|tuple| &tuple.graph))
             .chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
             .chain(self.tables.iter().filter_map(|t| t.graph.as_ref()))
     }
