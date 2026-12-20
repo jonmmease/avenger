@@ -27,23 +27,23 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     use SyntaxKind::*;
     matches!(
         (role, stmt.kind()),
-        (Role::Script, CREATE_FUNCTION_STMT)
-            | (
-                Role::Module,
-                CREATE_EXTERNAL_TABLE_STMT
-                    | CREATE_TABLE_STMT
-                    | CREATE_SCHEMA_STMT
-                    | CREATE_VIEW_STMT
-                    | ALTER_TABLE_STMT
-                    | ALTER_VIEW_STMT
-                    | MODULE_STMT
-                    | CREATE_FUNCTION_STMT
-                    | CREATE_CONSTANT_STMT,
-            )
-            | (
-                Role::Script,
-                CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT
-            )
+        (
+            Role::Script | Role::Module,
+            CREATE_FUNCTION_STMT | CREATE_COMPONENT_STMT
+        ) | (
+            Role::Module,
+            CREATE_EXTERNAL_TABLE_STMT
+                | CREATE_TABLE_STMT
+                | CREATE_SCHEMA_STMT
+                | CREATE_VIEW_STMT
+                | ALTER_TABLE_STMT
+                | ALTER_VIEW_STMT
+                | MODULE_STMT
+                | CREATE_CONSTANT_STMT,
+        ) | (
+            Role::Script,
+            CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT
+        )
     )
 }
 
@@ -60,7 +60,7 @@ impl OptionList {
     /// column of such a statement. An external table's `OPTIONS` takes the options of its files
     /// and of its table, a `FROM FILES` those of the files, a selection's `OPTIONS` its
     /// `resolution` and its `description`, a parameter's `OPTIONS` its `description` and its
-    /// `values`, and the other `OPTIONS` a `description`.
+    /// `values`, and a component or tool parameter also takes `excludes`.
     pub(crate) fn cast(node: &SyntaxNode, role: Role) -> Option<OptionList> {
         let parent = node.parent()?;
         let read = match parent.kind() {
@@ -80,7 +80,7 @@ impl OptionList {
                     || (role == Role::Script && stmt.kind() == SyntaxKind::CREATE_TABLE_STMT)
             }
             SyntaxKind::ALTER_COLUMN => reads_statement(role, &parent.parent()?),
-            // A parameter of a function, whose statement is past its list.
+            // A function, component or tool parameter sits inside its parameter list.
             SyntaxKind::PARAMETER => reads_statement(role, &parent.parent()?.parent()?),
             _ => reads_statement(role, &parent),
         };
@@ -150,6 +150,13 @@ impl OptionList {
             })
             .filter(|option| format.is_none_or(|format| option.formats.contains(&format)))
             .filter(|option| partitions || option.name != "hive_partition_uri_prefix")
+            .filter(|option| {
+                option.name != "excludes"
+                    || self
+                        .node
+                        .ancestors()
+                        .any(|node| ast::CreateComponentStmt::can_cast(node.kind()))
+            })
             .filter(|option| {
                 !set.iter()
                     .any(|name| name.eq_ignore_ascii_case(option.name))

@@ -907,6 +907,10 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
             "CREATE FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
             &["description", "values"],
         ),
+        (
+            "CREATE COMPONENT c(x INT64 OPTIONS ($0)) BEGIN FROM one_row |> SELECT layout() AS chart; END;",
+            &["description", "excludes", "values"],
+        ),
     ] {
         let (completions, _) = complete(text);
         assert_eq!(
