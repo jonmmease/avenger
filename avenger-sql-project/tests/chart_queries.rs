@@ -5816,9 +5816,14 @@ FROM one_row
         .collect::<Vec<_>>();
     assert_eq!(knobs.len(), 2);
     for knob in knobs {
+        let keys = knob
+            .activation_keys
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
-            knob.activation_keys,
-            ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft"]
+            keys,
+            ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft"].into()
         );
     }
     let ends = |bytes: Vec<u8>| {

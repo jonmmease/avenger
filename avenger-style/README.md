@@ -183,11 +183,11 @@ component.primary:active mark[role=face] { fill: #184584; }
 component.primary:hover:active text-box { color: white; }
 ```
 
-A pointer over one bar highlights that datum. A rule on a hovered ancestor can style every matching descendant. Hover follows the pointer as a view resizes or its rows change. A primary press keeps its original target active through drag-out and re-entry until release or cancellation. Use explicit `keys` for data that reorders. Unkeyed instances use the row index. A component or tool can also declare `activation_keys` for keyboard feedback. Pointer and keyboard presses are independent. Escape and cancellation clear the pressed state.
+A pointer over one bar highlights that datum. A rule on a hovered ancestor can style every matching descendant. Hover follows the pointer as a view resizes or its rows change. A primary press keeps its original target active through drag-out and re-entry until release or cancellation. Use explicit `keys` for data that reorders. Unkeyed instances use the row index. A component or tool can also declare `activation_keys` for keyboard feedback. Canceling a pointer press leaves a held activation key active. Disabling the pressed mark ends its pointer feedback. Escape and window focus loss clear both presses.
 
 Interaction selectors support self, child and descendant matching. They cannot use sibling combinators, `:has()` or filtered positional lists. Only paint can change. Use `color`, `fill`, `stroke`, `opacity`, `fill-opacity`, `stroke-opacity`, `background` or `border-color` where supported. Use `outline-color` with `:focus-visible`. Static custom properties can supply values but interaction rules cannot declare them. The usual cascade applies. For example, overriding a SQL fill encoding requires `fill: orange !important`.
 
-Passive layout boxes can respond without an event ID. Explicit `interactive => FALSE` excludes a mark or layout from direct targeting. Paint never changes event capture or hit geometry. Static images use the resting style.
+Passive layout boxes can respond without an event ID. Explicit `interactive => FALSE` excludes a mark or layout from direct targeting. A hover rule can reveal a hidden stroke at its resting `stroke-width`. Paint never changes event capture or hit geometry. Static images use the resting style.
 
 ## At-rules
 

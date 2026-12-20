@@ -779,6 +779,7 @@ const CONTENT: &[(&str, &[&str])] = &[
         &[
             "id",
             "focus",
+            "activation_keys",
             "panel_columns",
             "type_name",
             "module",

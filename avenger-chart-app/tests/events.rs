@@ -1757,8 +1757,66 @@ async fn css_press_follows_the_key_while_hover_follows_the_pointer() {
         events(&mut a).is_empty(),
         "scroll must not synthesize an SQL move"
     );
-    send(&mut a, [mouse(Released), WindowEvent::CursorLeft]).await;
+    let disabled = Chart::builder(Plot::cartesian([points(table).interactive(false)]))
+        .build()
+        .unwrap();
+    updates.send(disabled.clone());
+    refresh_until(&mut a, |a| a.state().chart() == &disabled).await;
     assert_eq!(colors(&a), vec![black; 24]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_hover_preserves_variant_opacity_and_restores_the_previous_row() {
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    let data = RecordBatch::try_from_iter([
+        (
+            "name",
+            Arc::new(StringArray::from(vec![Some("A"), None])) as ArrayRef,
+        ),
+        (
+            "n",
+            Arc::new(Float64Array::from(vec![10., 10.])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let bars = CartesianLayer::bar(data, BarMark::builder().x("name").y("n"));
+    let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark { stroke: none; stroke-width: 8px; }
+         mark > null { opacity: 0.25; color: black; }
+         mark:hover > null { color: red; }
+         mark:hover { stroke: blue; }",
+    )));
+    a.refresh().await;
+    let paint = |a: &AvengerApp<ChartAppState>| {
+        a.scene(CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .flat_map(|m| m.children())
+            .find_map(|m| match m {
+                SceneMark::Rect(r) if r.len == 2 => Some((
+                    r.fill.as_vec(2, None)[1].clone(),
+                    r.stroke.as_vec(2, None)[1].clone(),
+                    r.stroke_width.as_vec(2, None)[1],
+                )),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let [x, y, w, h] = a.state().plots()[0].rect;
+    let rest = paint(&a);
+    assert_eq!(rest.0, Color([0., 0., 0., 0.25]));
+    send(&mut a, [moved([x + 0.75 * w, y + 0.5 * h])]).await;
+    assert_eq!(
+        paint(&a),
+        (Color([1., 0., 0., 0.25]), Color([0., 0., 1., 0.25]), 8.)
+    );
+    send(&mut a, [moved([x + 0.25 * w, y + 0.5 * h])]).await;
+    assert_eq!(paint(&a), rest);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1806,9 +1864,15 @@ async fn css_passive_layout_can_highlight_without_a_dispatch_target() {
     assert_eq!(fill(&a), blue);
     assert!(events(&mut a)
         .iter()
-        .filter(|r| r.ty == types::MOUSE_DOWN)
-        .all(|r| r.mark_id.is_none()));
-    send(&mut a, [space(Pressed), mouse(Released)]).await;
+        .find(|r| r.ty == types::MOUSE_DOWN)
+        .expect("the press still reaches the event stream")
+        .mark_id
+        .is_none());
+    send(&mut a, [space(Pressed), WindowEvent::MouseCancel]).await;
+    assert_eq!(fill(&a), blue, "pointer cancellation leaves Space held");
+    send(&mut a, [space(Released)]).await;
+    assert_eq!(fill(&a), red);
+    send(&mut a, [mouse(Pressed), space(Pressed), mouse(Released)]).await;
     assert_eq!(fill(&a), blue);
     send(&mut a, [key(Key::Named(NamedKey::Escape), Pressed)]).await;
     assert_eq!(fill(&a), red);
