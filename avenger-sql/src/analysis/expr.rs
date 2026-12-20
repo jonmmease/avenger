@@ -4007,23 +4007,25 @@ impl Pass<'_> {
             ok = false;
         }
         if let Some(list) = &list {
-            if concat_arrays && over.is_some() {
+            // The order of a window is in its `OVER`, and a frame has no limit.
+            if over.is_some() {
                 if let Some(order) = list.order_by() {
-                    self.error(
+                    self.report(
                         order.range(),
-                        "ORDER BY in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
-                    );
+                        "ORDER BY in arguments is not supported on analytic functions",
+                    )
+                    .help("write the order in the window, as `OVER (ORDER BY ...)`");
                     ok = false;
                 }
                 if let Some(limit) = list.call_limit() {
                     self.error(
                         limit.range(),
-                        "LIMIT in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
+                        "LIMIT in arguments is not supported on analytic functions",
                     );
                     ok = false;
                 }
             }
-            if list.order_by().is_some() && !clauses.order_by {
+            if list.order_by().is_some() && !clauses.order_by && over.is_none() {
                 self.error(
                     range,
                     format!("{fname} does not support ORDER BY in arguments"),
@@ -4037,7 +4039,7 @@ impl Pass<'_> {
                 );
                 ok = false;
             }
-            if list.call_limit().is_some() && !clauses.limit {
+            if list.call_limit().is_some() && !clauses.limit && over.is_none() {
                 self.error(
                     range,
                     if function.kind == library::FunctionKind::Scalar {
