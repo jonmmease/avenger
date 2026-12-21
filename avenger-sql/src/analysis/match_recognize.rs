@@ -553,7 +553,14 @@ impl Pass<'_> {
         let names = variables.iter().map(|(name, _)| name.clone()).collect();
         if let Some(live) = clause.all_rows_per_match() {
             if let Err(e) = node::live::Live::new(&pattern) {
-                self.error(live.syntax().text_range(), e);
+                let message = match e {
+                    node::live::LiveError::Invalid(msg) => msg,
+                    node::live::LiveError::NotPrefixClosed(v) => format!(
+                        "ALL ROWS PER MATCH cannot end a match after `{}`. Make the rest of the pattern optional, or remove ALL ROWS PER MATCH to emit one row per completed match.",
+                        variables[v].0
+                    ),
+                };
+                self.error(clause.row_pattern()?.syntax().text_range(), message);
                 return None;
             }
             let classifier = match clause.measures() {

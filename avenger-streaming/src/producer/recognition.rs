@@ -97,7 +97,7 @@ impl Machine {
                     state: avenger_datafusion_transforms::match_recognize::live::Live::new(
                         &spec.pattern,
                     )
-                    .map_err(DataFusionError::Plan)?,
+                    .map_err(|e| DataFusionError::Plan(e.to_string()))?,
                     classifier: classifier.clone(),
                 },
             },
@@ -134,7 +134,7 @@ impl Machine {
                 let mut kept = vec![];
                 let mut labels = vec![];
                 for i in 0..rows.batch.num_rows() {
-                    if let Some(v) = state.feed(|v| {
+                    if let Some((v, _started)) = state.feed(|v| {
                         flags.column(v).is_valid(i) && flags.column(v).as_boolean().value(i)
                     }) {
                         kept.push(i as u32);
