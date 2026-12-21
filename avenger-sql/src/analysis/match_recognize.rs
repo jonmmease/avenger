@@ -506,10 +506,18 @@ impl Pass<'_> {
             return None;
         }
         let input = rows.plan.clone()?;
-        let mut previous = vec![];
-        let mut extra = vec![];
+        let mut previous: Vec<(usize, usize)> = vec![];
+        let mut previous_fields: Vec<String> = vec![];
+        let mut extra: Vec<Field> = vec![];
         let mut tests = vec![];
         for (i, flag) in flags.into_iter().enumerate() {
+            if let Some(inner) = nested_navigation(&flag) {
+                self.error(
+                    range,
+                    format!("function {inner} cannot be nested in another PREV() or NEXT() call"),
+                );
+                return None;
+            }
             let result = flag
                 .transform_up(|e| {
                     if marker_args(&e, "NEXT").is_some() {
@@ -518,22 +526,50 @@ impl Pass<'_> {
                         );
                     }
                     if let Some(args) = marker_args(&e, "PREV") {
-                        let [Expr::Column(c), Expr::Literal(ScalarValue::Int64(Some(1)), _)] = args
-                        else {
+                        use avenger_streaming::declaration::MAX_PREV_OFFSET;
+                        let [first, second] = args else {
                             return datafusion::common::plan_err!(
-                                "Use PREV on a single input column without an offset. Project expressions into a column before MATCH_RECOGNIZE."
+                                "Use PREV on a single input column with an optional literal offset from 1 to {MAX_PREV_OFFSET}. Project expressions into a column before MATCH_RECOGNIZE."
                             );
                         };
-                        let index = input.schema().index_of_column(c)?;
-                        let field = unused_name(input.schema(), &format!("$prev{index}"));
-                        if !previous.contains(&index) {
-                            previous.push(index);
-                            extra.push(Field::new(
-                                &field,
-                                input.schema().field(index).data_type().clone(),
-                                true,
-                            ));
+                        let Expr::Column(c) = first else {
+                            return datafusion::common::plan_err!(
+                                "Use PREV on a single input column with an optional literal offset from 1 to {MAX_PREV_OFFSET}. Project expressions into a column before MATCH_RECOGNIZE."
+                            );
+                        };
+                        let Expr::Literal(ScalarValue::Int64(Some(offset)), _) = second else {
+                            return datafusion::common::plan_err!(
+                                "PREV offset in an event stream must be an integer literal from 1 to {MAX_PREV_OFFSET}"
+                            );
+                        };
+                        if !(1..=MAX_PREV_OFFSET as i64).contains(offset) {
+                            return datafusion::common::plan_err!(
+                                "PREV offset in an event stream must be an integer literal from 1 to {MAX_PREV_OFFSET}"
+                            );
                         }
+                        let offset = *offset as usize;
+                        let index = input.schema().index_of_column(c)?;
+                        let field = if let Some(pos) = previous
+                            .iter()
+                            .position(|&(col, off)| col == index && off == offset)
+                        {
+                            previous_fields[pos].clone()
+                        } else {
+                            let base = format!("$prev{index}_{offset}");
+                            let name = unused_name_with_extra(input.schema(), &extra, &base);
+                            previous.push((index, offset));
+                            previous_fields.push(name.clone());
+                            extra.push(
+                                input
+                                    .schema()
+                                    .field(index)
+                                    .as_ref()
+                                    .clone()
+                                    .with_name(&name)
+                                    .with_nullable(true),
+                            );
+                            name
+                        };
                         return Ok(Transformed::yes(Expr::Column(Column::from_name(field))));
                     }
                     Ok(Transformed::no(e))
@@ -1711,24 +1747,7 @@ impl Pass<'_> {
         order: &[SortExpr],
         at: TextRange,
     ) -> Option<Expr> {
-        let mut nested = None;
-        let _ = condition.apply(|e| {
-            for outer in ["PREV", "NEXT"] {
-                if let Some(args) = marker_args(e, outer) {
-                    for inner in ["PREV", "NEXT"] {
-                        let found = args.iter().any(|arg| {
-                            arg.exists(|e| Ok(marker_args(e, inner).is_some()))
-                                .unwrap_or(false)
-                        });
-                        if found {
-                            nested = Some(inner);
-                        }
-                    }
-                }
-            }
-            Ok(TreeNodeRecursion::Continue)
-        });
-        if let Some(inner) = nested {
+        if let Some(inner) = nested_navigation(&condition) {
             self.error(
                 at,
                 format!("function {inner} cannot be nested in another PREV() or NEXT() call"),
@@ -1898,9 +1917,42 @@ fn of_match(expr: Expr, columns: &MatchColumns) -> Expr {
     .expect("the columns of a match")
 }
 
+/// Returns the inner function name when a `PREV` or `NEXT` call is nested inside another.
+fn nested_navigation(condition: &Expr) -> Option<&'static str> {
+    let mut nested = None;
+    let _ = condition.apply(|e| {
+        for outer in ["PREV", "NEXT"] {
+            if let Some(args) = marker_args(e, outer) {
+                for inner in ["PREV", "NEXT"] {
+                    let found = args.iter().any(|arg| {
+                        arg.exists(|e| Ok(marker_args(e, inner).is_some()))
+                            .unwrap_or(false)
+                    });
+                    if found {
+                        nested = Some(inner);
+                    }
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    nested
+}
+
 /// `base`, or `base` with the first number that makes it a name that `schema` doesn't have.
 fn unused_name(schema: &DFSchema, base: &str) -> String {
-    let taken = |name: &str| schema.fields().iter().any(|f| f.name() == name);
+    unused_name_with_extra(schema, &[], base)
+}
+
+/// `base`, or `base` with the first number that makes it a name that neither `schema` nor `extra` has.
+fn unused_name_with_extra(
+    schema: &DFSchema,
+    extra: &[datafusion::arrow::datatypes::Field],
+    base: &str,
+) -> String {
+    let taken = |name: &str| {
+        schema.fields().iter().any(|f| f.name() == name) || extra.iter().any(|f| f.name() == name)
+    };
     (1..)
         .map(|n| match n {
             1 => base.to_string(),

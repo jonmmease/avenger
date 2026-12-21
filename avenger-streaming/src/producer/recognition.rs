@@ -33,7 +33,8 @@ pub(super) struct Machine {
     pre: Program,
     flags: Program,
     schema: SchemaRef,
-    previous: Vec<(usize, ArrayRef)>,
+    history: Vec<(usize, ArrayRef)>,
+    previous: Vec<(usize, usize)>,
     names: Vec<String>,
     output: Output,
 }
@@ -51,6 +52,117 @@ struct Completed {
     measures: Measures,
 }
 
+fn has_view_type(data_type: &datafusion::arrow::datatypes::DataType) -> bool {
+    use datafusion::arrow::datatypes::DataType;
+    match data_type {
+        DataType::Utf8View | DataType::BinaryView => true,
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::Map(f, _) => has_view_type(f.data_type()),
+        DataType::Struct(fields) => fields.iter().any(|f| has_view_type(f.data_type())),
+        _ => false,
+    }
+}
+
+/// Compacts `Utf8View` / `BinaryView` buffers so retained `PREV` history does not
+/// accumulate or pin out-of-line buffers from earlier deliveries.
+fn gc_views(array: ArrayRef) -> Result<ArrayRef> {
+    use datafusion::arrow::{
+        array::{
+            FixedSizeListArray, GenericListArray, GenericListViewArray, MapArray, StructArray,
+        },
+        datatypes::DataType,
+    };
+    if !has_view_type(array.data_type()) {
+        return Ok(array);
+    }
+    match array.data_type() {
+        DataType::Utf8View => Ok(Arc::new(array.as_string_view().gc())),
+        DataType::BinaryView => Ok(Arc::new(array.as_binary_view().gc())),
+        DataType::Struct(_) => {
+            let s = array.as_struct();
+            let cols = s
+                .columns()
+                .iter()
+                .cloned()
+                .map(gc_views)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(StructArray::try_new(
+                s.fields().clone(),
+                cols,
+                s.nulls().cloned(),
+            )?))
+        }
+        DataType::List(field) => {
+            let l = array.as_list::<i32>();
+            let values = gc_views(l.values().clone())?;
+            Ok(Arc::new(GenericListArray::<i32>::try_new(
+                field.clone(),
+                l.offsets().clone(),
+                values,
+                l.nulls().cloned(),
+            )?))
+        }
+        DataType::LargeList(field) => {
+            let l = array.as_list::<i64>();
+            let values = gc_views(l.values().clone())?;
+            Ok(Arc::new(GenericListArray::<i64>::try_new(
+                field.clone(),
+                l.offsets().clone(),
+                values,
+                l.nulls().cloned(),
+            )?))
+        }
+        DataType::FixedSizeList(field, size) => {
+            let l = array.as_fixed_size_list();
+            let values = gc_views(l.values().clone())?;
+            Ok(Arc::new(FixedSizeListArray::try_new(
+                field.clone(),
+                *size,
+                values,
+                l.nulls().cloned(),
+            )?))
+        }
+        DataType::ListView(field) => {
+            let l = array.as_list_view::<i32>();
+            let values = gc_views(l.values().clone())?;
+            Ok(Arc::new(GenericListViewArray::<i32>::try_new(
+                field.clone(),
+                l.offsets().clone(),
+                l.sizes().clone(),
+                values,
+                l.nulls().cloned(),
+            )?))
+        }
+        DataType::LargeListView(field) => {
+            let l = array.as_list_view::<i64>();
+            let values = gc_views(l.values().clone())?;
+            Ok(Arc::new(GenericListViewArray::<i64>::try_new(
+                field.clone(),
+                l.offsets().clone(),
+                l.sizes().clone(),
+                values,
+                l.nulls().cloned(),
+            )?))
+        }
+        DataType::Map(field, ordered) => {
+            let m = array.as_map();
+            let entries = gc_views(Arc::new(m.entries().clone()))?;
+            Ok(Arc::new(MapArray::try_new(
+                field.clone(),
+                m.offsets().clone(),
+                entries.as_struct().clone(),
+                m.nulls().cloned(),
+                *ordered,
+            )?))
+        }
+        _ => Ok(array),
+    }
+}
+
 fn input_schema(plan: &LogicalPlan) -> SchemaRef {
     let mut node = plan;
     while let [input] = node.inputs().as_slice() {
@@ -61,20 +173,34 @@ fn input_schema(plan: &LogicalPlan) -> SchemaRef {
 
 impl Machine {
     pub(super) fn new(spec: &Recognition) -> Result<Self> {
-        if spec
-            .previous
-            .iter()
-            .any(|&i| i >= spec.input.schema().fields().len())
-        {
-            return datafusion::common::plan_err!("PREV refers to a missing stream column");
+        use crate::declaration::MAX_PREV_OFFSET;
+        let num_fields = spec.input.schema().fields().len();
+        let mut max_offsets: Vec<(usize, usize)> = vec![];
+        let mut previous = Vec::with_capacity(spec.previous.len());
+        for &(col, offset) in &spec.previous {
+            if col >= num_fields {
+                return datafusion::common::plan_err!("PREV refers to a missing stream column");
+            }
+            if !(1..=MAX_PREV_OFFSET).contains(&offset) {
+                return datafusion::common::plan_err!(
+                    "PREV offset in an event stream must be from 1 to {MAX_PREV_OFFSET}"
+                );
+            }
+            let slot = if let Some(slot) = max_offsets.iter().position(|&(c, _)| c == col) {
+                max_offsets[slot].1 = max_offsets[slot].1.max(offset);
+                slot
+            } else {
+                max_offsets.push((col, offset));
+                max_offsets.len() - 1
+            };
+            previous.push((slot, offset));
         }
-        let previous = spec
-            .previous
-            .iter()
-            .map(|&i| {
+        let history = max_offsets
+            .into_iter()
+            .map(|(col, max_offset)| {
                 (
-                    i,
-                    new_null_array(spec.input.schema().field(i).data_type(), 1),
+                    col,
+                    new_null_array(spec.input.schema().field(col).data_type(), max_offset),
                 )
             })
             .collect();
@@ -82,6 +208,7 @@ impl Machine {
             pre: Program::compile(&spec.input)?,
             flags: Program::compile(&spec.defined)?,
             schema: input_schema(&spec.defined),
+            history,
             previous,
             names: spec.names.clone(),
             output: match &spec.output {
@@ -107,11 +234,30 @@ impl Machine {
     fn conditions(&mut self, rows: &Rows) -> Result<RecordBatch> {
         let n = rows.batch.num_rows();
         let mut columns = rows.batch.columns().to_vec();
-        for (index, last) in &mut self.previous {
-            let current = rows.batch.column(*index);
-            let shifted = concat(&[last.as_ref(), current.slice(0, n - 1).as_ref()])?;
-            *last = take(current, &UInt32Array::from(vec![(n - 1) as u32]), None)?;
+        for &(slot, offset) in &self.previous {
+            let (col_index, history) = &self.history[slot];
+            let current = rows.batch.column(*col_index);
+            let max_offset = history.len();
+            let shifted = if n >= offset {
+                concat(&[
+                    history.slice(max_offset - offset, offset).as_ref(),
+                    current.slice(0, n - offset).as_ref(),
+                ])?
+            } else {
+                history.slice(max_offset - offset, n)
+            };
             columns.push(shifted);
+        }
+        for (col_index, history) in &mut self.history {
+            let current = rows.batch.column(*col_index);
+            let max_offset = history.len();
+            let updated = if n >= max_offset {
+                let indices = UInt32Array::from_iter_values((n - max_offset) as u32..n as u32);
+                take(current, &indices, None)?
+            } else {
+                concat(&[history.slice(n, max_offset - n).as_ref(), current.as_ref()])?
+            };
+            *history = gc_views(updated)?;
         }
         let input = Rows {
             batch: RecordBatch::try_new(self.schema.clone(), columns)?,
@@ -345,5 +491,95 @@ mod tests {
                 .unwrap();
             assert!(Measures::new(&plan).is_err());
         }
+    }
+
+    #[test]
+    fn prev_history_compacts_utf8_view_buffers() {
+        use avenger_datafusion_transforms::match_recognize::Pattern;
+        use datafusion::{
+            arrow::{
+                array::StringViewArray,
+                datatypes::{DataType, Field, Schema},
+            },
+            datasource::empty::EmptyTable,
+            logical_expr::col,
+        };
+        let in_schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let input = LogicalPlanBuilder::scan(
+            "t",
+            provider_as_source(Arc::new(EmptyTable::new(in_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let def_schema = Arc::new(Schema::new(vec![
+            Field::new("s", DataType::Utf8View, true),
+            Field::new("p1", DataType::Utf8View, true),
+            Field::new("p3", DataType::Utf8View, true),
+        ]));
+        let defined = LogicalPlanBuilder::scan(
+            "d",
+            provider_as_source(Arc::new(EmptyTable::new(def_schema))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("s").eq(col("p3")).alias("hit")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let spec = Recognition {
+            input,
+            defined,
+            previous: vec![(0, 1), (0, 3)],
+            names: vec!["hit".into()],
+            pattern: Pattern::Variable(0),
+            output: crate::declaration::MatchOutput::Live { classifier: None },
+        };
+        let mut machine = Machine::new(&spec).unwrap();
+        // 64 single-row deliveries of >12-byte strings (out-of-line in Utf8View).
+        for i in 0..64 {
+            let value = format!("long-event-payload-string-{:04}", i % 3);
+            let batch = RecordBatch::try_new(
+                in_schema.clone(),
+                vec![Arc::new(StringViewArray::from(vec![value.as_str()]))],
+            )
+            .unwrap();
+            let flags = machine
+                .conditions(&Rows {
+                    batch,
+                    host: Int64Array::from(vec![i as i64]),
+                })
+                .unwrap();
+            let hit = flags.column(0).as_boolean();
+            let matched = hit.is_valid(0) && hit.value(0);
+            assert_eq!(matched, i >= 3, "row {i}");
+        }
+        // Without gc(), 64 single-row concats accumulate 64 data buffers; with gc(), at most 1.
+        let view = machine.history[0].1.as_string_view();
+        assert!(
+            view.data_buffers().len() <= 2,
+            "data_buffers leaked: {}",
+            view.data_buffers().len()
+        );
+        // Also verify n >= max_offset (take path) does not pin a large delivery's buffer.
+        let big: Vec<String> = (0..500)
+            .map(|i| format!("large-delivery-buffer-element-{i:04}-padding-bytes"))
+            .collect();
+        let batch = RecordBatch::try_new(
+            in_schema,
+            vec![Arc::new(StringViewArray::from_iter_values(
+                big.iter().map(String::as_str),
+            ))],
+        )
+        .unwrap();
+        let host = Int64Array::from_iter_values(100..600);
+        machine.conditions(&Rows { batch, host }).unwrap();
+        let view = machine.history[0].1.as_string_view();
+        let retained: usize = view.data_buffers().iter().map(|b| b.len()).sum();
+        assert!(
+            retained < 1024,
+            "take path pinned large delivery buffer: {retained} bytes"
+        );
     }
 }

@@ -7,7 +7,7 @@ use avenger_streaming::{
     producer::Producers,
 };
 use datafusion::datasource::empty::EmptyTable;
-use proto::{RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile};
+use proto::{PreviousColumn, RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile};
 
 struct Plans<'a>(&'a SessionState);
 impl Plans<'_> {
@@ -155,7 +155,14 @@ pub(super) fn encode(
                 Some(RecognitionFile {
                     input: Some(codec.encode(&m.input)?),
                     predicates: Some(codec.encode(&m.defined)?),
-                    previous: m.previous.iter().map(|&i| i as u32).collect(),
+                    previous: m
+                        .previous
+                        .iter()
+                        .map(|&(column, offset)| PreviousColumn {
+                            column: column as u32,
+                            offset: offset as u32,
+                        })
+                        .collect(),
                     labels: m.names.clone(),
                     pattern: encode_pattern(&m.pattern),
                     measures,
@@ -248,8 +255,17 @@ pub(super) fn decode(
             Some(m) => {
                 let input = codec.decode(m.input.as_ref(), false)?;
                 let defined = codec.decode(m.predicates.as_ref(), false)?;
-                let previous = m.previous.iter().map(|&i| i as usize).collect::<Vec<_>>();
-                if previous.iter().any(|&i| i >= input.schema().fields().len())
+                let previous = m
+                    .previous
+                    .iter()
+                    .map(|p| (p.column as usize, p.offset as usize))
+                    .collect::<Vec<_>>();
+                let mut seen_prev = BTreeSet::new();
+                if previous.iter().any(|&(col, offset)| {
+                    col >= input.schema().fields().len()
+                        || !(1..=avenger_streaming::declaration::MAX_PREV_OFFSET).contains(&offset)
+                        || !seen_prev.insert((col, offset))
+                }) || !defined_input_matches(&defined, &input, &previous)
                     || defined.schema().fields().len() != m.labels.len()
                     || defined
                         .schema()
@@ -306,4 +322,202 @@ pub(super) fn decode(
         return Err(invalid("unreachable stream in graph"));
     }
     Ok(result)
+}
+
+fn defined_input_matches(
+    defined: &LogicalPlan,
+    input: &LogicalPlan,
+    previous: &[(usize, usize)],
+) -> bool {
+    let mut node = defined;
+    while let [child] = node.inputs().as_slice() {
+        node = child;
+    }
+    let scan_fields = node.schema().fields();
+    let in_fields = input.schema().fields();
+    if scan_fields.len() != in_fields.len() + previous.len() {
+        return false;
+    }
+    for (scan_field, in_field) in scan_fields.iter().zip(in_fields.iter()) {
+        if scan_field.data_type() != in_field.data_type() {
+            return false;
+        }
+    }
+    for (scan_field, &(col, _)) in scan_fields[in_fields.len()..].iter().zip(previous.iter()) {
+        if scan_field.data_type() != in_fields[col].data_type() || !scan_field.is_nullable() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avenger_datafusion_transforms::match_recognize::Pattern;
+    use datafusion::logical_expr::{col, LogicalPlanBuilder};
+
+    fn sample_stream(
+        state: &SessionState,
+        previous: Vec<PreviousColumn>,
+        extra_nullable: bool,
+        extra_count: usize,
+    ) -> StreamFile {
+        let codec = Plans(state);
+        let base_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let input = LogicalPlanBuilder::scan(
+            "t",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let mut def_fields = base_schema.fields().to_vec();
+        for i in 0..extra_count {
+            def_fields.push(Arc::new(Field::new(
+                format!("p{i}"),
+                DataType::Int64,
+                extra_nullable,
+            )));
+        }
+        let defined = LogicalPlanBuilder::scan(
+            "d",
+            provider_as_source(Arc::new(EmptyTable::new(Arc::new(Schema::new(def_fields))))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x").is_not_null().alias("a")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let projection = LogicalPlanBuilder::scan(
+            "o",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x")])
+        .unwrap()
+        .build()
+        .unwrap();
+        StreamFile {
+            name: "s".into(),
+            sources: vec![],
+            alignment: vec![],
+            projection: Some(codec.encode(&projection).unwrap()),
+            schema: schema_bytes(&base_schema).unwrap(),
+            recognition: Some(RecognitionFile {
+                input: Some(codec.encode(&input).unwrap()),
+                predicates: Some(codec.encode(&defined).unwrap()),
+                previous,
+                labels: vec!["a".into()],
+                pattern: encode_pattern(&Pattern::Variable(0)),
+                measures: None,
+                classifier: None,
+                live: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn decode_validates_previous_column_offsets_duplicates_and_defined_schema() {
+        let ctx = datafusion::prelude::SessionContext::new();
+        let state = ctx.state();
+        let log = EventQueue::new(Arc::new(Schema::new(vec![Field::new(
+            "x",
+            DataType::Int64,
+            true,
+        )])))
+        .unwrap();
+        let readers = [StreamReaderFile { source: Some(0) }];
+
+        let ok = sample_stream(
+            &state,
+            vec![
+                PreviousColumn {
+                    column: 1,
+                    offset: 3,
+                },
+                PreviousColumn {
+                    column: 1,
+                    offset: 16,
+                },
+            ],
+            true,
+            2,
+        );
+        assert!(decode(&[ok], &readers, Some(&log), &state).is_ok());
+
+        for bad in [
+            sample_stream(
+                &state,
+                vec![PreviousColumn {
+                    column: 1,
+                    offset: 0,
+                }],
+                true,
+                1,
+            ),
+            sample_stream(
+                &state,
+                vec![PreviousColumn {
+                    column: 1,
+                    offset: 17,
+                }],
+                true,
+                1,
+            ),
+            sample_stream(
+                &state,
+                vec![PreviousColumn {
+                    column: 2,
+                    offset: 1,
+                }],
+                true,
+                1,
+            ),
+            sample_stream(
+                &state,
+                vec![
+                    PreviousColumn {
+                        column: 1,
+                        offset: 2,
+                    },
+                    PreviousColumn {
+                        column: 1,
+                        offset: 2,
+                    },
+                ],
+                true,
+                2,
+            ),
+            sample_stream(
+                &state,
+                vec![PreviousColumn {
+                    column: 1,
+                    offset: 2,
+                }],
+                false,
+                1,
+            ),
+            sample_stream(
+                &state,
+                vec![PreviousColumn {
+                    column: 1,
+                    offset: 2,
+                }],
+                true,
+                0,
+            ),
+        ] {
+            assert!(
+                decode(&[bad], &readers, Some(&log), &state).is_err(),
+                "expected invalid RecognitionFile to be rejected"
+            );
+        }
+    }
 }

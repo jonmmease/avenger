@@ -16,11 +16,13 @@ pub struct Stream {
     pub schema: SchemaRef,
 }
 
+pub const MAX_PREV_OFFSET: usize = 16;
+
 #[derive(Clone, Debug)]
 pub struct Recognition {
     pub input: LogicalPlan,
     pub defined: LogicalPlan,
-    pub previous: Vec<usize>,
+    pub previous: Vec<(usize, usize)>,
     pub names: Vec<String>,
     pub pattern: avenger_datafusion_transforms::match_recognize::Pattern,
     pub output: MatchOutput,
