@@ -3225,6 +3225,21 @@ show events"#,
 }
 
 #[test]
+fn popup_button_keyboard_activation_supersedes_a_held_press() {
+    let trace = replay(
+        "FROM one_row |> SELECT button(text_box('Add'), id => 'add') AS chart",
+        "move 10 10\ndown\nkey Enter\nup\nshow events",
+    );
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    let buttons: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "activate")
+        .map(|e| &e["mark"])
+        .collect();
+    assert_eq!(buttons, ["add"]);
+}
+
+#[test]
 fn disabled_popup_is_skipped_by_keyboard_and_pointer() {
     let trace = replay(
         "FROM one_row |> SELECT layout(

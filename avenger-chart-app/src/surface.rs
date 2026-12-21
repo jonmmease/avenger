@@ -182,17 +182,24 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             }
             state.form.press = Some(press);
         }
-        E::MouseUp(e) => {
+        E::MouseUp(e) if e.button == MouseButton::Left => {
             if let Some(Press::Action(id, rect)) = state.form.press.take() {
-                if e.button == MouseButton::Left
-                    && hit(state, e.position)
-                        .is_some_and(|b| b.component.as_ref() == Some(&id) && b.rect == rect)
+                if hit(state, e.position)
+                    .is_some_and(|b| b.component.as_ref() == Some(&id) && b.rect == rect)
                 {
                     activate(state, id, time);
                 }
             }
         }
+        E::MouseUp(_) if matches!(state.form.press, Some(Press::Dismiss)) => {
+            state.form.press = None;
+        }
         E::KeyPress(e) if !e.repeat => {
+            // A keyboard activation supersedes a held pointer press. Still
+            // consume its release so it cannot click through the panel.
+            if state.form.press.is_some() {
+                state.form.press = Some(Press::Dismiss);
+            }
             state.visible = true;
             if e.key == Key::Named(K::Escape) {
                 dismiss(state, time, true)
