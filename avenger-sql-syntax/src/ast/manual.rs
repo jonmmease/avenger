@@ -430,3 +430,54 @@ impl Argument {
         matches!(self, Self::Arg(_) | Self::LambdaArg(_)) && self.label().is_none()
     }
 }
+
+/// The source column of a [`RenameItem`]: a column name or a selector.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RenameSource {
+    Name(NameRef),
+    Selector(ColumnAlias),
+}
+
+/// The new name of a [`RenameItem`]: a plain name or a `COLUMN(...)` alias.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RenameTarget {
+    Name(Name),
+    Alias(ColumnAlias),
+}
+
+impl RenameItem {
+    /// The column being renamed, before optional `AS`.
+    pub fn source(&self) -> Option<RenameSource> {
+        if let Some(name) = self.name_ref() {
+            return Some(RenameSource::Name(name));
+        }
+        let mut aliases = support::children::<ColumnAlias>(&self.syntax);
+        let first = aliases.next()?;
+        if aliases.next().is_some() || self.name().is_some() {
+            return Some(RenameSource::Selector(first));
+        }
+        let after_as = self
+            .as_kw()
+            .is_some_and(|kw| kw.text_range().end() <= first.range().start());
+        (!after_as).then_some(RenameSource::Selector(first))
+    }
+
+    /// The new name of the renamed column, after optional `AS`.
+    pub fn target(&self) -> Option<RenameTarget> {
+        if let Some(name) = self.name() {
+            return Some(RenameTarget::Name(name));
+        }
+        let mut aliases = support::children::<ColumnAlias>(&self.syntax);
+        let first = aliases.next()?;
+        if let Some(second) = aliases.next() {
+            return Some(RenameTarget::Alias(second));
+        }
+        if self.name_ref().is_some() {
+            return Some(RenameTarget::Alias(first));
+        }
+        let after_as = self
+            .as_kw()
+            .is_some_and(|kw| kw.text_range().end() <= first.range().start());
+        after_as.then_some(RenameTarget::Alias(first))
+    }
+}

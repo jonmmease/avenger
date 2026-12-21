@@ -279,3 +279,410 @@ async fn caller_names_do_not_capture_selectors_or_local_columns() {
     let rows = pass::run(sql).await.unwrap();
     assert_eq!(rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 1);
 }
+
+#[tokio::test]
+async fn set_column_selector_preserves_order_origin_and_type() {
+    let sql = "CREATE TABLE FUNCTION step(
+            src ANY TABLE,
+            y COLUMN<FLOAT64> OF src,
+            vy COLUMN<FLOAT64> OF src,
+            g FLOAT64
+        ) AS (
+            FROM src
+            |> SET COLUMN(vy) = vy + g, COLUMN(y) = y + vy
+            |> WHERE vy > 0
+        );
+        FROM one |> SELECT 1 AS id, 0.0 AS y, 1.0 AS vy, 'ok' AS tag
+        |> CALL step(y, vy, 2.0)
+        |> CALL step(y, vy, 2.0)";
+    let batches = pass::run(sql).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["id", "y", "vy", "tag"]);
+    let text = pass::table_text(sql).await;
+    // Step 1: vy = 1 + 2 = 3, y = 0 + 1 = 1 (reads pre-operator vy).
+    // Step 2: vy = 3 + 2 = 5, y = 1 + 3 = 4.
+    assert!(text.contains("| 1  | 4.0 | 5.0 | ok  |"), "{text}");
+
+    // Typed selector coerces INT64 to FLOAT64; untyped selector accepts changing type.
+    let coerce_ok = "CREATE TABLE FUNCTION f(
+            src ANY TABLE,
+            a COLUMN<FLOAT64> OF src,
+            b COLUMN OF src
+        ) AS (
+            FROM src |> SET COLUMN(a) = 5, COLUMN(b) = 'text'
+        );
+        FROM one |> SELECT 1.0 AS x, 2 AS y |> CALL f(x, y)";
+    let batches = pass::run(coerce_ok).await.unwrap();
+    assert_eq!(
+        batches[0].schema().field(0).data_type(),
+        &datafusion::arrow::datatypes::DataType::Float64
+    );
+    assert_eq!(
+        batches[0].schema().field(1).data_type(),
+        &datafusion::arrow::datatypes::DataType::Utf8View
+    );
+
+    // SET COLUMN(k) inside PIPE CASE preserves origin compatibility with an ELSE () branch.
+    let case_sql = "CREATE TABLE FUNCTION clamp_zero(
+            src ANY TABLE,
+            v COLUMN<FLOAT64> OF src
+        ) AS (
+            FROM src
+            |> CASE WHEN v < 0 THEN (|> SET COLUMN(v) = 0.0) ELSE () END
+            |> WHERE v >= 0
+        );
+        FROM UNNEST([-2.0, 3.0]) AS n |> SELECT n |> CALL clamp_zero(n)";
+    let text = pass::table_text(case_sql).await;
+    assert!(text.contains("| 0.0 |") && text.contains("| 3.0 |"), "{text}");
+
+    // Error cases: typed mismatch, untyped SET breaking aliased typed selector, COLUMNS
+    // cardinality, non-selector / COLUMN NAME / outside body, unavailable, ambiguous, duplicate
+    // assignment, and bare selector name.
+    for (query, expected) in [
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN<FLOAT64> OF src) AS (
+                FROM src |> SET COLUMN(v) = 'bad'
+            ); FROM one |> SELECT 1.0 AS x |> CALL f(x)",
+            "Expected type FLOAT64; found STRING",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, u COLUMN OF src, t COLUMN<FLOAT64> OF src) AS (
+                FROM src |> SET COLUMN(u) = 'bad' |> SELECT t
+            ); FROM one |> SELECT 1.0 AS x |> CALL f(x, x)",
+            "Expected type FLOAT64; found STRING",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, u COLUMN OF src, t COLUMN<FLOAT64> OF src) AS (
+                FROM src |> SET COLUMN(u) = 'bad' |> UNPIVOT (v FOR k IN (COLUMN(t)))
+            ); FROM one |> SELECT 1.0 AS x |> CALL f(x, x)",
+            "Expected type FLOAT64; found STRING",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src) AS (
+                FROM src |> SET COLUMNS(ks) = 1
+            ); FROM one |> SELECT 1 AS x, 2 AS y |> CALL f([x, y])",
+            "COLUMN and COLUMNS must match the declared selector cardinality",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, out COLUMN NAME) AS (
+                FROM src |> SET COLUMN(out) = 1
+            ); FROM one |> SELECT 1 AS x |> CALL f(z)",
+            "Expected a column selector",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE) AS (
+                FROM src |> SET COLUMN(missing) = 1
+            ); FROM one |> SELECT 1 AS x |> CALL f()",
+            "Expected a column selector",
+        ),
+        (
+            "FROM one |> SELECT 1 AS x |> SET COLUMN(x) = 2",
+            "Expected a column selector",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> DROP COLUMN(v) |> SET COLUMN(v) = 1
+            ); FROM one |> SELECT 1 AS x, 2 AS y |> CALL f(x)",
+            "no longer available",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src AS a |> CROSS JOIN src AS b |> SET COLUMN(v) = 1
+            ); FROM one |> SELECT 1 AS x |> CALL f(x)",
+            "ambiguous",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT v AS local_v |> SET local_v = 1, COLUMN(v) = 2
+            ); FROM one |> SELECT 1 AS x |> CALL f(x)",
+            "assigned more than once",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SET v = 1
+            ); FROM one |> SELECT 1 AS x |> CALL f(x)",
+            "does not exist",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn drop_rename_and_replace_column_selectors() {
+    // DROP COLUMN(k) and DROP COLUMNS(ks)
+    let drop_sql = "CREATE TABLE FUNCTION drop_selected(
+            src ANY TABLE,
+            one_col COLUMN OF src,
+            many_cols COLUMNS OF src
+        ) AS (
+            FROM src |> DROP COLUMN(one_col), COLUMNS(many_cols)
+        );
+        FROM one |> SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d
+        |> CALL drop_selected(b, [a, d])";
+    let batches = pass::run(drop_sql).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["c"]);
+
+    // DROP COLUMNS(ks) when ks is empty (DEFAULT []) keeps all columns.
+    let drop_empty = "CREATE TABLE FUNCTION maybe_drop(
+            src ANY TABLE,
+            ks COLUMNS OF src DEFAULT []
+        ) AS (
+            FROM src |> DROP COLUMNS(ks)
+        );
+        FROM one |> SELECT 1 AS a, 2 AS b |> CALL maybe_drop()";
+    let batches = pass::run(drop_empty).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+
+    // RENAME COLUMN(k) AS w (and without AS) keeps selector origin AND exposes local name w.
+    let rename_local = "CREATE TABLE FUNCTION rename_local(src ANY TABLE, k COLUMN OF src) AS (
+            FROM src |> RENAME COLUMN(k) total |> WHERE total > 0 |> WHERE k > 0
+        );
+        FROM one |> SELECT 1 AS a, 2 AS b |> CALL rename_local(a)";
+    let batches = pass::run(rename_local).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["total", "b"]);
+
+    // RENAME COLUMN(k) AS COLUMN(out) (and without AS) keeps selector origin without leaking out,
+    // and RENAME local AS COLUMN(out) renames a body-introduced column.
+    let rename_out = "CREATE TABLE FUNCTION rename_out(
+            src ANY TABLE,
+            k COLUMN OF src,
+            out COLUMN NAME,
+            out2 COLUMN NAME
+        ) AS (
+            FROM src
+            |> EXTEND 9 AS local_v
+            |> RENAME COLUMN(k) COLUMN(out), local_v AS COLUMN(out2)
+            |> WHERE k > 0
+        );
+        FROM one |> SELECT 1 AS a, 2 AS b |> CALL rename_out(a, renamed_a, renamed_local)";
+    let batches = pass::run(rename_out).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["renamed_a", "b", "renamed_local"]);
+
+    // SELECT * REPLACE combining selector + local column of the same name updates each target
+    // independently without corrupting the caller's column or losing selector origin.
+    let replace_collision = "CREATE TABLE FUNCTION bump_both(
+            src ANY TABLE,
+            v COLUMN<FLOAT64> OF src
+        ) AS (
+            FROM src
+            |> EXTEND 10 AS x
+            |> SELECT * REPLACE (v + 1 AS COLUMN(v), 99 AS x)
+            |> WHERE v = 3.0 AND x = 99
+        );
+        FROM one |> SELECT 2 AS x |> CALL bump_both(x)";
+    let batches = pass::run(replace_collision).await.unwrap();
+    assert_eq!(batches[0].num_rows(), 1);
+
+    // SELECT * REPLACE (... AS COLUMN(k)) preserves column position, selector origin, and coercion
+    let replace_sql = "CREATE TABLE FUNCTION bump(src ANY TABLE, v COLUMN<FLOAT64> OF src) AS (
+            FROM src
+            |> SELECT * REPLACE (v + 1 AS COLUMN(v))
+            |> WHERE v > 2
+        );
+        FROM one |> SELECT 'first' AS tag, 2 AS x, 'last' AS tail |> CALL bump(x)";
+    let batches = pass::run(replace_sql).await.unwrap();
+    let schema = batches[0].schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["tag", "x", "tail"]);
+    assert_eq!(
+        schema.field(1).data_type(),
+        &datafusion::arrow::datatypes::DataType::Float64
+    );
+
+    // Error cases for DROP, RENAME, REPLACE
+    for (query, expected) in [
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> DROP COLUMN(k) |> SELECT k
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a)",
+            "no longer available",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> DROP COLUMN(k), COLUMN(k)
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a)",
+            "no longer available",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> DROP k
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a)",
+            "does not exist",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src) AS (
+                FROM src |> RENAME COLUMNS(ks) AS w
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f([a, b])",
+            "COLUMN and COLUMNS must match the declared selector cardinality",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src, ks COLUMNS OF src) AS (
+                FROM src |> RENAME COLUMN(k) AS COLUMNS(ks)
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a, [a, b])",
+            "requires a bound output name or a single column",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src, out COLUMN NAME) AS (
+                FROM src |> RENAME COLUMN(k) AS COLUMN(out) |> WHERE renamed_a > 0
+            ); FROM one |> SELECT 1 AS a |> CALL f(a, renamed_a)",
+            "Use a COLUMN or COLUMNS selector",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT v AS local_v |> RENAME local_v AS x, COLUMN(v) AS y
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "renamed more than once",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src) AS (
+                FROM src |> SELECT * REPLACE (1 AS COLUMNS(ks))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f([a, b])",
+            "COLUMN and COLUMNS must match the declared selector cardinality",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN<FLOAT64> OF src) AS (
+                FROM src |> SELECT * REPLACE ('bad' AS COLUMN(v))
+            ); FROM one |> SELECT 1.0 AS a |> CALL f(a)",
+            "Expected type FLOAT64; found STRING",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT * REPLACE (v + 1 AS COLUMN(v), 99 AS a)
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "does not exist",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT * EXCEPT (COLUMN(v)) REPLACE (1 AS COLUMN(v))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a)",
+            "no longer available",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT * REPLACE (1 AS COLUMN(v), 2 AS COLUMN(v))
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "replaced more than once",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT v AS local_v |> SELECT * REPLACE (1 AS local_v, 2 AS COLUMN(v))
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "replaced more than once",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, v COLUMN OF src) AS (
+                FROM src |> SELECT v AS local_v |> SELECT * REPLACE (1 AS COLUMN(v), 2 AS local_v)
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "replaced more than once",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> RENAME k AS w
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "does not exist",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> SELECT * REPLACE (1 AS k)
+            ); FROM one |> SELECT 1 AS a |> CALL f(a)",
+            "does not exist",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unpivot_column_selectors() {
+    let plural = "CREATE TABLE FUNCTION melt(src ANY TABLE, ks COLUMNS OF src) AS (
+            FROM src
+            |> UNPIVOT (amount FOR measure IN (COLUMNS(ks)))
+            |> ORDER BY measure
+        );
+        FROM one |> SELECT 1 AS id, 10 AS q1, 20 AS q2 |> CALL melt([q1, q2])";
+    let text = pass::table_text(plural).await;
+    assert!(text.contains("| 1  | 10     | q1      |"), "{text}");
+    assert!(text.contains("| 1  | 20     | q2      |"), "{text}");
+
+    let labeled = "CREATE TABLE FUNCTION melt_two(
+            src ANY TABLE,
+            a COLUMN<FLOAT64> OF src,
+            b COLUMN<FLOAT64> OF src
+        ) AS (
+            FROM src
+            |> UNPIVOT (amount FOR measure IN (COLUMN(a), COLUMN(b) AS 'second'))
+            |> ORDER BY measure
+        );
+        FROM one |> SELECT 1 AS id, 10 AS first, 20.5 AS other
+        |> CALL melt_two(first, other)";
+    let text = pass::table_text(labeled).await;
+    assert!(text.contains("| 1  | 10.0   | first   |"), "{text}");
+    assert!(text.contains("| 1  | 20.5   | second  |"), "{text}");
+
+    // Empty COLUMNS(ks) alongside another column works, and non-unpivoted columns keep selector
+    // origins in `others`.
+    let mixed_empty = "CREATE TABLE FUNCTION melt_mixed(
+            src ANY TABLE,
+            id_col COLUMN OF src,
+            a COLUMN OF src,
+            extra COLUMNS OF src DEFAULT []
+        ) AS (
+            FROM src
+            |> UNPIVOT (amount FOR measure IN (COLUMNS(extra), COLUMN(a)))
+            |> WHERE id_col = 1
+        );
+        FROM one |> SELECT 1 AS id, 10 AS q1 |> CALL melt_mixed(id, q1)";
+    let text = pass::table_text(mixed_empty).await;
+    assert!(text.contains("| 1  | 10     | q1      |"), "{text}");
+
+    for (query, expected) in [
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src) AS (
+                FROM src |> UNPIVOT (amount FOR measure IN (COLUMNS(ks) AS 'bad'))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f([a, b])",
+            "cannot take a label",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src DEFAULT []) AS (
+                FROM src |> UNPIVOT (amount FOR measure IN (COLUMNS(ks)))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f()",
+            "at least one column",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, ks COLUMNS OF src) AS (
+                FROM src |> UNPIVOT ((v1, v2) FOR measure IN (COLUMNS(ks)))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f([a, b])",
+            "number of output value columns does not match",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, k COLUMN OF src) AS (
+                FROM src |> UNPIVOT (amount FOR measure IN (k))
+            ); FROM one |> SELECT 1 AS a, 2 AS b |> CALL f(a)",
+            "Unrecognized name",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+}

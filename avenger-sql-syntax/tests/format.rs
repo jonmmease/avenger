@@ -401,3 +401,21 @@ fn malformed_alias_arguments_leave_the_surrounding_declaration_intact() {
         );
     }
 }
+
+#[test]
+fn pipe_column_selectors_format_unchanged() {
+    let sql = "\
+FROM src
+|> SET COLUMN(vy) = vy + 1
+|> DROP COLUMN(k), COLUMNS(ks)
+|> RENAME COLUMN(k) AS total, COLUMN(a) AS COLUMN(out)
+|> SELECT * REPLACE(v + 1 AS COLUMN(v))
+|> UNPIVOT (amount FOR measure IN (COLUMN(a), COLUMN(b) AS 'second', COLUMNS(ks)))
+|> SET column = column + 1
+|> DROP column
+|> RENAME column AS other
+";
+    let parsed = avenger_sql_syntax::parse(sql);
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics());
+    assert_eq!(format(sql, Role::Script), sql);
+}

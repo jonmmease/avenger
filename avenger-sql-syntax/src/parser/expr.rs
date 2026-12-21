@@ -286,8 +286,7 @@ impl Parser<'_> {
         let marker = self.start();
         self.paren_list(
             |p| {
-                if (p.keyword_at(0, "COLUMN") || p.keyword_at(0, "COLUMNS")) && p.nth(1) == L_PAREN
-                {
+                if p.at_column_selector() {
                     p.column_alias();
                     true
                 } else {

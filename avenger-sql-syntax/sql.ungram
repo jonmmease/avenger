@@ -582,7 +582,7 @@ UnpivotClause =
 /// The columns of an `UNPIVOT`, and their label: `columns [[AS] label]`, where a label is a
 /// string or an integer.
 UnpivotItem =
-  PathList ('as'? Literal)?
+  (PathList | ColumnAlias) ('as'? Literal)?
 
 /// An expression and its alias.
 AliasedExpr =
@@ -633,7 +633,7 @@ PipeSet =
 
 /// `|> DROP columns`
 PipeDrop =
-  '|>' 'drop' NameRef (',' NameRef)* ','?
+  '|>' 'drop' (NameRef | ColumnAlias) (',' (NameRef | ColumnAlias))* ','?
 
 /// `|> RENAME column [AS] name, ...`
 PipeRename =
@@ -779,7 +779,7 @@ ReplaceList =
 
 /// `expression AS name`
 ReplaceItem =
-  Expr 'as' Name
+  Expr 'as' (Name | ColumnAlias)
 
 /// `WINDOW name AS window, ...`
 WindowClause =
@@ -791,11 +791,11 @@ NamedWindow =
 
 /// `column = value`
 Assignment =
-  NameRef '=' Expr
+  (NameRef | ColumnAlias) '=' Expr
 
 /// `column [AS] name`
 RenameItem =
-  NameRef 'as'? Name
+  (NameRef | ColumnAlias) 'as'? (Name | ColumnAlias)
 
 /// `expression [[AS] alias] [{ASC | DESC} [NULLS {FIRST | LAST}]]`
 AggregateItem =

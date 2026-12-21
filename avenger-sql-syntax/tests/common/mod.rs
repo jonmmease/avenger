@@ -231,6 +231,11 @@ FROM `my-project`.sales.orders AS o
 |> IF @detail THEN (|> WHERE total > 0 |> SELECT a, total)
    ELSEIF EXISTS (FROM u) THEN (|> SELECT a, 0 AS total)
    ELSE ()
+|> SET COLUMN(v) = 1
+|> DROP COLUMN(v)
+|> RENAME COLUMN(v) AS w
+|> SELECT * REPLACE (1 AS COLUMN(v))
+|> UNPIVOT (a FOR b IN (COLUMNS(v)))
 ";
 
 /// A script that holds every statement.

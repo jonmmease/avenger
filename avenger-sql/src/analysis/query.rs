@@ -1767,8 +1767,10 @@ impl Pass<'_> {
                 }
                 ast::SelectEntry::Wildcard(wildcard) => match self.wildcard(&wildcard, scope) {
                     Some(expanded) => {
-                        for item in expanded {
-                            if matches!(item, Item::Compute { .. }) {
+                        for (item, origins) in expanded {
+                            if let Some(origins) = origins {
+                                selected_origins.push((items.len(), origins));
+                            } else if matches!(item, Item::Compute { .. }) {
                                 selected_origins.push((items.len(), Vec::new()));
                             }
                             items.push(item);
@@ -1811,7 +1813,11 @@ impl Pass<'_> {
 
     /// The items of a wildcard: `*`, or `t.*` of a range variable, without the columns of its
     /// `EXCEPT` and with the expressions of its `REPLACE`.
-    fn wildcard(&mut self, wildcard: &ast::Wildcard, scope: Scope) -> Option<Vec<Item>> {
+    fn wildcard(
+        &mut self,
+        wildcard: &ast::Wildcard,
+        scope: Scope,
+    ) -> Option<Vec<(Item, Option<Vec<rows::InputColumn>>)>> {
         let range = wildcard.syntax().text_range();
         let items: Vec<Item> = match (wildcard.expr(), wildcard.path()) {
             // `expression.*` of a struct.
@@ -1899,20 +1905,25 @@ impl Pass<'_> {
     /// `REPLACE`, which `scope` plans.
     fn except_replace(
         &mut self,
-        mut items: Vec<Item>,
+        items: Vec<Item>,
         wildcard: &ast::Wildcard,
         scope: Scope,
-    ) -> Option<Vec<Item>> {
+    ) -> Option<Vec<(Item, Option<Vec<rows::InputColumn>>)>> {
+        let mut items: Vec<(Item, Option<Vec<rows::InputColumn>>)> =
+            items.into_iter().map(|item| (item, None)).collect();
         let mut ok = true;
         if let Some(except) = wildcard.except_list() {
-            let visible = items.iter().map(Item::col).collect::<Vec<_>>();
+            let visible = items
+                .iter()
+                .map(|(item, _)| item.col())
+                .collect::<Vec<_>>();
             for (name, at, selected) in self.column_names(
                 except.name_list()?,
                 &visible.iter().collect::<Vec<_>>(),
                 false,
             )? {
                 let before = items.len();
-                items.retain(|item| match &selected {
+                items.retain(|(item, _)| match &selected {
                     Some(column) => item.col().column != *column,
                     None => !item.named(&name),
                 });
@@ -1927,31 +1938,85 @@ impl Pass<'_> {
         }
 
         if let Some(replace) = wildcard.replace_list() {
+            let base_cols: Vec<Col> = items.iter().map(|(it, _)| it.col()).collect();
+            let base_refs: Vec<&Col> = base_cols.iter().collect();
+            let mut replaced = HashSet::new();
             for item in replace.replace_items() {
-                let Some(name_node) = item.name() else {
-                    ok = false;
-                    continue;
-                };
-                let name = name_node.text()?;
-                let planned = item.expr().and_then(|expr| self.expr(&expr, scope));
-                let position = (items.iter()).position(|item| item.named(&name));
-                match (position, planned) {
-                    (Some(position), Some(expr)) => {
-                        let original = items[position].name().to_string();
-                        items[position] = Item::Compute {
-                            name: original,
-                            expr,
-                            definition: Some(name_node.syntax().text_range()),
-                        };
-                    }
-                    (None, _) => {
+                let expr_node = item.expr();
+                let planned = expr_node.as_ref().and_then(|expr| self.expr(expr, scope));
+                if let Some(name_node) = item.name() {
+                    let Some(name) = name_node.text() else {
+                        ok = false;
+                        continue;
+                    };
+                    let position = base_cols.iter().position(|col| col.named(&name));
+                    let Some(position) = position else {
                         self.error(
                             name_node.syntax().text_range(),
                             format!("Column {name} in SELECT * REPLACE list does not exist"),
                         );
                         ok = false;
+                        continue;
+                    };
+                    if !replaced.insert(position) {
+                        self.error(
+                            name_node.syntax().text_range(),
+                            format!("Column {name} is replaced more than once in SELECT * REPLACE list"),
+                        );
+                        ok = false;
+                        continue;
                     }
-                    (_, None) => ok = false,
+                    let Some(expr) = planned else {
+                        ok = false;
+                        continue;
+                    };
+                    let original = base_cols[position].name.clone();
+                    items[position] = (
+                        Item::Compute {
+                            name: original,
+                            expr,
+                            definition: Some(name_node.syntax().text_range()),
+                        },
+                        Some(Vec::new()),
+                    );
+                } else if let Some(alias) = item.column_alias() {
+                    let Some(resolved) = self.resolve_single_column_alias(&alias, &base_refs) else {
+                        ok = false;
+                        continue;
+                    };
+                    let position = resolved.index;
+                    if !replaced.insert(position) {
+                        self.error(
+                            alias.range(),
+                            format!(
+                                "Column {} is replaced more than once in SELECT * REPLACE list",
+                                resolved.col.name
+                            ),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    let coerced = match (planned, resolved.ty, expr_node.as_ref()) {
+                        (Some(expr), Some(ty), Some(node)) => {
+                            self.value_of(expr, &ty, node.range(), scope)
+                        }
+                        (expr, _, _) => expr,
+                    };
+                    let Some(expr) = coerced else {
+                        ok = false;
+                        continue;
+                    };
+                    let original = base_cols[position].name.clone();
+                    items[position] = (
+                        Item::Compute {
+                            name: original,
+                            expr,
+                            definition: Some(alias.range()),
+                        },
+                        Some(resolved.col.origins),
+                    );
+                } else {
+                    ok = false;
                 }
             }
         }
@@ -1996,19 +2061,35 @@ impl Pass<'_> {
         }
         let mut items: Vec<Item> = rows.columns.iter().cloned().map(Item::Carry).collect();
         let mut assigned = HashSet::new();
+        let mut assigned_origins: Vec<(usize, Vec<rows::InputColumn>)> = Vec::new();
         let mut ok = true;
+        let col_refs: Vec<&Col> = rows.columns.iter().collect();
         for assignment in op.assignments() {
-            let (Some(target), Some(value)) = (assignment.name_ref(), assignment.expr()) else {
+            let Some(value) = assignment.expr() else {
                 ok = false;
                 continue;
             };
-            let at = target.syntax().text_range();
-            let Some(name) = target.text() else {
-                ok = false;
-                continue;
-            };
-            let planned = self.expr(&value, Scope::of(&rows, "pipe SET").windows());
-            let Some(index) = self.unique_column(&rows, &name, at, "pipe SET") else {
+            let scope = Scope::of(&rows, "pipe SET").windows();
+            let mut planned = self.expr(&value, scope);
+            let (index, name, at, ty, is_selector) = if let Some(target) = assignment.name_ref() {
+                let at = target.syntax().text_range();
+                let Some(name) = target.text() else {
+                    ok = false;
+                    continue;
+                };
+                let Some(index) = self.unique_column(&rows, &name, at, "pipe SET") else {
+                    ok = false;
+                    continue;
+                };
+                (index, name, at, None, false)
+            } else if let Some(alias) = assignment.column_alias() {
+                let at = alias.range();
+                let Some(resolved) = self.resolve_single_column_alias(&alias, &col_refs) else {
+                    ok = false;
+                    continue;
+                };
+                (resolved.index, resolved.col.name, at, resolved.ty, true)
+            } else {
                 ok = false;
                 continue;
             };
@@ -2020,6 +2101,17 @@ impl Pass<'_> {
                 ok = false;
                 continue;
             }
+            if let Some(ty) = ty {
+                planned = planned.and_then(|expr| self.value_of(expr, &ty, value.range(), scope));
+            }
+            assigned_origins.push((
+                index,
+                if is_selector {
+                    rows.columns[index].origins.clone()
+                } else {
+                    Vec::new()
+                },
+            ));
             let col = &rows.columns[index];
             items[index] = Item::Compute {
                 name: col.name.clone(),
@@ -2034,9 +2126,9 @@ impl Pass<'_> {
             return rows.fail();
         }
         let mut rows = self.projected(rows, items, true, true, range);
-        for index in assigned {
+        for (index, origins) in assigned_origins {
             if let Some(col) = rows.columns.get_mut(index) {
-                col.origins.clear();
+                col.origins = origins;
             }
         }
         rows
@@ -2046,26 +2138,38 @@ impl Pass<'_> {
     /// keep.
     fn drop(&mut self, mut rows: Rows, op: &ast::PipeDrop) -> Rows {
         let mut ok = true;
-        for name_ref in op.name_refs() {
-            let at = name_ref.syntax().text_range();
-            let Some(name) = name_ref.text() else {
-                ok = false;
-                continue;
-            };
-            let found: Vec<Col> = (rows.columns.iter())
-                .filter(|col| col.named(&name))
-                .cloned()
-                .collect();
-            match found.first() {
-                Some(col) => {
-                    let info = Self::column_info(col, &rows.vars, rows.schema());
-                    self.use_name(at, Definition::Column(info));
-                    rows.columns.retain(|col| !col.named(&name));
-                }
-                None => {
-                    self.error(at, format!("Column {name} in pipe DROP does not exist"));
+        for node in op.syntax().children() {
+            if let Some(name_ref) = ast::NameRef::cast(node.clone()) {
+                let at = name_ref.syntax().text_range();
+                let Some(name) = name_ref.text() else {
                     ok = false;
+                    continue;
+                };
+                let found: Vec<Col> = (rows.columns.iter())
+                    .filter(|col| col.named(&name))
+                    .cloned()
+                    .collect();
+                match found.first() {
+                    Some(col) => {
+                        let info = Self::column_info(col, &rows.vars, rows.schema());
+                        self.use_name(at, Definition::Column(info));
+                        rows.columns.retain(|col| !col.named(&name));
+                    }
+                    None => {
+                        self.error(at, format!("Column {name} in pipe DROP does not exist"));
+                        ok = false;
+                    }
                 }
+            } else if let Some(alias) = ast::ColumnAlias::cast(node) {
+                let col_refs: Vec<&Col> = rows.columns.iter().collect();
+                let Some(resolved) = self.resolve_column_alias(&alias, &col_refs, true, false)
+                else {
+                    ok = false;
+                    continue;
+                };
+                let dropped: HashSet<Column> =
+                    resolved.into_iter().map(|r| r.col.column).collect();
+                rows.columns.retain(|col| !dropped.contains(&col.column));
             }
         }
         match ok {
@@ -2078,20 +2182,51 @@ impl Pass<'_> {
     fn rename(&mut self, rows: Rows, op: &ast::PipeRename, range: TextRange) -> Rows {
         let mut items: Vec<Item> = rows.columns.iter().cloned().map(Item::Carry).collect();
         let mut renamed = HashSet::new();
+        let mut renamed_origins: Vec<(usize, Vec<rows::InputColumn>)> = Vec::new();
         let mut ok = true;
+        let col_refs: Vec<&Col> = rows.columns.iter().collect();
         for item in op.rename_items() {
-            let (Some(from), Some(to)) = (item.name_ref(), item.name()) else {
+            let (Some(source), Some(target)) = (item.source(), item.target()) else {
                 ok = false;
                 continue;
             };
-            let (Some(name), Some(new)) = (from.text(), to.text()) else {
-                ok = false;
-                continue;
+            let (index, name, at) = match source {
+                ast::RenameSource::Name(from) => {
+                    let Some(name) = from.text() else {
+                        ok = false;
+                        continue;
+                    };
+                    let at = from.syntax().text_range();
+                    let Some(index) = self.unique_column(&rows, &name, at, "pipe RENAME") else {
+                        ok = false;
+                        continue;
+                    };
+                    (index, name, at)
+                }
+                ast::RenameSource::Selector(alias) => {
+                    let at = alias.range();
+                    let Some(resolved) = self.resolve_single_column_alias(&alias, &col_refs) else {
+                        ok = false;
+                        continue;
+                    };
+                    (resolved.index, resolved.col.name, at)
+                }
             };
-            let at = from.syntax().text_range();
-            let Some(index) = self.unique_column(&rows, &name, at, "pipe RENAME") else {
-                ok = false;
-                continue;
+            let (new, to_range, local_alias) = match target {
+                ast::RenameTarget::Name(to) => {
+                    let Some(new) = to.text() else {
+                        ok = false;
+                        continue;
+                    };
+                    (new, to.syntax().text_range(), true)
+                }
+                ast::RenameTarget::Alias(alias) => {
+                    let Some(new) = self.column_alias(&alias) else {
+                        ok = false;
+                        continue;
+                    };
+                    (new, alias.range(), false)
+                }
             };
             if !renamed.insert(index) {
                 self.error(
@@ -2101,16 +2236,26 @@ impl Pass<'_> {
                 ok = false;
                 continue;
             }
+            renamed_origins.push((
+                index,
+                rows.columns[index].projected_origins(&new, local_alias),
+            ));
             items[index] = Item::Compute {
                 name: new,
                 expr: Expr::Column(rows.columns[index].column.clone()),
-                definition: Some(to.syntax().text_range()),
+                definition: Some(to_range),
             };
         }
         if !ok {
             return rows.fail();
         }
-        self.projected(rows, items, true, true, range)
+        let mut rows = self.projected(rows, items, true, true, range);
+        for (index, origins) in renamed_origins {
+            if let Some(col) = rows.columns.get_mut(index) {
+                col.origins = origins;
+            }
+        }
+        rows
     }
 
     /// The rows of a pipe `DISTINCT`, or of `SELECT DISTINCT`: one row for each distinct row of
@@ -2649,7 +2794,7 @@ impl Pass<'_> {
                     ok = false;
                     continue;
                 };
-                for field in fields {
+                for (field, _) in fields {
                     let Item::Compute {
                         name,
                         expr,
