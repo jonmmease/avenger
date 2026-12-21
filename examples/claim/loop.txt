@@ -1,17 +1,14 @@
-# Go out from the land in a square and come back, and print the land before and after.
-wait 100ms
-show query FROM lands |> SELECT id, ROUND(ST_Area(shape)) AS area, ST_IsValid(shape) AS valid |> ORDER BY id
-move 140 270
+# Carve a corner of the Qix arena and verify the updated unclaimed polygon and score.
 wait 200ms
-move 300 270
-wait 1200ms
-move 300 100
-wait 1500ms
-show query FROM walkers |> SELECT id, ROUND(x) AS x, ROUND(y) AS y, ST_NPoints(trail) AS trail_points |> ORDER BY id
-move 140 100
-wait 1500ms
-move 140 260
-wait 1500ms
+show query FROM unclaimed |> SELECT ST_GeometryType(shape) AS type, ROUND(ST_Area(shape)) AS area, ST_IsValid(shape) AS valid
+# Glide right along the bottom rim (y=448 in 960x540), then slice up and right to the outer border.
+move 680 470
+wait 900ms
+move 680 300
+wait 900ms
+move 900 300
+wait 1300ms
 shot loop.png
-show query FROM lands |> SELECT id, ROUND(ST_Area(shape)) AS area, ST_NPoints(shape) AS points, ST_NumGeometries(shape) AS parts, ST_IsValid(shape) AS valid |> ORDER BY id
-show query FROM walkers |> SELECT id, ROUND(x) AS x, ROUND(y) AS y, ST_NPoints(trail) AS trail_points |> ORDER BY id
+show variable game
+show query FROM unclaimed |> SELECT ST_GeometryType(shape) AS type, ROUND(ST_Area(shape)) AS area, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
+show query FROM qix |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y
