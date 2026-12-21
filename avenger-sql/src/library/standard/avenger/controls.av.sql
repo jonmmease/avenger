@@ -1126,7 +1126,8 @@ BEGIN
     |> WHERE popup_session IS NOT NULL AND (
       (type = 'mouse_down' AND mark_id = 'surface' AND button = 'left') OR
       (type = 'cursor_moved' AND inverted.surface.x IS NOT NULL) OR
-      type IN ('mouse_up', 'mouse_cancel') OR
+      (type = 'mouse_up' AND button = 'left') OR
+      type IN ('mouse_cancel', 'blur', 'reload') OR
       (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
         'Home', 'End', 'PageUp', 'PageDown', 'Enter')))
     |> SELECT seq, popup_session, IF(type = 'key_press', key, type) AS action, inverted.surface.x AS px, inverted.surface.y AS py
@@ -1234,7 +1235,7 @@ CREATE PRIVATE FUNCTION picker_edit<T, E>(d T, e E, colors ARRAY<STRING>, custom
         REPLACE_FIELDS(d, pos AS idx, ink AS paint, ink AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv),
         REPLACE_FIELDS(d, pos AS idx)))
     WHEN e.part NOT IN ('field', 'sat', 'brightness', 'hue', 'alpha') OR e.action = 'Enter' THEN d
-    WHEN e.action IN ('mouse_up', 'mouse_cancel') THEN REPLACE_FIELDS(d, NULL AS drag)
+    WHEN e.action IN ('mouse_up', 'mouse_cancel', 'blur', 'reload') THEN REPLACE_FIELDS(d, NULL AS drag)
     WHEN e.action = 'cursor_moved' AND (d.drag IS DISTINCT FROM e.part OR e.x IS NULL) THEN d
     ELSE picker_move(d, e)
   END
@@ -1293,7 +1294,7 @@ BEGIN
   |> EXTEND IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line) AS shown
   |> SELECT layout(
     IF(custom, layout(
-      text_box(IF(draft.valid OR (shown = '' AND saved IS NULL), 'Hex', 'Invalid'), id => 'hex_label'),
+      text_box(IF(IFNULL(draft.valid, COLOR_HEX(saved) IS NOT NULL OR saved IS NULL) OR (shown = '' AND saved IS NULL), 'Hex', 'Invalid'), id => 'hex_label'),
       item(text_input(value => IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
                       id => 'hex', title => ''), flex_grow => 1, min_width => 0),
       align_items => 'center', gap => 6

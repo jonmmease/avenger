@@ -379,7 +379,7 @@ component[module="avenger.controls"][type=color_picker] layout#popup { width: 26
 component[module="avenger.controls"][type=color_picker] text-box { font-size: 13px; }
 component[module="avenger.controls"][type=color_picker] text-box#hex_label { width: 42px; }
 component[module="avenger.controls"][type=color_picker] layout#apply { background: env(accent, #2465ad); }
-component[module="avenger.controls"][type=color_picker] layout#apply:disabled { background: color-mix(in srgb, env(foreground, black) 40%, env(background, white)); border-color: transparent; }
+component[module="avenger.controls"][type=color_picker] layout#apply:disabled { background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 40%, env(background, white)); border-color: transparent; }
 component[module="avenger.controls"][type=color_picker] layout#apply text-box { color: contrast-color(env(accent, #2465ad)); }
 component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: env(accent, #2465ad); stroke-width: 2px; }
 component[module="avenger.controls"][type=color_picker] layout.color-readout { flex: 1 1 0px; min-width: 0px; }
