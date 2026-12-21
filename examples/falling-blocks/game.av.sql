@@ -27,20 +27,11 @@ SET (request, held, commands) = (
             FROM keys
             |> WHERE seq > 0 AND down AND NOT ifnull(was_down, FALSE)
         ),
+    |> CROSS JOIN taps
+    |> AGGREGATE max(seq WHERE k = 'Enter') AS start_seq
     |> LEFT JOIN avenger.previous.round_state ON TRUE
     |> SELECT AS STRUCT
-        if(
-            playing,
-            avenger.previous.request,
-            ifnull(
-                (
-                    FROM taps
-                    |> WHERE k = 'Enter'
-                    |> AGGREGATE max(seq)
-                ),
-                avenger.previous.request,
-            ),
-        ),
+        if(playing, avenger.previous.request, ifnull(start_seq, avenger.previous.request)),
         ARRAY(
             FROM keys
             |> WHERE recency = 1 AND down
@@ -138,41 +129,45 @@ OPTIONS (
         initial AS (
             FROM one_row
             |> LEFT JOIN avenger.previous.round_state AS prev ON TRUE
-            |> EXTEND
-                NOT ifnull(playing, FALSE) AS fresh,
-                unix_millis(current_timestamp()) AS now_ms,
-            |> EXTEND
-                if(fresh, new_bag(), bag) AS queue,
-                (
-                    FROM UNNEST(commands) AS cmd
-                    |> CROSS JOIN avenger.previous.round_state AS r
-                    |> WHERE cmd.seq > r.consumed AND r.playing
-                    |> ORDER BY cmd.seq
-                    |> LIMIT 1
-                    |> SELECT cmd
-                ) AS tap,
-            |> SELECT
-                now_ms,
-                if(fresh, request, ifnull(tap.seq, consumed)) AS last_seq,
-                tap.k AS action,
-                if(fresh, ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[], board) AS tiles,
-                if(fresh, queue[safe_offset(0)], kind) AS active,
-                if(fresh, 0, rotation) AS turn,
-                if(fresh, spawn_x(queue[safe_offset(0)]), ox) AS px,
-                if(fresh, spawn_y(queue[safe_offset(0)]), oy) AS py,
-                queue,
-                if(fresh, 1, next_idx) AS idx,
-                if(fresh, 0, score) AS points,
-                if(fresh, 0, lines) AS total,
-                if(fresh, now_ms + 800, fall_at) AS gravity,
-                if(fresh, NULL, lock_at) AS deadline,
+            |> EXTEND NOT ifnull(playing, FALSE) AS fresh
+            |> EXTEND if(fresh, new_bag(), bag) AS queue
+            |> EXTEND queue[safe_offset(0)] AS first_piece
+            |> SELECT if(
+                fresh,
+                STRUCT(
+                    request AS seen,
+                    TRUE AS playing,
+                    ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[] AS board,
+                    first_piece AS kind,
+                    0 AS rotation,
+                    spawn_x(first_piece) AS ox,
+                    spawn_y(first_piece) AS oy,
+                    queue AS bag,
+                    1 AS next_idx,
+                    0 AS score,
+                    0 AS lines,
+                    unix_millis(current_timestamp()) + 800 AS fall_at,
+                    CAST(NULL AS INT64) AS lock_at,
+                    request AS consumed,
+                ),
+                prev,
+               ) AS s
         ),
         fixed AS (
             FROM initial
-            |> CROSS JOIN UNNEST(tiles) AS cell
+            |> CROSS JOIN UNNEST(s.board) AS cell
             |> SELECT cell.x AS bx, cell.y AS by_row
         ),
     |> CROSS JOIN initial
+    |> EXTEND
+        unix_millis(current_timestamp()) AS now_ms,
+        (
+            FROM UNNEST(commands) AS cmd
+            |> CROSS JOIN avenger.previous.round_state AS r
+            |> WHERE r.playing AND cmd.seq > r.consumed
+            |> AGGREGATE any_value(cmd HAVING MIN cmd.seq)
+        ) AS tap,
+    |> EXTEND tap.k AS action
     -- Try a move, a turn in place or a shifted turn. The old pose is always the last choice.
     |> CROSS JOIN UNNEST(
         CASE action
@@ -183,10 +178,10 @@ OPTIONS (
         END,
        ) AS shift_x WITH OFFSET AS attempt
     |> EXTEND
-        px + shift_x AS trial_x,
-        if(action = 'ArrowUp' AND attempt < 3, mod(turn + 1, 4), turn) AS trial_turn,
-    |> JOIN shapes ON active = kind AND trial_turn = rotation
-    |> EXTEND trial_x + dx AS tx, py + dy AS ty
+        s.ox + shift_x AS trial_x,
+        if(action = 'ArrowUp' AND attempt < 3, mod(s.rotation + 1, 4), s.rotation) AS trial_turn,
+    |> JOIN shapes AS shape ON s.kind = shape.kind AND trial_turn = shape.rotation
+    |> EXTEND trial_x + dx AS tx, s.oy + dy AS ty
     -- The smallest gap to a settled tile or the floor is the safe drop distance.
     |> LEFT JOIN fixed ON tx = bx AND by_row >= ty
     |> EXTEND
@@ -199,83 +194,81 @@ OPTIONS (
     |> LIMIT 1
     |> EXTEND CASE
         WHEN action = 'Space' THEN room
-        WHEN action = 'ArrowDown' OR now_ms >= gravity THEN least(room, 1)
+        WHEN action = 'ArrowDown' OR now_ms >= s.fall_at THEN least(room, 1)
         ELSE 0
        END AS fall
     |> EXTEND if(
         room = fall,
-        if(room > 0 OR deadline IS NULL, now_ms + 300, deadline),
+        if(room > 0 OR s.lock_at IS NULL, now_ms + 300, s.lock_at),
         NULL,
        ) AS contact
     |> EXTEND ifnull(action = 'Space', FALSE) OR ifnull(now_ms >= contact, FALSE) AS locking
     |> SELECT
-        tiles,
-        STRUCT(
-            active,
-            trial_turn AS rotation,
+        replace_fields(
+            s,
             trial_x AS ox,
-            py + fall AS oy,
-            locking,
-            last_seq,
-            points,
-            total,
-            queue,
-            idx,
-            queue[safe_offset(idx)] AS upcoming,
-            if(now_ms >= gravity OR locking, now_ms + 800, gravity) AS fall_at,
-            contact,
-        ) AS step,
-    -- Attach four tiles only on lock. On movement the board passes through unchanged.
-    |> JOIN shapes ON step.active = kind AND step.rotation = rotation
+            s.oy + fall AS oy,
+            trial_turn AS rotation,
+            if(now_ms >= s.fall_at OR locking, now_ms + 800, s.fall_at) AS fall_at,
+            contact AS lock_at,
+            ifnull(tap.seq, s.consumed) AS consumed,
+        ) AS moved,
+        locking,
+    -- Only include settled tiles in the row scan when the piece locks.
+    |> JOIN shapes ON moved.kind = kind AND moved.rotation = rotation
     |> AGGREGATE
-        any_value(step) AS move,
-        any_value(tiles) AS old_board,
-        array_agg(STRUCT(step.ox + dx AS x, step.oy + dy AS y, kind)) AS piece,
-    |> CROSS JOIN UNNEST(if(move.locking, array_concat(old_board, piece), piece)) AS tile
+        any_value(moved) AS landed,
+        any_value(locking) AS locked,
+        array_agg(STRUCT(moved.ox + dx AS x, moved.oy + dy AS y, kind)) AS piece,
+    |> EXTEND landed.bag[safe_offset(landed.next_idx)] AS upcoming
+    |> CROSS JOIN UNNEST(if(locked, array_concat(landed.board, piece), piece)) AS tile
     |> EXTEND count(*) OVER (PARTITION BY tile.y) = 10 AS full_row
     -- Count one tile per complete row, starting at the floor. Gaps between rows survive.
     |> EXTEND if(full_row AND tile.x = 0, 1, 0) AS cleared
-    |> EXTEND
-        tile.y + sum(cleared) OVER (ORDER BY tile.y DESC ROWS UNBOUNDED PRECEDING) AS dest,
+    |> EXTEND tile.y + sum(cleared) OVER (ORDER BY tile.y DESC ROWS UNBOUNDED PRECEDING) AS dest
     -- The next piece must fit after the rows have dropped.
-    |> LEFT JOIN shapes ON move.upcoming = kind
+    |> LEFT JOIN shapes ON upcoming = kind
         AND rotation = 0
-        AND tile.x = spawn_x(move.upcoming) + dx
-        AND dest = spawn_y(move.upcoming) + dy
+        AND tile.x = spawn_x(upcoming) + dx
+        AND dest = spawn_y(upcoming) + dy
     |> AGGREGATE
-        any_value(move) AS m,
-        any_value(old_board) AS prior,
+        any_value(landed) AS pose,
+        any_value(locked) AS did_lock,
+        any_value(upcoming) AS next_kind,
         sum(cleared) AS n,
         logical_or(NOT full_row AND (dest < 0 OR kind IS NOT NULL)) AS overflow,
         array_agg(
-            if(full_row, NULL, STRUCT(tile.x AS x, dest AS y, tile.kind AS kind)),
-            IGNORE NULLS
+            STRUCT(tile.x AS x, dest AS y, tile.kind AS kind),
+            WHERE NOT full_row
             ORDER BY dest, tile.x
         ) AS compacted,
-    |> EXTEND m.locking AND NOT overflow AS spawn
-    -- Consume the displayed piece before refilling the bag.
-    |> EXTEND spawn AND m.idx + 1 = array_length(m.queue) AS refill
-    |> SELECT
-        request,
-        NOT (m.locking AND overflow),
-        if(m.locking, ifnull(compacted, ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[]), prior),
-        if(spawn, m.upcoming, m.active),
-        if(spawn, 0, m.rotation),
-        if(spawn, spawn_x(m.upcoming), m.ox),
-        if(spawn, spawn_y(m.upcoming), m.oy),
-        if(refill, new_bag(), m.queue),
-        if(refill, 0, m.idx + if(spawn, 1, 0)),
-        m.points + 50 * n * (n + 1),
-        m.total + n,
-        m.fall_at,
-        if(m.locking, NULL, m.contact),
-        -- A lock consumes the whole queue so no action carries into the next piece.
-        if(
-            m.locking,
-            ifnull(commands[safe_offset(array_length(commands) - 1)].seq, m.last_seq),
-            m.last_seq,
-        ),
+    -- A lock consumes the queue. Keep the last pose and preview at game over.
+    |> EXTEND replace_fields(
+        pose,
+        ifnull(compacted, ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[]) AS board,
+        NOT overflow AS playing,
+        pose.score + 50 * n * (n + 1) AS score,
+        pose.lines + n AS lines,
+        CAST(NULL AS INT64) AS lock_at,
+        ifnull(commands[safe_offset(array_length(commands) - 1)].seq, pose.consumed) AS consumed,
+       ) AS scored
+    |> EXTEND pose.next_idx + 1 = array_length(pose.bag) AS refill
+    |> SELECT CASE
+        WHEN NOT did_lock THEN pose
+        WHEN overflow THEN scored
+        ELSE replace_fields(
+            scored,
+            next_kind AS kind,
+            0 AS rotation,
+            spawn_x(next_kind) AS ox,
+            spawn_y(next_kind) AS oy,
+            if(refill, new_bag(), pose.bag) AS bag,
+            if(refill, 0, pose.next_idx + 1) AS next_idx,
+        )
+       END AS result
+    |> SELECT result.*
 );
+
 -- Render the same grid coordinates that the collision tests use.
 CREATE VIEW settled AS (
     FROM round_state
@@ -300,6 +293,37 @@ CREATE VIEW status AS (
         bag[safe_offset(next_idx)] AS next_kind,
 );
 
+-- Tiles share the same face and highlight in the board, preview and title card.
+CREATE AGGREGATE FUNCTION tiles(
+    x0 FLOAT64,
+    y0 FLOAT64,
+    tint STRING,
+    size INT64 NOT AGGREGATE,
+    bounds ARRAY<INT64> NOT AGGREGATE,
+    glaze_radius INT64 DEFAULT 1 NOT AGGREGATE,
+) AS (layer(
+    mark_canvas_rect(
+        x => x0,
+        y => y0,
+        width => size,
+        height => size,
+        fill => value(ifnull(tint, '#2c2931')),
+        corner_radius => 3,
+        interactive => FALSE,
+        coord => canvas(view_box => bounds),
+    ),
+    mark_canvas_rect(
+        x => x0 + 2,
+        y => y0 + 2,
+        width => size - 4,
+        height => round(size / 8),
+        classes => ['glaze'],
+        corner_radius => glaze_radius,
+        interactive => FALSE,
+        WHERE tint IS NOT NULL
+    ),
+));
+
 -- Give the board and sidebar one keyboard focus stop. Tab leaves the game.
 CREATE COMPONENT kiln() OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
@@ -314,23 +338,7 @@ BEGIN
         |> SELECT DISTINCT kind, tint
         |> EXTEND row_number() OVER (ORDER BY kind) - 1 AS i
         |> AGGREGATE layer(
-            mark_canvas_rect(
-                x => 17 * i,
-                y => 0,
-                width => 14,
-                height => 14,
-                fill => value(tint),
-                corner_radius => 3,
-                interactive => FALSE,
-            ),
-            mark_canvas_rect(
-                x => 17 * i + 2,
-                y => 2,
-                width => 10,
-                height => 2,
-                classes => ['glaze'],
-                interactive => FALSE,
-            ),
+            tiles(17 * i, 0, tint, 14, [65, 14], glaze_radius => 0),
             width => 65,
             height => 14,
            ) AS swatches
@@ -345,53 +353,14 @@ BEGIN
             FROM shapes
             |> SELECT DISTINCT kind, tint
            ) AS palette ON cell.kind = palette.kind
-        |> AGGREGATE layer(
-            mark_canvas_rect(
-                x => 24 * col + 1,
-                y => 24 * row_y + 1,
-                width => 22,
-                height => 22,
-                fill => value(ifnull(tint, '#2c2931')),
-                corner_radius => 3,
-                interactive => FALSE,
-                coord => canvas(view_box => [240, 480]),
-            ),
-            mark_canvas_rect(
-                x => 24 * col + 3,
-                y => 24 * row_y + 3,
-                width => 18,
-                height => 3,
-                fill => value(if(tint IS NULL, 'transparent', '#ffffff66')),
-                corner_radius => 1,
-                interactive => FALSE,
-            ),
-           ) AS grid_tiles
+        |> AGGREGATE tiles(24 * col + 1, 24 * row_y + 1, tint, 22, [240, 480]) AS grid_tiles
     ) CROSS JOIN (
         FROM status
         |> JOIN shapes ON next_kind = kind AND rotation = 0
         |> EXTEND
             60 + 20 * (dx - (max(dx) OVER () + 1) / 2) AS x0,
             34 + 20 * (dy - (max(dy) OVER () + min(dy) OVER () + 1) / 2) AS y0,
-        |> AGGREGATE layer(
-            mark_canvas_rect(
-                x => x0 + 1,
-                y => y0 + 1,
-                width => 18,
-                height => 18,
-                fill => value(tint),
-                corner_radius => 3,
-                interactive => FALSE,
-            ),
-            mark_canvas_rect(
-                x => x0 + 3,
-                y => y0 + 3,
-                width => 14,
-                height => 2,
-                classes => ['glaze'],
-                corner_radius => 1,
-                interactive => FALSE,
-            ),
-           ) AS preview
+        |> AGGREGATE tiles(x0 + 1, y0 + 1, tint, 18, [120, 68]) AS preview
     )
     |> CROSS JOIN status
     |> EXTEND overlay(

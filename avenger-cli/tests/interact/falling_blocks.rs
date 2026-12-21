@@ -48,10 +48,10 @@ fn setup(occupied: &str) -> String {
         |> WHERE {occupied} |> SELECT AS STRUCT x, y, 'S' AS kind)"
     );
     let bag_expr = "if(fresh, new_bag(), bag)";
-    let board_expr = "if(fresh, ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[], board)";
+    let board_expr = "ARRAY<STRUCT<x INT64, y INT64, kind STRING>>[] AS board";
     assert!(GAME.contains(bag_expr) && GAME.contains(board_expr));
     GAME.replace(bag_expr, "if(fresh, ['I','O','T','S','Z','J','L'], bag)")
-        .replace(board_expr, &format!("if(fresh, {board}, board)"))
+        .replace(board_expr, &format!("{board} AS board"))
 }
 
 #[test]

@@ -24,9 +24,11 @@ Each bag contains one each of I, J, L, O, S, T and Z in random order. **Next** s
 
 ## How a turn works
 
-[The script](game.av.sql) stores one row in `round_state`. The board array holds settled cells. The active piece has a kind, a rotation and a position. The game uses the same offsets in `shapes` for collision tests, drawing and the preview.
+[The script](game.av.sql) stores one row in `round_state`. The board array holds settled cells. The active piece has a kind, a rotation and a position. The game uses the same offsets in `shapes` for collision tests, drawing and the preview. The `tiles` aggregate draws the board, preview and color samples on the start card.
 
 The input `SET` reads `avenger.new_events` even between rounds. It tracks held keys and queues up to five taps in order. Every 50 ms during play, the query reads `avenger.previous.round_state` and plays one action, leaving up to four pending. A lock consumes the whole queue so leftover moves cannot move the next piece. The scheduled query stops after game over.
+
+The `initial` query builds a new round or returns the previous row. During play, the final `CASE` picks one of three results. A move keeps the new pose. A lock that ends the game keeps the scored board and final preview. Otherwise the next piece enters. Each `REPLACE_FIELDS` call names just the fields that change.
 
 A complete row contains ten distinct tiles and exactly one at column zero. A running sum counts those column-zero tiles from the floor up. Adding that count to each surviving tile's row number moves it down. The query checks the next spawn against these new positions before publishing the board and score.
 
