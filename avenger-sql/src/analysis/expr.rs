@@ -4007,46 +4007,62 @@ impl Pass<'_> {
             ok = false;
         }
         if let Some(list) = &list {
-            if concat_arrays && over.is_some() {
-                if let Some(order) = list.order_by() {
-                    self.error(
-                        order.range(),
-                        "ORDER BY in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
-                    );
-                    ok = false;
+            match &over {
+                // The order of a window is in its `OVER`, and a frame takes no limit and no
+                // `HAVING`.
+                Some(_) => {
+                    if let Some(order) = list.order_by() {
+                        self.report(
+                            order.range(),
+                            "ORDER BY in arguments is not supported on analytic functions",
+                        )
+                        .help("write the order in the window, as `OVER (ORDER BY ...)`");
+                        ok = false;
+                    }
+                    if let Some(limit) = list.call_limit() {
+                        self.error(
+                            limit.range(),
+                            "LIMIT in arguments is not supported on analytic functions",
+                        );
+                        ok = false;
+                    }
+                    if let Some(having) = list.having_clause() {
+                        self.error(
+                            having.syntax().text_range(),
+                            "HAVING modifier is not supported on analytic functions",
+                        );
+                        ok = false;
+                    }
                 }
-                if let Some(limit) = list.call_limit() {
-                    self.error(
-                        limit.range(),
-                        "LIMIT in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
-                    );
-                    ok = false;
+                None => {
+                    if list.order_by().is_some() && !clauses.order_by {
+                        self.error(
+                            range,
+                            format!("{fname} does not support ORDER BY in arguments"),
+                        );
+                        ok = false;
+                    }
+                    if list.having_clause().is_some() && !clauses.having {
+                        self.error(
+                            range,
+                            format!("{fname} does not support HAVING MAX or HAVING MIN"),
+                        );
+                        ok = false;
+                    }
+                    if list.call_limit().is_some() && !clauses.limit {
+                        self.error(
+                            range,
+                            if function.kind == library::FunctionKind::Scalar {
+                                format!("{fname} does not support LIMIT in arguments")
+                            } else {
+                                format!(
+                                    "Aggregate function {fname} does not support LIMIT in arguments"
+                                )
+                            },
+                        );
+                        ok = false;
+                    }
                 }
-            }
-            if list.order_by().is_some() && !clauses.order_by {
-                self.error(
-                    range,
-                    format!("{fname} does not support ORDER BY in arguments"),
-                );
-                ok = false;
-            }
-            if list.having_clause().is_some() && (!clauses.having || over.is_some()) {
-                self.error(
-                    range,
-                    format!("{fname} does not support HAVING MAX or HAVING MIN"),
-                );
-                ok = false;
-            }
-            if list.call_limit().is_some() && !clauses.limit {
-                self.error(
-                    range,
-                    if function.kind == library::FunctionKind::Scalar {
-                        format!("{fname} does not support LIMIT in arguments")
-                    } else {
-                        format!("Aggregate function {fname} does not support LIMIT in arguments")
-                    },
-                );
-                ok = false;
             }
             if let (Some(condition), false) = (list.call_where(), clauses.where_modifier) {
                 let message = match function.kind {

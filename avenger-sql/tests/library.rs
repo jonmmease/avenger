@@ -198,6 +198,53 @@ fn calls_bind_their_arguments_as_googlesql_does() {
 }
 
 #[tokio::test]
+async fn an_order_a_limit_or_a_having_in_the_arguments_of_a_window_is_an_error() {
+    // GoogleSQL's errors of these calls, from `execute_query`.
+    let cases = [
+        (
+            "ARRAY_AGG(1 ORDER BY 1) OVER ()",
+            "ORDER BY in arguments is not supported on analytic functions",
+        ),
+        (
+            "STRING_AGG('a' ORDER BY 'a') OVER ()",
+            "ORDER BY in arguments is not supported on analytic functions",
+        ),
+        (
+            "ARRAY_CONCAT_AGG([1] ORDER BY [1]) OVER ()",
+            "ORDER BY in arguments is not supported on analytic functions",
+        ),
+        (
+            "ARRAY_AGG(1 LIMIT 1) OVER ()",
+            "LIMIT in arguments is not supported on analytic functions",
+        ),
+        (
+            "ARRAY_AGG(1 HAVING MAX 1) OVER ()",
+            "HAVING modifier is not supported on analytic functions",
+        ),
+    ];
+    for (text, message) in cases {
+        let errors = pass::value(text).await.expect_err(text);
+        assert!(
+            errors.iter().any(|error| error.contains(message)),
+            "{text}: {errors:?}"
+        );
+    }
+    // A function that takes none of them in its arguments has the one error of the window.
+    for text in [
+        "SUM(1 ORDER BY 1) OVER ()",
+        "SUM(1 LIMIT 1) OVER ()",
+        "SUM(1 HAVING MAX 1) OVER ()",
+    ] {
+        let errors = pass::value(text).await.expect_err(text);
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+        assert!(
+            errors[0].contains("analytic functions"),
+            "{text}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn formats_and_parses_fail_with_googlesqls_errors() {
     // GoogleSQL's errors of these calls, from `execute_query`.
     let cases = [
