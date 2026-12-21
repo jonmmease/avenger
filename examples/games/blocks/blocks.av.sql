@@ -409,8 +409,8 @@ CREATE TABLE static_cards (x FLOAT64, y FLOAT64, w FLOAT64, h FLOAT64) AS (
             STRUCT(16.0, 206.0, 98.0, 56.0),
             STRUCT(16.0, 272.0, 98.0, 56.0),
             STRUCT(16.0, 338.0, 98.0, 56.0),
-            STRUCT(366.0, 40.0, 98.0, 228.0),
-            STRUCT(366.0, 282.0, 98.0, 198.0),
+            STRUCT(366.0, 40.0, 98.0, 86.0),
+            STRUCT(366.0, 140.0, 98.0, 198.0),
         ],
     ) AS c
     |> SELECT c.x, c.y, c.w, c.h
@@ -450,23 +450,23 @@ CREATE TABLE static_labels (
             STRUCT('center', 'LEVEL', 65.0, 290.0, 10.0, '#64748b'),
             STRUCT('center', 'LINES', 65.0, 356.0, 10.0, '#64748b'),
             STRUCT('center', 'NEXT', 415.0, 56.0, 10.0, '#64748b'),
-            STRUCT('center', 'CONTROLS', 415.0, 300.0, 10.0, '#64748b'),
-            STRUCT('left', '← →', 374.0, 322.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Move', 456.0, 322.0, 9.5, '#e2e8f0'),
-            STRUCT('left', '↓', 374.0, 340.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Soft drop', 456.0, 340.0, 9.5, '#e2e8f0'),
-            STRUCT('left', 'Space', 374.0, 358.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Hard drop', 456.0, 358.0, 9.5, '#e2e8f0'),
-            STRUCT('left', '↑ / X', 374.0, 376.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Rotate CW', 456.0, 376.0, 9.5, '#e2e8f0'),
-            STRUCT('left', 'Z', 374.0, 394.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Rotate CCW', 456.0, 394.0, 9.5, '#e2e8f0'),
-            STRUCT('left', 'C / Tab', 374.0, 412.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Hold', 456.0, 412.0, 9.5, '#e2e8f0'),
-            STRUCT('left', 'P', 374.0, 430.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Pause', 456.0, 430.0, 9.5, '#e2e8f0'),
-            STRUCT('left', 'R', 374.0, 448.0, 9.5, '#94a3b8'),
-            STRUCT('right', 'Restart', 456.0, 448.0, 9.5, '#e2e8f0'),
+            STRUCT('center', 'CONTROLS', 415.0, 158.0, 10.0, '#64748b'),
+            STRUCT('left', '← →', 374.0, 180.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Move', 456.0, 180.0, 9.5, '#e2e8f0'),
+            STRUCT('left', '↓', 374.0, 198.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Soft drop', 456.0, 198.0, 9.5, '#e2e8f0'),
+            STRUCT('left', 'Space', 374.0, 216.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Hard drop', 456.0, 216.0, 9.5, '#e2e8f0'),
+            STRUCT('left', '↑ / X', 374.0, 234.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Rotate CW', 456.0, 234.0, 9.5, '#e2e8f0'),
+            STRUCT('left', 'Z', 374.0, 252.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Rotate CCW', 456.0, 252.0, 9.5, '#e2e8f0'),
+            STRUCT('left', 'C / Tab', 374.0, 270.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Hold', 456.0, 270.0, 9.5, '#e2e8f0'),
+            STRUCT('left', 'P', 374.0, 288.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Pause', 456.0, 288.0, 9.5, '#e2e8f0'),
+            STRUCT('left', 'R', 374.0, 306.0, 9.5, '#94a3b8'),
+            STRUCT('right', 'Restart', 456.0, 306.0, 9.5, '#e2e8f0'),
         ],
     ) AS l
     |> SELECT l.align, l.label, l.x, l.y, l.size, l.fill
@@ -1352,11 +1352,11 @@ BEGIN
                )
             |> UNION ALL (
                 FROM queue AS q
-                |> WHERE q.idx < 3
+                |> WHERE q.idx = 0
                 |> JOIN tetromino_vis AS t ON t.kind = q.kind AND t.rot = 0
                 |> SELECT
                     415.0 + (t.dx - t.cx) * pcell + 0.6 AS x,
-                    98.0 + q.idx * 64.0 + (t.dy - t.cy) * pcell + 0.6 AS y,
+                    92.0 + (t.dy - t.cy) * pcell + 0.6 AS y,
                     pcell - 1.2 AS sz,
                     t.fill AS fill,
                     t.hi AS hi,
