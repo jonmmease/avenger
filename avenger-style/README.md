@@ -172,7 +172,7 @@ A selector that names an element outside the style tree is an error, as is an at
 
 The checks of elements, attributes, and focus apply to each alternative of `:is()` and `:where()` with the rest of its compound selector, and to a nested rule with its parent in place of `&`, so `title { &[type=bar] { ... } }` is an error, as `title[type=bar]` is, and so is `title { &:focus-visible { ... } }`.
 
-The language does not support pseudo-elements, `:empty`, `:focus`, `:link`, `:checked` or namespaces. Use `:focus-visible` for the focus outline.
+The language does not support pseudo-elements, `:empty`, `:focus`, `:link`, or namespaces. Use `:focus-visible` for the focus outline.
 
 ### Pointer and keyboard feedback
 
