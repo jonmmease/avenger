@@ -1236,6 +1236,33 @@ async fn baked_masks_validate_the_mode_at_each_execution() {
 }
 
 #[tokio::test]
+async fn the_aggregates_of_geometries_run_in_a_baked_session() {
+    let batches = baked_rows(
+        "FROM UNNEST([3, 1, 2]) AS i
+         |> EXTEND ST_Point(i, i) AS p
+         |> EXTEND ST_AsText(ST_Extent(p) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW))
+              AS box
+         |> AGGREGATE ST_AsText(ST_MakeLine_Agg(p ORDER BY i)) AS line,
+            ST_AsText(ST_Collect_Agg(p ORDER BY i DESC)) AS parts,
+            CAST(ST_Area(ST_Union_Agg(ST_Buffer(p, 1, 'endcap=square'))) AS STRING) AS area,
+            STRING_AGG(box, ' ' ORDER BY i) AS boxes",
+    )
+    .await;
+    let row: Vec<_> = (batches[0].columns().iter())
+        .map(|c| pass::values::literal(c, 0).to_string())
+        .collect();
+    assert_eq!(
+        row,
+        [
+            "'LINESTRING(1 1,2 2,3 3)'",
+            "'MULTIPOINT((3 3),(2 2),(1 1))'",
+            "'10'",
+            "'POINT(1 1) POLYGON((1 1,1 2,2 2,2 1,1 1)) POLYGON((2 2,2 3,3 3,3 2,2 2))'",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_geometry_functions_run_in_a_baked_session() {
     let batches = baked_rows(
         "FROM UNNEST([1.0]) AS d
