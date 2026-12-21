@@ -156,6 +156,7 @@ layout.listbox {
   height: 144px;
   border-radius: 6px;
   background: env(background, white);
+  border-width: 1px;
   border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, transparent);
   padding: 3px 4px;
   max-height: 214px;

@@ -150,6 +150,7 @@ pub struct Select {
     background: Color,
     accent: Color,
     radius: f32,
+    border_width: f32,
 }
 
 fn rect([x, y, w, h]: Bounds, fill: Color, stroke: Color, width: f32, radius: f32) -> SceneMark {
@@ -239,6 +240,7 @@ impl Select {
                 .color(BorderColor)
                 .unwrap_or([0.18, 0.45, 0.75, 1.]),
             radius: padding(style, BorderRadius),
+            border_width: padding(popup, BorderWidth),
             inset: padding(popup, PaddingLeft),
             left: padding(option, PaddingLeft),
         }
@@ -294,6 +296,28 @@ impl Select {
         let i = self.tops.partition_point(|&top| top <= y).checked_sub(1)?;
         (y < self.tops[i] + self.height && !self.menu.options[i].disabled).then_some(i)
     }
+    /// Return `(y_offset, height)` of the scrollbar thumb within a viewport of `size`.
+    pub fn scrollbar_thumb(&self, size: f32, scroll: f32) -> Option<(f32, f32)> {
+        if self.extent <= size || size <= 0. {
+            return None;
+        }
+        let thumb = (size * size / self.extent).max(18.).min(size);
+        let track = (size - thumb).max(0.);
+        let max_scroll = (self.extent - size).max(1.);
+        Some((track * (scroll / max_scroll).clamp(0., 1.), thumb))
+    }
+    /// Map a thumb top offset within `size` back to a clamped scroll offset.
+    pub fn scroll_for_thumb(&self, size: f32, offset: f32) -> f32 {
+        let Some((_, thumb)) = self.scrollbar_thumb(size, 0.) else {
+            return 0.;
+        };
+        let max_scroll = (self.extent - size).max(0.);
+        let track = size - thumb;
+        if track <= 0. {
+            return 0.;
+        }
+        (offset / track * max_scroll).clamp(0., max_scroll)
+    }
     pub fn paint(
         &self,
         list: Bounds,
@@ -306,7 +330,19 @@ impl Select {
         let [_, top, _, size] = list;
         let mut marks = Vec::new();
         if self.inline {
-            marks.push(rect(list, self.background, [0.; 4], 0., self.radius));
+            let bw = self.border_width;
+            let frame = if bw > 0. {
+                [x + bw / 2., top + bw / 2., w - bw, size - bw]
+            } else {
+                list
+            };
+            marks.push(rect(
+                frame,
+                self.background,
+                if bw > 0. { self.divider } else { [0.; 4] },
+                bw,
+                (self.radius - bw / 2.).max(0.),
+            ));
         } else if top < y + h - 0.01 && top + size > y + 0.01 {
             marks.push(rect(
                 [x + 1., top + 1., w - 2., size - 2.],
@@ -433,14 +469,9 @@ impl Select {
                 style.color,
             ));
         }
-        if self.extent > size {
+        if let Some((thumb_y, thumb_h)) = self.scrollbar_thumb(size, scroll) {
             add(rect(
-                [
-                    x + w - 7.,
-                    top + size * scroll / self.extent,
-                    3.,
-                    size * size / self.extent,
-                ],
+                [x + w - 7., top + thumb_y, 3., thumb_h],
                 alpha(self.foreground, 0.5),
                 [0.; 4],
                 0.,

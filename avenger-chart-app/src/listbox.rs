@@ -308,7 +308,7 @@ pub(crate) fn claims(state: &ChartAppState, event: &E) -> bool {
                                 K::Space | K::Enter | K::ArrowUp | K::ArrowDown | K::Home | K::End,
                             )
                             | Key::Character(_) => true,
-                            Key::Named(K::Escape) => open,
+                            Key::Named(K::Escape) => open || p.press.is_some(),
                             Key::Named(K::PageUp | K::PageDown) => p.open.is_some(),
                             _ => false,
                         })
@@ -367,16 +367,17 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
                 let o = state.popup.open.as_mut().unwrap();
                 o.hover = o.field.hit(pos[1] - list.unwrap()[1] + o.scroll);
                 let [x, y, w, h] = list.unwrap();
-                if pos[0] >= x + w - 10. && o.field.extent > h {
-                    let thumb = h * h / o.field.extent;
-                    let offset = pos[1] - y - o.scroll * h / o.field.extent;
+                if let Some((thumb_y, thumb)) = (pos[0] >= x + w - 10.)
+                    .then(|| o.field.scrollbar_thumb(h, o.scroll))
+                    .flatten()
+                {
+                    let offset = pos[1] - y - thumb_y;
                     let grab = if (0.0..=thumb).contains(&offset) {
                         offset
                     } else {
                         thumb / 2.
                     };
-                    o.scroll =
-                        ((pos[1] - y - grab) * o.field.extent / h).clamp(0., o.field.extent - h);
+                    o.scroll = o.field.scroll_for_thumb(h, pos[1] - y - grab);
                     press = Press::Scroll(grab);
                     o.hover = None;
                 } else if let Some(i) = o.hover {
@@ -429,8 +430,7 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
         E::CursorMoved(e) => {
             if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
                 if let Some(Press::Scroll(grab)) = state.popup.press {
-                    o.scroll = ((e.position[1] - b[1] - grab) * o.field.extent / b[3])
-                        .clamp(0., (o.field.extent - b[3]).max(0.));
+                    o.scroll = o.field.scroll_for_thumb(b[3], e.position[1] - b[1] - grab);
                     return true;
                 }
                 o.hover = if contains(b, e.position) {
@@ -469,7 +469,9 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             }
             let activate = matches!(e.key, Key::Named(K::Enter | K::Space) | Key::Character(' '));
             if e.key == Key::Named(K::Escape) {
-                state.popup.open = None;
+                if state.popup.is_open() {
+                    state.popup.open = None;
+                }
             } else if !(activate && e.repeat) {
                 if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
                     if activate {
