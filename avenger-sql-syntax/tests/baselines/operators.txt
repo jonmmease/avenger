@@ -1,6 +1,6 @@
-SCRIPT@0..1301
+SCRIPT@0..1439
   WHITESPACE@0..1 "\n"
-  QUERY@1..1300
+  QUERY@1..1438
     FROM_CLAUSE@1..36
       FROM_KW@1..5 "FROM"
       WHITESPACE@5..6 " "
@@ -917,4 +917,109 @@ SCRIPT@0..1301
         SUBPIPELINE@1298..1300
           L_PAREN@1298..1299 "("
           R_PAREN@1299..1300 ")"
-  WHITESPACE@1300..1301 "\n"
+    WHITESPACE@1300..1301 "\n"
+    PIPE_SET@1301..1321
+      PIPE@1301..1303 "|>"
+      WHITESPACE@1303..1304 " "
+      SET_KW@1304..1307 "SET"
+      WHITESPACE@1307..1308 " "
+      ASSIGNMENT@1308..1321
+        COLUMN_ALIAS@1308..1317
+          COLUMN_KW@1308..1314 "COLUMN"
+          L_PAREN@1314..1315 "("
+          NAME_REF@1315..1316
+            WORD@1315..1316 "v"
+          R_PAREN@1316..1317 ")"
+        WHITESPACE@1317..1318 " "
+        EQ@1318..1319 "="
+        WHITESPACE@1319..1320 " "
+        LITERAL@1320..1321
+          INTEGER@1320..1321 "1"
+    WHITESPACE@1321..1322 "\n"
+    PIPE_DROP@1322..1339
+      PIPE@1322..1324 "|>"
+      WHITESPACE@1324..1325 " "
+      DROP_KW@1325..1329 "DROP"
+      WHITESPACE@1329..1330 " "
+      COLUMN_ALIAS@1330..1339
+        COLUMN_KW@1330..1336 "COLUMN"
+        L_PAREN@1336..1337 "("
+        NAME_REF@1337..1338
+          WORD@1337..1338 "v"
+        R_PAREN@1338..1339 ")"
+    WHITESPACE@1339..1340 "\n"
+    PIPE_RENAME@1340..1364
+      PIPE@1340..1342 "|>"
+      WHITESPACE@1342..1343 " "
+      RENAME_KW@1343..1349 "RENAME"
+      WHITESPACE@1349..1350 " "
+      RENAME_ITEM@1350..1364
+        COLUMN_ALIAS@1350..1359
+          COLUMN_KW@1350..1356 "COLUMN"
+          L_PAREN@1356..1357 "("
+          NAME_REF@1357..1358
+            WORD@1357..1358 "v"
+          R_PAREN@1358..1359 ")"
+        WHITESPACE@1359..1360 " "
+        AS_KW@1360..1362 "AS"
+        WHITESPACE@1362..1363 " "
+        NAME@1363..1364
+          WORD@1363..1364 "w"
+    WHITESPACE@1364..1365 "\n"
+    PIPE_SELECT@1365..1401
+      PIPE@1365..1367 "|>"
+      WHITESPACE@1367..1368 " "
+      SELECT_KW@1368..1374 "SELECT"
+      WHITESPACE@1374..1375 " "
+      WILDCARD@1375..1401
+        STAR@1375..1376 "*"
+        WHITESPACE@1376..1377 " "
+        REPLACE_LIST@1377..1401
+          REPLACE_KW@1377..1384 "REPLACE"
+          WHITESPACE@1384..1385 " "
+          L_PAREN@1385..1386 "("
+          REPLACE_ITEM@1386..1400
+            LITERAL@1386..1387
+              INTEGER@1386..1387 "1"
+            WHITESPACE@1387..1388 " "
+            AS_KW@1388..1390 "AS"
+            WHITESPACE@1390..1391 " "
+            COLUMN_ALIAS@1391..1400
+              COLUMN_KW@1391..1397 "COLUMN"
+              L_PAREN@1397..1398 "("
+              NAME_REF@1398..1399
+                WORD@1398..1399 "v"
+              R_PAREN@1399..1400 ")"
+          R_PAREN@1400..1401 ")"
+    WHITESPACE@1401..1402 "\n"
+    PIPE_UNPIVOT@1402..1438
+      PIPE@1402..1404 "|>"
+      WHITESPACE@1404..1405 " "
+      UNPIVOT_CLAUSE@1405..1438
+        UNPIVOT_KW@1405..1412 "UNPIVOT"
+        WHITESPACE@1412..1413 " "
+        L_PAREN@1413..1414 "("
+        PATH_LIST@1414..1415
+          PATH@1414..1415
+            NAME_REF@1414..1415
+              WORD@1414..1415 "a"
+        WHITESPACE@1415..1416 " "
+        FOR_KW@1416..1419 "FOR"
+        WHITESPACE@1419..1420 " "
+        PATH@1420..1421
+          NAME_REF@1420..1421
+            WORD@1420..1421 "b"
+        WHITESPACE@1421..1422 " "
+        IN_KW@1422..1424 "IN"
+        WHITESPACE@1424..1425 " "
+        L_PAREN@1425..1426 "("
+        UNPIVOT_ITEM@1426..1436
+          COLUMN_ALIAS@1426..1436
+            COLUMNS_KW@1426..1433 "COLUMNS"
+            L_PAREN@1433..1434 "("
+            NAME_REF@1434..1435
+              WORD@1434..1435 "v"
+            R_PAREN@1435..1436 ")"
+        R_PAREN@1436..1437 ")"
+        R_PAREN@1437..1438 ")"
+  WHITESPACE@1438..1439 "\n"

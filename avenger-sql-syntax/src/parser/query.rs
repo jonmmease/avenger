@@ -714,6 +714,11 @@ impl Parser<'_> {
         true
     }
 
+    /// Whether the current tokens start `COLUMN(...)` or `COLUMNS(...)`.
+    pub(super) fn at_column_selector(&self) -> bool {
+        (self.keyword_at(0, "COLUMN") || self.keyword_at(0, "COLUMNS")) && self.nth(1) == L_PAREN
+    }
+
     /// A column of a pipe `SET`, `DROP` or `RENAME`, which names it alone. As GoogleSQL does, a
     /// path is an error at its start, and its fields go in an `ERROR` node.
     fn column_name(&mut self, operator: &str) {
@@ -1021,7 +1026,11 @@ impl Parser<'_> {
                 self.comma_list_until(
                     |p| {
                         let marker = p.start();
-                        p.column_name("SET");
+                        if p.at_column_selector() {
+                            p.column_alias();
+                        } else {
+                            p.column_name("SET");
+                        }
                         p.expect(EQ, "`=`");
                         p.expr();
                         marker.complete(p, ASSIGNMENT);
@@ -1038,6 +1047,7 @@ impl Parser<'_> {
                         true => {
                             p.primary();
                         }
+                        false if p.at_column_selector() => p.column_alias(),
                         false => p.column_name("DROP"),
                     },
                     Self::at_operator_end,
@@ -1049,9 +1059,17 @@ impl Parser<'_> {
                 self.comma_list_until(
                     |p| {
                         let marker = p.start();
-                        p.column_name("RENAME");
+                        if p.at_column_selector() {
+                            p.column_alias();
+                        } else {
+                            p.column_name("RENAME");
+                        }
                         p.eat_keyword("AS");
-                        p.name(NameRole::Alias);
+                        if p.at_column_selector() {
+                            p.column_alias();
+                        } else {
+                            p.name(NameRole::Alias);
+                        }
                         marker.complete(p, RENAME_ITEM);
                     },
                     Self::at_operator_end,
@@ -1271,7 +1289,11 @@ impl Parser<'_> {
                     let item = p.start();
                     p.expr();
                     p.expect_keyword("AS");
-                    p.name(NameRole::Alias);
+                    if p.at_column_selector() {
+                        p.column_alias();
+                    } else {
+                        p.name(NameRole::Alias);
+                    }
                     item.complete(p, REPLACE_ITEM);
                 },
                 false,
@@ -1845,7 +1867,11 @@ impl Parser<'_> {
             p.paren_list(
                 |p| {
                     let item = p.start();
-                    p.path_or_paths(NameRole::Column);
+                    if p.at_column_selector() {
+                        p.column_alias();
+                    } else {
+                        p.path_or_paths(NameRole::Column);
+                    }
                     let has_as = p.eat_keyword("AS");
                     match p.current() {
                         STRING | INTEGER => {

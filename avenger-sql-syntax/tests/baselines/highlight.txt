@@ -71,3 +71,11 @@
 1256..1257 "u" Name(Table)
 1275..1276 "a" Name(Column)
 1283..1288 "total" Name(Alias) definition
+1315..1316 "v" Name(Parameter)
+1337..1338 "v" Name(Parameter)
+1357..1358 "v" Name(Parameter)
+1363..1364 "w" Name(Alias) definition
+1398..1399 "v" Name(Parameter)
+1414..1415 "a" Name(Column) definition
+1420..1421 "b" Name(Column) definition
+1434..1435 "v" Name(Parameter)

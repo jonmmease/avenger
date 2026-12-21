@@ -1248,7 +1248,18 @@ FROM summarize(keys => [region], measure => units, src => TABLE sales);
 
 A pipe binds the first table parameter. In either call, positional arguments precede named arguments. A selector takes an unqualified identifier from the named relation. `COLUMNS` also accepts a list of identifiers, in order, with no repetitions. The optional type applies to each read. It leaves the source columns unchanged.
 
-Use `measure` or `COLUMN(measure)` to read the selected field. Caller column names are unavailable in the body, even when qualified as `src.measure`. Use `src.*` to forward the whole row. A name the body introduces, as in `SELECT measure AS amount`, is available by name in later operators. Selector parameters take precedence over local names. Use a distinct alias for a local column. `keys` or `COLUMNS(keys)` expands in `SELECT`, `GROUP BY`, `PARTITION BY` and `ORDER BY`. An empty list contributes no keys. Use the explicit spelling in `USING` and `SELECT * EXCEPT`. Join two different table arguments with `ON` and a selector for each side. A selector follows a direct read through a rename. Dropping it and creating a new field with the same name makes the selector invalid.
+Use `measure` or `COLUMN(measure)` to read the selected field. Caller column names are unavailable in the body, even when qualified as `src.measure`. Use `src.*` to forward the whole row. A name the body introduces, as in `SELECT measure AS amount`, is available by name in later operators. Selector parameters take precedence over local names. Use a distinct alias for a local column. `keys` or `COLUMNS(keys)` expands in `SELECT`, `GROUP BY`, `PARTITION BY` and `ORDER BY`. An empty list contributes no keys. Use the explicit spelling in `USING`, `SELECT * EXCEPT`, `SELECT * REPLACE`, pipe `SET`, pipe `DROP`, pipe `RENAME` and the `IN` list of an `UNPIVOT`: bare names in those positions refer only to columns the body introduced. `DROP` and `UNPIVOT` take both `COLUMN(k)` and `COLUMNS(ks)`; `SET`, `RENAME` and `REPLACE` take `COLUMN(k)` only. The right side of `RENAME` takes a name or `COLUMN(out)`. In `UNPIVOT`, an unlabeled selector column takes the caller's column name as its label, and a label after `COLUMNS(ks)` is an error. Assigning or replacing through a typed selector coerces the value to that type. Join two different table arguments with `ON` and a selector for each side. A selector follows a direct read through a rename, and a column changed through its selector in `SET`, `REPLACE` or `RENAME` stays the column of that selector for later operators. Dropping it and creating a new field with the same name makes the selector invalid.
+
+```sql
+IMPORT MODULE fixture.*;
+CREATE TABLE FUNCTION scale(src ANY TABLE, measure COLUMN<FLOAT64> OF src, factor FLOAT64) AS (
+    FROM src
+    |> SET COLUMN(measure) = measure * factor
+    |> WHERE measure > 0
+);
+
+FROM sales |> CALL scale(units, 2.0);
+```
 
 ```sql
 IMPORT MODULE fixture.*;

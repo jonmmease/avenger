@@ -355,10 +355,79 @@ impl Pass<'_> {
             .and_then(|path| path.names())
             .and_then(|names| names.last().cloned())
             .unwrap_or_default();
+        let decode_label = |pass: &mut Self, literal: ast::Literal| match literal.kind() {
+            Some(LiteralKind::String) => literal
+                .string_value()
+                .map(|text| pass.string_literal(&text)),
+            Some(LiteralKind::Int) => Some(Expr::Literal(
+                ScalarValue::Int64(literal.int_value().and_then(|v| i64::try_from(v).ok())),
+                None,
+            )),
+            _ => {
+                pass.error(
+                    literal.syntax().text_range(),
+                    "The label of an UNPIVOT column group is a string or an integer literal",
+                );
+                None
+            }
+        };
         let mut ok = true;
         let mut groups: Vec<(Vec<Expr>, Expr, TextRange)> = Vec::new();
+        let col_refs: Vec<&Col> = rows.columns.iter().collect();
         for item in clause.unpivot_items() {
             let at = item.syntax().text_range();
+            if let Some(alias) = item.column_alias() {
+                let Some(resolved) = self.resolve_column_alias(&alias, &col_refs, true, false)
+                else {
+                    ok = false;
+                    continue;
+                };
+                if alias.columns_kw().is_some() {
+                    if let Some(literal) = item.literal() {
+                        self.error(
+                            literal.syntax().text_range(),
+                            "COLUMNS in UNPIVOT cannot take a label",
+                        );
+                        ok = false;
+                        continue;
+                    }
+                }
+                if value_names.len() != 1 && ok {
+                    self.error(
+                        at,
+                        "The number of output value columns does not match the number of columns in each column group of the UNPIVOT IN clause",
+                    );
+                    ok = false;
+                    continue;
+                }
+                let explicit_label = match item.literal() {
+                    Some(literal) => match decode_label(self, literal) {
+                        Some(label) => Some(label),
+                        None => {
+                            ok = false;
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                for entry in resolved {
+                    let mut expr = Expr::Column(entry.col.column);
+                    if let Some(ty) = &entry.ty {
+                        match self.value_of(expr, ty, alias.range(), Scope::of(&rows, "UNPIVOT")) {
+                            Some(coerced) => expr = coerced,
+                            None => {
+                                ok = false;
+                                continue;
+                            }
+                        }
+                    }
+                    let label = explicit_label
+                        .clone()
+                        .unwrap_or_else(|| self.string_literal(&entry.col.name));
+                    groups.push((vec![expr], label, at));
+                }
+                continue;
+            }
             let mut columns = Vec::new();
             let mut names = Vec::new();
             for path in item.path_list().iter().flat_map(|list| list.paths()) {
@@ -380,20 +449,9 @@ impl Pass<'_> {
                 ok = false;
             }
             let label = match item.literal() {
-                Some(literal) => match literal.kind() {
-                    Some(LiteralKind::String) => match literal.string_value() {
-                        Some(text) => self.string_literal(&text),
-                        None => {
-                            ok = false;
-                            continue;
-                        }
-                    },
-                    Some(LiteralKind::Int) => Expr::Literal(
-                        ScalarValue::Int64(literal.int_value().and_then(|v| i64::try_from(v).ok())),
-                        None,
-                    ),
-                    _ => {
-                        self.error(literal.syntax().text_range(), "The label of an UNPIVOT column group is a string or an integer literal");
+                Some(literal) => match decode_label(self, literal) {
+                    Some(label) => label,
+                    None => {
                         ok = false;
                         continue;
                     }
@@ -401,6 +459,10 @@ impl Pass<'_> {
                 None => self.string_literal(&names.join("_")),
             };
             groups.push((columns, label, at));
+        }
+        if ok && groups.is_empty() {
+            self.error(range, "UNPIVOT IN clause must select at least one column");
+            ok = false;
         }
         let mut output_names: Vec<String> = Vec::new();
         let read: HashSet<Column> = (groups.iter())

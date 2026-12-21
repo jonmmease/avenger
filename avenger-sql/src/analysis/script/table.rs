@@ -497,10 +497,24 @@ impl Columns {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedSelector {
+    pub index: usize,
+    pub col: Col,
+    pub ty: Option<Ty>,
+}
+
 impl Pass<'_> {
     pub(crate) fn column_alias(&mut self, alias: &ast::ColumnAlias) -> Option<String> {
         let id = alias.name_ref()?;
         let name = id.text()?;
+        if alias.columns_kw().is_some() {
+            self.error(
+                alias.range(),
+                format!("COLUMN({name}) requires a bound output name or a single column"),
+            );
+            return None;
+        }
         match self.table_columns.lookup(&name) {
             Some(Binding::Columns {
                 many: false,
@@ -552,9 +566,11 @@ impl Pass<'_> {
             );
             return None;
         }
-        let mut items = Vec::new();
+        let source = *source;
+        let fields = fields.clone();
+        let mut items = Vec::with_capacity(fields.len());
         for field in fields {
-            let origin = (self.bodies, *source, field.index);
+            let origin = (self.bodies, source, field.index);
             let mut candidates = scope.columns.iter().filter(|c| c.has_input(origin));
             let Some(col) = candidates.next() else {
                 self.error(
@@ -572,11 +588,89 @@ impl Pass<'_> {
             }
             let mut expr = Expr::Column(col.column.clone());
             if let Some(ty) = &field.ty {
-                expr = self.coerce_to(expr, ty, scope)?;
+                expr = self.value_of(expr, ty, e.range(), scope)?;
             }
-            items.push((field.name.clone(), expr));
+            items.push((field.name, expr));
         }
         Some(items)
+    }
+
+    pub(crate) fn resolve_column_alias(
+        &mut self,
+        alias: &ast::ColumnAlias,
+        cols: &[&Col],
+        allow_many: bool,
+        using: bool,
+    ) -> Option<Vec<ResolvedSelector>> {
+        let name = alias.name_ref()?.text()?;
+        let Some(Binding::Columns {
+            fields,
+            source,
+            many,
+        }) = self.table_columns.lookup(&name)
+        else {
+            self.error(alias.range(), "Expected a column selector");
+            return None;
+        };
+        if *many != alias.columns_kw().is_some() || (!allow_many && *many) {
+            self.error(
+                alias.range(),
+                "COLUMN and COLUMNS must match the declared selector cardinality",
+            );
+            return None;
+        }
+        let mut resolved = Vec::with_capacity(fields.len());
+        for f in fields {
+            let mut matches = cols
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.has_input((self.bodies, *source, f.index)));
+            let Some((index, first)) = matches.next() else {
+                self.error(
+                    alias.range(),
+                    format!("Selected column {} is no longer available", f.name),
+                );
+                return None;
+            };
+            // USING matches a name across join inputs. Other clauses must identify
+            // one particular column even when both names are identical.
+            if matches.any(|(_, c)| !using || !c.name.eq_ignore_ascii_case(&first.name)) {
+                self.error(
+                    alias.range(),
+                    format!("Selected column {} is ambiguous", f.name),
+                );
+                return None;
+            }
+            if using
+                && cols.iter().any(|col| {
+                    col.selector_only()
+                        && col.name.eq_ignore_ascii_case(&first.name)
+                        && !col.has_input((self.bodies, *source, f.index))
+                })
+            {
+                self.error(
+                    alias.range(),
+                    "Join different table arguments with ON and a selector for each input",
+                );
+                return None;
+            }
+            resolved.push(ResolvedSelector {
+                index,
+                col: (*first).clone(),
+                ty: f.ty.clone(),
+            });
+        }
+        Some(resolved)
+    }
+
+    pub(crate) fn resolve_single_column_alias(
+        &mut self,
+        alias: &ast::ColumnAlias,
+        cols: &[&Col],
+    ) -> Option<ResolvedSelector> {
+        self.resolve_column_alias(alias, cols, false, false)?
+            .into_iter()
+            .next()
     }
 
     pub(crate) fn column_names(
@@ -592,61 +686,8 @@ impl Pass<'_> {
                 continue;
             }
             let alias = ast::ColumnAlias::cast(node)?;
-            let name = alias.name_ref()?.text()?;
-            let Some(Binding::Columns {
-                fields,
-                source,
-                many,
-            }) = self.table_columns.lookup(&name)
-            else {
-                self.error(alias.range(), "Expected a column selector");
-                return None;
-            };
-            if *many != alias.columns_kw().is_some() {
-                self.error(
-                    alias.range(),
-                    "COLUMN and COLUMNS must match the declared selector cardinality",
-                );
-                return None;
-            }
-            for f in fields {
-                let mut matches = cols
-                    .iter()
-                    .filter(|c| c.has_input((self.bodies, *source, f.index)));
-                let Some(first) = matches.next() else {
-                    self.error(
-                        alias.range(),
-                        format!("Selected column {} is no longer available", f.name),
-                    );
-                    return None;
-                };
-                // USING matches a name across join inputs. EXCEPT must identify
-                // one particular column even when both names are identical.
-                if matches.any(|c| !using || !c.name.eq_ignore_ascii_case(&first.name)) {
-                    self.error(
-                        alias.range(),
-                        format!("Selected column {} is ambiguous", f.name),
-                    );
-                    return None;
-                }
-                if using
-                    && cols.iter().any(|col| {
-                        col.selector_only()
-                            && col.name.eq_ignore_ascii_case(&first.name)
-                            && !col.has_input((self.bodies, *source, f.index))
-                    })
-                {
-                    self.error(
-                        alias.range(),
-                        "Join different table arguments with ON and a selector for each input",
-                    );
-                    return None;
-                }
-                names.push((
-                    first.name.clone(),
-                    alias.range(),
-                    Some(first.column.clone()),
-                ));
+            for resolved in self.resolve_column_alias(&alias, cols, true, using)? {
+                names.push((resolved.col.name, alias.range(), Some(resolved.col.column)));
             }
         }
         Some(names)
