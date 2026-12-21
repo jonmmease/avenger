@@ -553,7 +553,8 @@ impl ChartAppState {
 
     /// A scrolling host changed the canvas under a stationary pointer. Recheck
     /// CSS on the next refresh without injecting a move into the event log.
-    pub fn set_style_pointer(&mut self, at: [f32; 2]) {
+    /// Pass `None` when the pointer lies outside the chart.
+    pub fn set_style_pointer(&mut self, at: Option<[f32; 2]>) {
         self.interaction.reposition(at);
     }
 

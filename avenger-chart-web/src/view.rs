@@ -492,7 +492,7 @@ struct View {
     entered: Cell<bool>,
     /// Whether a press is focusing the canvas, whose `focus` event is no entry of the Tab key.
     pressing: Cell<bool>,
-    pointer_client: Cell<Option<[f64; 2]>>,
+    pointer_client: Cell<Option<([f64; 2], bool)>>,
     listeners: RefCell<Vec<Listener>>,
     observer: RefCell<Option<Observer>>,
 }
@@ -1069,10 +1069,10 @@ async fn drive(view: Rc<View>) {
         // the canvas at its new size, so the canvas does not show its last frame stretched to
         // that size. The other inputs draw in a frame of the browser.
         if matches!(input, Input::Refresh | Input::Resize(_)) {
-            if let Some(client) = view.pointer_client.get() {
-                core.app
-                    .state_mut()
-                    .set_style_pointer(local_position(&view.canvas, client));
+            if let Some((client, _)) = view.pointer_client.get() {
+                let at = local_in_bounds(&view.canvas, client);
+                view.pointer_client.set(Some((client, at.is_some())));
+                core.app.state_mut().set_style_pointer(at);
             }
         }
         let (changes, mut draws) = match input {
@@ -1405,6 +1405,12 @@ fn local_position(canvas: &HtmlCanvasElement, client: [f64; 2]) -> [f32; 2] {
     )
 }
 
+fn local_in_bounds(canvas: &HtmlCanvasElement, client: [f64; 2]) -> Option<[f32; 2]> {
+    let at = local_position(canvas, client);
+    let [w, h] = [canvas.client_width() as f32, canvas.client_height() as f32];
+    (at[0] >= 0. && at[1] >= 0. && at[0] < w && at[1] < h).then_some(at)
+}
+
 fn focused(canvas: &HtmlCanvasElement) -> bool {
     let active = canvas.owner_document().and_then(|doc| doc.active_element());
     active.is_some_and(|active| active == ***canvas)
@@ -1441,8 +1447,12 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     };
     // Scroll does not bubble. Capture on the document to cover nested scroll containers.
     on("scroll", true, |view, _| {
-        if view.pointer_client.get().is_some() {
-            push(view, Input::Refresh);
+        if let Some((client, was_inside)) = view.pointer_client.get() {
+            let inside = local_in_bounds(&view.canvas, client).is_some();
+            if inside || was_inside {
+                view.pointer_client.set(Some((client, inside)));
+                push(view, Input::Refresh);
+            }
         }
     })?;
     on("pointerdown", false, pointer_down)?;
@@ -1453,7 +1463,7 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         if !is_touch(&event) {
             if let Some(p) = event.dyn_ref::<MouseEvent>() {
                 view.pointer_client
-                    .set(Some([p.client_x() as f64, p.client_y() as f64]));
+                    .set(Some(([p.client_x() as f64, p.client_y() as f64], true)));
                 push(view, Input::Refresh);
             }
             push(view, Input::Event(WindowEvent::CursorEntered));
@@ -1579,8 +1589,10 @@ fn pointer(
     let events = match pointer.pointer_type() == "touch" {
         true => touch(&mut view.touches.borrow_mut(), pointer.pointer_id(), at),
         false => {
-            view.pointer_client
-                .set(Some([pointer.client_x() as f64, pointer.client_y() as f64]));
+            view.pointer_client.set(Some((
+                [pointer.client_x() as f64, pointer.client_y() as f64],
+                true,
+            )));
             mouse(pointer, at)
         }
     };

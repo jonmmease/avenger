@@ -46,9 +46,9 @@ impl Interaction {
         }
         self.dirty = self.hover.is_some() || self.pressed.is_some() || !self.keys.is_empty();
     }
-    pub fn reposition(&mut self, at: [f32; 2]) {
-        if self.pointer != Some(at) {
-            self.pointer = Some(at);
+    pub fn reposition(&mut self, at: Option<[f32; 2]>) {
+        if self.pointer != at {
+            self.pointer = at;
             self.recheck = self.bindings.is_some();
         }
     }

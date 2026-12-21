@@ -1749,10 +1749,13 @@ async fn css_press_follows_the_key_while_hover_follows_the_pointer() {
     assert_eq!(colors(&a)[21], blue);
     assert_eq!(colors(&a)[19], red);
     events(&mut a);
-    a.state_mut().set_style_pointer([0., 0.]);
+    a.state_mut().set_style_pointer(None);
     a.refresh().await;
     assert_eq!(colors(&a)[21], blue);
     assert_eq!(colors(&a)[19], black);
+    // Repeated off-canvas scroll updates do not trigger further repaints.
+    a.state_mut().set_style_pointer(None);
+    assert!(a.refresh().await.scenes.is_empty());
     assert!(
         events(&mut a).is_empty(),
         "scroll must not synthesize an SQL move"
@@ -1949,15 +1952,19 @@ async fn css_hover_paints_one_whole_line_and_restores_its_scaled_color() {
     use avenger_chart_app::{ChartUpdate, CHART_SCENE};
     use avenger_color::ColorOrGradient::Color;
     use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
     let table = cars();
-    let lines = CartesianLayer::line(
-        table.clone(),
-        LineMark::builder().x("weight").y("mpg").color("origin"),
-    );
-    let chart = Chart::builder(Plot::cartesian([lines])).build().unwrap();
-    let (mut a, updates, _) = app(chart).await;
+    let build = |rows: RecordBatch| {
+        let lines = CartesianLayer::line(
+            rows,
+            LineMark::builder().x("weight").y("mpg").color("origin"),
+        )
+        .keys(["origin"]);
+        Chart::builder(Plot::cartesian([lines])).build().unwrap()
+    };
+    let (mut a, updates, _) = app(build(table.clone())).await;
     updates.send(ChartUpdate::styles(cascade_with(
-        "mark:hover { stroke: red; }",
+        "mark:hover { stroke: red; } mark:active { stroke: blue; }",
     )));
     a.refresh().await;
     let colors = |a: &AvengerApp<ChartAppState>| {
@@ -1987,6 +1994,37 @@ async fn css_hover_paints_one_whole_line_and_restores_its_scaled_color() {
         );
         assert_eq!(after.iter().zip(&start).filter(|(a, b)| a != b).count(), 1);
     }
-    send(&mut a, [WindowEvent::CursorLeft]).await;
-    assert_eq!(colors(&a), start);
+    // Pressing a keyed series retains :active even when rows reorder across an update.
+    let p = car(&a, 0, &table, 2);
+    send(&mut a, [moved(p), mouse(Pressed), WindowEvent::CursorLeft]).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        1
+    );
+    let reversed = arrow::compute::take_record_batch(
+        &table,
+        &arrow::array::UInt32Array::from_iter_values((0..table.num_rows() as u32).rev()),
+    )
+    .unwrap();
+    let next = build(reversed);
+    updates.send(next.clone());
+    refresh_until(&mut a, |a| a.state().chart() == &next).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        1
+    );
+    send(&mut a, [mouse(Released)]).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        0
+    );
 }

@@ -305,14 +305,21 @@ impl InteractionScene {
                             }
                         })
                     };
-                    let mut indices = (0..rows.num_rows()).filter(matches);
-                    let Some(index) = indices.next() else {
-                        continue;
-                    };
-                    if indices.next().is_some() {
-                        return None;
+                    if matches!(layer.rows, PaintRows::One(_)) {
+                        if rows.num_rows() == 0 || !matches(&0) {
+                            continue;
+                        }
+                        0
+                    } else {
+                        let mut indices = (0..rows.num_rows()).filter(matches);
+                        let Some(index) = indices.next() else {
+                            continue;
+                        };
+                        if indices.next().is_some() {
+                            return None;
+                        }
+                        index
                     }
-                    index
                 };
                 if found.is_some() {
                     return None;
