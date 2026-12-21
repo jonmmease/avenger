@@ -290,25 +290,31 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             }
             state.popup.press = Some(press);
         }
-        E::MouseUp(e) => match state.popup.press.take() {
-            Some(Press::Trigger(f))
-                if trigger(state, e.position).is_some_and(|n| n.owner == f.owner) =>
-            {
-                state.popup.show(f, false)
-            }
-            Some(Press::Row(f, i)) => {
-                if let Some(o) = &state.popup.open {
-                    if let Some(b) = list.filter(|b| contains(*b, e.position)) {
-                        if f.owner == o.field.owner
-                            && o.field.hit(e.position[1] - b[1] + o.scroll) == Some(i)
-                        {
-                            accept(state, i, time);
+        // A secondary button release cannot complete a primary-button press.
+        E::MouseUp(e)
+            if e.button == MouseButton::Left
+                || matches!(state.popup.press, Some(Press::Dismiss)) =>
+        {
+            match state.popup.press.take() {
+                Some(Press::Trigger(f))
+                    if trigger(state, e.position).is_some_and(|n| n.owner == f.owner) =>
+                {
+                    state.popup.show(f, false)
+                }
+                Some(Press::Row(f, i)) => {
+                    if let Some(o) = &state.popup.open {
+                        if let Some(b) = list.filter(|b| contains(*b, e.position)) {
+                            if f.owner == o.field.owner
+                                && o.field.hit(e.position[1] - b[1] + o.scroll) == Some(i)
+                            {
+                                accept(state, i, time);
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         E::CursorMoved(e) => {
             if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
                 o.hover = if contains(b, e.position) {

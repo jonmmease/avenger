@@ -1904,6 +1904,10 @@ fn todo_keeps_the_last_submission_during_idle_frames_and_inspection() {
 }
 
 fn replay(sql: &str, steps: &str) -> Vec<Value> {
+    replay_at(sql, steps, &[])
+}
+
+fn replay_at(sql: &str, steps: &str, options: &[&str]) -> Vec<Value> {
     let dir = project();
     let target = dir.path().join("trace.av.sql");
     let script = dir.path().join("trace.txt");
@@ -1911,6 +1915,7 @@ fn replay(sql: &str, steps: &str) -> Vec<Value> {
     fs::write(&script, steps).unwrap();
     let out = interact()
         .arg(target)
+        .args(options)
         .args(["--offline", "--json", "--script"])
         .arg(script)
         .output()
@@ -2925,14 +2930,8 @@ fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
 
 #[test]
 fn dropdown_previews_cancel_and_clicks_over_an_editor_belong_to_the_popup() {
-    let dir = project();
-    fs::write(
-        dir.path().join("field.av.sql"),
+    let trace = replay_at(
         include_str!("../../examples/dropdown/filters.av.sql"),
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("steps.txt"),
         "key Tab
 key ArrowDown
 key Home
@@ -2948,38 +2947,16 @@ show variable market
 key Home
 key Enter
 show variable market",
-    )
-    .unwrap();
-    let out = interact()
-        .current_dir(dir.path())
-        .args([
-            "field.av.sql",
-            "--size",
-            "430x300",
-            "--json",
-            "--script",
-            "steps.txt",
-        ])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        out.status.success(),
-        "{stdout} {}",
-        String::from_utf8_lossy(&out.stderr)
+        &["--size", "430x300"],
     );
-    let values: Vec<_> = json_lines(&stdout)
-        .filter(|r| r["kind"] == "report")
-        .map(|r| r["variables"]["market"].clone())
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|vars| vars.get("market").expect("market").clone())
         .collect();
     assert_eq!(
-        values,
-        vec![
-            Value::from("Pacific"),
-            Value::from("Atlantic"),
-            Value::from("Central"),
-            Value::Null
-        ],
-        "{stdout}"
+        serde_json::json!(values),
+        serde_json::json!(["Pacific", "Atlantic", "Central", null]),
+        "{trace:?}"
     );
 }
