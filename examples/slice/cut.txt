@@ -14,5 +14,5 @@ repeat 4
   up
   wait 600ms
 end
-show variable score
+show variable game
 show query FROM pieces |> AGGREGATE COUNT(*) AS pieces GROUP BY whole

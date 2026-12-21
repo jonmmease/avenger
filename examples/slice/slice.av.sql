@@ -38,8 +38,7 @@ DECLARE starting_lives INT64 DEFAULT 3;
 
 -- Persistent model state (carried across frames).
 DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE pointer STRUCT<pressed BOOL, began BOOL, released BOOL, stroke INT64, x FLOAT64, y FLOAT64, moved BOOL> DEFAULT (
-    FALSE,
+DECLARE pointer STRUCT<pressed BOOL, released BOOL, stroke INT64, x FLOAT64, y FLOAT64, moved BOOL> DEFAULT (
     FALSE,
     FALSE,
     0,
@@ -75,6 +74,50 @@ CREATE FUNCTION placed(
     x FLOAT64,
     y FLOAT64,
 ) RETURNS GEOMETRY AS (st_affine(outline, cos(angle), -sin(angle), sin(angle), cos(angle), x, y));
+
+-- Reusable ECS table-function systems (update selected component columns in place).
+CREATE TABLE FUNCTION apply_gravity(
+    src ANY TABLE,
+    vy COLUMN<FLOAT64> OF src,
+    g FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(vy) = vy + g * step
+);
+
+CREATE TABLE FUNCTION integrate_pos(
+    src ANY TABLE,
+    x COLUMN<FLOAT64> OF src,
+    y COLUMN<FLOAT64> OF src,
+    vx COLUMN<FLOAT64> OF src,
+    vy COLUMN<FLOAT64> OF src,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(x) = x + vx * step, COLUMN(y) = y + vy * step
+);
+
+CREATE TABLE FUNCTION integrate_angle(
+    src ANY TABLE,
+    angle COLUMN<FLOAT64> OF src,
+    spin COLUMN<FLOAT64> OF src,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(angle) = angle + spin * step
+);
+
+CREATE TABLE FUNCTION age_and_prune(
+    src ANY TABLE,
+    age COLUMN<FLOAT64> OF src,
+    life FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(age) = age + step
+    |> WHERE age < life
+);
 
 -- Static fruit & bomb components: centered polygon outline, fill (`flesh`), stroke (`skin`),
 -- and whether the piece is a bomb (`kind = 4`).
@@ -155,14 +198,15 @@ CREATE TABLE shapes (unit_circle GEOMETRY, bomb_core GEOMETRY) AS (
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Lift raw pointer events into drag/swipe intents via MATCH_RECOGNIZE (same pattern as Pool).
+-- Lift raw pointer events into swipe intents carrying `MATCH_NUMBER() AS stroke` and the
+-- latest valid coordinates (`LAST(x/y)` preserves position across `cancel`/`cursor_left`).
 CREATE EVENT STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
     |> WHERE type IN ('mouse_cancel', 'cursor_left') OR x IS NOT NULL
     |> MATCH_RECOGNIZE(
-        MEASURES classifier() AS phase
+        MEASURES classifier() AS action, match_number() AS stroke, last(x) AS to_x, last(y) AS to_y
         ALL ROWS PER MATCH
         PATTERN (press move* (release | cancel)?)
         DEFINE
@@ -171,7 +215,7 @@ CREATE EVENT STREAM drags AS (
             release AS type = 'mouse_up',
             cancel AS type IN ('mouse_cancel', 'cursor_left'),
        )
-    |> SELECT phase AS action, x, y
+    |> SELECT action, stroke, to_x AS x, to_y AS y
 );
 
 -- ============================================================================
@@ -183,21 +227,18 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
     every = 'frame',
 );
 
--- Fold new swipe intents into current pointer state (each press increments `stroke` via `seq`).
+-- Fold the newest swipe intent into current pointer state (stroke ID comes from MATCH_NUMBER()).
 SET pointer = (
     FROM new_events(drags)
     |> AGGREGATE
-        any_value(STRUCT(action, x, y, seq) HAVING MAX seq) AS newest,
-        max(if(action = 'press', seq, NULL)) AS press_seq,
-        countif(action = 'press') > 0 AS began,
+        any_value(STRUCT(action, stroke, x, y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,
-        countif(x IS NOT NULL) > 0 AS moved,
+        countif(action IN ('press', 'move') AND x IS NOT NULL) > 0 AS moved,
     |> EXTEND avenger.previous.pointer AS old
     |> SELECT AS STRUCT
         if(newest IS NULL, old.pressed, newest.action IN ('press', 'move')) AS pressed,
-        began,
         released,
-        ifnull(press_seq, old.stroke) AS stroke,
+        ifnull(newest.stroke, old.stroke) AS stroke,
         ifnull(newest.x, old.x) AS x,
         ifnull(newest.y, old.y) AS y,
         moved,
@@ -227,8 +268,8 @@ OPTIONS (every = 'frame') AS (
             AND action IN ('press', 'move')
             AND x IS NOT NULL
             AND pointer.pressed
-            AND seq >= pointer.stroke
-        |> SELECT pointer.stroke, seq, x, y, now AS seen
+            AND stroke = pointer.stroke
+        |> SELECT stroke, seq, x, y, now AS seen
        )
     |> UNION ALL (
         FROM one_row
@@ -435,18 +476,9 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
             FROM cuts
             |> WHERE cuts.parent = old.id
         )
-    |> SELECT
-        old.id,
-        old.kind,
-        old.outline,
-        old.x + old.vx * dt AS x,
-        old.y + old.vy * dt AS y,
-        old.vx,
-        old.vy + gravity * dt AS vy,
-        old.angle + old.spin * dt AS angle,
-        old.spin,
-        old.born,
-        old.whole,
+    |> CALL integrate_pos(x, y, vx, vy, dt)
+    |> CALL apply_gravity(vy, gravity, dt)
+    |> CALL integrate_angle(angle, spin, dt)
     |> UNION ALL (
         FROM cuts
         |> SELECT id, kind, outline, x, y, vx, vy, 0.0 AS angle, spin, now AS born, FALSE AS whole
@@ -508,8 +540,8 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
 CREATE TABLE flashes (x FLOAT64, y FLOAT64, radius FLOAT64, age FLOAT64, color STRING)
 OPTIONS (every = 'frame') AS (
     FROM avenger.previous.flashes
-    |> WHERE NOT restart AND age + dt < flash_life
-    |> SELECT x, y, radius, age + dt AS age, color
+    |> WHERE NOT restart
+    |> CALL age_and_prune(age, flash_life, dt)
     |> UNION ALL (
         FROM cuts
         |> WHERE was_whole

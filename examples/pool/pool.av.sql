@@ -43,8 +43,7 @@ DECLARE rail_bounce FLOAT64 DEFAULT 0.75;
 -- Persistent model state & user preferences (carried across frames).
 DECLARE show_cut_guide BOOL DEFAULT FALSE;
 DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE drag STRUCT<pressed BOOL, began BOOL, released BOOL, from_x FLOAT64, from_y FLOAT64, x FLOAT64, y FLOAT64> DEFAULT (
-    FALSE,
+DECLARE drag STRUCT<pressed BOOL, released BOOL, from_x FLOAT64, from_y FLOAT64, x FLOAT64, y FLOAT64> DEFAULT (
     FALSE,
     FALSE,
     0.0,
@@ -88,6 +87,22 @@ CREATE FUNCTION pull_length(
     px FLOAT64,
     py FLOAT64,
 ) RETURNS FLOAT64 AS (sqrt(pow(ax - px, 2) + pow(ay - py, 2)));
+
+-- ECS system: apply constant cloth rolling friction and snap sub-threshold velocities to zero.
+CREATE TABLE FUNCTION apply_friction(
+    src ANY TABLE,
+    vx COLUMN<FLOAT64> OF src,
+    vy COLUMN<FLOAT64> OF src,
+    decel FLOAT64,
+    min_speed FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> EXTEND sqrt(vx * vx + vy * vy) AS _speed
+    |> EXTEND if(_speed - decel * step < min_speed, 0.0, (_speed - decel * step) / _speed) AS _keep
+    |> SET COLUMN(vx) = vx * _keep, COLUMN(vy) = vy * _keep
+    |> DROP _speed, _keep
+);
 
 -- The six cushions, with each polygon pre-expanded by one ball radius (`grown`) for swept
 -- cushion collisions and aim raycasts. Each cushion is narrower at its face than at its back
@@ -181,15 +196,21 @@ CREATE TABLE rack (id INT64, x FLOAT64, y FLOAT64, color STRING, striped BOOL) A
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Lift raw pointer events into drag gestures: a press, zero or more moves, and either a
--- release (which can fire a shot or start a new rack) or a cancel when leaving the field.
+-- Lift raw pointer events into self-contained drag intents: each row carries the press anchor
+-- (`from_x`, `from_y`), the latest in-bounds pointer (`to_x`, `to_y`), and `drag_id`.
 CREATE EVENT STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
     |> WHERE type IN ('mouse_cancel', 'cursor_left') OR x IS NOT NULL
     |> MATCH_RECOGNIZE(
-        MEASURES classifier() AS phase
+        MEASURES
+            classifier() AS action,
+            match_number() AS drag_id,
+            first(x) AS from_x,
+            first(y) AS from_y,
+            last(x) AS to_x,
+            last(y) AS to_y,
         ALL ROWS PER MATCH
         PATTERN (press move* (release | cancel)?)
         DEFINE
@@ -198,7 +219,7 @@ CREATE EVENT STREAM drags AS (
             release AS type = 'mouse_up',
             cancel AS type IN ('mouse_cancel', 'cursor_left'),
        )
-    |> SELECT phase AS action, x, y
+    |> SELECT action, drag_id, from_x, from_y, to_x, to_y
 );
 
 -- ============================================================================
@@ -210,23 +231,20 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 1.0
     every = 'frame',
 );
 
--- Fold new drag intents into current gesture state.
+-- Fold the newest drag intent into current gesture state (no press-anchor bookkeeping needed).
 SET drag = (
     FROM new_events(drags)
     |> AGGREGATE
-        any_value(STRUCT(action, x, y) HAVING MAX seq) AS newest,
-        any_value(STRUCT(x, y) HAVING MAX if(action = 'press', seq, -1)) AS press,
-        countif(action = 'press') > 0 AS began,
+        any_value(STRUCT(action, from_x, from_y, to_x, to_y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,
     |> EXTEND avenger.previous.drag AS old
     |> SELECT AS STRUCT
         if(newest IS NULL, old.pressed, newest.action IN ('press', 'move')) AS pressed,
-        began,
         released,
-        if(began, press.x, old.from_x) AS from_x,
-        if(began, press.y, old.from_y) AS from_y,
-        ifnull(newest.x, old.x) AS x,
-        ifnull(newest.y, old.y) AS y,
+        ifnull(newest.from_x, old.from_x) AS from_x,
+        ifnull(newest.from_y, old.from_y) AS from_y,
+        ifnull(newest.to_x, old.x) AS x,
+        ifnull(newest.to_y, old.y) AS y,
 ) OPTIONS (every = 'frame');
 
 SET still = 0
@@ -409,17 +427,15 @@ OPTIONS (every = 'frame') AS (
         sum(if(met, pow(old_vx + kick_x, 2) + pow(old_vy + kick_y, 2), 0.0)) OVER () AS energy_out,
     |> EXTEND if(met AND energy_out > energy_in, sqrt(energy_in / energy_out), 1.0) AS calm
     |> EXTEND
-        if(ball = 0 AND shot.fire, shot.vx, (old_vx + kick_x) * calm) AS hit_vx,
-        if(ball = 0 AND shot.fire, shot.vy, (old_vy + kick_y) * calm) AS hit_vy,
-    |> EXTEND sqrt(hit_vx * hit_vx + hit_vy * hit_vy) AS speed
-    |> EXTEND if(speed - slowing * dt < stop_speed, 0.0, (speed - slowing * dt) / speed) AS keep
-    |> EXTEND hit_vx * keep AS roll_vx, hit_vy * keep AS roll_vy
+        if(ball = 0 AND shot.fire, shot.vx, (old_vx + kick_x) * calm) AS vx,
+        if(ball = 0 AND shot.fire, shot.vy, (old_vy + kick_y) * calm) AS vy,
+    |> CALL apply_friction(vx, vy, slowing, stop_speed, dt)
     |> EXTEND
         if(met, t_hit, 0.0) AS split_t,
-        roll_vx != 0 OR roll_vy != 0 OR apart_x != 0 OR apart_y != 0 AS moved,
+        vx != 0 OR vy != 0 OR apart_x != 0 OR apart_y != 0 AS moved,
     |> EXTEND
-        old_x + apart_x + old_vx * split_t + roll_vx * (dt - split_t) AS roll_x,
-        old_y + apart_y + old_vy * split_t + roll_vy * (dt - split_t) AS roll_y,
+        old_x + apart_x + old_vx * split_t + vx * (dt - split_t) AS roll_x,
+        old_y + apart_y + old_vy * split_t + vy * (dt - split_t) AS roll_y,
     |> EXTEND st_point(roll_x, roll_y) AS pos
     |> WHERE roll_x BETWEEN 16 AND 464 AND roll_y BETWEEN 21 AND 249
     |> LEFT JOIN pockets AS hole ON moved
@@ -431,8 +447,8 @@ OPTIONS (every = 'frame') AS (
         old_y,
         roll_x AS x,
         roll_y AS y,
-        roll_vx AS vx,
-        roll_vy AS vy,
+        vx,
+        vy,
         moved,
 );
 

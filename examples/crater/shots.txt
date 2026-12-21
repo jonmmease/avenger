@@ -1,15 +1,16 @@
-# Fire at the middle of the field several times, and print the ground and the boxes after.
+# Slingshot several shots across the hills, and print the ground and targets after.
 wait 300ms
 shot start.png
 show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
-show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y
-repeat 6
-  move 520 200
-  click 520 200
-  wait 300ms
+show query FROM targets |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, buried
+repeat 4
+  move 160 270
+  down
+  move 70 330 over 150ms
+  up
+  wait 1200ms
 end
-wait 1500ms
 shot shots.png
-show variable score
+show variable game
 show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
-show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y
+show query FROM targets |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, buried

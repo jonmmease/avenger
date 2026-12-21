@@ -84,6 +84,44 @@ CREATE FUNCTION placed_rock(
     y,
 ));
 
+-- Reusable ECS table-function systems (update selected component columns in place).
+CREATE TABLE FUNCTION integrate_torus(
+    src ANY TABLE,
+    x COLUMN<FLOAT64> OF src,
+    y COLUMN<FLOAT64> OF src,
+    vx COLUMN<FLOAT64> OF src,
+    vy COLUMN<FLOAT64> OF src,
+    step FLOAT64,
+    width FLOAT64,
+    height FLOAT64,
+) AS (
+    FROM src
+    |> SET
+        COLUMN(x) = (x + vx * step) - width * floor((x + vx * step) / width),
+        COLUMN(y) = (y + vy * step) - height * floor((y + vy * step) / height),
+);
+
+CREATE TABLE FUNCTION integrate_angle(
+    src ANY TABLE,
+    angle COLUMN<FLOAT64> OF src,
+    spin COLUMN<FLOAT64> OF src,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(angle) = angle + spin * step
+);
+
+CREATE TABLE FUNCTION age_and_prune(
+    src ANY TABLE,
+    age COLUMN<FLOAT64> OF src,
+    life FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(age) = age + step
+    |> WHERE age < life
+);
+
 -- Nine wrap-around torus offsets shared by collision checks and edge-straddling rendering.
 CREATE TABLE torus (dx FLOAT64, dy FLOAT64) AS (
     FROM UNNEST([-1, 0, 1]) AS sx
@@ -306,16 +344,15 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
         1,
         top_speed / greatest(sqrt(pushed_x * pushed_x + pushed_y * pushed_y), 1e-9),
        ) AS capped
-    |> EXTEND pushed_x * capped AS new_vx, pushed_y * capped AS new_vy
-    |> EXTEND x + new_vx * dt AS moved_x, y + new_vy * dt AS moved_y
     |> SELECT
-        moved_x - field_width * floor(moved_x / field_width) AS x,
-        moved_y - field_height * floor(moved_y / field_height) AS y,
+        x,
+        y,
         turned AS angle,
-        new_vx AS vx,
-        new_vy AS vy,
+        pushed_x * capped AS vx,
+        pushed_y * capped AS vy,
         controls.thrust AS thrusting,
         greatest(safe - dt, 0) AS safe,
+    |> CALL integrate_torus(x, y, vx, vy, dt, field_width, field_height)
     |> UNION ALL (
         FROM one_row
         |> WHERE crashed OR restart OR NOT EXISTS (FROM avenger.previous.ship)
@@ -344,24 +381,14 @@ CREATE TABLE bullets (
 )
 OPTIONS (every = 'frame') AS (
     FROM avenger.previous.bullets
-    |> WHERE age + dt < bullet_life AND NOT restart
+    |> WHERE NOT restart
+    |> CALL age_and_prune(age, bullet_life, dt)
     |> WHERE NOT EXISTS (
         FROM hits
         |> WHERE hits.bullet_id = id
        )
-    |> EXTEND x + vx * dt AS moved_x, y + vy * dt AS moved_y
-    |> EXTEND
-        moved_x - field_width * floor(moved_x / field_width) AS wrapped_x,
-        moved_y - field_height * floor(moved_y / field_height) AS wrapped_y,
-    |> SELECT
-        id,
-        wrapped_x AS x,
-        wrapped_y AS y,
-        wrapped_x - vx * dt AS from_x,
-        wrapped_y - vy * dt AS from_y,
-        vx,
-        vy,
-        age + dt AS age,
+    |> CALL integrate_torus(x, y, vx, vy, dt, field_width, field_height)
+    |> SET from_x = x - vx * dt, from_y = y - vy * dt
     |> UNION ALL (
         FROM UNNEST(generate_array(1, controls.shots)) AS nth
         |> WHERE game.phase = 'playing' AND NOT restart
@@ -509,24 +536,19 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
         |> WHERE hits.rock_id = r.id
        )
     |> LEFT JOIN bounces ON bounces.rock_id = r.id
-    |> EXTEND
-        r.vx + ifnull(bounces.dvx, 0.0) AS new_vx,
-        r.vy + ifnull(bounces.dvy, 0.0) AS new_vy,
-        r.spin + ifnull(bounces.dspin, 0.0) AS new_spin,
-    |> EXTEND
-        r.x + ifnull(bounces.dx, 0.0) + new_vx * dt AS moved_x,
-        r.y + ifnull(bounces.dy, 0.0) + new_vy * dt AS moved_y,
     |> SELECT
         r.id,
         r.kind,
         r.radius,
-        moved_x - field_width * floor(moved_x / field_width) AS x,
-        moved_y - field_height * floor(moved_y / field_height) AS y,
-        new_vx AS vx,
-        new_vy AS vy,
-        r.angle + new_spin * dt AS angle,
-        new_spin AS spin,
+        r.x + ifnull(bounces.dx, 0.0) AS x,
+        r.y + ifnull(bounces.dy, 0.0) AS y,
+        r.vx + ifnull(bounces.dvx, 0.0) AS vx,
+        r.vy + ifnull(bounces.dvy, 0.0) AS vy,
+        r.angle,
+        r.spin + ifnull(bounces.dspin, 0.0) AS spin,
         r.inertia,
+    |> CALL integrate_torus(x, y, vx, vy, dt, field_width, field_height)
+    |> CALL integrate_angle(angle, spin, dt)
     |> UNION ALL (
         -- Split each hit rock into two children flung in opposite directions.
         FROM avenger.previous.rocks AS parent
@@ -588,8 +610,8 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
 CREATE TABLE bursts (x FLOAT64, y FLOAT64, radius FLOAT64, age FLOAT64, color STRING)
 OPTIONS (every = 'frame') AS (
     FROM avenger.previous.bursts
-    |> WHERE NOT restart AND age + dt < burst_life
-    |> SELECT x, y, radius, age + dt AS age, color
+    |> WHERE NOT restart
+    |> CALL age_and_prune(age, burst_life, dt)
     |> UNION ALL (
         FROM avenger.previous.rocks AS r
         |> WHERE NOT restart

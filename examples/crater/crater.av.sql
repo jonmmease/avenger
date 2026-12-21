@@ -48,8 +48,7 @@ DECLARE rest_time FLOAT64 DEFAULT 1.6;
 
 -- Persistent model state (carried across frames).
 DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE drag STRUCT<pressed BOOL, began BOOL, released BOOL, from_x FLOAT64, from_y FLOAT64, x FLOAT64, y FLOAT64> DEFAULT (
-    FALSE,
+DECLARE drag STRUCT<pressed BOOL, released BOOL, from_x FLOAT64, from_y FLOAT64, x FLOAT64, y FLOAT64> DEFAULT (
     FALSE,
     FALSE,
     0.0,
@@ -104,6 +103,40 @@ CREATE FUNCTION pull_length(
     px FLOAT64,
     py FLOAT64,
 ) RETURNS FLOAT64 AS (sqrt(pow(ax - px, 2) + pow(ay - py, 2)));
+
+-- Reusable ECS table-function systems (update selected component columns in place).
+CREATE TABLE FUNCTION apply_gravity(
+    src ANY TABLE,
+    vy COLUMN<FLOAT64> OF src,
+    g FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(vy) = vy + g * step
+);
+
+CREATE TABLE FUNCTION integrate_pos(
+    src ANY TABLE,
+    x COLUMN<FLOAT64> OF src,
+    y COLUMN<FLOAT64> OF src,
+    vx COLUMN<FLOAT64> OF src,
+    vy COLUMN<FLOAT64> OF src,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(x) = x + vx * step, COLUMN(y) = y + vy * step
+);
+
+CREATE TABLE FUNCTION age_and_prune(
+    src ANY TABLE,
+    age COLUMN<FLOAT64> OF src,
+    life FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> SET COLUMN(age) = age + step
+    |> WHERE age < life
+);
 
 -- Three rock sizes (mass `1×`, `1.65×`, `2.7×` by disk area; equal-energy launch speed
 -- `ref_radius / r`; crater area scales with impact kinetic energy `∝ (r * v_impact)²`).
@@ -184,14 +217,21 @@ CREATE TABLE perch (part STRING, shape GEOMETRY, color STRING, stroke_color STRI
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Lift raw pointer events into slingshot drag gestures (identical pattern to Pool).
+-- Lift raw pointer events into self-contained slingshot drag intents (press + current ends
+-- carried on every row via running MATCH_RECOGNIZE measures).
 CREATE EVENT STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
     |> WHERE type IN ('mouse_cancel', 'cursor_left') OR x IS NOT NULL
     |> MATCH_RECOGNIZE(
-        MEASURES classifier() AS phase
+        MEASURES
+            classifier() AS action,
+            match_number() AS drag_id,
+            first(x) AS from_x,
+            first(y) AS from_y,
+            last(x) AS to_x,
+            last(y) AS to_y,
         ALL ROWS PER MATCH
         PATTERN (press move* (release | cancel)?)
         DEFINE
@@ -200,7 +240,7 @@ CREATE EVENT STREAM drags AS (
             release AS type = 'mouse_up',
             cancel AS type IN ('mouse_cancel', 'cursor_left'),
        )
-    |> SELECT phase AS action, x, y
+    |> SELECT action, drag_id, from_x, from_y, to_x, to_y
 );
 
 -- ============================================================================
@@ -212,23 +252,20 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
     every = 'frame',
 );
 
--- Fold drag intents into current slingshot pull state.
+-- Fold the newest slingshot intent into current pull state.
 SET drag = (
     FROM new_events(drags)
     |> AGGREGATE
-        any_value(STRUCT(action, x, y) HAVING MAX seq) AS newest,
-        any_value(STRUCT(x, y) HAVING MAX if(action = 'press', seq, -1)) AS press,
-        countif(action = 'press') > 0 AS began,
+        any_value(STRUCT(action, from_x, from_y, to_x, to_y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,
     |> EXTEND avenger.previous.drag AS old
     |> SELECT AS STRUCT
         if(newest IS NULL, old.pressed, newest.action IN ('press', 'move')) AS pressed,
-        began,
         released,
-        if(began, press.x, old.from_x) AS from_x,
-        if(began, press.y, old.from_y) AS from_y,
-        ifnull(newest.x, old.x) AS x,
-        ifnull(newest.y, old.y) AS y,
+        ifnull(newest.from_x, old.from_x) AS from_x,
+        ifnull(newest.from_y, old.from_y) AS from_y,
+        ifnull(newest.to_x, old.x) AS x,
+        ifnull(newest.to_y, old.y) AS y,
 ) OPTIONS (every = 'frame');
 
 -- Restart on click release after game over (avoids accidentally firing on restart).
@@ -350,8 +387,9 @@ OPTIONS (every = 'frame') AS (
     |> CROSS JOIN avenger.previous.ground AS ground
     |> SELECT
         moved AS shape,
-        old.vy + gravity * dt AS vy,
+        old.vy AS vy,
         st_ymax(moved) >= field_height - 0.5 OR st_intersects(moved, ground.shape) AS landed,
+    |> CALL apply_gravity(vy, gravity, dt)
     |> UNION ALL (
         FROM carved
         |> WHERE NOT grounded
@@ -558,16 +596,9 @@ OPTIONS (every = 'frame') AS (
         FROM hits
         |> WHERE hits.shell = old.id
        )
-    |> SELECT
-        old.id,
-        old.x AS px,
-        old.y AS py,
-        old.x + old.vx * dt AS x,
-        old.y + old.vy * dt AS y,
-        old.vx,
-        old.vy + gravity * dt AS vy,
-        old.radius,
-        old.color,
+    |> SET px = x, py = y
+    |> CALL integrate_pos(x, y, vx, vy, dt)
+    |> CALL apply_gravity(vy, gravity, dt)
     |> UNION ALL (
         FROM one_row
         |> WHERE launch.fire
@@ -588,8 +619,8 @@ OPTIONS (every = 'frame') AS (
 CREATE TABLE flashes (x FLOAT64, y FLOAT64, blast FLOAT64, age FLOAT64)
 OPTIONS (every = 'frame') AS (
     FROM avenger.previous.flashes
-    |> WHERE NOT new_field AND age + dt < flash_life
-    |> SELECT x, y, blast, age + dt AS age
+    |> WHERE NOT new_field
+    |> CALL age_and_prune(age, flash_life, dt)
     |> UNION ALL (
         FROM hits
         |> WHERE NOT new_field

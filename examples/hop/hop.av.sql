@@ -88,6 +88,29 @@ CREATE FUNCTION floor_under(
     top FLOAT64,
 ) RETURNS FLOAT64 AS (st_ymin(st_intersection(st_makeenvelope(west, top, east, 1000.0), ground)));
 
+-- Reusable ECS table-function system: evaluate sinusoidal patrol motion & frame displacement
+-- for any entity table with `(x0, y0, dx, dy, rate, phase)` components (shared by lifts & saws).
+CREATE TABLE FUNCTION step_patrol(
+    src ANY TABLE,
+    x0 COLUMN<FLOAT64> OF src,
+    y0 COLUMN<FLOAT64> OF src,
+    dx COLUMN<FLOAT64> OF src,
+    dy COLUMN<FLOAT64> OF src,
+    rate COLUMN<FLOAT64> OF src,
+    phase COLUMN<FLOAT64> OF src,
+    t FLOAT64,
+    step FLOAT64,
+) AS (
+    FROM src
+    |> EXTEND sin(t * rate + phase) AS _cur, sin((t - step) * rate + phase) AS _prev
+    |> EXTEND
+        x0 + dx * _cur AS x,
+        y0 + dy * _cur AS y,
+        dx * (_cur - _prev) AS move_x,
+        dy * (_cur - _prev) AS move_y,
+    |> DROP _cur, _prev, COLUMN(x0), COLUMN(y0), COLUMN(dx), COLUMN(dy), COLUMN(rate), COLUMN(phase)
+);
+
 -- Reusable origin-centered coin, sawblade, and flag templates (zero per-frame ST_Buffer).
 CREATE TABLE shapes (coin GEOMETRY, saw GEOMETRY, saw_hub GEOMETRY, flag GEOMETRY) AS (
     FROM one_row
@@ -399,38 +422,31 @@ CREATE TABLE lifts (
     shape GEOMETRY,
 )
 OPTIONS (every = 'frame') AS (
-    FROM level_lifts AS lf
-    |> WHERE lf.level = next_level
-    |> EXTEND
-        sin(clock * lf.rate + lf.phase) AS cur_s,
-        sin((clock - dt) * lf.rate + lf.phase) AS prev_s,
-    |> EXTEND
-        lf.x0 + lf.dx * cur_s AS x,
-        lf.y0 + lf.dy * cur_s AS y,
-        lf.dx * (cur_s - prev_s) AS move_x,
-        lf.dy * (cur_s - prev_s) AS move_y,
+    FROM level_lifts
+    |> WHERE level = next_level
+    |> CALL step_patrol(x0, y0, dx, dy, rate, phase, clock, dt)
     |> SELECT
-        lf.id,
+        id,
         x,
         y,
-        lf.width,
+        width,
         move_x,
         move_y,
-        st_makeenvelope(x, y, x + lf.width, y + 4.0) AS shape,
+        st_makeenvelope(x, y, x + width, y + 4.0) AS shape,
 );
 
 -- System 2: Active patrolling saw enemies for the current level.
 CREATE TABLE saws (id INT64, x FLOAT64, y FLOAT64, radius FLOAT64, angle FLOAT64)
 OPTIONS (every = 'frame') AS (
-    FROM level_saws AS sw
-    |> WHERE sw.level = next_level
-    |> EXTEND sin(clock * sw.rate + sw.phase) AS s
+    FROM level_saws
+    |> WHERE level = next_level
+    |> CALL step_patrol(x0, y0, dx, dy, rate, phase, clock, dt)
     |> SELECT
-        sw.id,
-        sw.x0 + sw.dx * s AS x,
-        sw.y0 + sw.dy * s AS y,
-        sw.radius,
-        clock * 6.5 * if(mod(sw.id, 2) = 0, -1.0, 1.0) AS angle,
+        id,
+        x,
+        y,
+        radius,
+        clock * 6.5 * if(mod(id, 2) = 0, -1.0, 1.0) AS angle,
 );
 
 -- System 3: Runner kinematics — coyote time, jump buffering, variable jump height, slope

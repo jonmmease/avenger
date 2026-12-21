@@ -4,6 +4,6 @@
 move 480 300
 down
 wait 12s
-show variable score
+show variable game
 shot still.png
 up

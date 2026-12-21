@@ -7,7 +7,7 @@ repeat 20
   move 900 270 over 120ms
   move 60 260 over 120ms
 end
-show variable score
+show variable game
 show query FROM pieces |> AGGREGATE COUNT(*) AS pieces GROUP BY LENGTH(id) - LENGTH(REPLACE(id, '.', '')) AS cuts |> ORDER BY cuts
 shot twice.png
 up
