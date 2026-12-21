@@ -4,9 +4,11 @@ use avenger_chart_app::DropdownSnapshot;
 use wasm_bindgen::JsValue;
 use web_sys::{Element, HtmlCanvasElement};
 
-const ATTRS: [&str; 8] = [
+const ATTRS: [&str; 10] = [
     "role",
     "aria-label",
+    "aria-labelledby",
+    "aria-describedby",
     "aria-expanded",
     "aria-controls",
     "aria-haspopup",
@@ -60,6 +62,9 @@ impl Mirror {
         let name = &f.menu.name;
         let (value, missing) = f.value();
         canvas.set_attribute("role", "combobox")?;
+        // Host references take precedence over the focused field's name and value.
+        canvas.remove_attribute("aria-labelledby")?;
+        canvas.remove_attribute("aria-describedby")?;
         canvas.set_attribute("aria-label", name)?;
         canvas.set_attribute(
             "aria-description",
