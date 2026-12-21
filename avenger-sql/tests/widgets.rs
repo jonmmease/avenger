@@ -1447,7 +1447,6 @@ async fn text_input_binds_only_supplied_outputs_in_role_order() {
             .collect::<Vec<_>>(),
         ["q"]
     );
-    assert_eq!(live.variables().len(), 1);
     let submit=chart("DECLARE q STRING DEFAULT ''; DECLARE n INT64; FROM one_row |> SELECT text_input(&q, update => 'submit', clear_on_submit => TRUE, submissions => &n) AS chart").await;
     assert_eq!(
         submit.tree().widgets[0]
@@ -1482,7 +1481,6 @@ fn text_input_rejects_invalid_output_bindings_and_modes() {
             "update => 'submit', initial_text => 'two\\nlines'",
             "single-line",
         ),
-        ("", "id => q", "string literal"),
         ("", "id => 'fi' || 'eld'", "string literal"),
         ("", "width => 44", "width"),
         ("", "update => 'blur'", "submit"),

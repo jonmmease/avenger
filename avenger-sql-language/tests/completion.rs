@@ -1280,12 +1280,16 @@ fn selection_targets_complete_in_assignments_and_calls() {
 }
 #[test]
 fn text_input_offers_named_outputs_but_no_column() {
-    let (values,_) = complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, submissions => &$0) AS chart");
-    assert!(item(&values, "attempts").is_some());
-    assert!(item(&values, "q").is_none());
-    let (targets,_)=complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM one_row |> SELECT text_input(&$0) AS chart");
+    let header = "IMPORT MODULE avenger.controls.*;
+        CREATE TYPE Phrase AS STRING;
+        DECLARE q Phrase DEFAULT '';
+        DECLARE attempts INT64;
+        FROM one_row |> SELECT text_input(";
+    let (values, _) = complete(&format!("{header}&q, submissions => &$0) AS chart"));
+    assert!(item(&values, "attempts").is_some() && item(&values, "q").is_none());
+    let (targets, _) = complete(&format!("{header}&$0) AS chart"));
     assert!(item(&targets, "q").is_some() && item(&targets, "attempts").is_none());
-    let (items,_)=complete("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, $0) AS chart");
+    let (items, _) = complete(&format!("{header}&q, $0) AS chart"));
     assert_eq!(
         item(&items, "submissions").unwrap().insert,
         "submissions => &"

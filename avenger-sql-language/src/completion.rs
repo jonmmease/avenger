@@ -1276,8 +1276,14 @@ impl Document {
                         _ => None,
                     })
                 });
+                // A type alias is a valid editor binding. Keep its spelling in the menu.
                 if binding.is_some_and(|want| {
-                    want != "ANY" && ty.as_ref().is_some_and(|ty| !ty.eq_ignore_ascii_case(want))
+                    want != "ANY"
+                        && ty.as_ref().is_some_and(|ty| !ty.eq_ignore_ascii_case(want))
+                        && !declare
+                            .ty()
+                            .and_then(|t| pattern(self, &t))
+                            .is_some_and(|t| t.to_string() == want)
                 }) {
                     continue;
                 }
