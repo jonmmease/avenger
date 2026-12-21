@@ -159,6 +159,7 @@ impl ChartAppState {
         // Resolve the old index before replacing the list.
         let previous = self.keyboard.as_ref().and_then(|f| f.owner(self)).cloned();
         let old_editors = self.controls.set(widgets, &mut self.keyboard);
+        self.capture.observe_edit(self.controls.editors.revision());
         let stops = crate::focus::stops(self);
         let next = self.keyboard.clone().filter(|focus| {
             let Some(next) = stops.iter().find(|s| s.focus.same(focus)) else {

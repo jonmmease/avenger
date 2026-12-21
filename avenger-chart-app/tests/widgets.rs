@@ -1582,7 +1582,7 @@ async fn controlled_text_preserves_optimistic_edits_and_accepts_a_reset() {
         .build()
         .unwrap()
     };
-    let (mut app, updates, changes) = app(field("Start", 0)).await;
+    let (mut app, updates, changes) = app(field("Start", 1000)).await;
     updates.capture_events(true);
     app.refresh().await;
     send(
@@ -1605,7 +1605,7 @@ async fn controlled_text_preserves_optimistic_edits_and_accepts_a_reset() {
         .collect();
     assert_eq!(edits.len(), 2);
     let (a, b) = (edits[0].edit_revision, edits[1].edit_revision);
-    assert!(b > a);
+    assert!(b > a && a > 1000);
     updates.send(field("a", a));
     refresh_until(&mut app, |app| {
         app.state().chart().message().edit_revision == a
@@ -1637,6 +1637,7 @@ async fn controlled_text_preserves_optimistic_edits_and_accepts_a_reset() {
         .take_events()
         .iter()
         .all(|e| e.ty != "submit"));
+    assert!(submitted.edit_revision > b + 1);
     assert_eq!(submitted.key_texts, [Some("a".into())]);
     assert!(changes.lock().unwrap().is_empty());
 }

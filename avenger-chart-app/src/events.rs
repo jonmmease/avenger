@@ -3,6 +3,7 @@
 //! [`ChartAppState::take_events`] and gives them to the log of its document.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow::{
     array::{Array, ArrayRef, AsArray},
@@ -42,6 +43,9 @@ struct ActivePress {
     recipients: BTreeSet<String>,
     session: Option<String>,
 }
+
+// One graph can acknowledge events from several chart views together.
+static LAST_EDIT: AtomicU64 = AtomicU64::new(0);
 
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
 #[derive(Default)]
@@ -167,11 +171,16 @@ impl Capture {
     ) {
         self.semantic(id, kind, session, None, ts)
     }
+    pub(crate) fn observe_edit(&mut self, revision: u64) {
+        if revision != 0 {
+            LAST_EDIT.fetch_max(revision, Ordering::Relaxed);
+            self.edited = true;
+        }
+    }
+
     pub(crate) fn next_edit(&mut self) -> u64 {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         self.edited = true;
-        NEXT.fetch_add(1, Ordering::Relaxed)
+        LAST_EDIT.fetch_add(1, Ordering::Relaxed).saturating_add(1)
     }
 
     fn semantic(
@@ -952,6 +961,17 @@ pub(super) fn key_name(key: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_views_share_the_edit_sequence() {
+        let mut left = Capture::default();
+        let mut right = Capture::default();
+        let restored = left.next_edit() + 100;
+        left.observe_edit(restored);
+        right.observe_edit(restored);
+        let first = left.next_edit();
+        assert!(first > restored && right.next_edit() > first);
+    }
 
     #[test]
     fn wheel_travel_stays_with_its_plot_even_without_a_panel_key() {
