@@ -1280,10 +1280,10 @@ impl Document {
                 if binding.is_some_and(|want| {
                     want != "ANY"
                         && ty.as_ref().is_some_and(|ty| !ty.eq_ignore_ascii_case(want))
-                        && !declare
+                        && declare
                             .ty()
                             .and_then(|t| pattern(self, &t))
-                            .is_some_and(|t| t.to_string() == want)
+                            .is_none_or(|t| t.to_string() != want)
                 }) {
                     continue;
                 }
