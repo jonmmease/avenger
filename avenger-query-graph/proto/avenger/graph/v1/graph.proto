@@ -291,6 +291,5 @@ message RecognitionFile {
     repeated string labels = 4;
     bytes pattern = 5;
     StreamPlanFile measures = 6;
-    optional string classifier = 7;
     bool live = 8;
 }

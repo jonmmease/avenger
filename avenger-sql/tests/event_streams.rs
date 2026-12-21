@@ -19,6 +19,8 @@ fn resolve_earlier_streams_and_typed_readers() {
         "FROM presses |> SELECT key |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key=PREV(key, 16))",
         "FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press (move | wheel)* release?) DEFINE press AS key='a', move AS key='b', wheel AS key='c', release AS key='d')",
         "FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN ((press | touch) move* release?) DEFINE press AS key='a', touch AS key='b', move AS key='c', release AS key='d')",
+        "FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS c, UPPER(CLASSIFIER()) AS uc, FIRST(CLASSIFIER()) AS fc, MATCH_NUMBER() AS m, MATCH_ROW_NUMBER() AS r, MATCH_ROW_NUMBER() - FIRST(MATCH_ROW_NUMBER()) AS off, FIRST(source_seq) AS f, LAST(source_seq) AS l, COUNT(*) AS n, COUNT(b.source_seq) AS nb, COUNTIF(CLASSIFIER() = 'b') AS cnb, MIN(source_seq) AS lo, MAX(b.source_seq) AS hi, SUM(source_seq) AS s, AVG(source_seq) AS a, LAST(source_seq) - FIRST(source_seq) AS diff ALL ROWS PER MATCH PATTERN (a b*) DEFINE a AS key='a', b AS key='b')",
+        "FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS phase, FIRST(source_seq) AS start_seq ALL ROWS PER MATCH PATTERN (a b*) DEFINE a AS key='a', b AS key='b') |> EXTEND source_seq - start_seq AS delta |> SELECT seq, key, phase, delta",
         "FROM presses |> MATCH_RECOGNIZE(MEASURES (key).FIRST() AS phase PATTERN (a) DEFINE a AS TRUE)",
         "FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(source_seq) AS s, AVG(source_seq) AS a, COUNTIF(CLASSIFIER() = 'a') AS c, MATCH_NUMBER() AS m, FIRST(CLASSIFIER()) AS fc, LAST(CLASSIFIER()) AS lc, MIN(MATCH_ROW_NUMBER()) AS r0, SUM(MATCH_ROW_NUMBER()) AS rsum PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
         "FROM presses |> MATCH_RECOGNIZE(MEASURES COUNTIF(b.source_seq > 0) AS cb, ARRAY_SORT([2, -1, 3] AS v ORDER BY ABS(v)) AS ranked PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
@@ -46,7 +48,15 @@ fn reject_invalid_sources_and_operations() {
         ("FROM presses |> SELECT 5 AS seq", "assigns its own seq"),
         ("FROM presses |> SELECT 5 AS seq |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
         ("FROM presses |> MATCH_RECOGNIZE(MEASURES FIRST(key) AS seq PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
-        ("FROM presses |> MATCH_RECOGNIZE(MEASURES (key).UPPER() AS phase ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "Omit MEASURES"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES (key).UPPER() AS phase ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "neither grouped nor aggregated"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES key AS k2 ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "neither grouped nor aggregated"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES source_seq - FIRST(source_seq) AS d ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "neither grouped nor aggregated"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES a.source_seq AS ax ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "Cannot access columns through pattern variables"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES ARRAY_AGG(key) AS ks ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "SUM or AVG"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(DISTINCT source_seq) AS s ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS key ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "same name as an input column"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS seq ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS PHASE ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "Duplicate measure name"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(key, 0))", "1 to 16"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(key, 17))", "1 to 16"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(key, -1))", "must not be negative"),
@@ -131,6 +141,76 @@ fn reject_disallowed_stream_measures_via_sql_functions() {
             "{measure}: {diagnostics:?}"
         );
     }
+}
+
+#[test]
+fn live_measure_types_and_nullability() {
+    use datafusion::arrow::datatypes::DataType;
+    let sql = format!(
+        "{START}
+        CREATE EVENT STREAM actions AS (
+            FROM presses
+            |> MATCH_RECOGNIZE(
+                MEASURES
+                    CLASSIFIER() AS c,
+                    MATCH_NUMBER() AS m,
+                    MATCH_ROW_NUMBER() AS r,
+                    COUNT(*) AS n,
+                    COUNTIF(CLASSIFIER() = 'b') AS nb,
+                    FIRST(source_seq) AS f,
+                    LAST(source_seq) AS l,
+                    MIN(source_seq) AS lo,
+                    MAX(source_seq) AS hi,
+                    SUM(source_seq) AS s,
+                    AVG(source_seq) AS a
+                ALL ROWS PER MATCH
+                PATTERN (a b*)
+                DEFINE a AS key='a', b AS key='b'
+            )
+        );
+        SET n = (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(seq));"
+    );
+    let analysis = pass::analysis(&sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let stream = analysis
+        .statements
+        .iter()
+        .find_map(|s| match &s.plan {
+            avenger_sql::analysis::StatementPlan::Variable { plan, .. } => {
+                avenger_sql::analysis::stream_of(plan)
+            }
+            _ => None,
+        })
+        .expect("expected actions stream");
+    let fields: Vec<(&str, &DataType, bool)> = stream
+        .schema
+        .fields()
+        .iter()
+        .map(|f| (f.name().as_str(), f.data_type(), f.is_nullable()))
+        .collect();
+    assert_eq!(
+        fields,
+        vec![
+            ("seq", &DataType::Int64, false),
+            ("key", &DataType::Utf8, true),
+            ("source_seq", &DataType::Int64, false),
+            ("c", &DataType::Utf8, false),
+            ("m", &DataType::Int64, false),
+            ("r", &DataType::Int64, false),
+            ("n", &DataType::Int64, false),
+            ("nb", &DataType::Int64, false),
+            ("f", &DataType::Int64, true),
+            ("l", &DataType::Int64, true),
+            ("lo", &DataType::Int64, true),
+            ("hi", &DataType::Int64, true),
+            ("s", &DataType::Int64, true),
+            ("a", &DataType::Float64, true),
+        ]
+    );
 }
 
 #[test]

@@ -82,6 +82,13 @@ impl Clause {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamMeasures {
+    Batch,
+    Completed,
+    Live,
+}
+
 /// The clause of a `MATCH_RECOGNIZE` that the pass plans, at the depth of the queries that enclose
 /// it, so a subquery of the clause is not in it.
 #[derive(Clone)]
@@ -91,6 +98,9 @@ pub(crate) struct Frame {
     pub clause: Clause,
     /// True when planning a `MATCH_RECOGNIZE` inside `CREATE EVENT STREAM`.
     pub stream: bool,
+    /// True for `MEASURES` of a live event stream (`ALL ROWS PER MATCH`), where `CLASSIFIER()` and
+    /// `MATCH_ROW_NUMBER()` may stand outside aggregates as well as inside them.
+    pub live: bool,
     /// The clause as messages name it, such as `MATCH_RECOGNIZE DEFINE predicate`.
     pub name: &'static str,
     /// The pattern variables, as `DEFINE` spells them, and the ranges of their definitions.
@@ -413,7 +423,10 @@ impl Pass<'_> {
                     self.error(range, message);
                     return false;
                 }
-                if name != "MATCH_NUMBER" && ![ARGUMENT, WHERE_MODIFIER].contains(&scope.clause) {
+                if name != "MATCH_NUMBER"
+                    && !self.mr_frame().is_some_and(|frame| frame.live)
+                    && ![ARGUMENT, WHERE_MODIFIER].contains(&scope.clause)
+                {
                     self.error(range, format!("Function {name} must be aggregated"));
                     return false;
                 }
@@ -495,6 +508,7 @@ impl Pass<'_> {
             depth,
             clause: Clause::Define,
             stream: true,
+            live: false,
             name: DEFINE_CLAUSE,
             variables: variables.clone(),
             copies: vec![],
@@ -590,7 +604,7 @@ impl Pass<'_> {
             return None;
         }
         let names = variables.iter().map(|(name, _)| name.clone()).collect();
-        if let Some(live) = clause.all_rows_per_match() {
+        if clause.all_rows_per_match().is_some() {
             if let Err(e) = node::live::Live::new(&pattern) {
                 let message = match e {
                     node::live::LiveError::Invalid(msg) => msg,
@@ -602,53 +616,85 @@ impl Pass<'_> {
                 self.error(clause.row_pattern()?.syntax().text_range(), message);
                 return None;
             }
-            let classifier = match clause.measures() {
-                None => None,
-                Some(measures) => {
-                    let items = measures.measures().collect::<Vec<_>>();
-                    let valid = match items.as_slice() {
-                        [item] => matches!(item.expr(), Some(ast::Expr::CallExpr(c))
-                            if c.path().and_then(|p| p.names()).is_some_and(|n| n.join(".").eq_ignore_ascii_case("CLASSIFIER"))
-                                && c.arg_list().is_some_and(|a| a.arguments().next().is_none() && a.star_arg().is_none())),
-                        _ => false,
-                    };
-                    if !valid {
-                        self.error(measures.syntax().text_range(),"Omit MEASURES or use MEASURES CLASSIFIER() AS phase with ALL ROWS PER MATCH.");
-                        return None;
-                    }
-                    let label = items[0].name()?.text()?;
-                    if label.eq_ignore_ascii_case("seq")
-                        || rows.columns.iter().any(|c| c.named(&label))
-                    {
-                        self.error(
-                            measures.syntax().text_range(),
-                            "Give CLASSIFIER() a fresh name.",
-                        );
-                        return None;
-                    }
-                    Some(label)
-                }
-            };
-            let mut after = rows;
+            let mut after = rows.clone();
             let mut fields = input
                 .schema()
                 .iter()
                 .map(|(q, f)| (q.cloned(), f.clone()))
                 .collect::<Vec<_>>();
-            if let Some(label) = &classifier {
-                fields.push((
-                    None,
-                    std::sync::Arc::new(Field::new(label, DataType::Utf8, false)),
-                ));
-                after.columns.push(Col {
-                    origins: Vec::new(),
-                    name: label.clone(),
-                    column: Column::from_name(label),
-                    definition: Some(live.syntax().text_range()),
-                    description: None,
-                    record: None,
-                });
-            }
+            let measure_plan = match clause.measures() {
+                None => None,
+                Some(measures_clause) => {
+                    let measures = measures_clause.measures().collect::<Vec<_>>();
+                    let mut seen_names = std::collections::HashSet::new();
+                    for measure in &measures {
+                        let name_node = measure.name()?;
+                        let label = name_node.text()?;
+                        let at = name_node.syntax().text_range();
+                        if label.eq_ignore_ascii_case("seq") {
+                            self.error(at, "A stream assigns its own seq. Rename the measure.");
+                            return None;
+                        }
+                        if rows.columns.iter().any(|c| c.named(&label)) {
+                            self.error(
+                                at,
+                                format!("Measure `{label}` has the same name as an input column. Give it a fresh name."),
+                            );
+                            return None;
+                        }
+                        if !seen_names.insert(label.to_ascii_lowercase()) {
+                            self.error(at, format!("Duplicate measure name `{label}`."));
+                            return None;
+                        }
+                    }
+                    let output_names = self.mr_output_names(&[], &measures);
+                    let position = unused_name(input.schema(), "$position");
+                    let number = unused_name(input.schema(), MATCH_NUMBER);
+                    let classifier = unused_name(input.schema(), CLASSIFIER);
+                    let plan = stream_table(
+                        &input,
+                        vec![
+                            Field::new(&position, DataType::Int64, false),
+                            Field::new(&number, DataType::Int64, false),
+                            Field::new(&classifier, DataType::Utf8, false),
+                        ],
+                    )
+                    .map_err(|e| self.datafusion_error(range, e))
+                    .ok()?;
+                    let (plan, copies) = self
+                        .mr_copies(plan, &rows, &variables)
+                        .map_err(|e| self.datafusion_error(range, e))
+                        .ok()?;
+                    let matched = Matched {
+                        depth,
+                        variables: &variables,
+                        copies,
+                        partition: &[],
+                        partition_columns: vec![],
+                        partition_syntax: &[],
+                        columns: MatchColumns {
+                            number: Column::from_name(number),
+                            position: Column::from_name(position),
+                            classifier: Column::from_name(classifier),
+                        },
+                        output_names: &output_names,
+                    };
+                    let mut output = self.mr_measures(
+                        &rows,
+                        plan,
+                        &measures,
+                        &matched,
+                        range,
+                        StreamMeasures::Live,
+                    )?;
+                    let plan = output.plan.take()?;
+                    for ((q, f), col) in plan.schema().iter().zip(output.columns) {
+                        fields.push((q.cloned(), f.clone()));
+                        after.columns.push(col);
+                    }
+                    Some(plan)
+                }
+            };
             after.plan = Some(LogicalPlan::EmptyRelation(
                 datafusion::logical_expr::logical_plan::EmptyRelation {
                     produce_one_row: false,
@@ -668,7 +714,7 @@ impl Pass<'_> {
                     previous,
                     names,
                     pattern,
-                    output: MatchOutput::Live { classifier },
+                    output: MatchOutput::Live(measure_plan),
                 },
             ));
         }
@@ -705,7 +751,14 @@ impl Pass<'_> {
             },
             output_names: &output_names,
         };
-        let mut output = self.mr_measures(&rows, plan, &measures, &matched, range, true)?;
+        let mut output = self.mr_measures(
+            &rows,
+            plan,
+            &measures,
+            &matched,
+            range,
+            StreamMeasures::Completed,
+        )?;
         let measures = output.plan.take()?;
         let fields = measures.schema().fields();
         let visible = fields.len() - 1;
@@ -818,6 +871,7 @@ impl Pass<'_> {
             depth,
             clause: Clause::Keys,
             stream: false,
+            live: false,
             name: PARTITION_CLAUSE,
             variables: variables.clone(),
             copies: Vec::new(),
@@ -885,7 +939,14 @@ impl Pass<'_> {
             },
             output_names: &output_names,
         };
-        match self.mr_measures(&rows, plan, &measures, &matched, range, false) {
+        match self.mr_measures(
+            &rows,
+            plan,
+            &measures,
+            &matched,
+            range,
+            StreamMeasures::Batch,
+        ) {
             Some(rows) => {
                 let vars = super::reshape::alias_var(clause.alias(), &rows.columns);
                 Rows { vars, ..rows }
@@ -1214,7 +1275,7 @@ impl Pass<'_> {
         measures: &[ast::Measure],
         matched: &Matched,
         range: TextRange,
-        stream: bool,
+        mode: StreamMeasures,
     ) -> Option<Rows> {
         let columns = &matched.columns;
         let shadowed = |var: &RangeVar| {
@@ -1229,9 +1290,19 @@ impl Pass<'_> {
                 .collect(),
             order: Vec::new(),
         };
-        // The groups, each once, as a partition column can repeat.
+        // The groups, each once, as a partition column can repeat. Live streams also group by
+        // position and classifier so bare `MATCH_ROW_NUMBER()` and `CLASSIFIER()` stay non-null
+        // without creating accumulators.
         let mut groups: Vec<Expr> = Vec::new();
-        for column in matched.partition_columns.iter().chain([&columns.number]) {
+        let match_groups: &[&Column] = match mode {
+            StreamMeasures::Live => &[&columns.number, &columns.position, &columns.classifier],
+            StreamMeasures::Batch | StreamMeasures::Completed => &[&columns.number],
+        };
+        for column in matched
+            .partition_columns
+            .iter()
+            .chain(match_groups.iter().copied())
+        {
             let group = Expr::Column(column.clone());
             if !groups.contains(&group) {
                 groups.push(group);
@@ -1255,7 +1326,8 @@ impl Pass<'_> {
         self.match_recognize.push(Frame {
             depth: matched.depth,
             clause: Clause::Measures,
-            stream,
+            stream: mode != StreamMeasures::Batch,
+            live: mode == StreamMeasures::Live,
             name: MEASURES_CLAUSE,
             variables: matched.variables.to_vec(),
             copies: matched.copies.clone(),
@@ -1285,7 +1357,7 @@ impl Pass<'_> {
             );
             match self.expr(&expr, scope) {
                 Some(planned) if self.mr_local(&planned, &expr) => {
-                    if stream {
+                    if mode != StreamMeasures::Batch {
                         let allowed = planned.apply(|e| {
                             match e {
                                 Expr::AggregateFunction(a) => {
@@ -1452,7 +1524,7 @@ impl Pass<'_> {
                 definition: col.definition,
             });
         }
-        if stream {
+        if mode == StreamMeasures::Completed {
             projection.push(Item::Compute {
                 name: "$stream_ordinal".into(),
                 expr: Expr::Column(output[0].clone()),

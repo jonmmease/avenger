@@ -23,30 +23,33 @@ use std::{
 mod merge;
 mod recognition;
 
-type Scalar = Arc<dyn PhysicalExpr>;
+pub(super) type Scalar = Arc<dyn PhysicalExpr>;
 enum Stage {
     Filter(Scalar),
     Map(SchemaRef, Vec<Scalar>),
 }
 
+pub(super) fn compile_scalar(
+    expr: &datafusion::logical_expr::Expr,
+    schema: &datafusion::common::DFSchemaRef,
+) -> Result<Scalar> {
+    use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
+    let props = ExecutionProps::new();
+    let context = PhysicalPlanningContext::default();
+    // Functions such as COALESCE lower to CASE during scalar
+    // simplification. The producer bypasses the relational optimizer.
+    let simplify = ExprSimplifier::new(
+        SimplifyContext::builder()
+            .with_schema(schema.clone())
+            .build(),
+    );
+    let expr = simplify.simplify(simplify.coerce(expr.clone(), schema)?)?;
+    create_physical_expr(&expr, schema, &props, &context)
+}
+
 pub(super) struct Program(Vec<Stage>);
 impl Program {
     fn compile(plan: &LogicalPlan) -> Result<Self> {
-        let props = ExecutionProps::new();
-        let context = PhysicalPlanningContext::default();
-        // Functions such as COALESCE lower to CASE during scalar
-        // simplification. The producer bypasses the relational optimizer.
-        let compile = |expr: &datafusion::logical_expr::Expr,
-                       schema: &datafusion::common::DFSchemaRef| {
-            use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
-            let simplify = ExprSimplifier::new(
-                SimplifyContext::builder()
-                    .with_schema(schema.clone())
-                    .build(),
-            );
-            let expr = simplify.simplify(simplify.coerce(expr.clone(), schema)?)?;
-            create_physical_expr(&expr, schema, &props, &context)
-        };
         let mut stages = vec![];
         let mut cursor = plan;
         loop {
@@ -56,13 +59,16 @@ impl Program {
                     let exprs = p
                         .expr
                         .iter()
-                        .map(|e| compile(e, p.input.schema()))
+                        .map(|e| compile_scalar(e, p.input.schema()))
                         .collect::<Result<_>>()?;
                     stages.push(Stage::Map(Arc::new(p.schema.as_arrow().clone()), exprs));
                     cursor = &p.input;
                 }
                 LogicalPlan::Filter(f) => {
-                    stages.push(Stage::Filter(compile(&f.predicate, f.input.schema())?));
+                    stages.push(Stage::Filter(compile_scalar(
+                        &f.predicate,
+                        f.input.schema(),
+                    )?));
                     cursor = &f.input;
                 }
                 _ => return plan_err!("Invalid event stream operation: {}", cursor.display()),
@@ -70,6 +76,62 @@ impl Program {
         }
         stages.reverse();
         Ok(Self(stages))
+    }
+
+    pub(super) fn compile_projections(plan: &LogicalPlan) -> Result<Self> {
+        let mut stages = vec![];
+        let mut cursor = plan;
+        loop {
+            match cursor {
+                LogicalPlan::TableScan(_) | LogicalPlan::EmptyRelation(_) => break,
+                LogicalPlan::Projection(p) => {
+                    let exprs = p
+                        .expr
+                        .iter()
+                        .map(|e| compile_scalar(e, p.input.schema()))
+                        .collect::<Result<_>>()?;
+                    stages.push(Stage::Map(Arc::new(p.schema.as_arrow().clone()), exprs));
+                    cursor = &p.input;
+                }
+                _ => {
+                    return plan_err!(
+                        "Live stream measure inputs allow projections only, found: {}",
+                        cursor.display()
+                    );
+                }
+            }
+        }
+        stages.reverse();
+        Ok(Self(stages))
+    }
+
+    pub(super) fn compile_above_aggregate(
+        plan: &LogicalPlan,
+    ) -> Result<(Self, &datafusion::logical_expr::Aggregate)> {
+        let mut stages = vec![];
+        let mut cursor = plan;
+        let aggregate = loop {
+            match cursor {
+                LogicalPlan::Aggregate(agg) => break agg,
+                LogicalPlan::Projection(p) => {
+                    let exprs = p
+                        .expr
+                        .iter()
+                        .map(|e| compile_scalar(e, p.input.schema()))
+                        .collect::<Result<_>>()?;
+                    stages.push(Stage::Map(Arc::new(p.schema.as_arrow().clone()), exprs));
+                    cursor = &p.input;
+                }
+                _ => {
+                    return plan_err!(
+                        "Live stream measures require projections over one aggregate, found: {}",
+                        cursor.display()
+                    );
+                }
+            }
+        };
+        stages.reverse();
+        Ok((Self(stages), aggregate))
     }
     fn apply(&self, mut rows: Rows) -> Result<Option<Rows>> {
         if rows.batch.num_rows() == 0 {

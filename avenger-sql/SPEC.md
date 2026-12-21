@@ -1378,9 +1378,61 @@ FROM penguins
 
 Start a stream with `FROM avenger.events`, an earlier stream or `MERGE_EVENTS`. Use
 `WHERE`, `EXTEND` and `SELECT` for deterministic work on each row. Use
-`MATCH_RECOGNIZE` to recognize a gesture. Stream patterns already run in sequence order.
-A completed match can report measures. `ALL ROWS PER MATCH` emits each accepted row as
-it arrives. Use `CLASSIFIER()` to label those rows. See [playback](src/library/standard/avenger/controls.av.sql)
+`MATCH_RECOGNIZE` to recognize a gesture. Stream patterns already run in sequence order
+and do not take `ORDER BY`, `PARTITION BY`, `AFTER MATCH SKIP`, or `OPTIONS`. In
+`DEFINE`, `PREV(column)` and `PREV(column, n)` read an earlier input column up to a
+literal offset of 16 rows (`NULL` when fewer than `n` prior rows exist); `NEXT` is not allowed.
+
+`MATCH_RECOGNIZE` has two stream forms:
+
+- **Completed matches** (without `ALL ROWS PER MATCH`): accept any non-empty, unanchored
+  stream pattern and emit one row per match once the match settles. `MEASURES` accepts
+  immutable expressions over `FIRST`, `LAST`, `COUNT`, `COUNTIF`, `MIN`, `MAX`, `SUM`,
+  `AVG` (without `DISTINCT`, `WHERE`, `ORDER BY`, `HAVING`, `LIMIT`, or null-treatment
+  modifiers), `MATCH_NUMBER()`, and aggregated `CLASSIFIER()` or `MATCH_ROW_NUMBER()`.
+  Use this form for patterns that must wait to settle, such as `PATTERN (press move+ release)`.
+- **Live matches** (`ALL ROWS PER MATCH`): emit each matched row immediately on arrival
+  with no later retraction, keeping all input columns followed by any `MEASURES`. The
+  pattern must be **prefix-closed** — after every matched label, the match can end
+  without another row — so `PATTERN (press (move | wheel)* (release | cancel)?)` passes
+  while `PATTERN (press move+ release)` fails because a match cannot end after `press`.
+  `MEASURES` accepts running values of the same constant-state aggregates (`FIRST`,
+  `LAST`, `COUNT`, `COUNTIF`, `MIN`, `MAX`, `SUM`, `AVG`, global or variable-qualified,
+  over the rows of the match so far), plus `CLASSIFIER()`, `MATCH_NUMBER()`, and
+  `MATCH_ROW_NUMBER()` either bare (for the current row) or inside those aggregates.
+  Unaggregated input columns (such as `x AS x2` or `x - FIRST(x)`) are errors in
+  `MEASURES` because the input columns are already emitted; compute row-local
+  expressions in a following `|> EXTEND` or use `LAST(x) - FIRST(x)`.
+
+```sql
+DECLARE span FLOAT64 DEFAULT 0.0;
+CREATE EVENT STREAM drags AS (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+    |> SELECT type, px AS x, py AS y
+    |> MATCH_RECOGNIZE(
+        MEASURES
+            CLASSIFIER() AS action,
+            MATCH_NUMBER() AS drag_id,
+            FIRST(x) AS from_x,
+            LAST(x) AS to_x,
+            COUNTIF(CLASSIFIER() = 'move') AS moves
+        ALL ROWS PER MATCH
+        PATTERN (press move* (release | cancel)?)
+        DEFINE
+            press AS type = 'mouse_down',
+            move AS type = 'cursor_moved',
+            release AS type = 'mouse_up',
+            cancel AS type = 'mouse_cancel'
+    )
+);
+SET span = IFNULL((
+    FROM NEW_EVENTS(drags) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT to_x - from_x
+), span);
+FROM one_row |> SELECT span
+```
+
+See [playback](src/library/standard/avenger/controls.av.sql)
 for a drag with a cancel action. Put variable reads, joins, sorting and general aggregation
 in the consuming statement. Those operations may depend on changing state or future rows.
 

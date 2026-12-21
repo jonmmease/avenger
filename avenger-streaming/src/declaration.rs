@@ -31,5 +31,5 @@ pub struct Recognition {
 #[derive(Clone, Debug)]
 pub enum MatchOutput {
     Completed(LogicalPlan),
-    Live { classifier: Option<String> },
+    Live(Option<LogicalPlan>),
 }
