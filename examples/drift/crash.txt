@@ -1,0 +1,20 @@
+# Press the field for the focus, then fly in a curve at full thrust until the rocks take the
+# ships. A crash costs a ship and puts a new one at the middle, safe for a while. When no ship
+# is left the game is over, and the Enter key starts a new one. The rocks start from RAND(),
+# so the time of each crash differs between runs.
+click 480 270
+show variables
+keydown ArrowUp
+repeat 30
+  keydown ArrowRight
+  wait 300ms
+  keyup ArrowRight
+  wait 2s
+  show query FROM ship |> SELECT game.lives, game.phase, ROUND(safe, 2) AS safe
+end
+keyup ArrowUp
+shot over.png
+key Enter
+wait 100ms
+show query FROM ship CROSS JOIN (FROM rocks |> AGGREGATE COUNT(*) AS rocks) |> SELECT game.lives, game.phase, game.score, game.wave, ROUND(safe, 2) AS safe, rocks
+shot again.png

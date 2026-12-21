@@ -1,0 +1,36 @@
+# For a video: up the two planks, onto the lift, across to the shelf and the flag.
+click 100 100
+keydown ArrowRight
+wait 420ms
+keyup ArrowRight
+wait 200ms
+key Space
+wait 800ms
+keydown ArrowRight
+wait 250ms
+key Space
+wait 550ms
+keyup ArrowRight
+wait 200ms
+keydown ArrowLeft
+wait 150ms
+keyup ArrowLeft
+wait 200ms
+shot demo1.png
+wait 1500ms
+keydown ArrowRight
+wait 100ms
+key Space
+wait 430ms
+keyup ArrowRight
+wait 1500ms
+shot demo2.png
+wait 1800ms
+keydown ArrowRight
+wait 120ms
+key Space
+wait 900ms
+keyup ArrowRight
+wait 600ms
+shot demo3.png
+wait 900ms

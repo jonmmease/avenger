@@ -1,0 +1,72 @@
+# For a video: aim across the field and fire, some shells at one place so that they dig.
+move 300 120
+wait 400ms
+move 420 150 over 250ms
+click 420 150
+wait 300ms
+move 430 160 over 250ms
+click 430 160
+wait 300ms
+move 600 120 over 250ms
+click 600 120
+wait 300ms
+move 610 130 over 250ms
+click 610 130
+wait 150ms
+shot demo4.png
+wait 300ms
+move 605 125 over 250ms
+click 605 125
+wait 300ms
+move 780 90 over 250ms
+click 780 90
+wait 300ms
+move 790 100 over 250ms
+click 790 100
+wait 300ms
+move 500 60 over 250ms
+click 500 60
+wait 300ms
+move 505 70 over 250ms
+click 505 70
+wait 300ms
+move 700 200 over 250ms
+click 700 200
+wait 300ms
+move 705 205 over 250ms
+click 705 205
+wait 150ms
+shot demo11.png
+wait 300ms
+move 860 60 over 250ms
+click 860 60
+wait 300ms
+move 350 220 over 250ms
+click 350 220
+wait 300ms
+move 355 225 over 250ms
+click 355 225
+wait 300ms
+move 560 160 over 250ms
+click 560 160
+wait 300ms
+move 565 165 over 250ms
+click 565 165
+wait 300ms
+move 570 170 over 250ms
+click 570 170
+wait 150ms
+shot demo17.png
+wait 300ms
+move 820 140 over 250ms
+click 820 140
+wait 300ms
+move 825 145 over 250ms
+click 825 145
+wait 300ms
+move 660 80 over 250ms
+click 660 80
+wait 300ms
+wait 2500ms
+show variable score
+show query FROM ground |> SELECT ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid

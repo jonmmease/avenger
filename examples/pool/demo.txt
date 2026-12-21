@@ -1,0 +1,22 @@
+# For a video: a break, a shot that touches the wrong ball first, and a shot at the 1.
+wait 500ms
+move 300 270; down
+move 140 270 over 700ms
+wait 400ms
+shot demo1.png
+up
+wait 7s
+shot demo2.png
+move 500 300; down
+move 513 369 over 600ms
+wait 400ms
+shot demo3.png
+up
+wait 5s
+shot demo4.png
+move 500 300; down
+move 420 259 over 600ms
+wait 400ms
+up
+wait 6s
+shot demo5.png

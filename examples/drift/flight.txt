@@ -1,0 +1,18 @@
+# Press the field for the focus, turn right for half a second, thrust for a second, then coast.
+# A rock that touches the ship on the way puts it back at the middle, so a run can differ.
+click 480 270
+show query FROM ship
+keydown ArrowRight
+wait 500ms
+keyup ArrowRight
+show query FROM ship
+wait 250ms
+show query FROM ship |> SELECT angle
+keydown ArrowUp
+wait 1s
+shot thrust.png
+keyup ArrowUp
+show query FROM ship
+wait 2s
+show query FROM ship
+shot coast.png

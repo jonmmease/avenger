@@ -1,0 +1,17 @@
+# Go out from the land in a square and come back, and print the land before and after.
+wait 100ms
+show query FROM lands |> SELECT id, ROUND(ST_Area(shape)) AS area, ST_IsValid(shape) AS valid |> ORDER BY id
+move 140 270
+wait 200ms
+move 300 270
+wait 1200ms
+move 300 100
+wait 1500ms
+show query FROM walkers |> SELECT id, ROUND(x) AS x, ROUND(y) AS y, ST_NPoints(trail) AS trail_points |> ORDER BY id
+move 140 100
+wait 1500ms
+move 140 260
+wait 1500ms
+shot loop.png
+show query FROM lands |> SELECT id, ROUND(ST_Area(shape)) AS area, ST_NPoints(shape) AS points, ST_NumGeometries(shape) AS parts, ST_IsValid(shape) AS valid |> ORDER BY id
+show query FROM walkers |> SELECT id, ROUND(x) AS x, ROUND(y) AS y, ST_NPoints(trail) AS trail_points |> ORDER BY id

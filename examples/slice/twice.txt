@@ -1,0 +1,13 @@
+# One drag that goes back and forth at one height, without a release, and the pieces by the
+# count of cuts that made each. A piece with two or more cuts was cut again by the same drag.
+wait 1500ms
+move 60 260
+down
+repeat 20
+  move 900 270 over 120ms
+  move 60 260 over 120ms
+end
+show variable score
+show query FROM pieces |> AGGREGATE COUNT(*) AS pieces GROUP BY LENGTH(id) - LENGTH(REPLACE(id, '.', '')) AS cuts |> ORDER BY cuts
+shot twice.png
+up

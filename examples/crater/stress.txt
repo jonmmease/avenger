@@ -1,0 +1,188 @@
+# Fire sixty shells at places across the field, and print the ground after: its parts, its
+# points and whether it is valid. Then print the boxes and the score.
+wait 200ms
+move 481 117
+click 481 117
+wait 350ms
+move 554 64
+click 554 64
+wait 350ms
+move 224 314
+click 224 314
+wait 350ms
+move 246 227
+click 246 227
+wait 350ms
+move 746 69
+click 746 69
+wait 350ms
+move 669 149
+click 669 149
+wait 350ms
+move 188 84
+click 188 84
+wait 350ms
+move 594 254
+click 594 254
+wait 350ms
+move 221 163
+click 221 163
+wait 350ms
+move 242 322
+click 242 322
+wait 350ms
+move 584 70
+click 584 70
+wait 350ms
+move 729 103
+click 729 103
+wait 350ms
+move 378 71
+click 378 71
+wait 350ms
+move 740 243
+click 740 243
+wait 350ms
+move 200 153
+click 200 153
+wait 350ms
+move 197 325
+click 197 325
+wait 350ms
+move 286 188
+click 286 188
+wait 350ms
+move 579 113
+click 579 113
+wait 350ms
+move 703 100
+click 703 100
+wait 350ms
+move 734 197
+click 734 197
+wait 350ms
+move 723 132
+click 723 132
+wait 350ms
+move 255 136
+click 255 136
+wait 350ms
+move 531 89
+click 531 89
+wait 350ms
+move 710 72
+click 710 72
+wait 350ms
+move 727 70
+click 727 70
+wait 350ms
+move 783 145
+click 783 145
+wait 350ms
+move 658 312
+click 658 312
+wait 350ms
+move 587 200
+click 587 200
+wait 350ms
+move 626 272
+click 626 272
+wait 350ms
+move 520 193
+click 520 193
+wait 350ms
+move 404 132
+click 404 132
+wait 350ms
+move 865 164
+click 865 164
+wait 350ms
+move 233 193
+click 233 193
+wait 350ms
+move 687 293
+click 687 293
+wait 350ms
+move 501 269
+click 501 269
+wait 350ms
+move 444 77
+click 444 77
+wait 350ms
+move 270 302
+click 270 302
+wait 350ms
+move 578 124
+click 578 124
+wait 350ms
+move 500 117
+click 500 117
+wait 350ms
+move 650 255
+click 650 255
+wait 350ms
+move 190 79
+click 190 79
+wait 350ms
+move 721 200
+click 721 200
+wait 350ms
+move 498 219
+click 498 219
+wait 350ms
+move 758 294
+click 758 294
+wait 350ms
+move 743 273
+click 743 273
+wait 350ms
+move 220 87
+click 220 87
+wait 350ms
+move 426 282
+click 426 282
+wait 350ms
+move 863 73
+click 863 73
+wait 350ms
+move 212 198
+click 212 198
+wait 350ms
+move 812 268
+click 812 268
+wait 350ms
+move 441 237
+click 441 237
+wait 350ms
+move 834 217
+click 834 217
+wait 350ms
+move 173 276
+click 173 276
+wait 350ms
+move 513 126
+click 513 126
+wait 350ms
+move 775 99
+click 775 99
+wait 350ms
+move 655 70
+click 655 70
+wait 350ms
+move 373 187
+click 373 187
+wait 350ms
+move 282 166
+click 282 166
+wait 350ms
+move 557 240
+click 557 240
+wait 350ms
+move 658 81
+click 658 81
+wait 350ms
+wait 2s
+shot stress.png
+show variable score
+show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid, ROUND(ST_Area(shape)) AS area
+show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, ROUND(vy, 1) AS vy

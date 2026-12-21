@@ -1,0 +1,207 @@
+# Complete 3-level playthrough of Hop (all 18 coins, 0 falls, ~53s).
+# Record with:
+#   avenger interact hop.av.sql --fps 60 --video-fps 60 --script playthrough.txt --record playthrough.mp4
+click 100 100
+wait 200ms
+
+# --- LEVEL 1: Foothills ---
+# Run right, jump Pit 1 (148..190), climb slope for Coin 3 (298, 198)
+keydown ArrowRight
+wait 950ms
+keydown ArrowUp
+wait 300ms
+keyup ArrowUp
+wait 1120ms
+# Jump over thorns (336..366) to pillar (384..408) for Coin 4 (396, 198)
+keydown ArrowUp
+wait 260ms
+keyup ArrowUp
+wait 360ms
+keyup ArrowRight
+wait 100ms
+# Hop up onto right shelf (424..480, y=192)
+keydown ArrowRight
+keydown ArrowUp
+wait 200ms
+keyup ArrowUp
+wait 350ms
+keyup ArrowRight
+# Wait briefly as Saw 1 peaks on the right
+wait 550ms
+# Run left across shelf (Coin 5) and drop onto pillar
+keydown ArrowLeft
+wait 800ms
+# Jump from pillar over thorns onto slope
+keydown ArrowUp
+wait 260ms
+keyup ArrowUp
+wait 1350ms
+# Jump back left over pit onto left floor
+keydown ArrowUp
+wait 300ms
+keyup ArrowUp
+wait 650ms
+keyup ArrowLeft
+wait 100ms
+# Climb Plank 1 (Coin 1)
+keydown ArrowUp
+keydown ArrowRight
+wait 120ms
+keyup ArrowRight
+wait 280ms
+keyup ArrowUp
+wait 320ms
+# Climb Plank 2 (Coin 2)
+keydown ArrowRight
+keydown ArrowUp
+wait 400ms
+keyup ArrowUp
+wait 280ms
+keyup ArrowRight
+# Wait for Lift 1 to glide left, then hop onto it
+wait 1400ms
+keydown ArrowRight
+keydown ArrowUp
+wait 380ms
+keyup ArrowUp
+wait 140ms
+keyup ArrowRight
+# Ride Lift 1 right through Coin 6 -> unlocks Flag!
+wait 2800ms
+# Jump onto Flag ledge and touch Flag
+keydown ArrowRight
+keydown ArrowUp
+wait 280ms
+keyup ArrowUp
+wait 1200ms
+keyup ArrowRight
+wait 1400ms
+
+# --- LEVEL 2: The Ascent ---
+# Run right to pit edge (170), low hop over pit snagging Coin 1 (198, 200)
+keydown ArrowRight
+wait 1160ms
+keydown ArrowUp
+wait 35ms
+keyup ArrowUp
+wait 620ms
+# Low hop under mid-rock ceiling (y=186) over thorns (258..298) onto Spring 1 (424..454)
+keydown ArrowUp
+wait 35ms
+keyup ArrowUp
+wait 1550ms
+keyup ArrowRight
+wait 850ms
+# Run left across right plank (Coin 3), hop across to Mid rock (220..310, y=178)
+keydown ArrowLeft
+wait 650ms
+keydown ArrowUp
+wait 100ms
+keyup ArrowUp
+wait 1200ms
+# Run left under Saw 1 (Coin 2) and jump to Left plank / Spring 2 (124..154)
+keydown ArrowUp
+wait 200ms
+keyup ArrowUp
+wait 520ms
+keyup ArrowLeft
+# Spring 2 launches through Coin 5 right onto Lift 2 (y=100)
+wait 2550ms
+# Hop right onto Top plank (216..304, y=116) for Coin 4 (260, 102)
+keydown ArrowRight
+keydown ArrowUp
+wait 160ms
+keyup ArrowUp
+wait 850ms
+keyup ArrowRight
+wait 100ms
+# Turn left and hop back onto Lift 2
+keydown ArrowLeft
+wait 350ms
+keydown ArrowUp
+wait 260ms
+keyup ArrowUp
+wait 280ms
+keyup ArrowLeft
+# Ride Lift 2 left through Coin 6 -> unlocks Flag!
+wait 2200ms
+# Jump left onto Flag rock (0..84, y=82) and touch Flag
+keydown ArrowLeft
+keydown ArrowUp
+wait 260ms
+keyup ArrowUp
+wait 1000ms
+keyup ArrowLeft
+wait 1400ms
+
+# --- LEVEL 3: Saw Canyon ---
+# Run right, hop over Pit 1 (86..128) onto center hill (Coin 1)
+keydown ArrowRight
+wait 480ms
+keydown ArrowUp
+wait 140ms
+keyup ArrowUp
+wait 800ms
+# Vault over thorns + Saw 1 (snags Coin 4 mid-air!) and slide down through Coin 2
+keydown ArrowUp
+wait 280ms
+keyup ArrowUp
+wait 720ms
+# Jump across Pit 2 (315..376) onto Right floor & Spring 1 (snags Coin 3)
+keydown ArrowUp
+wait 300ms
+keyup ArrowUp
+wait 820ms
+keyup ArrowRight
+# Land on right floor and wait for Saw 3 to sweep left
+wait 1350ms
+# Step left onto Spring 1 and drop cleanly onto right end of Mid-right rock
+keydown ArrowLeft
+wait 500ms
+keyup ArrowLeft
+wait 500ms
+# Wait on Mid-right rock for Lift 1 to arrive, then step left onto Lift 1
+wait 4150ms
+keydown ArrowLeft
+wait 800ms
+keyup ArrowLeft
+# Ride Lift 1 all the way left to Mid-left plank
+wait 2800ms
+# Hop left onto Mid-left plank & Spring 2
+keydown ArrowLeft
+keydown ArrowUp
+wait 160ms
+keyup ArrowUp
+wait 360ms
+keyup ArrowLeft
+# Steer right off Spring 2 onto Upper-left plank
+wait 100ms
+keydown ArrowRight
+wait 950ms
+keyup ArrowRight
+wait 200ms
+# Grab Coin 5 (150, 70) and wait for Saw 2 to turn back left
+keydown ArrowLeft
+wait 260ms
+keyup ArrowLeft
+wait 2400ms
+# Vault cleanly over Saw 2 onto Upper-center plank for Coin 6 -> unlocks Flag!
+keydown ArrowRight
+wait 360ms
+keydown ArrowUp
+wait 260ms
+keyup ArrowUp
+wait 920ms
+# Hop right onto Lift 2
+keydown ArrowUp
+wait 160ms
+keyup ArrowUp
+wait 420ms
+# Hop right onto Flag rock and touch Flag -> VICTORY!
+keydown ArrowUp
+wait 60ms
+keyup ArrowUp
+wait 650ms
+keyup ArrowRight
+wait 1800ms
+show query FROM one_row |> SELECT game

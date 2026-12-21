@@ -1,0 +1,14 @@
+# Press the field for the focus, then turn while firing. A bullet that crosses a rock ends, and
+# the rock splits into two smaller ones or, at the smallest size, is removed. The rocks start at
+# places from RAND(), so the counts differ between runs.
+click 480 270
+show query FROM rocks |> AGGREGATE COUNT(*) AS rocks GROUP BY ROUND(radius, 1) AS radius |> ORDER BY radius DESC
+keydown ArrowRight
+repeat 60
+  key Space
+  wait 100ms
+end
+keyup ArrowRight
+show variable game
+show query FROM rocks |> AGGREGATE COUNT(*) AS rocks GROUP BY ROUND(radius, 1) AS radius |> ORDER BY radius DESC
+shot hits.png

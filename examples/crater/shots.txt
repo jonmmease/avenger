@@ -1,0 +1,15 @@
+# Fire at the middle of the field several times, and print the ground and the boxes after.
+wait 300ms
+shot start.png
+show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
+show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y
+repeat 6
+  move 520 200
+  click 520 200
+  wait 300ms
+end
+wait 1500ms
+shot shots.png
+show variable score
+show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
+show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y

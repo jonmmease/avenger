@@ -1,0 +1,31 @@
+# For a video: go out from the land in loops and come back, each loop wider than the last.
+move 140 270
+wait 300ms
+move 300 270 over 400ms
+wait 1000ms
+move 300 110 over 400ms
+wait 1300ms
+move 150 110 over 400ms
+wait 1400ms
+shot demo1.png
+move 150 250 over 400ms
+wait 1500ms
+move 250 420 over 400ms
+wait 1900ms
+move 460 420 over 400ms
+wait 2000ms
+move 460 200 over 400ms
+wait 2000ms
+shot demo2.png
+move 280 200 over 400ms
+wait 2000ms
+move 560 150 over 400ms
+wait 2600ms
+move 560 60 over 400ms
+wait 900ms
+move 200 60 over 400ms
+wait 3400ms
+move 200 150 over 400ms
+wait 1200ms
+shot demo3.png
+show query FROM lands |> SELECT id, ROUND(ST_Area(shape) / 1296) AS percent, ST_IsValid(shape) AS valid |> ORDER BY id

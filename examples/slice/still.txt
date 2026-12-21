@@ -1,0 +1,9 @@
+# Hold the blade still in the middle of the field while fruit falls across it, and print the
+# count of whole fruit that it cut. The fruit starts at places from RAND(), so the count
+# differs between runs.
+move 480 300
+down
+wait 12s
+show variable score
+shot still.png
+up

@@ -1,0 +1,18 @@
+# Wait for fruit to fly, then drag in a zigzag across the field several times. Print the
+# count of whole fruit that a drag cut, and the pieces in the air. The fruit starts at places
+# from RAND(), so the counts differ between runs.
+wait 1500ms
+repeat 4
+  move 60 120
+  down
+  move 900 140 over 80ms
+  move 60 240 over 80ms
+  move 900 340 over 80ms
+  move 60 440 over 80ms
+  wait 3f
+  shot cut.png
+  up
+  wait 600ms
+end
+show variable score
+show query FROM pieces |> AGGREGATE COUNT(*) AS pieces GROUP BY whole

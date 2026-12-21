@@ -1,0 +1,9 @@
+# Rocks that touch push each other apart and turn each other. Each rock's mass is its area, so
+# while nothing is fired the sums of mass times velocity and of the energy of motion and of spin
+# stay the same, and the velocities and the spins of the rocks that bounced change. The rocks
+# start from RAND(), so runs differ.
+show query FROM rocks |> SELECT id, ROUND(vx, 1) AS vx, ROUND(vy, 1) AS vy, ROUND(spin, 2) AS spin |> ORDER BY id
+show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * radius * radius AS mass |> AGGREGATE ROUND(SUM(mass * vx)) AS momentum_x, ROUND(SUM(mass * vy)) AS momentum_y, ROUND(SUM(mass * (vx * vx + vy * vy) + rocks.inertia * spin * spin)) AS energy
+wait 30s
+show query FROM rocks |> SELECT id, ROUND(vx, 1) AS vx, ROUND(vy, 1) AS vy, ROUND(spin, 2) AS spin |> ORDER BY id
+show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * radius * radius AS mass |> AGGREGATE ROUND(SUM(mass * vx)) AS momentum_x, ROUND(SUM(mass * vy)) AS momentum_y, ROUND(SUM(mass * (vx * vx + vy * vy) + rocks.inertia * spin * spin)) AS energy
