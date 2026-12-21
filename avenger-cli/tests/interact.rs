@@ -2672,6 +2672,7 @@ show variables",
 
 #[test]
 fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
+    use serde_json::json;
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
          DECLARE picked ARRAY<INT64>;
@@ -2681,6 +2682,7 @@ fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
 key ArrowLeft
 keydown Space
 key Escape
+keydown Space
 keyup Space
 show variables
 keydown Space
@@ -2698,11 +2700,17 @@ show variables",
     let states = trace
         .iter()
         .filter_map(|r| r.get("variables"))
-        .map(|v| &v["picked"])
+        .map(|v| v.get("picked").expect("checkboxes variable").clone())
         .collect::<Vec<_>>();
     assert_eq!(
-        serde_json::json!(states),
-        serde_json::json!([null, [20], [30, 20], [20], []])
+        states,
+        [
+            Value::Null,
+            json!([20]),
+            json!([30, 20]),
+            json!([20]),
+            json!([])
+        ]
     );
 }
 

@@ -639,7 +639,7 @@ Click a circle or label, or Tab to the group and use the arrow keys. Right and D
 
 The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
 
-For multiple choices, use `checkboxes` with an array variable. It shares the `radio` options for a column, a fixed `domain`, `sort` and a plain-text `title`.
+For multiple choices, use `checkboxes` with an array variable. Supply a column or an explicit `domain`. As with `radio`, the domain takes precedence if you supply both. Use `sort` to order choices from a column and `title` for a plain-text heading.
 
 ```sql
 IMPORT MODULE avenger.controls.checkboxes;
@@ -649,7 +649,7 @@ FROM one_row
                          title => 'Origin') AS control
 ```
 
-Click a box or label to toggle it. Tab visits the group once. Arrow keys move the indicator between items and wrap at either end. Release Space to toggle the indicated item. Escape cancels a pending Space press.
+Click a box or label to toggle it. Tab visits the group once. Arrow keys move the indicator between items and wrap at either end. Release Space to toggle the indicated item. Pressing Escape or moving to another item cancels the press, even if Space repeats before you release it.
 
 A `NULL` array stays `NULL` until the first toggle. Each toggle writes the checked values in display order. Unchecking the last item writes `[]`. A change to the input rows leaves the variable alone. The next toggle writes only the checked values that are still visible.
 

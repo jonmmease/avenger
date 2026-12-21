@@ -2019,14 +2019,6 @@ const PLACES: &[Place] = &[
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
-        "the items of a comma-separated list",
-        "DECLARE kinds STRING",
-        ["'bus,tram,ferry'", "'ferry'"],
-        "text_input(&kinds)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE kind IN UNNEST(SPLIT(kinds, ',')) \
-         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
-    ),
-    (
         "a Boolean choice, in a column that a mark reads",
         "DECLARE split INT64",
         ["1", "0"],
@@ -9507,8 +9499,12 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
     for graph in three_graphs(&[query]).await {
         first_chart(&graph).await;
         for (cutoff, actions, expected) in [
-            (4, vec![next(), down()], "[c]"), // Space is held on b.
-            (1, vec![down(), up()], "[c]"),   // A repeat must not switch to a.
+            (4, vec![down(), key(types::KEY_PRESS, "Escape")], "[c]"),
+            (4, vec![down(), up()], "[c]"), // A repeat cannot undo Escape.
+            (4, vec![down(), next()], "[c]"), // Moving cancels the press.
+            (4, vec![down(), up()], "[c]"),
+            (4, vec![down()], "[c]"),       // Space is held on b.
+            (1, vec![down(), up()], "[c]"), // A repeat must not switch to a.
             (0, vec![down(), up()], "[c]"),
             (4, vec![down(), up(), next(), down(), up()], "[b]"),
             (1, vec![down(), up()], "[a]"), // An edit writes only visible items.

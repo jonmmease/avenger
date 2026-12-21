@@ -160,14 +160,14 @@ CREATE PUBLIC COMPONENT checkboxes<T>(
 )
 OPTIONS (
   focusable = TRUE,
+  at_least_one_of = ['col', 'domain'],
   activation_keys = ['Space'],
-  description = 'Check any number of items by clicking their boxes or labels. Use the arrow keys to move and Space to toggle. Use checkboxes(&kinds, species) or checkboxes(&kinds, domain => [1, 2]) in AGGREGATE.'
+  description = 'Check any number of items from a column or domain. Click a box or label, or use the arrow keys to move and Space to toggle. Use checkboxes(&kinds, species) or checkboxes(&kinds, domain => [1, 2]) in AGGREGATE.'
 )
 BEGIN
   DECLARE choices ARRAY<T>;
-  DECLARE cursor_item T;
-  DECLARE pressed T;
-  DECLARE keyboard BOOL DEFAULT FALSE;
+  DECLARE cursor_state STRUCT<item T, held T, down BOOL, show_cursor BOOL>
+    DEFAULT (NULL, NULL, FALSE, FALSE);
   SET choices = (FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort));
 
   CREATE EVENT STREAM actions AS (
@@ -179,40 +179,39 @@ BEGIN
     |> SELECT type, key, keys.option.pos AS idx, keys.option.token AS token
   );
 
-  -- The group owns focus. Show which item Space will toggle after Tab or a key.
-  SET keyboard = IFNULL((
-    FROM NEW_EVENTS(actions)
-    |> ORDER BY seq DESC |> LIMIT 1
-    |> SELECT type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab')
-  ), keyboard);
-
-  -- Track the item by value across refits. A release only toggles the item
-  -- where Space was pressed, even if another choice has taken its place.
-  SET (target, cursor_item, pressed) = ARRAY(
+  -- Track the pressed value across refits. After cancellation, Space stays
+  -- down until release so that repeats cannot arm a different choice.
+  SET (target, cursor_state) = ARRAY(
     FROM NEW_EVENTS(actions)
     |> ORDER BY seq
-    |> SELECT STRUCT(type, key, idx, token)
+    |> SELECT STRUCT(type, key, token, choices[SAFE_OFFSET(idx)] AS clicked,
+         ARRAY_LENGTH(choices) AS n,
+         type = 'key_press' AND key = 'Space' AS space,
+         type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab') AS show_cursor)
   ).ARRAY_REDUCE(
-    STRUCT(target AS picked, cursor_item AS item, pressed AS held),
+    STRUCT(target AS picked, cursor_state AS cursor),
     (s, e) -> WITH(
-      n AS ARRAY_LENGTH(choices),
-      pos AS IFNULL(ARRAY_OFFSET(choices, s.item), 0),
+      pos AS IFNULL(ARRAY_OFFSET(choices, s.cursor.item), 0),
       active AS choices[SAFE_OFFSET(pos)],
-      clicked AS choices[SAFE_OFFSET(e.idx)],
-      toggle AS IF(e.type = 'click', clicked, active),
-      CASE
-        WHEN n = 0 OR e.type IN ('blur', 'reload', 'mouse_cancel') OR e.key = 'Escape'
-          THEN REPLACE_FIELDS(s, NULL AS held)
-        WHEN e.type = 'key_press' AND e.key = 'Space'
-          THEN REPLACE_FIELDS(s, IFNULL(s.held, active) AS held)
-        WHEN e.type = 'key_press' THEN REPLACE_FIELDS(s,
-          choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, n - 1), n))] AS item,
-          NULL AS held)
-        WHEN (e.type = 'click' AND FORMAT('%T', clicked) = e.token)
-          OR (e.type = 'key_release' AND s.held = active)
-          THEN STRUCT(ARRAY_FILTER(choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle)), toggle, NULL)
-        ELSE REPLACE_FIELDS(s, NULL AS held)
-      END
+      toggle AS CASE
+        WHEN e.type = 'click' AND FORMAT('%T', e.clicked) = e.token THEN e.clicked
+        WHEN e.type = 'key_release' AND s.cursor.held = active THEN active
+      END,
+      STRUCT(
+        IF(toggle IS NULL, s.picked,
+           ARRAY_FILTER(choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle))) AS picked,
+        STRUCT(
+          CASE
+            WHEN toggle IS NOT NULL THEN toggle
+            WHEN e.n > 0 AND e.type = 'key_press' AND e.key NOT IN ('Space', 'Escape')
+              THEN choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, e.n - 1), e.n))]
+            ELSE s.cursor.item
+          END AS item,
+          IF(e.space, IF(s.cursor.down, s.cursor.held, active), NULL) AS held,
+          e.space OR (s.cursor.down AND e.type NOT IN ('key_release', 'blur', 'reload')) AS down,
+          e.show_cursor
+        ) AS cursor
+      )
     )
   );
 
@@ -221,6 +220,7 @@ BEGIN
             ARRAY_OFFSET(target, choice) IS NOT NULL AS checked
   |> AGGREGATE layout(
     layer(
+      -- A mark role must be constant, so choose the mark for each group.
       IF(checked,
         mark_canvas_rect(x => 3, y => 3, width => 12, height => 12, corner_radius => 2,
           role => 'checkbox-checked', interactive => FALSE, coord => canvas(view_box => [18, 18])),
@@ -228,7 +228,7 @@ BEGIN
           role => 'checkbox-box', interactive => FALSE, coord => canvas(view_box => [18, 18]))),
       IF(checked, mark_canvas_path(path => 'M5 9 L8 12 L13 6', role => 'checkbox-checkmark',
           interactive => FALSE, coord => canvas(view_box => [18, 18])), NULL),
-      IF(keyboard AND pos = IFNULL(ARRAY_OFFSET(choices, cursor_item), 0),
+      IF(cursor_state.show_cursor AND pos = IFNULL(ARRAY_OFFSET(choices, cursor_state.item), 0),
         mark_canvas_rect(x => 1, y => 1, width => 16, height => 16, corner_radius => 2,
           role => 'checkbox-cursor', interactive => FALSE, coord => canvas(view_box => [18, 18])), NULL)
     ),
