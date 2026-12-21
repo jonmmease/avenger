@@ -1054,7 +1054,10 @@ FROM one_row
      coord => canvas(view_box => [100, 24]),
      controls => [
        layout(
-         item(slider(&frame, domain => [0, 100], step => 1, title => '', readout => FALSE), flex_grow => 1),
+         item(
+           slider(&frame, domain => [0, 100], step => 1, title => '', readout => FALSE),
+           flex_grow => 1
+         ),
          text_box(frame, measure_over => [100]),
          gap => 8, align_items => 'center'
        )
