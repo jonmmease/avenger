@@ -443,7 +443,8 @@ BEGIN
   CREATE EVENT STREAM actions AS (
     FROM avenger.events
     |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'low', 'high'))
-      OR type IN ('mouse_up', 'cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
+      OR (type = 'mouse_up' AND button = 'left')
+      OR type IN ('cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
       OR (type = 'key_release' AND key = 'Space')
       OR (type = 'key_press' AND key IN (
         'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape'))
