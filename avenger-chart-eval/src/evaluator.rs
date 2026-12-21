@@ -1169,15 +1169,11 @@ impl ChartEvaluator {
                     let height = prepared_widget.preferred[1].min(slot[3]);
                     slot[1] += (slot[3] - height) / 2.;
                     slot[3] = height;
-                    editor = Some(
-                        crate::EditorLine {
-                            rect: avenger_layout::Rect::new(slot[0], slot[1], slot[2], slot[3]),
-                            node,
-                            color: evaluated.style.label.color,
-                            background: evaluated.style.background,
-                        }
-                        .styled(styles),
-                    );
+                    editor = Some(crate::EditorLine::new(
+                        avenger_layout::Rect::new(slot[0], slot[1], slot[2], slot[3]),
+                        node,
+                        styles,
+                    ));
                 }
             }
             let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot, in_box, editor)?;

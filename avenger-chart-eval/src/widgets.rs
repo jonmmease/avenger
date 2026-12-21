@@ -427,19 +427,24 @@ type Write<State> = Arc<dyn Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync
 /// invalidate the cached view without replacing the control or its draft.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorLine {
-    pub(crate) rect: Rect,
-    pub(crate) node: NodeId,
-    pub(crate) color: [f32; 4],
-    pub(crate) background: [f32; 4],
+    rect: Rect,
+    node: NodeId,
+    color: [f32; 4],
+    background: Option<[f32; 4]>,
 }
 impl EditorLine {
-    pub(crate) fn styled(mut self, styles: &ComputedStyles) -> Self {
-        let style = &styles[self.node];
-        self.color = text_color(style);
-        if let Some(c) = style.color(Property::Background).filter(|c| c[3] > 0.) {
-            self.background = c;
+    pub(crate) fn new(rect: Rect, node: NodeId, styles: &ComputedStyles) -> Self {
+        let style = &styles[node];
+        Self {
+            rect,
+            node,
+            color: text_color(style),
+            background: style.color(Property::Background).filter(|c| c[3] > 0.),
         }
-        self
+    }
+
+    pub(crate) fn styled(self, styles: &ComputedStyles) -> Self {
+        Self::new(self.rect, self.node, styles)
     }
     fn placed(self, p: &Placed) -> Placed {
         Placed {
@@ -822,7 +827,7 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
                 };
                 let mut style = cx.style.clone();
                 style.label.color = line.color;
-                style.background = line.background;
+                style.background = line.background.unwrap_or(style.background);
                 let cx = WidgetContext {
                     style: &style,
                     ..*cx
