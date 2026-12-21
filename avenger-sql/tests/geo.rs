@@ -750,9 +750,8 @@ async fn the_functions_give_the_values_of_postgis() {
                             }
                         }
                         Err(errors) => {
-                            failures.push(format!(
-                                "{swapped}: PostGIS {want}, avenger-sql {errors:?}"
-                            ));
+                            failures
+                                .push(format!("{swapped}: PostGIS {want}, avenger-sql {errors:?}"));
                         }
                     }
                 }
@@ -1017,21 +1016,34 @@ async fn wkb_rejects_trailing_bytes_and_hybrid_headers_and_ignores_ewkb_srid() {
     let trailing = format!("{}00", wkb(1.0, 2.0));
     let err = format!(
         "{:?}",
-        pass::value(&format!("ST_AsText(ST_GeomFromWKB(FROM_HEX('{trailing}')))"))
-            .await
-            .unwrap_err()
+        pass::value(&format!(
+            "ST_AsText(ST_GeomFromWKB(FROM_HEX('{trailing}')))"
+        ))
+        .await
+        .unwrap_err()
     );
-    assert!(err.contains("ST_GeomFromWKB takes well-known binary"), "{err}");
+    assert!(
+        err.contains("ST_GeomFromWKB takes well-known binary"),
+        "{err}"
+    );
 
     // Hybrid EWKB Z flag (0x80000000) + ISO Z code (1001 = 0x03e9) -> 0x800003e9 (LE: e9 03 00 80).
-    let hybrid = format!("01e9030080{}{}{}", &wkb(1.0, 2.0)[10..], "0000000000000840", "");
+    let hybrid = format!(
+        "01e9030080{}{}{}",
+        &wkb(1.0, 2.0)[10..],
+        "0000000000000840",
+        ""
+    );
     let err = format!(
         "{:?}",
         pass::value(&format!("ST_AsText(ST_GeomFromWKB(FROM_HEX('{hybrid}')))"))
             .await
             .unwrap_err()
     );
-    assert!(err.contains("ST_GeomFromWKB takes well-known binary"), "{err}");
+    assert!(
+        err.contains("ST_GeomFromWKB takes well-known binary"),
+        "{err}"
+    );
 
     // EWKB POINT(1 2) with SRID=4326 (0x20000001 LE: 01 00 00 20, SRID 4326 LE: e6 10 00 00).
     let ewkb = format!("0101000020e6100000{}", &wkb(1.0, 2.0)[10..]);
@@ -1044,9 +1056,10 @@ async fn wkb_rejects_trailing_bytes_and_hybrid_headers_and_ignores_ewkb_srid() {
 #[tokio::test]
 async fn boundary_and_wkt_edge_cases() {
     // ST_Boundary normalizes -0.0 and 0.0 when canceling line endpoints.
-    let array = pass::value("ST_AsText(ST_Boundary(ST_GeomFromText('LINESTRING(-0.0 0,1 1,0.0 0)')))")
-        .await
-        .unwrap();
+    let array =
+        pass::value("ST_AsText(ST_Boundary(ST_GeomFromText('LINESTRING(-0.0 0,1 1,0.0 0)')))")
+            .await
+            .unwrap();
     assert_eq!(pass::values::literal(&array, 0), "'MULTIPOINT EMPTY'");
 
     // Leading EMPTY in an implicit-3D multilinestring still infers Z, without leaking across a collection.
@@ -2328,8 +2341,5 @@ async fn many_lines_in_any_order_join_into_one_line() {
         parts.join(",")
     ))
     .await;
-    assert_eq!(
-        row,
-        ["5001", "5000.0", "'ST_LineString'", "'POINT(0 0)'"]
-    );
+    assert_eq!(row, ["5001", "5000.0", "'ST_LineString'", "'POINT(0 0)'"]);
 }

@@ -957,9 +957,13 @@ fn test(
 
 fn st_intersects(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let far = |_, gap| Some(gap > 0.0);
-    test(arrays, rows, |_| false, far, |_, a, b| {
-        Some(a.intersects(&b))
-    })
+    test(
+        arrays,
+        rows,
+        |_| false,
+        far,
+        |_, a, b| Some(a.intersects(&b)),
+    )
 }
 
 fn st_dwithin(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {

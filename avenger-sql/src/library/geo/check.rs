@@ -13,7 +13,7 @@ use geo::{
 use geo_types::{Coord, Geometry, Line, LineString, Polygon};
 
 use super::{
-    kernel::{bytes, finite, non_finite, flag, number, point_xy, unknown, value},
+    kernel::{bytes, finite, flag, non_finite, number, point_xy, unknown, value},
     shape::{shapes, Body, Shape},
     wkb::{self, LINE, MULTIPOINT, POINT},
 };
@@ -119,10 +119,7 @@ pub(super) fn st_isvalid(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
             return Ok(None);
         };
         let geometry = wkb::value(bytes).map_or_else(unknown, Ok)?;
-        let valid = finite(&geometry)
-            && closed(bytes)
-            && geometry.is_valid()
-            && sound(&geometry);
+        let valid = finite(&geometry) && closed(bytes) && geometry.is_valid() && sound(&geometry);
         Ok(Some(valid))
     };
     let values = (0..rows).map(test).collect::<Result<Vec<_>>>()?;
