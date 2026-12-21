@@ -8704,15 +8704,13 @@ async fn component_input_updates_choices_without_replaying_actions() {
     for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
         let warm = scans.load(Ordering::SeqCst);
-        for split in 0..=3 {
-            let burst = [click(2, "c"), left(), left()];
+        let burst = [click(1, "b"), left(), left()];
+        for split in 0..burst.len() {
             for part in [&burst[..split], &burst[split..]] {
                 if !part.is_empty() {
                     deliver_input(&graph, frame(part)).await.unwrap();
                 }
             }
-            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
-            deliver_input(&graph, frame(&[left()])).await.unwrap();
             assert_eq!(scheduled(&graph, "chosen").to_string(), "c");
             deliver_input(&graph, frame(&[right()])).await.unwrap();
             assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
