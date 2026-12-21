@@ -2962,15 +2962,27 @@ show variable market",
 }
 
 #[test]
+fn dropdown_pages_stop_at_the_last_enabled_choice() {
+    let trace = replay_at(
+        "IMPORT MODULE avenger.controls.dropdown;
+         DECLARE n INT64 DEFAULT 2;
+         FROM UNNEST([1,2,3,4,5]) AS v
+         |> AGGREGATE dropdown(&n, v, option_disabled => v IN (1,5)) AS chart",
+        "key Tab\nkey Enter\nkey PageDown\nkey Enter\nshow variable n\nkey Enter\nkey PageUp\nkey Enter\nshow variable n",
+        &["--size", "430x340"],
+    );
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| &v["n"])
+        .collect();
+    assert_eq!(serde_json::json!(values), serde_json::json!([4, 2]));
+}
+
+#[test]
 fn dropdown_navigates_grouped_labels_and_skips_disabled_rows() {
-    let dir = project();
-    fs::write(
-        dir.path().join("field.av.sql"),
+    let trace = replay_at(
         include_str!("../../examples/dropdown/destinations.av.sql"),
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("steps.txt"),
         "key Tab
 key ArrowDown
 key ArrowDown
@@ -2979,29 +2991,16 @@ show variable airport
 key b
 key Enter
 show variable airport",
-    )
-    .unwrap();
-    let out = interact()
-        .current_dir(dir.path())
-        .args([
-            "field.av.sql",
-            "--size",
-            "430x340",
-            "--json",
-            "--script",
-            "steps.txt",
-        ])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        out.status.success(),
-        "{stdout} {}",
-        String::from_utf8_lossy(&out.stderr)
+        &["--size", "430x340"],
     );
-    let values: Vec<_> = json_lines(&stdout)
-        .filter(|r| r["kind"] == "report")
-        .map(|r| r["variables"]["airport"].clone())
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|vars| vars.get("airport").expect("airport").clone())
         .collect();
-    assert_eq!(values, vec![Value::from(4), Value::from(1)], "{stdout}");
+    assert_eq!(
+        serde_json::json!(values),
+        serde_json::json!([4, 1]),
+        "{trace:?}"
+    );
 }

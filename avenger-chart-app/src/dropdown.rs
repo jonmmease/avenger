@@ -192,9 +192,14 @@ impl Open {
                 _ => return,
             };
             let i = if back {
-                (0..=from).rev().find(|&i| !rows[i].disabled)
+                (0..=from)
+                    .rev()
+                    .find(|&i| !rows[i].disabled)
+                    .or_else(|| (from..self.cursor).find(|&i| !rows[i].disabled))
             } else {
-                (from..rows.len()).find(|&i| !rows[i].disabled)
+                (from..rows.len())
+                    .find(|&i| !rows[i].disabled)
+                    .or_else(|| (self.cursor + 1..from).rev().find(|&i| !rows[i].disabled))
             };
             if let Some(i) = i {
                 self.cursor = i;
