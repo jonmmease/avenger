@@ -669,7 +669,9 @@ Fitting the bounds leaves the variable unchanged. The thumb stays on the rail ev
 
 Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
 
-Use `range_slider(&mass, body_mass_g)` to edit a pair of numbers in a `STRUCT<low T, high T>`. A click or drag moves the nearer thumb. Neither thumb can pass the other. Tab focuses the whole control. The ring marks the end that the keys will move, initially the low end. Space switches ends without writing the variable.
+Use `range_slider(&mass, body_mass_g)` to edit a `STRUCT<low T, high T>` with `INT64` or `FLOAT64` endpoints. Supply a column or an explicit `domain`. For `NULL`, the thumbs span the rail and the readout shows `—`. An explicit full range shows both numbers. The readout follows the stored values even when the rail refits. Editing one end preserves the other wherever the pair stays ordered.
+
+A click or drag moves the nearer thumb. When the thumbs coincide, drag left to move the low end or right to move the high end. Neither thumb can pass the other. Tab focuses the whole control. The ring marks the end that the keys will move, initially the low end. Each press of Space switches ends once without writing the variable.
 
 Both components use the variable name as the title. Use `title => ''` to hide it and `readout => FALSE` to hide the values. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]` or `component[module="avenger.controls"][type=range_slider]`. The range slider also has an `active-end` mark for keyboard focus.
 

@@ -670,6 +670,7 @@ fn fitted_controls_require_a_column_or_domain_even_with_a_title() {
         ("radio", "INT64"),
         ("checkboxes", "ARRAY<INT64>"),
         ("slider", "INT64"),
+        ("range_slider", "STRUCT<low INT64, high INT64>"),
     ] {
         let sql = format!(
             "IMPORT MODULE avenger.controls.{control}; DECLARE picked {ty};
@@ -688,17 +689,22 @@ fn fitted_controls_require_a_column_or_domain_even_with_a_title() {
 
 #[test]
 fn a_temporal_slider_requires_the_native_import() {
-    let errors = analysis_messages(
-        "IMPORT MODULE avenger.controls.slider;
-         DECLARE day DATE;
-         FROM one_row |> AGGREGATE slider(&day, domain => [DATE '2025-01-01', DATE '2025-02-01']) AS chart",
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("expected INT64 | FLOAT64")),
-        "{errors:?}"
-    );
+    for (control, ty) in [
+        ("slider", "DATE"),
+        ("range_slider", "STRUCT<low DATE, high DATE>"),
+    ] {
+        let errors = analysis_messages(&format!(
+            "IMPORT MODULE avenger.controls.{control};
+             DECLARE day {ty};
+             FROM one_row |> AGGREGATE {control}(&day, domain => [DATE '2025-01-01', DATE '2025-02-01']) AS chart"
+        ));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("expected INT64 | FLOAT64")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -716,13 +722,19 @@ async fn slider_bounds_must_be_finite_and_ordered() {
 #[tokio::test]
 async fn slider_readout_shows_the_target_even_outside_the_rail() {
     let labels = captions(
-        "IMPORT MODULE avenger.controls.slider;
+        "IMPORT MODULE avenger.controls.*;
          DECLARE n INT64 DEFAULT 120; DECLARE m INT64;
+         DECLARE r STRUCT<low INT64, high INT64> DEFAULT (-2, 118);
+         DECLARE unset STRUCT<low INT64, high INT64>;
          FROM one_row |> AGGREGATE layout(
-           slider(&n, domain => [0, 100]), slider(&m, domain => [0, 100])) AS chart",
+           slider(&n, domain => [0, 100]), slider(&m, domain => [0, 100]),
+           range_slider(&r, domain => [0, 100]), range_slider(&unset, domain => [0, 100])) AS chart",
     )
     .await;
-    assert_eq!(labels, ["n", "120", "m", "—"]);
+    assert_eq!(
+        labels,
+        ["n", "120", "m", "—", "r", "-2 – 118", "unset", "—"]
+    );
 }
 
 #[test]

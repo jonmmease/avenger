@@ -1613,12 +1613,10 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                 };
                 events.extend([event("key_press"), event("key_release")]);
             }
-            if !events.is_empty() {
-                graph
-                    .update(vec![frame(&events)], None, false, &Map::new(), &vars)
-                    .await
-                    .unwrap();
-            }
+            graph
+                .update(vec![frame(&events)], None, false, &Map::new(), &vars)
+                .await
+                .unwrap();
             let run = graph.run_candidate(&Map::new(), &vars, None).await.unwrap();
             assert_eq!(
                 result_ids(&run.batches[2]),

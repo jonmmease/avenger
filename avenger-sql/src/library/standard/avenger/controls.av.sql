@@ -410,7 +410,12 @@ BEGIN
   |> SELECT chart;
 END;
 
-CREATE PUBLIC COMPONENT range_slider<T>(
+-- Clamp only the thumb positions. Refitting the rail leaves the variable alone.
+CREATE PRIVATE FUNCTION slider_endpoint<T>(v T, lo T, hi T, fallback T) AS (
+  IF(lo IS NULL, NULL, GREATEST(lo, LEAST(hi, IFNULL(v, fallback))))
+);
+
+CREATE PUBLIC COMPONENT range_slider<T: INT64 | FLOAT64>(
   INOUT target STRUCT<low T, high T> OPTIONS (description = 'Numeric endpoints. NULL shows the full extent until the first edit.'),
   col T DEFAULT NULL OPTIONS (description = 'Row expression whose minimum and maximum set the bounds.'),
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
@@ -423,14 +428,15 @@ CREATE PUBLIC COMPONENT range_slider<T>(
 )
 OPTIONS (
   focusable = TRUE,
+  at_least_one_of = ['col', 'domain'],
   description = 'Drag the nearer thumb or press Space to switch ends. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
 )
 BEGIN
   DECLARE bounds ARRAY<T>;
-  DECLARE dragging BOOL DEFAULT FALSE;
-  DECLARE saved STRUCT<low T, high T>;
-  DECLARE upper_active BOOL DEFAULT FALSE;
-  DECLARE keyboard BOOL DEFAULT FALSE;
+  DECLARE interaction STRUCT<
+    saved STRUCT<low T, high T>, dragging BOOL, pending BOOL,
+    upper_active BOOL, space_down BOOL, keyboard BOOL
+  > DEFAULT (NULL, FALSE, FALSE, FALSE, FALSE, FALSE);
 
   SET bounds = (FROM GROUP ROWS |> AGGREGATE slider_bounds(col, domain, step));
 
@@ -438,62 +444,76 @@ BEGIN
     FROM avenger.events
     |> WHERE (type = 'mouse_down' AND button = 'left' AND mark_id IN ('track', 'low', 'high'))
       OR type IN ('mouse_up', 'cursor_moved', 'mouse_cancel', 'focus', 'blur', 'reload')
+      OR (type = 'key_release' AND key = 'Space')
       OR (type = 'key_press' AND key IN (
         'Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Space', 'Escape'))
     |> EXTEND inverted.track.x AS pointed
     |> SELECT IF(type = 'key_press', key, type) AS action, pointed,
-              type = 'key_press' OR (type = 'focus' AND key = 'Tab') AS show_cursor
+              mark_id IN ('low', 'high') AS on_thumb,
+              type = 'key_press' AND key NOT IN ('Space', 'Escape') AS move_key,
+              type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab') AS show_cursor
   );
 
-  SET keyboard = IFNULL((
-    FROM NEW_EVENTS(actions)
-    |> WHERE action != 'cursor_moved'
-    |> ORDER BY seq DESC |> LIMIT 1
-    |> SELECT show_cursor
-  ), keyboard);
-
-  SET (target, dragging, saved, upper_active) = ARRAY(
+  SET (target, interaction) = ARRAY(
     FROM NEW_EVENTS(actions)
     |> ORDER BY seq
-    |> SELECT slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step)
+    |> EXTEND slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step) AS edit
+    |> SELECT STRUCT(edit, action, on_thumb, move_key, show_cursor,
+         action = 'mouse_down' AND edit.snapped IS NOT NULL AS press,
+         action IN ('Escape', 'mouse_cancel') AS cancel,
+         action IN ('Escape', 'mouse_cancel', 'mouse_up', 'blur', 'reload') AS release)
   ).ARRAY_REDUCE(
-    STRUCT(target AS pos, dragging AS held, saved AS undo, upper_active AS top_end),
+    STRUCT(target AS pos, interaction AS ui),
     (s, e) -> WITH(
-      a AS GREATEST(e.start_at, LEAST(e.end_at, IFNULL(s.pos.low, e.start_at))),
-      b AS GREATEST(a, LEAST(e.end_at, IFNULL(s.pos.high, e.end_at))),
-      -- Choose once on press and keep that end captured until release.
-      use_high AS IF(e.action = 'mouse_down', e.pointed >= (CAST(a AS FLOAT64) + b) / 2, s.top_end),
-      CASE
-        WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, FALSE, NULL, s.top_end)
-        WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, FALSE, NULL, s.top_end)
-        WHEN e.lo IS NULL OR e.hi IS NULL THEN s
-        WHEN e.action = 'Space' AND NOT s.held THEN REPLACE_FIELDS(s, NOT s.top_end AS top_end)
-        WHEN e.action IN ('Escape', 'mouse_cancel', 'Space', 'focus') THEN s
-        WHEN e.action = 'cursor_moved' AND NOT s.held THEN s
-        WHEN s.held AND e.action != 'cursor_moved' THEN s
-        WHEN e.action IN ('mouse_down', 'cursor_moved') AND e.snapped IS NULL THEN s
-        ELSE WITH(
-          value_at AS IF(e.action IN ('mouse_down', 'cursor_moved'), e.snapped,
-                         slider_move(IF(s.top_end, b, a), e)),
-          STRUCT(IF(use_high, STRUCT(a AS low, GREATEST(a, value_at) AS high),
-                              STRUCT(LEAST(b, value_at) AS low, b AS high)),
-                 s.held OR e.action = 'mouse_down',
-                 IF(e.action = 'mouse_down', s.pos, s.undo), use_high)
-        )
-      END
+      a AS slider_endpoint(s.pos.low, e.edit.start_at, e.edit.end_at, e.edit.start_at),
+      b AS slider_endpoint(s.pos.high, a, e.edit.end_at, e.edit.end_at),
+      drag AS e.action = 'cursor_moved' AND s.ui.dragging AND e.edit.snapped IS NOT NULL,
+      -- When the thumbs coincide, wait for movement to choose an end.
+      -- Once chosen, keep it captured even if it meets the other thumb.
+      pending AS IF(e.press, e.on_thumb AND a = b,
+                    s.ui.pending AND NOT e.release AND NOT (drag AND e.edit.snapped != a)),
+      use_high AS CASE
+        WHEN pending THEN s.ui.upper_active
+        WHEN e.press THEN e.edit.pointed >= (CAST(a AS FLOAT64) + b) / 2
+        WHEN drag AND s.ui.pending THEN e.edit.snapped > a
+        WHEN e.action = 'Space' AND NOT s.ui.space_down AND NOT s.ui.dragging THEN NOT s.ui.upper_active
+        ELSE s.ui.upper_active
+      END,
+      STRUCT(
+        CASE
+          WHEN e.cancel AND s.ui.dragging THEN s.ui.saved
+          WHEN pending OR a IS NULL THEN s.pos
+          WHEN NOT (e.press OR drag OR (e.move_key AND NOT s.ui.dragging)) THEN s.pos
+          ELSE WITH(
+            value_at AS IF(e.move_key, slider_move(IF(s.ui.upper_active, b, a), e.edit), e.edit.snapped),
+            -- Keep the other stored endpoint off the rail if the pair stays ordered.
+            IF(use_high,
+              STRUCT(LEAST(IFNULL(s.pos.low, a), e.edit.end_at) AS low, GREATEST(a, value_at) AS high),
+              STRUCT(LEAST(b, value_at) AS low, GREATEST(IFNULL(s.pos.high, b), e.edit.start_at) AS high))
+          )
+        END AS pos,
+        STRUCT(
+          CASE WHEN e.press THEN s.pos WHEN NOT e.release THEN s.ui.saved END AS saved,
+          e.press OR (s.ui.dragging AND NOT e.release) AS dragging,
+          pending,
+          use_high AS upper_active,
+          e.action = 'Space' OR (s.ui.space_down AND e.action NOT IN ('key_release', 'blur', 'reload')) AS space_down,
+          IF(e.action = 'cursor_moved', s.ui.keyboard, e.show_cursor) AS keyboard
+        ) AS ui
+      )
     )
   );
 
   FROM one_row
   |> EXTEND bounds[SAFE_OFFSET(0)] AS lo, bounds[SAFE_OFFSET(1)] AS hi,
             IFNULL(title, ARGUMENT_TITLE(target)) AS caption
-  |> EXTEND IF(lo IS NULL, NULL, GREATEST(lo, LEAST(hi, IFNULL(target.low, lo)))) AS a
-  |> EXTEND IF(hi IS NULL, NULL, GREATEST(a, LEAST(hi, IFNULL(target.high, hi)))) AS b
+  |> EXTEND slider_endpoint(target.low, lo, hi, lo) AS a
+  |> EXTEND slider_endpoint(target.high, a, hi, hi) AS b
   |> AGGREGATE layout(
     IF(caption != '' OR readout, layout(
       item(text_box(caption, syntax => 'plain'), flex_grow => 1),
       IF(readout, text_box(
-        IF(a IS NULL, '—', CONCAT(slider_label(a), ' – ', slider_label(b))),
+        IF(target IS NULL, '—', CONCAT(slider_label(target.low), ' – ', slider_label(target.high))),
         syntax => 'plain', text_align => 'end'), NULL),
       gap => 8
     ), NULL),
@@ -509,7 +529,7 @@ BEGIN
         stroke_width => 1, role => 'thumb', id => 'low'),
       mark_symbol(x => CAST(b AS FLOAT64), y => value(0.5), size => 196, filled => TRUE,
         stroke_width => 1, role => 'thumb', id => 'high'),
-      IF(keyboard, mark_symbol(x => CAST(IF(upper_active, b, a) AS FLOAT64), y => value(0.5),
+      IF(interaction.keyboard, mark_symbol(x => CAST(IF(interaction.upper_active, b, a) AS FLOAT64), y => value(0.5),
         size => 324, stroke_width => 2, role => 'active-end', interactive => FALSE), NULL),
       min_width => 64, preferred_width => 200, height => 24
     ),

@@ -2707,12 +2707,29 @@ show variable n",
     );
 }
 
-#[test]
-fn sql_range_slider_captures_one_end_and_space_switches_ends() {
+fn range_edits(initial: &str, options: &str, script: &str) -> serde_json::Value {
     let trace = replay(
-        "IMPORT MODULE avenger.controls.range_slider;
-         DECLARE n STRUCT<low INT64, high INT64>;
-         FROM one_row |> AGGREGATE range_slider(&n, domain => [1, 23], step => 3) AS chart",
+        &format!(
+            "IMPORT MODULE avenger.controls.range_slider;
+         DECLARE n STRUCT<low INT64, high INT64> DEFAULT {initial};
+         FROM one_row |> AGGREGATE range_slider(&n, {options}) AS chart"
+        ),
+        script,
+    );
+    serde_json::Value::Array(
+        trace
+            .iter()
+            .filter_map(|r| r.get("variables"))
+            .map(|v| v.get("n").expect("range slider variable").clone())
+            .collect(),
+    )
+}
+
+#[test]
+fn sql_range_slider_captures_one_end_and_space_switches_once_per_press() {
+    let values = range_edits(
+        "NULL",
+        "domain => [1, 23], step => 3",
         "move 20 28
 down
 move 150 28
@@ -2725,31 +2742,62 @@ down
 move 80 28
 up
 show variable n
-key Home
+keydown Space
+keydown Space
+keyup Space
+key ArrowRight
 show variable n
-key Space
 key End
 show variable n
 key Space
-key ArrowRight
-show variable n
 key End
 key ArrowLeft
 show variable n",
     );
-    let values = trace
-        .iter()
-        .filter_map(|r| r.get("variables"))
-        .map(|v| &v["n"])
-        .collect::<Vec<_>>();
     assert_eq!(
-        serde_json::json!(values),
+        values,
         serde_json::json!([
             {"low": 16, "high": 23}, null,
-            {"low": 1, "high": 10}, {"low": 1, "high": 1},
-            {"low": 1, "high": 1}, {"low": 1, "high": 4}, {"low": 1, "high": 22}
+            {"low": 1, "high": 10}, {"low": 4, "high": 10},
+            {"low": 10, "high": 10}, {"low": 10, "high": 22}
         ])
     );
+}
+
+#[test]
+fn sql_range_slider_chooses_coincident_thumbs_by_drag_direction() {
+    let values = range_edits(
+        "(5, 5)",
+        "domain => [0, 10]",
+        "move 100 28
+down
+move 150 28
+show variable n
+move 40 28
+up
+show variable n
+move 105 28
+down
+move 40 28
+up
+show variable n",
+    );
+    assert_eq!(
+        values,
+        serde_json::json!([
+            {"low": 5, "high": 7}, {"low": 5, "high": 5}, {"low": 1, "high": 5}
+        ])
+    );
+}
+
+#[test]
+fn sql_range_slider_preserves_the_other_endpoint_outside_the_rail() {
+    let values = range_edits(
+        "(2, 18)",
+        "domain => [0, 10]",
+        "key Tab\nkey ArrowRight\nshow variable n",
+    );
+    assert_eq!(values, serde_json::json!([{"low": 3, "high": 18}]));
 }
 
 #[test]
