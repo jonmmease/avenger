@@ -84,16 +84,19 @@ impl Form {
     }
 }
 fn action<'a>(state: &'a ChartAppState, id: &Instance) -> Option<&'a EvaluatedBox> {
-    state
-        .boxes
-        .iter()
-        .find(|b| b.action.is_some() && b.component.as_ref() == Some(id))
+    state.boxes.iter().find(|b| {
+        b.action.as_ref().is_some_and(|a| !a.disabled) && b.component.as_ref() == Some(id)
+    })
 }
 fn hit(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
     state
         .boxes
         .iter()
-        .filter(|b| b.action.is_some() && b.contains(at) && !state.form.covers(at, b.order))
+        .filter(|b| {
+            b.action.as_ref().is_some_and(|a| !a.disabled)
+                && b.contains(at)
+                && !state.form.covers(at, b.order)
+        })
         .max_by_key(|b| (b.order, b.traversal))
 }
 fn focused(state: &ChartAppState) -> Option<&Instance> {
@@ -115,7 +118,9 @@ fn claims(state: &ChartAppState, event: &E) -> bool {
         E::MouseUp(_) | E::Click(_) | E::DoubleClick(_) => form.press.is_some(),
         E::MouseWheel(e) => form.contains(e.position),
         E::KeyPress(e) => match e.key {
-            Key::Named(K::Escape) => form.open.is_some() && !state.capture.composing,
+            Key::Named(K::Escape) => {
+                (form.open.is_some() || form.press.is_some()) && !state.capture.composing
+            }
             Key::Named(K::Enter | K::Space) | Key::Character(' ') => {
                 e.modifiers.allows_tab() && focused(state).is_some()
             }

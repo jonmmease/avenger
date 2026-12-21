@@ -339,21 +339,25 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
 layout.button, layout.popup-trigger {
   padding: 6px 10px;
   background: env(background, white);
-  border: 1px solid color-mix(in srgb, env(foreground, black) 35%, env(background, white));
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 35%, env(background, white));
   border-radius: 5px;
 }
 layout.button:hover, layout.popup-trigger:hover {
   border-color: env(accent, #2465ad);
 }
+layout.button:active, layout.popup-trigger:active {
+  background: color-mix(in srgb, env(accent, #2465ad) 14%, env(background, white));
+  border-color: env(accent, #2465ad);
+}
 layout.popup-panel {
   background: env(background, white);
-  border: 1px solid color-mix(in srgb, env(foreground, black) 35%, env(background, white));
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 35%, env(background, white));
   border-radius: 5px;
 }
 
 layout.button:disabled, layout.popup-trigger:disabled {
-  border-color: color-mix(in srgb, env(foreground, black) 25%, transparent);
-  color: color-mix(in srgb, env(foreground, black) 55%, env(background, white));
+  border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, transparent);
+  color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 55%, env(background, white));
 }
 @media (forced-colors: active) {
   layout.button, layout.popup-trigger, layout.popup-panel {
