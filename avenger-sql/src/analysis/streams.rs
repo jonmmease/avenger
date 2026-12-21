@@ -271,7 +271,7 @@ impl Pass<'_> {
                             PipeExtend(_) => "EXTEND",
                             PipeMatchRecognize(_) => {
                                 match stream.recognition.as_ref().map(|m| &m.output) {
-                                    Some(MatchOutput::Live { .. }) => "MATCH_RECOGNIZE (live)",
+                                    Some(MatchOutput::Live(_)) => "MATCH_RECOGNIZE (live)",
                                     _ => {
                                         "MATCH_RECOGNIZE (keeps pending rows until a match closes)"
                                     }
@@ -425,7 +425,7 @@ fn is_input_seq(
         // Live matches preserve input columns. Completed matches produce
         // measures, so even a measure called seq is a computed field.
         LogicalPlan::EmptyRelation(_) => recognition.is_some_and(|m| {
-            matches!(m.output, MatchOutput::Live { .. }) && is_input_seq(&m.input, col, None)
+            matches!(m.output, MatchOutput::Live(_)) && is_input_seq(&m.input, col, None)
         }),
         LogicalPlan::Projection(p) => {
             let mut expr = &p.expr[index];

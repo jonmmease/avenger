@@ -1,6 +1,7 @@
-//! DEFINE runs once per surviving row. Only finalized rows enter the
-//! reusable, single-partition aggregate plan for MEASURES.
-use super::{Program, Rows};
+//! DEFINE runs once per surviving row. Completed matches run through a
+//! reusable single-partition aggregate plan; live matches step constant-state
+//! accumulators per kept row.
+use super::{Program, Rows, Scalar, compile_scalar};
 use crate::{
     declaration::Recognition,
     reuse::{BatchSlot, BatchSlotTable, Reusable},
@@ -9,19 +10,23 @@ use avenger_datafusion_transforms::match_recognize::resume::Resume;
 use datafusion::{
     arrow::{
         array::{
-            Array, ArrayRef, AsArray, Int64Array, RecordBatch, StringArray, UInt32Array,
-            new_null_array,
+            Array, ArrayRef, AsArray, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
+            UInt32Array, new_null_array,
         },
-        compute::{concat, concat_batches, sort_to_indices, take, take_record_batch},
-        datatypes::{Int64Type, SchemaRef},
+        compute::{SortOptions, concat, concat_batches, sort_to_indices, take, take_record_batch},
+        datatypes::{Int64Type, Schema, SchemaRef},
     },
     common::{
-        DataFusionError, Result, exec_err,
+        DataFusionError, Result, ScalarValue, exec_err, plan_err,
         tree_node::{Transformed, TreeNode},
     },
     datasource::provider_as_source,
     execution::SessionState,
-    logical_expr::LogicalPlan,
+    logical_expr::{Accumulator, Expr, LogicalPlan, expr::NullTreatment},
+    physical_expr::{
+        PhysicalSortExpr,
+        aggregate::{AggregateExprBuilder, AggregateFunctionExpr},
+    },
     prelude::SessionContext,
 };
 use std::{
@@ -40,16 +45,55 @@ pub(super) struct Machine {
 }
 enum Output {
     Completed(Box<Completed>),
-    Live {
-        state: avenger_datafusion_transforms::match_recognize::live::Live,
-        classifier: Option<String>,
-    },
+    Live(Box<LiveOutput>),
+}
+struct LiveOutput {
+    state: avenger_datafusion_transforms::match_recognize::live::Live,
+    rows_fed: i64,
+    match_number: i64,
+    measures: Option<LiveMeasures>,
+}
+struct LiveAggregate {
+    expr: Arc<AggregateFunctionExpr>,
+    filter: Option<Scalar>,
+}
+struct LiveMeasures {
+    input_schema: SchemaRef,
+    pre: Program,
+    groups: Vec<Scalar>,
+    aggregates: Vec<LiveAggregate>,
+    accumulators: Vec<Box<dyn Accumulator>>,
+    agg_schema: SchemaRef,
+    post: Program,
 }
 struct Completed {
     matcher: Resume,
     retained: VecDeque<RecordBatch>,
     bytes: usize,
     measures: Measures,
+}
+
+fn is_nested_type(data_type: &datafusion::arrow::datatypes::DataType) -> bool {
+    use datafusion::arrow::datatypes::DataType;
+    matches!(
+        data_type,
+        DataType::Struct(_)
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::FixedSizeList(_, _)
+            | DataType::ListView(_)
+            | DataType::LargeListView(_)
+            | DataType::Map(_, _)
+    )
+}
+
+fn row_slice(col: &ArrayRef, row: usize) -> Result<ArrayRef> {
+    if is_nested_type(col.data_type()) {
+        let taken = take(col, &UInt32Array::from(vec![row as u32]), None)?;
+        gc_views(taken)
+    } else {
+        Ok(col.slice(row, 1))
+    }
 }
 
 fn has_view_type(data_type: &datafusion::arrow::datatypes::DataType) -> bool {
@@ -220,13 +264,18 @@ impl Machine {
                         measures: Measures::new(plan)?,
                     }))
                 }
-                crate::declaration::MatchOutput::Live { classifier } => Output::Live {
+                crate::declaration::MatchOutput::Live(plan) => Output::Live(Box::new(LiveOutput {
                     state: avenger_datafusion_transforms::match_recognize::live::Live::new(
                         &spec.pattern,
                     )
                     .map_err(|e| DataFusionError::Plan(e.to_string()))?,
-                    classifier: classifier.clone(),
-                },
+                    rows_fed: 0,
+                    match_number: 0,
+                    measures: plan
+                        .as_ref()
+                        .map(|p| LiveMeasures::new(p, spec.input.schema().as_arrow()))
+                        .transpose()?,
+                })),
             },
         })
     }
@@ -276,40 +325,301 @@ impl Machine {
         let flags = self.conditions(&rows)?;
         match &mut self.output {
             Output::Completed(m) => m.apply(rows, flags, &self.names).await,
-            Output::Live { state, classifier } => {
-                let mut kept = vec![];
-                let mut labels = vec![];
-                for i in 0..rows.batch.num_rows() {
-                    if let Some((v, _started)) = state.feed(|v| {
-                        flags.column(v).is_valid(i) && flags.column(v).as_boolean().value(i)
-                    }) {
-                        kept.push(i as u32);
-                        if classifier.is_some() {
-                            labels.push(self.names[v].as_str());
-                        }
-                    }
-                }
-                if kept.is_empty() {
-                    return Ok(None);
-                }
-                let indices = UInt32Array::from(kept);
-                let host = take(&rows.host, &indices, None)?
-                    .as_primitive::<Int64Type>()
-                    .clone();
-                let mut batch = take_record_batch(&rows.batch, &indices)?;
-                if let Some(name) = classifier {
-                    use datafusion::arrow::datatypes::{DataType, Field, Schema};
-                    let mut fields = batch.schema().fields().to_vec();
-                    fields.push(Arc::new(Field::new(name.as_str(), DataType::Utf8, false)));
-                    let mut columns = batch.columns().to_vec();
-                    columns.push(Arc::new(StringArray::from(labels)));
-                    batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-                }
-                Ok(Some(Rows { batch, host }))
-            }
+            Output::Live(live) => live.apply(rows, flags, &self.names),
         }
     }
 }
+impl LiveOutput {
+    fn apply(&mut self, rows: Rows, flags: RecordBatch, names: &[String]) -> Result<Option<Rows>> {
+        let mut kept = vec![];
+        let mut positions = vec![];
+        let mut numbers = vec![];
+        let mut labels = vec![];
+        let mut started = vec![];
+        let track = self.measures.is_some();
+        for i in 0..rows.batch.num_rows() {
+            self.rows_fed += 1;
+            if let Some((v, is_start)) = self
+                .state
+                .feed(|v| flags.column(v).is_valid(i) && flags.column(v).as_boolean().value(i))
+            {
+                if is_start {
+                    self.match_number += 1;
+                }
+                kept.push(i as u32);
+                if track {
+                    positions.push(self.rows_fed);
+                    numbers.push(self.match_number);
+                    labels.push(names[v].as_str());
+                    started.push(is_start);
+                }
+            }
+        }
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        let indices = UInt32Array::from(kept);
+        let host = take(&rows.host, &indices, None)?
+            .as_primitive::<Int64Type>()
+            .clone();
+        let mut batch = take_record_batch(&rows.batch, &indices)?;
+        if let Some(measures) = &mut self.measures {
+            batch = measures.apply(&batch, &host, positions, numbers, labels, &started)?;
+        }
+        Ok(Some(Rows { batch, host }))
+    }
+}
+
+impl LiveMeasures {
+    fn new(plan: &LogicalPlan, payload_schema: &Schema) -> Result<Self> {
+        use datafusion::{
+            arrow::datatypes::DataType,
+            logical_expr::ExprSchemable,
+            optimizer::analyzer::{AnalyzerRule, type_coercion::TypeCoercion},
+        };
+        // Validate pre-coercion aggregate filters are Boolean before TypeCoercion can cast them.
+        {
+            let (_, raw_agg) = Program::compile_above_aggregate(plan)?;
+            let raw_in = raw_agg.input.schema();
+            for expr in &raw_agg.aggr_expr {
+                let mut inner = expr;
+                while let Expr::Alias(a) = inner {
+                    inner = &a.expr;
+                }
+                if let Expr::AggregateFunction(af) = inner
+                    && let Some(filter) = &af.params.filter
+                    && filter.get_type(raw_in)? != DataType::Boolean
+                {
+                    return plan_err!("Live stream measure filter must be BOOLEAN");
+                }
+            }
+        }
+        let plan = TypeCoercion::new().analyze(plan.clone(), &Default::default())?;
+        let (post, agg) = Program::compile_above_aggregate(&plan)?;
+        let pre = Program::compile_projections(&agg.input)?;
+        let input_schema = input_schema(&agg.input);
+        let in_fields = input_schema.fields();
+        let payload_fields = payload_schema.fields();
+        if in_fields.len() != payload_fields.len() + 3
+            || in_fields
+                .iter()
+                .zip(payload_fields.iter())
+                .any(|(a, b)| a.data_type() != b.data_type())
+            || in_fields[payload_fields.len()].data_type() != &DataType::Int64
+            || in_fields[payload_fields.len()].is_nullable()
+            || in_fields[payload_fields.len() + 1].data_type() != &DataType::Int64
+            || in_fields[payload_fields.len() + 1].is_nullable()
+            || in_fields[payload_fields.len() + 2].data_type() != &DataType::Utf8
+            || in_fields[payload_fields.len() + 2].is_nullable()
+        {
+            return plan_err!("Live stream measure input schema disagrees with matcher input");
+        }
+        let agg_in_df = agg.input.schema();
+        let agg_in_arrow = Arc::new(agg_in_df.as_arrow().clone());
+        let groups = agg
+            .group_expr
+            .iter()
+            .map(|e| compile_scalar(e, agg_in_df))
+            .collect::<Result<Vec<_>>>()?;
+        let mut aggregates = Vec::with_capacity(agg.aggr_expr.len());
+        let mut accumulators = Vec::with_capacity(agg.aggr_expr.len());
+        for expr in &agg.aggr_expr {
+            let mut inner = expr;
+            while let Expr::Alias(a) = inner {
+                inner = &a.expr;
+            }
+            let Expr::AggregateFunction(af) = inner else {
+                return plan_err!(
+                    "Live stream measures require aggregate expressions, found {expr}"
+                );
+            };
+            let name = af.func.name().to_ascii_lowercase();
+            let allowed_name = matches!(
+                name.as_str(),
+                "first_value"
+                    | "last_value"
+                    | "min"
+                    | "max"
+                    | "count"
+                    | "sum"
+                    | "avg"
+                    | "first"
+                    | "last"
+            );
+            let ordered_ok = matches!(
+                name.as_str(),
+                "first_value" | "last_value" | "first" | "last"
+            ) || (af.params.order_by.is_empty()
+                && af.params.null_treatment.is_none());
+            if !allowed_name || af.params.distinct || !ordered_ok {
+                return plan_err!(
+                    "Disallowed aggregate or modifier in live stream measures: {expr}"
+                );
+            }
+            let args = af
+                .params
+                .args
+                .iter()
+                .map(|a| compile_scalar(a, agg_in_df))
+                .collect::<Result<Vec<_>>>()?;
+            let order_bys = af
+                .params
+                .order_by
+                .iter()
+                .map(|s| {
+                    Ok(PhysicalSortExpr::new(
+                        compile_scalar(&s.expr, agg_in_df)?,
+                        SortOptions {
+                            descending: !s.asc,
+                            nulls_first: s.nulls_first,
+                        },
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let filter = af
+                .params
+                .filter
+                .as_ref()
+                .map(|f| compile_scalar(f, agg_in_df))
+                .transpose()?;
+            if let Some(f) = &filter
+                && f.data_type(&agg_in_arrow)? != DataType::Boolean
+            {
+                return plan_err!("Live stream measure filter must be BOOLEAN");
+            }
+            let physical = Arc::new(
+                AggregateExprBuilder::new(af.func.clone(), args)
+                    .schema(agg_in_arrow.clone())
+                    .alias(expr.schema_name().to_string())
+                    .with_ignore_nulls(matches!(
+                        af.params.null_treatment,
+                        Some(NullTreatment::IgnoreNulls)
+                    ))
+                    .order_by(order_bys)
+                    .build()?,
+            );
+            let acc = physical.create_accumulator()?;
+            aggregates.push(LiveAggregate {
+                expr: physical,
+                filter,
+            });
+            accumulators.push(acc);
+        }
+        let agg_schema = Arc::new(agg.schema.as_arrow().clone());
+        if agg_schema.fields().len() != groups.len() + aggregates.len() {
+            return plan_err!("Live stream aggregate schema disagrees with its expressions");
+        }
+        Ok(Self {
+            input_schema,
+            pre,
+            groups,
+            aggregates,
+            accumulators,
+            agg_schema,
+            post,
+        })
+    }
+
+    fn apply(
+        &mut self,
+        kept_payload: &RecordBatch,
+        host: &Int64Array,
+        positions: Vec<i64>,
+        numbers: Vec<i64>,
+        labels: Vec<&str>,
+        started: &[bool],
+    ) -> Result<RecordBatch> {
+        let mut pre_cols = kept_payload.columns().to_vec();
+        pre_cols.push(Arc::new(Int64Array::from(positions)));
+        pre_cols.push(Arc::new(Int64Array::from(numbers)));
+        pre_cols.push(Arc::new(StringArray::from(labels)));
+        let pre_rows = Rows {
+            batch: RecordBatch::try_new(self.input_schema.clone(), pre_cols)?,
+            host: host.clone(),
+        };
+        let Some(pre_rows) = self.pre.apply(pre_rows)? else {
+            return exec_err!("Live stream measures must preserve all kept rows");
+        };
+        let m = pre_rows.batch.num_rows();
+        if m != kept_payload.num_rows() {
+            return exec_err!("Live stream measures must preserve all kept rows");
+        }
+        let mut agg_cols = Vec::with_capacity(self.groups.len() + self.aggregates.len());
+        for g in &self.groups {
+            agg_cols.push(g.evaluate(&pre_rows.batch)?.into_array(m)?);
+        }
+        if !self.aggregates.is_empty() {
+            let mut all_inputs: Vec<Vec<ArrayRef>> = Vec::with_capacity(self.aggregates.len());
+            let mut filters: Vec<Option<ArrayRef>> = Vec::with_capacity(self.aggregates.len());
+            for a in &self.aggregates {
+                let mut inputs =
+                    Vec::with_capacity(a.expr.expressions().len() + a.expr.order_bys().len());
+                for e in a.expr.expressions() {
+                    inputs.push(e.evaluate(&pre_rows.batch)?.into_array(m)?);
+                }
+                for s in a.expr.order_bys() {
+                    inputs.push(s.expr.evaluate(&pre_rows.batch)?.into_array(m)?);
+                }
+                all_inputs.push(inputs);
+                let filter = a
+                    .filter
+                    .as_ref()
+                    .map(|f| f.evaluate(&pre_rows.batch)?.into_array(m))
+                    .transpose()?;
+                filters.push(filter);
+            }
+            let mut out_scalars: Vec<Vec<ScalarValue>> = (0..self.aggregates.len())
+                .map(|_| Vec::with_capacity(m))
+                .collect();
+            for (r, &is_start) in started.iter().enumerate() {
+                if is_start {
+                    for (a, acc) in self.aggregates.iter().zip(&mut self.accumulators) {
+                        *acc = a.expr.create_accumulator()?;
+                    }
+                }
+                for k in 0..self.aggregates.len() {
+                    let pass = filters[k].as_ref().is_none_or(|f| {
+                        let mask = f.as_boolean();
+                        mask.is_valid(r) && mask.value(r)
+                    });
+                    if pass {
+                        let slices: Vec<ArrayRef> = all_inputs[k]
+                            .iter()
+                            .map(|col| row_slice(col, r))
+                            .collect::<Result<_>>()?;
+                        self.accumulators[k].update_batch(&slices)?;
+                    }
+                    out_scalars[k].push(self.accumulators[k].evaluate()?);
+                }
+            }
+            for scalars in out_scalars {
+                agg_cols.push(ScalarValue::iter_to_array(scalars)?);
+            }
+        }
+        let agg_batch = RecordBatch::try_new_with_options(
+            self.agg_schema.clone(),
+            agg_cols,
+            &RecordBatchOptions::new().with_row_count(Some(m)),
+        )?;
+        let Some(post_rows) = self.post.apply(Rows {
+            batch: agg_batch,
+            host: host.clone(),
+        })?
+        else {
+            return exec_err!("Live stream measures must preserve all kept rows");
+        };
+        let mut fields = kept_payload.schema().fields().to_vec();
+        fields.extend(post_rows.batch.schema().fields().iter().cloned());
+        let mut columns = kept_payload.columns().to_vec();
+        columns.extend(post_rows.batch.columns().iter().cloned());
+        Ok(RecordBatch::try_new_with_options(
+            Arc::new(Schema::new(fields)),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(m)),
+        )?)
+    }
+}
+
 impl Completed {
     async fn apply(
         &mut self,
@@ -534,7 +844,7 @@ mod tests {
             previous: vec![(0, 1), (0, 3)],
             names: vec!["hit".into()],
             pattern: Pattern::Variable(0),
-            output: crate::declaration::MatchOutput::Live { classifier: None },
+            output: crate::declaration::MatchOutput::Live(None),
         };
         let mut machine = Machine::new(&spec).unwrap();
         // 64 single-row deliveries of >12-byte strings (out-of-line in Utf8View).
@@ -581,5 +891,146 @@ mod tests {
             retained < 1024,
             "take path pinned large delivery buffer: {retained} bytes"
         );
+    }
+
+    #[test]
+    fn live_measures_compact_nested_min_max_and_reject_invalid_plans() {
+        use datafusion::{
+            arrow::{
+                array::{StringViewArray, StructArray},
+                datatypes::{DataType, Field, Fields, Schema},
+            },
+            datasource::empty::EmptyTable,
+            functions_aggregate::{array_agg::array_agg_udaf, min_max::min_udaf},
+            logical_expr::{
+                col,
+                expr::{AggregateFunction, AggregateFunctionParams},
+            },
+        };
+        let struct_fields = Fields::from(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("s", DataType::Utf8View, true),
+        ]);
+        let payload_schema = Arc::new(Schema::new(vec![Field::new(
+            "v",
+            DataType::Struct(struct_fields.clone()),
+            true,
+        )]));
+        let full_schema = Arc::new(Schema::new(vec![
+            Field::new("v", DataType::Struct(struct_fields.clone()), true),
+            Field::new("pos", DataType::Int64, false),
+            Field::new("num", DataType::Int64, false),
+            Field::new("cls", DataType::Utf8, false),
+        ]));
+        let scan = || {
+            LogicalPlanBuilder::scan(
+                "m",
+                provider_as_source(Arc::new(EmptyTable::new(full_schema.clone()))),
+                None,
+            )
+            .unwrap()
+        };
+
+        // Valid MIN(STRUCT(k, s)): verify accumulator does not pin a large delivery's buffers.
+        let min_expr = Expr::AggregateFunction(AggregateFunction::new_udf(
+            min_udaf(),
+            vec![col("v")],
+            false,
+            None,
+            vec![],
+            None,
+        ))
+        .alias("min_v");
+        let min_plan = scan()
+            .aggregate(vec![col("num"), col("pos"), col("cls")], vec![min_expr])
+            .unwrap()
+            .project(vec![col("min_v").alias("lo")])
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut live = LiveMeasures::new(&min_plan, &payload_schema).unwrap();
+        let strings: Vec<String> = (0..500)
+            .map(|i| format!("large-nested-min-struct-payload-{i:04}-padding"))
+            .collect();
+        let ks = Int64Array::from_iter_values(0..500);
+        let sv = StringViewArray::from_iter_values(strings.iter().map(String::as_str));
+        let structs = StructArray::try_new(
+            struct_fields,
+            vec![Arc::new(ks) as ArrayRef, Arc::new(sv) as ArrayRef],
+            None,
+        )
+        .unwrap();
+        let batch = RecordBatch::try_new(payload_schema.clone(), vec![Arc::new(structs)]).unwrap();
+        let host = Int64Array::from_iter_values(0..500);
+        let positions: Vec<i64> = (1..=500).collect();
+        let numbers = vec![1i64; 500];
+        let labels = vec!["a"; 500];
+        let mut started = vec![false; 500];
+        started[0] = true;
+        let out = live
+            .apply(&batch, &host, positions, numbers, labels, &started)
+            .unwrap();
+        assert_eq!(out.num_rows(), 500);
+        let ScalarValue::Struct(held) = live.accumulators[0].evaluate().unwrap() else {
+            panic!("expected struct scalar");
+        };
+        let held_sv = held.column(1).as_string_view();
+        let retained: usize = held_sv.data_buffers().iter().map(|b| b.len()).sum();
+        assert!(
+            retained < 1024,
+            "MIN(STRUCT) pinned large delivery buffer: {retained} bytes"
+        );
+
+        // Reject Filter below Aggregate.
+        let filtered_plan = scan()
+            .filter(col("pos").gt(lit(0i64)))
+            .unwrap()
+            .aggregate(vec![col("num")], Vec::<Expr>::new())
+            .unwrap()
+            .project(vec![col("num")])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(LiveMeasures::new(&filtered_plan, &payload_schema).is_err());
+
+        // Reject disallowed aggregate (array_agg).
+        let bad_agg = Expr::AggregateFunction(AggregateFunction::new_udf(
+            array_agg_udaf(),
+            vec![col("pos")],
+            false,
+            None,
+            vec![],
+            None,
+        ))
+        .alias("arr");
+        let bad_agg_plan = scan()
+            .aggregate(vec![col("num")], vec![bad_agg])
+            .unwrap()
+            .project(vec![col("arr")])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(LiveMeasures::new(&bad_agg_plan, &payload_schema).is_err());
+
+        // Reject non-Boolean filter before coercion.
+        let bad_filter_agg = Expr::AggregateFunction(AggregateFunction {
+            func: min_udaf(),
+            params: AggregateFunctionParams {
+                args: vec![col("pos")],
+                distinct: false,
+                filter: Some(Box::new(col("pos"))),
+                order_by: vec![],
+                null_treatment: None,
+            },
+        })
+        .alias("bad_min");
+        let bad_filter_plan = scan()
+            .aggregate(vec![col("num")], vec![bad_filter_agg])
+            .unwrap()
+            .project(vec![col("bad_min")])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(LiveMeasures::new(&bad_filter_plan, &payload_schema).is_err());
     }
 }

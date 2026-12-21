@@ -156,9 +156,11 @@ pub(super) fn encode(
         let s = &source.spec;
         let recognition = match &s.recognition {
             Some(m) => {
-                let (live, classifier, measures) = match &m.output {
-                    MatchOutput::Live { classifier } => (true, classifier.clone(), None),
-                    MatchOutput::Completed(plan) => (false, None, Some(codec.encode(plan)?)),
+                let (live, measures) = match &m.output {
+                    MatchOutput::Live(plan) => {
+                        (true, plan.as_ref().map(|p| codec.encode(p)).transpose()?)
+                    }
+                    MatchOutput::Completed(plan) => (false, Some(codec.encode(plan)?)),
                 };
                 Some(RecognitionFile {
                     input: Some(codec.encode(&m.input)?),
@@ -175,7 +177,6 @@ pub(super) fn encode(
                     pattern: encode_pattern(&m.pattern),
                     measures,
                     live,
-                    classifier,
                 })
             }
             None => None,
@@ -284,13 +285,29 @@ pub(super) fn decode(
                     return Err(invalid("invalid event matcher columns"));
                 }
                 let pattern = decode_pattern(&m.pattern, m.labels.len())?;
-                let output = match (m.live, &m.measures, &m.classifier) {
-                    (true, None, classifier) => MatchOutput::Live {
-                        classifier: classifier.clone(),
-                    },
-                    (false, Some(p), None) => MatchOutput::Completed(codec.decode(Some(p), true)?),
-                    _ => return Err(invalid("inconsistent matcher output")),
+                let output = match (m.live, &m.measures) {
+                    (true, None) => MatchOutput::Live(None),
+                    (true, Some(p)) => {
+                        let measures = codec.decode(Some(p), true)?;
+                        if !measures_input_matches(&measures, &input) {
+                            return Err(invalid("invalid event matcher measures input"));
+                        }
+                        MatchOutput::Live(Some(measures))
+                    }
+                    (false, Some(p)) => {
+                        let measures = codec.decode(Some(p), true)?;
+                        if !measures_input_matches(&measures, &input) {
+                            return Err(invalid("invalid event matcher measures input"));
+                        }
+                        MatchOutput::Completed(measures)
+                    }
+                    (false, None) => return Err(invalid("inconsistent matcher output")),
                 };
+                if !matcher_output_matches_plan(&plan, &input, &output) {
+                    return Err(invalid(
+                        "stream projection disagrees with event matcher output",
+                    ));
+                }
                 Some(Recognition {
                     input,
                     defined,
@@ -359,6 +376,74 @@ fn defined_input_matches(
     true
 }
 
+fn measures_input_matches(measures: &LogicalPlan, input: &LogicalPlan) -> bool {
+    let mut node = measures;
+    while let [child] = node.inputs().as_slice() {
+        node = child;
+    }
+    let scan_fields = node.schema().fields();
+    let in_fields = input.schema().fields();
+    if scan_fields.len() != in_fields.len() + 3 {
+        return false;
+    }
+    if scan_fields
+        .iter()
+        .zip(in_fields.iter())
+        .any(|(a, b)| a.data_type() != b.data_type())
+    {
+        return false;
+    }
+    scan_fields[in_fields.len()].data_type() == &DataType::Int64
+        && !scan_fields[in_fields.len()].is_nullable()
+        && scan_fields[in_fields.len() + 1].data_type() == &DataType::Int64
+        && !scan_fields[in_fields.len() + 1].is_nullable()
+        && scan_fields[in_fields.len() + 2].data_type() == &DataType::Utf8
+        && !scan_fields[in_fields.len() + 2].is_nullable()
+}
+
+fn matcher_output_matches_plan(
+    plan: &LogicalPlan,
+    input: &LogicalPlan,
+    output: &MatchOutput,
+) -> bool {
+    let mut node = plan;
+    while let [child] = node.inputs().as_slice() {
+        node = child;
+    }
+    let plan_in = node.schema().fields();
+    match output {
+        MatchOutput::Live(None) => {
+            let expected = input.schema().fields();
+            plan_in.len() == expected.len()
+                && plan_in
+                    .iter()
+                    .zip(expected.iter())
+                    .all(|(a, b)| a.data_type() == b.data_type())
+        }
+        MatchOutput::Live(Some(measures)) => {
+            let in_fields = input.schema().fields();
+            let m_fields = measures.schema().fields();
+            plan_in.len() == in_fields.len() + m_fields.len()
+                && plan_in
+                    .iter()
+                    .zip(in_fields.iter().chain(m_fields.iter()))
+                    .all(|(a, b)| a.data_type() == b.data_type())
+        }
+        MatchOutput::Completed(measures) => {
+            let m_fields = measures.schema().fields();
+            if m_fields.is_empty() {
+                return false;
+            }
+            let visible = &m_fields[..m_fields.len() - 1];
+            plan_in.len() == visible.len()
+                && plan_in
+                    .iter()
+                    .zip(visible.iter())
+                    .all(|(a, b)| a.data_type() == b.data_type())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,7 +510,6 @@ mod tests {
                 labels: vec!["a".into()],
                 pattern: encode_pattern(&Pattern::Variable(0)),
                 measures: None,
-                classifier: None,
                 live: true,
             }),
         }
@@ -608,6 +692,212 @@ mod tests {
             assert!(
                 codec.decode(Some(&plan_with(bad_agg)), true).is_err(),
                 "expected invalid stream measure aggregate to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_validates_live_measure_plans_and_schemas() {
+        use datafusion::functions_aggregate::sum::sum_udaf;
+        use datafusion::logical_expr::{expr::AggregateFunction, lit};
+
+        let ctx = datafusion::prelude::SessionContext::new();
+        let state = ctx.state();
+        let codec = Plans(&state);
+        let log = EventQueue::new(Arc::new(Schema::new(vec![Field::new(
+            "x",
+            DataType::Int64,
+            true,
+        )])))
+        .unwrap();
+        let readers = [StreamReaderFile { source: Some(0) }];
+
+        let base_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let input = LogicalPlanBuilder::scan(
+            "t",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let defined = LogicalPlanBuilder::scan(
+            "d",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x").is_not_null().alias("a")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let m_in_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("x", DataType::Int64, true),
+            Field::new("pos", DataType::Int64, false),
+            Field::new("num", DataType::Int64, false),
+            Field::new("cls", DataType::Utf8, false),
+        ]));
+        let m_scan = || {
+            LogicalPlanBuilder::scan(
+                "m",
+                provider_as_source(Arc::new(EmptyTable::new(m_in_schema.clone()))),
+                None,
+            )
+            .unwrap()
+        };
+        let sum_expr = Expr::AggregateFunction(AggregateFunction::new_udf(
+            sum_udaf(),
+            vec![col("x")],
+            false,
+            None,
+            vec![],
+            None,
+        ))
+        .alias("sum_x");
+        let valid_live_measures = m_scan()
+            .aggregate(vec![col("num"), col("pos"), col("cls")], vec![sum_expr])
+            .unwrap()
+            .project(vec![col("cls").alias("phase"), col("sum_x").alias("total")])
+            .unwrap()
+            .build()
+            .unwrap();
+        let zero_agg_live_measures = m_scan()
+            .aggregate(vec![col("num"), col("pos"), col("cls")], Vec::<Expr>::new())
+            .unwrap()
+            .project(vec![col("cls").alias("phase")])
+            .unwrap()
+            .build()
+            .unwrap();
+        let filtered_live_measures = m_scan()
+            .filter(col("pos").gt(lit(0i64)))
+            .unwrap()
+            .aggregate(vec![col("num"), col("pos"), col("cls")], Vec::<Expr>::new())
+            .unwrap()
+            .project(vec![col("cls").alias("phase")])
+            .unwrap()
+            .build()
+            .unwrap();
+
+        let make_stream = |measures: Option<&LogicalPlan>, live: bool, proj_fields: Vec<Field>| {
+            let proj_in = Arc::new(Schema::new(proj_fields));
+            let projection = LogicalPlanBuilder::scan(
+                "o",
+                provider_as_source(Arc::new(EmptyTable::new(proj_in))),
+                None,
+            )
+            .unwrap()
+            .project(vec![col("x")])
+            .unwrap()
+            .build()
+            .unwrap();
+            StreamFile {
+                name: "s".into(),
+                sources: vec![],
+                alignment: vec![],
+                projection: Some(codec.encode(&projection).unwrap()),
+                schema: schema_bytes(&base_schema).unwrap(),
+                recognition: Some(RecognitionFile {
+                    input: Some(codec.encode(&input).unwrap()),
+                    predicates: Some(codec.encode(&defined).unwrap()),
+                    previous: vec![],
+                    labels: vec!["a".into()],
+                    pattern: encode_pattern(&Pattern::Variable(0)),
+                    measures: measures.map(|p| codec.encode(p).unwrap()),
+                    live,
+                }),
+            }
+        };
+
+        // Valid live with aggregates and valid live with zero aggregates
+        assert!(decode(
+            &[make_stream(
+                Some(&valid_live_measures),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                    Field::new("phase", DataType::Utf8, false),
+                    Field::new("total", DataType::Int64, true),
+                ],
+            )],
+            &readers,
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+        assert!(decode(
+            &[make_stream(
+                Some(&zero_agg_live_measures),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                    Field::new("phase", DataType::Utf8, false),
+                ],
+            )],
+            &readers,
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+
+        // Reject Filter below Aggregate, live=false with measures=None,
+        // mismatched projection input schema, and mismatched measures input schema.
+        let bad_m_in = LogicalPlanBuilder::scan(
+            "m",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .aggregate(vec![col("seq")], Vec::<Expr>::new())
+        .unwrap()
+        .project(vec![col("seq").alias("n")])
+        .unwrap()
+        .build()
+        .unwrap();
+        for bad in [
+            make_stream(
+                Some(&filtered_live_measures),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                    Field::new("phase", DataType::Utf8, false),
+                ],
+            ),
+            make_stream(
+                None,
+                false,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                ],
+            ),
+            make_stream(
+                Some(&zero_agg_live_measures),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                ],
+            ),
+            make_stream(
+                Some(&bad_m_in),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                    Field::new("n", DataType::Int64, false),
+                ],
+            ),
+        ] {
+            assert!(
+                decode(&[bad], &readers, Some(&log), &state).is_err(),
+                "expected invalid live RecognitionFile to be rejected"
             );
         }
     }

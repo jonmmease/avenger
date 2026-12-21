@@ -3329,6 +3329,46 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
          FROM hits |> AGGREGATE COUNT(*) AS clicks GROUP BY target
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart".to_string(),
+        "CREATE EVENT STREAM completed_clicks AS (
+             FROM avenger.events
+             |> WHERE type IN ('mouse_down', 'mouse_up')
+             |> SELECT type, px
+             |> MATCH_RECOGNIZE(
+                 MEASURES
+                     SUM(px) AS total,
+                     AVG(px) AS mean,
+                     COUNTIF(CLASSIFIER() = 'release') AS ends,
+                     LAST(CLASSIFIER()) AS last_c,
+                     MATCH_NUMBER() AS m
+                 PATTERN (press release)
+                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+             )
+             |> SELECT CONCAT('c:', last_c, ':', CAST(m AS STRING)) AS label, total + mean + CAST(ends AS FLOAT64) AS v
+         );
+         CREATE EVENT STREAM live_clicks AS (
+             FROM avenger.events
+             |> WHERE type IN ('mouse_down', 'mouse_up')
+             |> SELECT type, px
+             |> MATCH_RECOGNIZE(
+                 MEASURES
+                     CLASSIFIER() AS c,
+                     FIRST(CLASSIFIER()) AS fc,
+                     SUM(px) AS total,
+                     AVG(px) AS mean,
+                     COUNTIF(CLASSIFIER() = 'press') AS starts
+                 ALL ROWS PER MATCH
+                 PATTERN (press release?)
+                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+             )
+             |> SELECT CONCAT('l:', fc, '->', c) AS label, total + mean + CAST(starts AS FLOAT64) AS v
+         );
+         CREATE EVENT STREAM click_measures AS (FROM MERGE_EVENTS(completed_clicks, live_clicks));
+         CREATE TABLE click_totals (label STRING, v FLOAT64) AS (
+             FROM avenger.previous.click_totals
+             |> UNION ALL (FROM NEW_EVENTS(click_measures) |> SELECT label, v)
+         );
+         FROM click_totals |> AGGREGATE SUM(v) AS total GROUP BY label
+         |> AGGREGATE mark_bar(x => label, y => total) AS chart".to_string(),
     ];
     async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
         let (clauses, values) = (Default::default(), Default::default());
@@ -3358,7 +3398,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     assert_ne!(charts(&before).await, first);
     let encoded = encode(&queries).await;
     assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
-    assert_eq!(encoded.plans, 3);
+    assert_eq!(encoded.plans, 4);
     let session = avenger_sql::bake::baked_session().unwrap();
     let file = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     assert!(file.reads_events());
@@ -8041,6 +8081,404 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
         );
         assert_eq!(first_rows(&graph).await, expected);
     }
+}
+
+#[tokio::test]
+async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "CREATE EVENT STREAM drags AS (
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+        |> SELECT type, CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES
+                CLASSIFIER() AS c,
+                FIRST(CLASSIFIER()) AS fc,
+                MATCH_NUMBER() AS m,
+                MATCH_ROW_NUMBER() AS r,
+                FIRST(x) AS fx,
+                LAST(x) AS lx,
+                COUNT(*) AS n,
+                COUNT(move.x) AS nmx,
+                COUNTIF(CLASSIFIER() = 'move') AS nm,
+                MAX(move.x) AS maxm,
+                SUM(x) AS total,
+                CAST(ROUND(AVG(x) * 10) AS INT64) AS avg10,
+                LAST(x) - FIRST(x) AS dx
+            ALL ROWS PER MATCH
+            PATTERN (press move* release?)
+            DEFINE
+                press AS type = 'mouse_down',
+                move AS type = 'cursor_moved',
+                release AS type = 'mouse_up'
+        )
+    );
+    CREATE TABLE seen (
+        id INT64, c STRING, fc STRING, m INT64, r INT64,
+        fx INT64, lx INT64, n INT64, nmx INT64, nm INT64,
+        maxm INT64, total INT64, avg10 INT64, dx INT64
+    ) OPTIONS(every='frame') AS (
+        FROM avenger.previous.seen
+        |> UNION ALL (
+            FROM NEW_EVENTS(drags)
+            |> SELECT seq, c, fc, m, r, fx, lx, n, nmx, nm, maxm, total, avg10, dx
+        )
+    );
+    FROM seen |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mk = |ty: &str, px: Option<f64>| Event {
+        ty: ty.into(),
+        px,
+        ..Event::default()
+    };
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        // Delivery 1: start match 1 with NULL x (row 1)
+        graph
+            .update(
+                vec![frame(&[mk(types::MOUSE_DOWN, None)])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 1).await;
+        // Delivery 2: move with x=10 (row 2), move with NULL x (row 3) — match 1 stays open
+        graph
+            .update(
+                vec![frame(&[
+                    mk(types::CURSOR_MOVED, Some(10.0)),
+                    mk(types::CURSOR_MOVED, None),
+                ])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 2).await;
+        // Delivery 3: move with x=20 (row 4), release with x=30 (row 5, closes match 1),
+        // dropped move (row 6), match 2: press(5) (row 7), release(15) (row 8),
+        // match 3: press(4) (row 9), move(8) (row 10),
+        // immediate open-match abort & restart into match 4: press(2) (row 11)
+        graph
+            .update(
+                vec![frame(&[
+                    mk(types::CURSOR_MOVED, Some(20.0)),
+                    mk(types::MOUSE_UP, Some(30.0)),
+                    mk(types::CURSOR_MOVED, Some(999.0)),
+                    mk(types::MOUSE_DOWN, Some(5.0)),
+                    mk(types::MOUSE_UP, Some(15.0)),
+                    mk(types::MOUSE_DOWN, Some(4.0)),
+                    mk(types::CURSOR_MOVED, Some(8.0)),
+                    mk(types::MOUSE_DOWN, Some(2.0)),
+                ])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 3).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        let batches = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let actual = arrow::util::pretty::pretty_format_batches(&batches[0])
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            actual,
+            "\
++----+---------+-------+---+----+----+----+---+-----+----+------+-------+-------+----+
+| id | c       | fc    | m | r  | fx | lx | n | nmx | nm | maxm | total | avg10 | dx |
++----+---------+-------+---+----+----+----+---+-----+----+------+-------+-------+----+
+| 1  | press   | press | 1 | 1  |    |    | 1 | 0   | 0  |      |       |       |    |
+| 2  | move    | press | 1 | 2  | 10 | 10 | 2 | 1   | 1  | 10   | 10    | 100   | 0  |
+| 3  | move    | press | 1 | 3  | 10 | 10 | 3 | 1   | 2  | 10   | 10    | 100   | 0  |
+| 4  | move    | press | 1 | 4  | 10 | 20 | 4 | 2   | 3  | 20   | 30    | 150   | 10 |
+| 5  | release | press | 1 | 5  | 10 | 30 | 5 | 2   | 3  | 20   | 60    | 200   | 20 |
+| 6  | press   | press | 2 | 7  | 5  | 5  | 1 | 0   | 0  |      | 5     | 50    | 0  |
+| 7  | release | press | 2 | 8  | 5  | 15 | 2 | 0   | 0  |      | 20    | 100   | 10 |
+| 8  | press   | press | 3 | 9  | 4  | 4  | 1 | 0   | 0  |      | 4     | 40    | 0  |
+| 9  | move    | press | 3 | 10 | 4  | 8  | 2 | 1   | 1  | 8    | 12    | 60    | 4  |
+| 10 | press   | press | 4 | 11 | 2  | 2  | 1 | 0   | 0  |      | 2     | 20    | 0  |
++----+---------+-------+---+----+----+----+---+-----+----+------+-------+-------+----+"
+        );
+    }
+}
+
+#[tokio::test]
+async fn event_stream_live_last_row_agrees_with_completed_match() {
+    use avenger_chart::events::{frame, types, Event};
+    let measures = "
+        MATCH_NUMBER() AS m,
+        FIRST(CLASSIFIER()) AS fc,
+        LAST(CLASSIFIER()) AS lc,
+        MIN(MATCH_ROW_NUMBER()) AS r0,
+        MAX(MATCH_ROW_NUMBER()) AS r1,
+        FIRST(x) AS fx,
+        LAST(x) AS lx,
+        COUNT(*) AS n,
+        COUNT(move.x) AS nmx,
+        COUNTIF(CLASSIFIER() = 'move') AS nm,
+        MIN(x) AS lo,
+        MAX(move.x) AS hi,
+        SUM(x) AS total,
+        CAST(ROUND(AVG(x) * 100) AS INT64) AS avg100,
+        LAST(x) - FIRST(x) AS dx";
+    let text = format!(
+        "CREATE EVENT STREAM completed AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> SELECT type, CAST(px AS INT64) AS x
+            |> MATCH_RECOGNIZE(
+                MEASURES {measures}
+                PATTERN (press move* (release | cancel)?)
+                DEFINE
+                    press AS type = 'mouse_down',
+                    move AS type = 'cursor_moved',
+                    release AS type = 'mouse_up',
+                    cancel AS type = 'mouse_cancel'
+            )
+        );
+        CREATE EVENT STREAM live AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> SELECT type, CAST(px AS INT64) AS x
+            |> MATCH_RECOGNIZE(
+                MEASURES {measures}
+                ALL ROWS PER MATCH
+                PATTERN (press move* (release | cancel)?)
+                DEFINE
+                    press AS type = 'mouse_down',
+                    move AS type = 'cursor_moved',
+                    release AS type = 'mouse_up',
+                    cancel AS type = 'mouse_cancel'
+            )
+        );
+        CREATE TABLE comp_rows (
+            m INT64, fc STRING, lc STRING, r0 INT64, r1 INT64,
+            fx INT64, lx INT64, n INT64, nmx INT64, nm INT64,
+            lo INT64, hi INT64, total INT64, avg100 INT64, dx INT64
+        ) OPTIONS(every='frame') AS (
+            FROM avenger.previous.comp_rows
+            |> UNION ALL (FROM NEW_EVENTS(completed) |> SELECT m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
+        );
+        CREATE TABLE live_rows (
+            id INT64, m INT64, fc STRING, lc STRING, r0 INT64, r1 INT64,
+            fx INT64, lx INT64, n INT64, nmx INT64, nm INT64,
+            lo INT64, hi INT64, total INT64, avg100 INT64, dx INT64
+        ) OPTIONS(every='frame') AS (
+            FROM avenger.previous.live_rows
+            |> UNION ALL (FROM NEW_EVENTS(live) |> SELECT seq, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
+        );
+        FROM comp_rows AS c
+        |> FULL OUTER JOIN (
+            FROM live_rows
+            |> EXTEND ROW_NUMBER() OVER (PARTITION BY m ORDER BY id DESC) AS rn
+            |> WHERE rn = 1
+        ) AS l USING (m)
+        |> WHERE c.m IS NULL OR l.m IS NULL
+           OR c.fc IS DISTINCT FROM l.fc OR c.lc IS DISTINCT FROM l.lc
+           OR c.r0 IS DISTINCT FROM l.r0 OR c.r1 IS DISTINCT FROM l.r1
+           OR c.fx IS DISTINCT FROM l.fx OR c.lx IS DISTINCT FROM l.lx
+           OR c.n IS DISTINCT FROM l.n OR c.nmx IS DISTINCT FROM l.nmx OR c.nm IS DISTINCT FROM l.nm
+           OR c.lo IS DISTINCT FROM l.lo OR c.hi IS DISTINCT FROM l.hi
+           OR c.total IS DISTINCT FROM l.total OR c.avg100 IS DISTINCT FROM l.avg100
+           OR c.dx IS DISTINCT FROM l.dx
+        |> AGGREGATE COUNT(*) AS mismatches
+        |> EXTEND (FROM comp_rows |> AGGREGATE COUNT(*)) AS settled"
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let mk = |ty: &str, px: Option<f64>| Event {
+        ty: ty.into(),
+        px,
+        ..Event::default()
+    };
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    // Match 1: press(NULL), move(10), move(NULL), move(25), release(30)
+    // Dropped move(99)
+    // Match 2: press(5), move(15), cancel(NULL)
+    // Match 3: press(7), release(7) (closed by explicit release so completed settles all 3)
+    for (i, batch) in [
+        vec![
+            mk(types::MOUSE_DOWN, None),
+            mk(types::CURSOR_MOVED, Some(10.0)),
+        ],
+        vec![
+            mk(types::CURSOR_MOVED, None),
+            mk(types::CURSOR_MOVED, Some(25.0)),
+            mk(types::MOUSE_UP, Some(30.0)),
+            mk(types::CURSOR_MOVED, Some(99.0)),
+        ],
+        vec![
+            mk(types::MOUSE_DOWN, Some(5.0)),
+            mk(types::CURSOR_MOVED, Some(15.0)),
+            mk(types::MOUSE_CANCEL, None),
+            mk(types::MOUSE_DOWN, Some(7.0)),
+            mk(types::MOUSE_UP, Some(7.0)),
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        graph
+            .update(
+                vec![frame(&batch)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, i as u64 + 1).await;
+    }
+    assert!(
+        graph.stream_errors().is_empty(),
+        "{:?}",
+        graph.stream_errors()
+    );
+    assert_eq!(
+        first_rows(&graph).await,
+        table("mismatches,settled", &["0,3"])
+    );
+}
+
+#[tokio::test]
+async fn event_stream_live_zero_agg_reload_and_measure_fault() {
+    use avenger_chart::events::{frame, types, Event};
+    let mk = |ty: &str, px: Option<f64>| Event {
+        ty: ty.into(),
+        px,
+        ..Event::default()
+    };
+
+    // Zero-aggregate live measures (`MATCH_NUMBER()` and constant `1`) + mid-match reload reset.
+    let reload_sql = "CREATE EVENT STREAM drags AS (
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved')
+        |> SELECT type, CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES MATCH_NUMBER() AS m, 1 AS k, SUM(x) AS total
+            ALL ROWS PER MATCH
+            PATTERN (press move*)
+            DEFINE press AS type = 'mouse_down', move AS type = 'cursor_moved'
+        )
+    );
+    CREATE TABLE seen (id INT64, m INT64, k INT64, total INT64) OPTIONS(every='frame') AS (
+        FROM avenger.previous.seen
+        |> UNION ALL (FROM NEW_EVENTS(drags) |> SELECT seq, m, k, total)
+    );
+    FROM seen |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, reload_sql).await.unwrap()];
+    let old = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&old, 0).await;
+    old.update(
+        vec![frame(&[
+            mk(types::MOUSE_DOWN, Some(10.0)),
+            mk(types::CURSOR_MOVED, Some(20.0)),
+        ])],
+        None,
+        false,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    tick(&old, 1).await;
+    assert_eq!(
+        first_rows(&old).await,
+        table("id,m,k,total", &["1,1,1,10", "2,1,1,30"])
+    );
+    // Simulate reload: fresh graph restores scheduled state/sequences, starts new matcher with m=1.
+    let reloaded = ChartQuery::chart_graph_of(&queries).unwrap();
+    reloaded.set_scheduled(&old.scheduled().await).await;
+    tick(&reloaded, 2).await;
+    // A bare move after reload is dropped (open match did not survive), then press restarts m=1.
+    reloaded
+        .update(
+            vec![frame(&[
+                mk(types::CURSOR_MOVED, Some(99.0)),
+                mk(types::MOUSE_DOWN, Some(7.0)),
+            ])],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    tick(&reloaded, 3).await;
+    assert_eq!(
+        first_rows(&reloaded).await,
+        table("id,m,k,total", &["1,1,1,10", "2,1,1,30", "3,1,1,7"])
+    );
+
+    // Runtime fault inside a live measure blocks the stream without publishing partial rows.
+    let fault_sql = "CREATE EVENT STREAM risky AS (
+        FROM avenger.events
+        |> WHERE type = 'mouse_down'
+        |> SELECT CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES DIV(100, SUM(x)) AS ratio
+            ALL ROWS PER MATCH
+            PATTERN (press)
+            DEFINE press AS TRUE
+        )
+    );
+    CREATE TABLE seen (id INT64, ratio INT64) OPTIONS(every='frame') AS (
+        FROM avenger.previous.seen
+        |> UNION ALL (FROM NEW_EVENTS(risky) |> SELECT seq, ratio)
+    );
+    FROM seen |> AGGREGATE COUNT(*) AS n";
+    let queries = [project.run_chart(CHART, fault_sql).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    // Delivery 1: x=5 succeeds, then x=0 faults inside DIV(100, SUM(x)); whole delivery is dropped.
+    graph
+        .update(
+            vec![frame(&[
+                mk(types::MOUSE_DOWN, Some(5.0)),
+                mk(types::MOUSE_DOWN, Some(0.0)),
+            ])],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    tick(&graph, 1).await;
+    assert!(!graph.stream_errors().is_empty());
+    assert_eq!(first_rows(&graph).await, table("n", &["0"]));
+    // Subsequent valid delivery stays blocked until reload.
+    graph
+        .update(
+            vec![frame(&[mk(types::MOUSE_DOWN, Some(2.0))])],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    tick(&graph, 2).await;
+    assert_eq!(first_rows(&graph).await, table("n", &["0"]));
 }
 
 // Run with cargo test --release -p avenger-sql-project --test chart_queries
