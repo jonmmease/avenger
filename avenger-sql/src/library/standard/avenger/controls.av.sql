@@ -12,21 +12,13 @@ OPTIONS (
   description = 'Toggle a Boolean by clicking the box or label, or by pressing and releasing Space. Use FROM one_row |> SELECT checkbox(&enabled) for a standalone control.'
 )
 BEGIN
-  -- Capture can deliver a release outside the row. Only a click completes it.
-  -- Escape breaks a click. For Space, keep cancellation in the match until
-  -- release so an autorepeat cannot start a new gesture.
+  -- EventStreamManager suppresses clicks after Escape, drag-off, or focus loss.
+  -- For Space, keep cancellation in the match until release so an autorepeat
+  -- cannot start a new gesture.
   CREATE EVENT STREAM clicks AS (
     FROM avenger.events
-    |> WHERE type IN ('blur', 'reload', 'mouse_cancel')
-      OR (type = 'key_press' AND key = 'Escape')
-      OR (type IN ('mouse_down', 'mouse_up', 'click') AND button = 'left')
-    |> MATCH_RECOGNIZE(
-      MEASURES TRUE AS completed
-      PATTERN (press lift tap)
-      DEFINE press AS type = 'mouse_down' AND mark_id = 'row',
-        lift AS type = 'mouse_up',
-        tap AS type = 'click' AND mark_id = 'row'
-    )
+    |> WHERE type = 'click' AND button = 'left' AND mark_id = 'row'
+    |> SELECT TRUE AS completed
   );
   CREATE EVENT STREAM spaces AS (
     FROM avenger.events

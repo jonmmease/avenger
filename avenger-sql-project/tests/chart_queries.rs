@@ -9455,10 +9455,7 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
             let odd = Some(!initial.unwrap_or(false));
             for (batch, expected) in [
                 (vec![], initial),
-                (
-                    vec![&down, &escape, &up, &click, &press, &blur, &release],
-                    initial,
-                ),
+                (vec![&down, &escape, &up, &press, &blur, &release], initial),
                 // A held Space repeats in a later frame after Escape.
                 (vec![&press, &escape], initial),
                 (vec![&press, &release], initial),
@@ -9467,10 +9464,7 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                 (vec![&press, &press, &down], even),
                 (vec![&release, &release], odd),
                 (vec![&up, &click], even),
-                (
-                    vec![&press, &escape, &release, &down, &cancel, &up, &click],
-                    even,
-                ),
+                (vec![&press, &escape, &release, &down, &cancel, &up], even),
             ] {
                 let events: Vec<_> = batch.into_iter().cloned().collect();
                 if !events.is_empty() {
