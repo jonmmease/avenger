@@ -754,6 +754,19 @@ enum Auxiliary {
 }
 
 impl Value {
+    /// A tuple assignment occupies adjacent slots. Both optimizations must
+    /// agree on its boundaries so no one output can be cached on its own.
+    fn statements(values: &[Self]) -> impl Iterator<Item = (usize, &[Self])> {
+        let mut start = 0;
+        values
+            .chunk_by(|a, b| a.schedule.is_some() && a.schedule == b.schedule)
+            .map(move |group| {
+                let position = start;
+                start += group.len();
+                (position, group)
+            })
+    }
+
     /// The value in a message: the value of its variable, or the option of its statement.
     fn label(&self) -> String {
         match self.auxiliary {

@@ -15,15 +15,13 @@ pub(super) fn compile(
     state: &SessionState,
 ) -> Result<BTreeMap<usize, Tuple>> {
     let mut tuples = BTreeMap::new();
-    let mut start = 0;
-    for group in values.chunk_by(|a, b| a.schedule.is_some() && a.schedule == b.schedule) {
+    for (start, group) in Value::statements(values) {
         if group.len() > 1 {
             if let Some((plan, fields)) = projection(group, state) {
                 let graph = store.compile(state, vec![plan])?;
                 tuples.insert(start, Tuple { graph, fields });
             }
         }
-        start += group.len();
     }
     Ok(tuples)
 }

@@ -11,24 +11,15 @@ pub(super) struct Empty {
 }
 
 pub(super) fn compile(values: &[Value]) -> BTreeMap<usize, Empty> {
-    let mut found = BTreeMap::new();
-    for (i, value) in values.iter().enumerate() {
-        let Some(schedule) = value.schedule else {
-            continue;
-        };
-        if schedule.every != Every::Input
-            || i > 0 && values[i - 1].schedule == Some(schedule)
-            || values
-                .get(i + 1)
-                .is_some_and(|v| v.schedule == Some(schedule))
-        {
-            continue;
-        }
-        if let Some(empty) = Empty::of(value) {
-            found.insert(i, empty);
-        }
-    }
-    found
+    Value::statements(values)
+        .filter_map(|(i, group)| {
+            let [value] = group else { return None };
+            if value.schedule?.every != Every::Input {
+                return None;
+            }
+            Some((i, Empty::of(value)?))
+        })
+        .collect()
 }
 
 impl Empty {
@@ -160,8 +151,15 @@ fn allowed(expr: &Expr) -> Option<Vec<String>> {
             kinds.extend(allowed(&b.right)?);
             Some(kinds)
         }
-        Expr::BinaryExpr(b) if b.op == Operator::Eq && kind(&b.left) => {
-            Some(vec![literal(&b.right)?])
+        Expr::BinaryExpr(b) if b.op == Operator::Eq => {
+            let value = if kind(&b.left) {
+                &b.right
+            } else if kind(&b.right) {
+                &b.left
+            } else {
+                return None;
+            };
+            Some(vec![literal(value)?])
         }
         Expr::InList(list) if !list.negated && kind(&list.expr) => {
             list.list.iter().map(literal).collect()
@@ -211,8 +209,8 @@ mod tests {
     async fn empty_result_is_committed_after_matches_and_reused_across_misses() -> Result<()> {
         let graph = counter(
             "SELECT count(*) FROM delta
-                WHERE (type = 'click' AND (mark_id IS NULL OR mark_id LIKE 'panel.%'))
-                   OR type IN ('key_press')",
+                WHERE ('click' = type AND (mark_id IS NULL OR mark_id LIKE 'panel.%'))
+                   OR type IN ('key_press') OR type = 'focus'",
         )
         .await?;
         let mut delivered = 0;

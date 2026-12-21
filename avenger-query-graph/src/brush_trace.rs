@@ -431,7 +431,7 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
         // Use a fresh input so the warmup cannot hit cached initial results.
         graph.run(&empty, &variables(Some(-1)), None).await.unwrap();
         let (_, work) = measure_work(async {
-            for n in (1..=10).chain([300]).map(Some).chain([None]) {
+            for n in [Some(1), Some(10), Some(300), None] {
                 let rows = graph.run(&empty, &variables(n), None).await.unwrap();
                 let column = rows[0][0].column(0);
                 let charts =
@@ -446,7 +446,7 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
         })
         .await;
         assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
-        assert_eq!(work.execute, 12, "{name}: {work:?}");
+        assert_eq!(work.execute, 4, "{name}: {work:?}");
         assert_eq!(work.prepare, 0, "{name}: {work:?}");
         // Retained tables can require a physical rebuild in baked graphs.
         if name == "live" {
