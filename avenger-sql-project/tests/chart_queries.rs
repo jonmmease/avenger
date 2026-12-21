@@ -3052,7 +3052,7 @@ async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
 {tool}
 FROM UNNEST(['https://example.com/photo.png']) AS file
 |> AGGREGATE layer(
-     mark_image(image => file, interactive => FALSE,
+     mark_image(image => file,
                 x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
                 y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
      tools => [box_annotator(&regions, id => 'notes')],

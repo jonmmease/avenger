@@ -247,7 +247,11 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             }
             _ => {}
         }
-        let canceled = state.capture.key(&input.event);
+        let canceled = if ime {
+            true
+        } else {
+            state.capture.key(&input.event)
+        };
         let focused = before.and_then(|focus| focus.occurrence(state));
         if state.capture.on && !ime {
             if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time, on_widget) {

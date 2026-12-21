@@ -1437,6 +1437,7 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
             keypress(Tab),
             preedit("漢"),
             keypress(Enter),
+            key(Enter, ElementState::Released),
             keypress(Escape),
             preedit(""),
             keypress(Escape),
@@ -1457,6 +1458,12 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
     assert_eq!(rows[0].key.as_deref(), Some("Tab"));
     assert_eq!(rows[0].focused, None);
     assert_eq!(keys, [Some("Escape"), Some("Escape")]);
+    // Releasing a key whose press was consumed by the IME stays canceled.
+    let enter_release = rows
+        .iter()
+        .find(|e| e.ty == "key_release" && e.key.as_deref() == Some("Enter"))
+        .expect("Enter release row");
+    assert!(enter_release.canceled_key);
 
     // The IME consumes Enter after a pointer press. A visibility change from
     // that key must not keep an index into the old list alive after removal.

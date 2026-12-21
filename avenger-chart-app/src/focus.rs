@@ -116,17 +116,20 @@ pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
 
 pub(crate) fn instance_at(plot: &EvaluatedPlot, name: Option<&str>) -> Option<Instance> {
     plot.input_bounds()?;
-    if let Some(layer) = name.and_then(|name| {
-        plot.layers
-            .iter()
-            .position(|l| l.marks.iter().any(|m| m == name))
-    }) {
-        return plot
-            .focus_tools
-            .iter()
-            .rev()
-            .find(|t| t.layers.contains(&layer))
-            .map(|t| t.owner.clone());
+    if let Some(owner) = name
+        .and_then(|name| {
+            plot.layers
+                .iter()
+                .position(|l| l.marks.iter().any(|m| m == name))
+        })
+        .and_then(|layer| {
+            plot.focus_tools
+                .iter()
+                .rev()
+                .find(|t| t.layers.contains(&layer))
+        })
+    {
+        return Some(owner.owner.clone());
     }
     match plot.focus_tools.as_slice() {
         [tool] => Some(tool.owner.clone()),

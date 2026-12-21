@@ -1488,25 +1488,59 @@ async fn a_repeated_tool_and_a_tool_inside_a_repeated_component_span_inner_facet
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_press_in_empty_space_requires_one_distinct_tool() {
+async fn a_press_in_empty_space_or_on_a_host_mark_requires_one_distinct_tool() {
     use avenger_chart::proto::ScopeKind;
-    for nested in [false, true] {
-        let layer = |id: &str| {
-            CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg")).id(id)
+    for (nested, on_host_mark) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut tool = if on_host_mark {
+            let mark = CanvasLayer::rect(
+                cars().slice(0, 1),
+                CanvasRectMark::builder()
+                    .x(Encoding::direct_value(0.0))
+                    .y(Encoding::direct_value(0.0))
+                    .width(5.0)
+                    .height(5.0),
+            )
+            .id("a");
+            Chart::builder(Plot::canvas([mark]))
+                .build()
+                .unwrap()
+                .with_scope("inner", ScopeKind::Tool)
+                .focusable()
+        } else {
+            let layer = |id: &str| {
+                CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg")).id(id)
+            };
+            Chart::builder(Plot::cartesian([layer("a"), layer("b")]))
+                .build()
+                .unwrap()
+                .with_scope("inner", ScopeKind::Tool)
+                .focusable()
         };
-        let mut tool = Chart::builder(Plot::cartesian([layer("a"), layer("b")]))
-            .build()
-            .unwrap()
-            .with_scope("inner", ScopeKind::Tool)
-            .focusable();
         if nested {
             tool = tool.with_scope("outer", ScopeKind::Tool).focusable();
         }
-        let chart = tool.with_scope("card", ScopeKind::Component).focusable();
+        let body = if on_host_mark {
+            let bg = CanvasLayer::rect(cars().slice(0, 1), CanvasRectMark::builder())
+                .interactive(true)
+                .id("bg");
+            Chart::builder(Plot::overlay([
+                NodeBuilder::from(Plot::canvas([bg])),
+                NodeBuilder::from(tool),
+            ]))
+            .build()
+            .unwrap()
+        } else {
+            tool
+        };
+        let chart = body.with_scope("card", ScopeKind::Component).focusable();
         let mut app = capturing(chart).await;
-        let [x, y, w, _] = app.state().plots()[0].rect;
-        let at = [x + w - 1., y + 1.];
-        let rows = moves(
+        let [x, y, w, h] = app.state().plots()[0].rect;
+        let at = if on_host_mark {
+            [x + w / 2., y + h / 2.]
+        } else {
+            [x + w - 1., y + 1.]
+        };
+        send(
             &mut app,
             [
                 moved(at),
@@ -1515,6 +1549,19 @@ async fn a_press_in_empty_space_requires_one_distinct_tool() {
             ],
         )
         .await;
+        let all = app.state_mut().take_events();
+        if on_host_mark {
+            let down = all.iter().find(|e| e.ty == types::MOUSE_DOWN).unwrap();
+            assert_eq!(down.mark_id.as_deref(), Some("card.bg"));
+        }
+        let rows: Vec<_> = all
+            .into_iter()
+            .filter(|e| {
+                [types::FOCUS, types::BLUR, types::KEY_PRESS].contains(&e.ty.as_str())
+                    && e.key.as_deref() != Some("Shift")
+            })
+            .map(|e| (e.ty, e.mark_id, e.focused))
+            .collect();
         let wanted = if nested { "card" } else { "card.inner" };
         assert_eq!(rows, [row(types::FOCUS, Some(wanted), Some(wanted))]);
         if nested {

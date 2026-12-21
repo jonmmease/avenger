@@ -249,7 +249,6 @@ it, drag a handle to resize it, and press the Delete or Backspace key to remove 
 rectangles are a tool, `box_annotator`, whose `INOUT` target holds them as an array of
 structs, so the rest of the script reads them, as the count under the image does.
 
-The image uses `interactive => FALSE` so a press on the background focuses the annotation tool.
 The tool attaches to its plot through `tools => [...]`, so its marks stand on
 the image's scales and fit none of them. Its body reads the events of its instance: `mark_id` is
 the id of one of its own marks, or `NULL` on the image, and `inverted.rects` is the pointer in
@@ -452,7 +451,6 @@ FROM UNNEST(
         x2 => 800,
         y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
         y2 => 600,
-        interactive => FALSE,
         tools => [box_annotator(&regions, id => 'notes')],
         width => 640,
         height => 480,
