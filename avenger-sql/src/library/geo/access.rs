@@ -643,7 +643,11 @@ pub(super) fn st_angle(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
             use std::f64::consts::TAU;
             let diff = to - from;
             let angle = if diff < 0.0 { diff + TAU } else { diff };
-            if angle >= TAU { 0.0 } else { angle + 0.0 }
+            if angle >= TAU {
+                0.0
+            } else {
+                angle + 0.0
+            }
         }))
     });
     Ok(Arc::new(Float64Array::from(

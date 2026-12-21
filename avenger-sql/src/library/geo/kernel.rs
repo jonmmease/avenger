@@ -23,7 +23,8 @@ use datafusion::{
 use geo::{Centroid, Distance, Euclidean, Intersects};
 
 use super::{
-    access, build, check, derive, dump, edit, intersection, lines, nearest, relate, split, text,
+    access, aggregate, build, check, derive, dump, edit, intersection, lines, nearest, relate,
+    split, text,
     wkb::{self, apart, Boxes, Header, LINE, POINT},
 };
 use crate::library::{error::value_err, form::geometry_field, Call, CallError};
@@ -406,6 +407,25 @@ static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
             Out::Geometry,
             check::st_lineinterpolatepoint,
         ),
+        kernel(
+            "$st_linesubstring",
+            &[&[G, F, F]],
+            Out::Geometry,
+            check::st_linesubstring,
+        ),
+        kernel(
+            "$st_lineinterpolatepoints",
+            &[&[G, F], &[G, F, DataType::Boolean]],
+            Out::Geometry,
+            check::st_lineinterpolatepoints,
+        ),
+        kernel("$st_linemerge", &[&[G]], Out::Geometry, lines::st_linemerge),
+        kernel(
+            "$st_unaryunion",
+            &[&[G]],
+            Out::Geometry,
+            aggregate::st_unaryunion,
+        ),
         kernel("$st_dump", &[&[G]], Out::Parts, dump::st_dump),
         kernel("$st_split", &[&[G, G]], Out::Geometry, split::st_split),
         kernel(
@@ -486,6 +506,12 @@ pub(super) fn integer(array: &ArrayRef, i: usize) -> Option<i64> {
 pub(super) fn text(array: &ArrayRef, i: usize) -> Option<&str> {
     let i = at(array, i);
     let array = array.as_string_view();
+    array.is_valid(i).then(|| array.value(i))
+}
+
+pub(super) fn flag(array: &ArrayRef, i: usize) -> Option<bool> {
+    let i = at(array, i);
+    let array = array.as_boolean();
     array.is_valid(i).then(|| array.value(i))
 }
 
@@ -931,9 +957,13 @@ fn test(
 
 fn st_intersects(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let far = |_, gap| Some(gap > 0.0);
-    test(arrays, rows, |_| false, far, |_, a, b| {
-        Some(a.intersects(&b))
-    })
+    test(
+        arrays,
+        rows,
+        |_| false,
+        far,
+        |_, a, b| Some(a.intersects(&b)),
+    )
 }
 
 fn st_dwithin(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {

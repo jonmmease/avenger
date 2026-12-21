@@ -212,7 +212,11 @@ pub(super) fn count(bytes: &[u8]) -> Option<usize> {
 /// The bits of the numbers of coordinate `place` of a sequence, with `-0.0` normalized to `0.0`.
 pub(super) fn coordinate_bits(bytes: &[u8], sequence: &Sequence, place: usize) -> [u64; 4] {
     let mut out = [0u64; 4];
-    for (n, slot) in out.iter_mut().enumerate().take(sequence.header.dimensions()) {
+    for (n, slot) in out
+        .iter_mut()
+        .enumerate()
+        .take(sequence.header.dimensions())
+    {
         *slot = (sequence.header.number(bytes, sequence.at(place, n)) + 0.0).to_bits();
     }
     out

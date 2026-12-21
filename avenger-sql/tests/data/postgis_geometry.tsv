@@ -1566,3 +1566,149 @@ text	(FROM UNNEST([ST_GeomFromText('POLYGON Z EMPTY')]) AS g WITH OFFSET AS i |>
 text	(FROM UNNEST([ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'), ST_GeomFromText('MULTIPOLYGON EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	GEOMETRYCOLLECTION EMPTY
 text	(FROM UNNEST([ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('MULTIPOINT EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_AsText(ST_Union_Agg(g)))	MULTIPOINT EMPTY
 region	(FROM UNNEST([ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0))'), ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')]) AS g WITH OFFSET AS i |> AGGREGATE ST_Union_Agg(g))	POLYGON((0 0,1 0,1 1,0 0))
+# The parts and the points along a line, joined lines, and the union of one geometry.
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0, 1))	LINESTRING(0 0,5 0,5 5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.25, 0.75))	LINESTRING(2.5 0,5 0,5 2.5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5, 0.5))	POINT(5 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0, 0))	POINT(0 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 1, 1))	POINT(5 5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5, 1))	LINESTRING(5 0,5 5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0, 0.5))	LINESTRING(0 0,5 0)
+shape	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.1, 0.9))	LINESTRING(1 0,5 0,5 4)
+shape	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.3333333333333333, 0.6666666666666666))	LINESTRING(3.333333333333333 0,5 0,5 1.666666666666666)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING M(0 0 0,10 0 100)'), 0.2, 0.8))	LINESTRING M (2 0 20,8 0 80)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING ZM(0 0 0 0,10 0 10 100)'), 0.2, 0.8))	LINESTRING ZM (2 0 2 20,8 0 8 80)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 100)'), 0.25, 0.25))	POINT Z (2.5 0 25)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 0,10 0)'), 0, 0.5))	LINESTRING(0 0,5 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 0,10 0)'), 0.5, 1))	LINESTRING(5 0,10 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 0,10 0)'), 0.25, 0.75))	LINESTRING(2.5 0,5 0,7.5 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0, 0.5))	LINESTRING Z (0 0 0,5 0 1)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.5, 1))	LINESTRING Z (5 0 1,5 0 7,10 0 8)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.25, 0.75))	LINESTRING Z (2.5 0 0.5,5 0 1,5 0 7,7.5 0 7.5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 0)'), 0, 1))	LINESTRING(0 0,1 0,1 1,0 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,4 0,4 4,0 4,0 0)'), 0.125, 0.875))	LINESTRING(2 0,4 0,4 4,0 4,0 2)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 10,10 0 20)'), 0.5, 1))	LINESTRING Z (5 0 5,10 0 10)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 10,10 0 20)'), 1, 1))	LINESTRING Z (10 0 10,10 0 20)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,0 0 10,10 0 20)'), 0, 0))	POINT Z (0 0 10)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(0 0 0,0 0 10,10 0 20)'), 0, 0.5))	LINESTRING Z (0 0 10,5 0 15)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(5 5,5 5)'), 0.2, 0.8))	POINT(5 5)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z(5 5 1,5 5 9)'), 0.2, 0.8))	POINT Z (5 5 9)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,10 0)'), 0.5, 0.5))	POINT(5 0)
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING EMPTY'), 0.2, 0.8))	NULL
+text	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING Z EMPTY'), 0, 1))	NULL
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING EMPTY'), 0.8, 0.2))	ERROR 2nd arg must be smaller then 3rd arg
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.8, 0.2))	ERROR 2nd arg must be smaller then 3rd arg
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), -0.1, 0.5))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5, 1.5))	ERROR line_interpolate_point: 3rd arg isn't within [0,1]
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('POINT(1 1)'), 0, 1))	ERROR line_substring: 1st arg isn't a line
+error	ST_AsText(ST_LineSubstring(ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0))'), 0, 1))	ERROR line_substring: 1st arg isn't a line
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.25))	MULTIPOINT((2.5 0),(5 0),(5 2.5),(5 5))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5))	MULTIPOINT((5 0),(5 5))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.51))	POINT(5 0.1)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 1))	POINT(5 5)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0))	POINT(0 0)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.6))	POINT(5 1)
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.3))	MULTIPOINT((3 0),(5 1),(5 3.999999999999999))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.1))	MULTIPOINT((1 0),(2 0),(3 0),(4 0),(5 0),(5 1),(5 2),(5 2.999999999999999),(5 3.999999999999999),(5 4.999999999999999))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.07))	MULTIPOINT((0.7 0),(1.4 0),(2.1 0),(2.8 0),(3.5 0),(4.2 0),(4.9 0),(5 0.6),(5 1.300000000000001),(5 2.000000000000002),(5 2.700000000000002),(5 3.400000000000003),(5 4.100000000000003),(5 4.800000000000004))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.3333333333333333))	MULTIPOINT((3.333333333333333 0),(5 1.666666666666666),(5 5))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.14285714285714285))	MULTIPOINT((1.428571428571428 0),(2.857142857142857 0),(4.285714285714286 0),(5 0.714285714285714),(5 2.142857142857142),(5 3.57142857142857),(5 4.999999999999998))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.02040816326530612))	MULTIPOINT((0.204081632653061 0),(0.408163265306122 0),(0.612244897959184 0),(0.816326530612245 0),(1.020408163265306 0),(1.224489795918367 0),(1.428571428571428 0),(1.63265306122449 0),(1.836734693877551 0),(2.040816326530612 0),(2.244897959183673 0),(2.448979591836734 0),(2.653061224489796 0),(2.857142857142857 0),(3.061224489795919 0),(3.26530612244898 0),(3.469387755102042 0),(3.673469387755103 0),(3.877551020408164 0),(4.081632653061226 0),(4.285714285714287 0),(4.489795918367348 0),(4.69387755102041 0),(4.897959183673471 0),(5 0.102040816326533),(5 0.306122448979594),(5 0.510204081632656),(5 0.714285714285717),(5 0.918367346938779),(5 1.12244897959184),(5 1.326530612244902),(5 1.530612244897963),(5 1.734693877551025),(5 1.938775510204086),(5 2.142857142857148),(5 2.346938775510209),(5 2.551020408163271),(5 2.755102040816332),(5 2.959183673469394),(5 3.163265306122454),(5 3.367346938775516),(5 3.571428571428577),(5 3.775510204081639),(5 3.9795918367347),(5 4.183673469387762),(5 4.387755102040823),(5 4.591836734693885),(5 4.795918367346946),(5 5))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.010752688172043012))	MULTIPOINT((0.10752688172043 0),(0.21505376344086 0),(0.32258064516129 0),(0.43010752688172 0),(0.537634408602151 0),(0.645161290322581 0),(0.752688172043011 0),(0.860215053763441 0),(0.967741935483871 0),(1.075268817204302 0),(1.182795698924732 0),(1.290322580645162 0),(1.397849462365592 0),(1.505376344086022 0),(1.612903225806452 0),(1.720430107526882 0),(1.827956989247312 0),(1.935483870967742 0),(2.043010752688172 0),(2.150537634408602 0),(2.258064516129032 0),(2.365591397849462 0),(2.473118279569892 0),(2.580645161290322 0),(2.688172043010752 0),(2.795698924731182 0),(2.903225806451612 0),(3.010752688172042 0),(3.118279569892472 0),(3.225806451612902 0),(3.333333333333332 0),(3.440860215053762 0),(3.548387096774192 0),(3.655913978494622 0),(3.763440860215052 0),(3.870967741935482 0),(3.978494623655912 0),(4.086021505376342 0),(4.193548387096772 0),(4.301075268817202 0),(4.408602150537632 0),(4.516129032258062 0),(4.623655913978492 0),(4.731182795698922 0),(4.838709677419352 0),(4.946236559139782 0),(5 0.053763440860213),(5 0.161290322580643),(5 0.268817204301073),(5 0.376344086021503),(5 0.483870967741933),(5 0.591397849462363),(5 0.698924731182793),(5 0.806451612903223),(5 0.913978494623653),(5 1.021505376344083),(5 1.129032258064513),(5 1.236559139784943),(5 1.344086021505373),(5 1.451612903225803),(5 1.559139784946233),(5 1.666666666666663),(5 1.774193548387093),(5 1.881720430107523),(5 1.989247311827953),(5 2.096774193548383),(5 2.204301075268813),(5 2.311827956989243),(5 2.419354838709673),(5 2.526881720430103),(5 2.634408602150533),(5 2.741935483870963),(5 2.849462365591393),(5 2.956989247311823),(5 3.064516129032253),(5 3.172043010752683),(5 3.279569892473113),(5 3.387096774193543),(5 3.494623655913973),(5 3.602150537634403),(5 3.709677419354833),(5 3.817204301075263),(5 3.924731182795693),(5 4.032258064516123),(5 4.139784946236553),(5 4.247311827956983),(5 4.354838709677413),(5 4.462365591397843),(5 4.569892473118273),(5 4.677419354838703),(5 4.784946236559133),(5 4.892473118279563))
+shape	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.34))	MULTIPOINT((3.4 0),(5 1.8))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING M(0 0 0,10 0 100)'), 0.25))	MULTIPOINT M ((2.5 0 25),(5 0 50),(7.5 0 75),(10 0 100))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 100)'), 0.25))	MULTIPOINT Z ((2.5 0 25),(5 0 50),(7.5 0 75),(10 0 100))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING ZM(0 0 0 0,10 0 10 100)'), 0.5))	MULTIPOINT ZM ((5 0 5 50),(10 0 10 100))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.5))	MULTIPOINT Z ((5 0 7),(10 0 8))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,5 0 1,5 0 7,10 0 8)'), 0.25))	MULTIPOINT Z ((2.5 0 0.5),(5 0 7),(7.5 0 7.5),(10 0 8))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,4 0,4 4,0 4,0 0)'), 0.25))	MULTIPOINT((4 0),(4 4),(0 4),(0 0))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING EMPTY'), 0.25))	POINT EMPTY
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z EMPTY'), 0.25))	POINT Z EMPTY
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING M EMPTY'), 0.25))	POINT M EMPTY
+error	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), -0.1))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+error	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 1.1))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+error	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING EMPTY'), 2))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+error	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('POINT(1 1)'), 0.5))	ERROR line_interpolate_point: 1st arg isn't a line
+error	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('MULTILINESTRING((0 0,1 1))'), 0.5))	ERROR line_interpolate_point: 1st arg isn't a line
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.25, FALSE))	POINT(2.5 0)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0, FALSE))	POINT(0 0)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 1, FALSE))	POINT(5 5)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.25, TRUE))	MULTIPOINT((2.5 0),(5 0),(5 2.5),(5 5))
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0, TRUE))	POINT(0 0)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING Z(0 0 0,10 0 100)'), 0.25, FALSE))	POINT Z (2.5 0 25)
+text	ST_AsText(ST_LineInterpolatePoints(ST_GeomFromText('LINESTRING EMPTY'), 0.25, FALSE))	POINT EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,2 0),(0 0,1 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((2 0,3 0),(0 0,1 0),(1 0,2 0))')))	LINESTRING(0 0,1 0,2 0,3 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((3 0,2 0),(1 0,0 0),(1 0,2 0))')))	LINESTRING(3 0,2 0,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,0 0),(1 0,2 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((2 0,1 0),(1 0,0 0))')))	LINESTRING(2 0,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,0 0),(2 0,1 0),(2 0,3 0))')))	LINESTRING(3 0,2 0,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,2 0),(1 0,0 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((2 0,1 0),(0 0,1 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(2 0,1 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 5,0 4),(0 5,0 6))')))	LINESTRING(0 4,0 5,0 6)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((3 0,2 0,1 0),(0 0,1 0))')))	LINESTRING(0 0,1 0,2 0,3 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(1 0,1 1))')))	MULTILINESTRING((0 0,1 0),(1 0,2 0),(1 0,1 1))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,2 2),(0 2,2 0))')))	MULTILINESTRING((0 0,2 2),(0 2,2 0))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0),(1 0,1 1),(1 0,1 -1))')))	MULTILINESTRING((0 0,1 0),(1 0,1 -1),(1 0,2 0),(1 0,1 1))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(0 0,1 0))')))	LINESTRING(0 0,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,0 0))')))	LINESTRING(0 0,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0,1 1,0 0),(0 0,-1 0))')))	MULTILINESTRING((0 0,-1 0),(0 0,1 0,1 1,0 0))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,1 1,0 0,1 0))')))	LINESTRING(1 0,1 1,0 0,1 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,1 1),(0 0,1 0),(1 1,0 0))')))	LINESTRING(0 0,1 0,1 1,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 1,0 0),(1 0,1 1),(0 0,1 0))')))	LINESTRING(0 0,1 0,1 1,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 1,1 0),(0 0,1 1),(1 0,0 0))')))	LINESTRING(0 0,1 1,1 0,0 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((5 5,6 5),(6 5,6 6),(6 6,5 5))')))	LINESTRING(5 5,6 5,6 6,5 5)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 0,0 0,0 1),(0 1,1 0))')))	LINESTRING(0 1,1 0,0 0,0 1)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 1,1 0),(1 0,0 0,0 1))')))	LINESTRING(0 1,1 0,0 0,0 1)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((5 5,0 0,6 5),(6 5,6 6),(6 6,5 5))')))	LINESTRING(5 5,0 0,6 5,6 6,5 5)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0),(1 0,2 0,2 1,1 0),(1 0,1 -1))')))	MULTILINESTRING((0 0,1 0),(1 0,1 -1),(1 0,2 0,2 1,1 0))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((5 0,6 0),(0 0,1 0))')))	MULTILINESTRING((0 0,1 0),(5 0,6 0))
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((5 0,6 0))')))	LINESTRING(5 0,6 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING(0 0,1 0)')))	LINESTRING(0 0,1 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING(0 0,1 0,1 0,2 0)')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 0,1 0,2 0),(2 0,3 0))')))	LINESTRING(0 0,1 0,2 0,3 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((1 1,1 1),(1 1,2 2))')))	LINESTRING(1 1,2 2)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING(1 1,1 1)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,-0 0),(0 0,1 0))')))	LINESTRING(0 0,1 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,1 0),POINT(5 5),LINESTRING(1 0,2 0))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,1 0),POLYGON((1 0,2 0,2 1,1 0)),MULTILINESTRING((1 0,2 0),(7 7,8 8)))')))	LINESTRING(0 0,1 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0))')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('POINT(1 1)')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTIPOINT((1 1),(2 2))')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((0 0 1,1 0 2),(1 0 9,2 0 3))')))	LINESTRING Z (0 0 1,1 0 2,2 0 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((1 0 9,2 0 3),(0 0 1,1 0 2))')))	LINESTRING Z (0 0 1,1 0 2,2 0 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((2 0 3,1 0 9),(0 0 1,1 0 2))')))	LINESTRING Z (0 0 1,1 0 2,2 0 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((1 0 9,2 0 3),(1 0 2,0 0 1))')))	LINESTRING Z (0 0 1,1 0 2,2 0 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING M((0 0 1,1 0 2),(1 0 9,2 0 3))')))	LINESTRING(0 0,1 0,2 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING ZM((0 0 1 5,1 0 2 6),(1 0 9 7,2 0 3 8))')))	LINESTRING Z (0 0 1,1 0 2,2 0 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING M(0 0 1,1 0 2)')))	LINESTRING(0 0,1 0)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING Z(0 0 1,1 0 2)')))	LINESTRING Z (0 0 1,1 0 2)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((2 0 3,1 0 9),(1 0 2,0 0 1))')))	LINESTRING Z (2 0 3,1 0 2,0 0 1)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING Z((0 2 5,0 0 2,2 0 8),(0 2 2,1 0 4,3 1 9),(3 1 1,1 1 8))')))	LINESTRING Z (2 0 8,0 0 2,0 2 2,1 0 4,3 1 1,1 1 8)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING Z(2 5 1,2 5 2,1 3 3)')))	LINESTRING Z (2 5 2,1 3 3)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING Z(2 0 4,1 0 3,1 0 2,0 0 1)')))	LINESTRING Z (2 0 4,1 0 2,0 0 1)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING EMPTY')))	MULTILINESTRING EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING Z EMPTY')))	LINESTRING Z EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING EMPTY)')))	GEOMETRYCOLLECTION(LINESTRING EMPTY)
+text	ST_AsText(ST_LineMerge(ST_GeomFromText('MULTILINESTRING((0 0,1 1),(1 1,2 2),(2 2,3 3),(10 0,11 0),(11 0,12 0),(3 3,4 4))')))	MULTILINESTRING((0 0,1 1,2 2,3 3,4 4),(10 0,11 0,12 0))
+region	ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((1 1,3 1,3 3,1 3,1 1)))'))	POLYGON((0 2,1 2,1 3,3 3,3 1,2 1,2 0,0 0,0 2))
+region	ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((5 5,6 5,6 6,5 5)))'))	MULTIPOLYGON(((0 2,2 2,2 0,0 0,0 2)),((6 6,6 5,5 5,6 6)))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')))	POLYGON((0 0,2 0,2 2,0 2,0 0))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON((0 0,2 2,2 0,0 2,0 0))')))	POLYGON((0 0,2 2,2 0,0 2,0 0))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON((0 0,1 1,1 0,0 0))')))	POLYGON((0 0,1 1,1 0,0 0))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON((0 0,1 0,1 0,1 1,0 0))')))	POLYGON((0 0,1 0,1 0,1 1,0 0))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON Z((0 0 1,1 0 2,1 1 3,0 0 1))')))	POLYGON Z ((0 0 1,1 0 2,1 1 3,0 0 1))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON M((0 0 1,1 0 2,1 1 3,0 0 1))')))	POLYGON((0 0,1 0,1 1,0 0))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON Z(((0 0 1,1 0 2,1 1 3,0 0 1)))')))	POLYGON Z ((0 0 1,1 0 2,1 1 3,0 0 1))
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POINT Z EMPTY')))	POINT Z EMPTY
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POINT EMPTY')))	POINT EMPTY
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('LINESTRING EMPTY')))	LINESTRING EMPTY
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY')))	GEOMETRYCOLLECTION EMPTY
+text	ST_AsText(ST_UnaryUnion(ST_GeomFromText('MULTIPOLYGON EMPTY')))	MULTIPOLYGON EMPTY

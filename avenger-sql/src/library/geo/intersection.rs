@@ -294,7 +294,14 @@ pub(super) fn intersection(a: &Geometry, b: &Geometry) -> Parts {
     let (mut nodes, mut ring_nodes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     for (id, (side, _, _)) in segments.paths.iter().enumerate() {
         let other = [&areas_b, &areas_a][*side];
-        shared(&segments, id, other, &mut nodes, &mut ring_nodes, &mut lines);
+        shared(
+            &segments,
+            id,
+            other,
+            &mut nodes,
+            &mut ring_nodes,
+            &mut lines,
+        );
     }
     let mut areas = match side_a.areas.is_empty() || side_b.areas.is_empty() {
         true => MultiPolygon(Vec::new()),
@@ -306,9 +313,8 @@ pub(super) fn intersection(a: &Geometry, b: &Geometry) -> Parts {
 
     // A piece is covered within the local rounding tolerance of its own coordinate magnitude.
     let slack = |c: Coord| c.x.abs().max(c.y.abs()).max(1.0) * 1e-13;
-    let in_areas = |c: Coord| {
-        !areas.0.is_empty() && Euclidean.distance(&Point(c), &areas) <= slack(c)
-    };
+    let in_areas =
+        |c: Coord| !areas.0.is_empty() && Euclidean.distance(&Point(c), &areas) <= slack(c);
     lines.retain(|line| {
         let covered = line.iter().all(|c| in_areas(*c))
             && line

@@ -145,9 +145,7 @@ pub(super) fn st_project(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         let shape = Shape::of(bytes)?;
         match &shape.body {
             _ if shape.kind != POINT => value_err!("ST_Project takes points"),
-            Body::Coords(numbers) if numbers.iter().take(2).any(|n| !n.is_finite()) => {
-                non_finite()
-            }
+            Body::Coords(numbers) if numbers.iter().take(2).any(|n| !n.is_finite()) => non_finite(),
             _ => Ok(shape),
         }
     };
