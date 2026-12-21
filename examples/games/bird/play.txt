@@ -1,0 +1,22 @@
+# Verify Bird lifecycle: ready -> start on click -> flap -> crash -> lockout -> retry.
+wait 200ms
+shot bird_ready.png
+show variable game
+# Start on click and flap rhythmically while pipes scroll in.
+click 300 220
+wait 420ms
+key Space
+wait 420ms
+key Space
+wait 420ms
+key Space
+wait 420ms
+shot bird_playing.png
+# Let the bird fall to the ground to verify crash + lockout + retry.
+wait 1400ms
+shot bird_over.png
+show variable game
+# Retry after crash_lockout (0.35s) and verify clean reset to playing with best preserved.
+key Space
+wait 250ms
+show variable game
