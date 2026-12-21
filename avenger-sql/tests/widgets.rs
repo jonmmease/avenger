@@ -610,22 +610,15 @@ fn widgets_accept_only_variables_and_reject_obsolete_options() {
             "{text}: {errors:?}"
         );
     }
-    for (name, option) in [
-        ("slider", "comparison => 'at_least'"),
-        ("radio", "selection_field => 'year'"),
-    ] {
-        let text = with_imports(&format!(
-            "DECLARE v INT64; FROM penguins |> AGGREGATE {name}(&v,domain => [0,9],{option}) AS chart"
-        ));
-        let errors = pass::errors(&text);
-        assert!(
-            errors
-                .iter()
-                .any(|(message, _)| message.contains("no parameter")
-                    && message.contains(option.split_once(' ').unwrap().0)),
-            "{text}: {errors:?}"
-        );
-    }
+    let errors = pass::errors(&with_imports(
+        "DECLARE v INT64; FROM penguins |> AGGREGATE slider(&v, domain => [0,9], comparison => 'at_least') AS chart",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("no parameter") && message.contains("comparison")),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]

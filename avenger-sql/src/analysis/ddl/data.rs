@@ -137,6 +137,7 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "inherit_scales",
             "orient",
             "focusable",
+            "at_least_one_of",
             "activation_keys",
             "focus_ring",
             "examples",

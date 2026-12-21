@@ -78,7 +78,8 @@ CREATE PUBLIC COMPONENT radio<T>(
 )
 OPTIONS (
   focusable = TRUE,
-  description = 'Choose one item with a click or the arrow keys. Use radio(&kind, species) or radio(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
+  at_least_one_of = ['col', 'domain'],
+  description = 'Choose one item with a click or the arrow keys. Supply a column or a domain. Use radio(&kind, species) or radio(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
 )
 BEGIN
   DECLARE choices ARRAY<T>;

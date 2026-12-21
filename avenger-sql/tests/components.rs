@@ -665,6 +665,48 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
 }
 
 #[test]
+fn a_radio_requires_choices_even_when_the_title_is_given() {
+    let sql = "IMPORT MODULE avenger.controls.radio; DECLARE picked INT64;
+        FROM one_row |> AGGREGATE radio(&picked, title => 'Pick') AS chart";
+    let errors = pass::errors(sql);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("radio requires at least one of `col`, `domain`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn argument_alternatives_name_distinct_optional_inputs() {
+    let script = |names: &str| {
+        format!(
+            "CREATE COMPONENT caption(
+                a STRING DEFAULT NULL NOT AGGREGATE,
+                b STRING DEFAULT NULL NOT AGGREGATE)
+             OPTIONS (at_least_one_of = {names})
+             BEGIN FROM one_row |> SELECT text_box(COALESCE(a, b)) AS chart; END;"
+        )
+    };
+    for names in ["['a']", "['a', 'A']", "['a', 'missing']", "['a', 1]"] {
+        let errors = pass::errors(&script(names));
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("at_least_one_of")),
+            "{names}: {errors:?}"
+        );
+    }
+    let definition = script("['A', 'b']");
+    for args in ["'first'", "b => 'second'", "'first', b => 'second'"] {
+        let errors = pass::errors(&format!(
+            "{definition} FROM one_row |> SELECT caption({args}) AS chart"
+        ));
+        assert!(errors.is_empty(), "{args}: {errors:?}");
+    }
+}
+
+#[test]
 fn the_errors_of_the_row_parameters_of_components() {
     let strip = |call: &str| format!("DECLARE a INT64;\n{STRIP}\n{call}");
     let cases: Vec<(String, &str, &str)> = vec![
