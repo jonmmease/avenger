@@ -1,0 +1,5 @@
+@import 'std:base.css';
+chart { background: #0b0e20; color: #e5efff; padding: 10; }
+plot.sub { color: #a5b6db; font-size: 13; }
+plot.readout { color: #abffe6; font-weight: bold; font-size: 17; }
+mark.button { fill: #234853; }
