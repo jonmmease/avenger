@@ -7801,6 +7801,103 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
 }
 
 #[tokio::test]
+async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functions() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "CREATE EVENT STREAM drags AS (
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+        |> SELECT type, CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES
+                MATCH_NUMBER() AS m,
+                SUM(x) AS total,
+                CAST(ROUND(AVG(x) * 10) AS INT64) AS avg10,
+                COUNTIF(CLASSIFIER() = 'move') AS moves,
+                IFNULL(SUM(move.x), -1) AS move_sum,
+                IFNULL(CAST(ROUND(AVG(move.x) * 10) AS INT64), -1) AS move_avg10,
+                COUNTIF(move.x > 0) AS move_pos,
+                FIRST(CLASSIFIER()) AS first_c,
+                LAST(CLASSIFIER()) AS last_c,
+                MIN(MATCH_ROW_NUMBER()) AS r0,
+                MAX(MATCH_ROW_NUMBER()) AS r1
+            PATTERN (press move* (release | cancel))
+            DEFINE
+                press AS type = 'mouse_down',
+                move AS type = 'cursor_moved',
+                release AS type = 'mouse_up',
+                cancel AS type = 'mouse_cancel'
+        )
+    );
+    CREATE TABLE seen (m INT64, total INT64, avg10 INT64, moves INT64, move_sum INT64, move_avg10 INT64, move_pos INT64, end_kind INT64, r0 INT64, r1 INT64) OPTIONS(every='frame') AS (
+        FROM avenger.previous.seen
+        |> UNION ALL (
+            FROM NEW_EVENTS(drags)
+            |> SELECT m, total, avg10, moves, move_sum, move_avg10, move_pos,
+                CASE WHEN first_c = 'press' AND last_c = 'release' THEN 1
+                     WHEN first_c = 'press' AND last_c = 'cancel' THEN 2
+                     ELSE 0 END,
+                r0, r1
+        )
+    );
+    FROM seen |> ORDER BY m";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mk = |ty: &str, px: Option<f64>| Event {
+        ty: ty.into(),
+        px,
+        ..Event::default()
+    };
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        // Delivery 1: dropped move (row 1), then press(10) (row 2), move(20) (row 3) — match 1 still open.
+        graph
+            .update(
+                vec![frame(&[
+                    mk(types::CURSOR_MOVED, Some(99.0)),
+                    mk(types::MOUSE_DOWN, Some(10.0)),
+                    mk(types::CURSOR_MOVED, Some(20.0)),
+                ])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 1).await;
+        // Delivery 2: release(30) (row 4) closes match 1 (total=60, avg=20.0, moves=1, move_sum=20, move_avg=20.0, move_pos=1, r=2..4);
+        // then press(4) (row 5), cancel(NULL) (row 6) closes match 2 (0 move rows -> move_sum=NULL(-1), move_avg=NULL(-1), move_pos=0).
+        graph
+            .update(
+                vec![frame(&[
+                    mk(types::MOUSE_UP, Some(30.0)),
+                    mk(types::MOUSE_DOWN, Some(4.0)),
+                    mk(types::MOUSE_CANCEL, None),
+                ])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 2).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            table(
+                "m,total,avg10,moves,move_sum,move_avg10,move_pos,end_kind,r0,r1",
+                &["1,60,200,1,20,200,1,1,2,4", "2,4,40,0,-1,-1,0,2,5,6"]
+            )
+        );
+    }
+}
+
+#[tokio::test]
 async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_press() {
     use avenger_chart::events::{frame, types, Event};
     let text="CREATE EVENT STREAM drags AS (

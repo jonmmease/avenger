@@ -20,6 +20,8 @@ fn resolve_earlier_streams_and_typed_readers() {
         "FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press (move | wheel)* release?) DEFINE press AS key='a', move AS key='b', wheel AS key='c', release AS key='d')",
         "FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN ((press | touch) move* release?) DEFINE press AS key='a', touch AS key='b', move AS key='c', release AS key='d')",
         "FROM presses |> MATCH_RECOGNIZE(MEASURES (key).FIRST() AS phase PATTERN (a) DEFINE a AS TRUE)",
+        "FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(source_seq) AS s, AVG(source_seq) AS a, COUNTIF(CLASSIFIER() = 'a') AS c, MATCH_NUMBER() AS m, FIRST(CLASSIFIER()) AS fc, LAST(CLASSIFIER()) AS lc, MIN(MATCH_ROW_NUMBER()) AS r0, SUM(MATCH_ROW_NUMBER()) AS rsum PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
+        "FROM presses |> MATCH_RECOGNIZE(MEASURES COUNTIF(b.source_seq > 0) AS cb, ARRAY_SORT([2, -1, 3] AS v ORDER BY ABS(v)) AS ranked PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
         "FROM keys |> SELECT *",
         "FROM MERGE_EVENTS(keys,presses) |> SELECT source_seq, key",
         "FROM avenger.events |> SELECT type, seq",
@@ -54,6 +56,17 @@ fn reject_invalid_sources_and_operations() {
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(key, n))", "literal or query parameter"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(CONCAT(key, '!'), 2))", "single input column"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS key = PREV(PREV(key)))", "cannot be nested"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES CLASSIFIER() AS c PATTERN (a) DEFINE a AS TRUE)", "Function CLASSIFIER must be aggregated"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES MATCH_ROW_NUMBER() AS r PATTERN (a) DEFINE a AS TRUE)", "Function MATCH_ROW_NUMBER must be aggregated"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES ARRAY_AGG(CLASSIFIER()) AS cs PATTERN (a) DEFINE a AS TRUE)", "SUM or AVG"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES STRING_AGG(key, ',') AS ks PATTERN (a) DEFINE a AS TRUE)", "SUM or AVG"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(DISTINCT source_seq) AS s PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES (source_seq).SUM(DISTINCT) AS s PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES COUNTIF(DISTINCT key = 'a') AS c PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(source_seq HAVING MAX source_seq) AS s PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES COUNTIF(a.source_seq > b.source_seq) AS c PATTERN (a b) DEFINE a AS TRUE, b AS TRUE)", "already ranges over"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES COUNT(key WHERE key = 'a') AS c PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
+        ("FROM presses |> MATCH_RECOGNIZE(MEASURES FIRST(key IGNORE NULLS) AS f PATTERN (a) DEFINE a AS TRUE)", "without modifiers"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press move+ release) DEFINE press AS key='a', move AS key='b', release AS key='c')", "cannot end a match after `press`"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (tap tap) DEFINE tap AS key='a')", "cannot end a match after `tap`"),
         ("FROM presses |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press (move release)?) DEFINE press AS key='a', move AS key='b', release AS key='c')", "cannot end a match after `move`"),
@@ -91,6 +104,33 @@ fn live_pattern_error_points_at_pattern() {
         .unwrap_or_else(|| panic!("expected prefix-closed error: {diagnostics:?}"));
     let slice = &sql[usize::from(diag.range.start())..usize::from(diag.range.end())];
     assert_eq!(slice, "PATTERN (press move+ release)");
+}
+
+#[test]
+fn reject_disallowed_stream_measures_via_sql_functions() {
+    let helpers = "
+        CREATE AGGREGATE FUNCTION dsum(x INT64) AS (SUM(DISTINCT x));
+        CREATE AGGREGATE FUNCTION wsum(x INT64) AS (SUM(x WHERE x > 0));
+        CREATE AGGREGATE FUNCTION hsum(x INT64, k INT64) AS (SUM(x HAVING MAX k));
+        CREATE FUNCTION has_any() AS (EXISTS(FROM UNNEST([1]) |> SELECT 1));
+    ";
+    for (measure, expected) in [
+        ("dsum(source_seq) AS ds", "without modifiers"),
+        ("wsum(source_seq) AS ws", "without modifiers"),
+        ("hsum(source_seq, source_seq) AS hs", "without modifiers"),
+        ("has_any() AS b", "subqueries"),
+    ] {
+        let sql = format!(
+            "{START}{helpers} CREATE EVENT STREAM actions AS (
+                FROM presses |> MATCH_RECOGNIZE(MEASURES {measure} PATTERN (a) DEFINE a AS TRUE)
+            );"
+        );
+        let diagnostics = pass::analysis(&sql).diagnostics;
+        assert!(
+            diagnostics.iter().any(|d| d.message.contains(expected)),
+            "{measure}: {diagnostics:?}"
+        );
+    }
 }
 
 #[test]

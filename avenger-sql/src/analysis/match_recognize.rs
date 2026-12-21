@@ -89,6 +89,8 @@ pub(crate) struct Frame {
     /// The number of enclosing scopes, `Pass::outers`, of the clause's expressions.
     pub depth: usize,
     pub clause: Clause,
+    /// True when planning a `MATCH_RECOGNIZE` inside `CREATE EVENT STREAM`.
+    pub stream: bool,
     /// The clause as messages name it, such as `MATCH_RECOGNIZE DEFINE predicate`.
     pub name: &'static str,
     /// The pattern variables, as `DEFINE` spells them, and the ranges of their definitions.
@@ -492,6 +494,7 @@ impl Pass<'_> {
         self.match_recognize.push(Frame {
             depth,
             clause: Clause::Define,
+            stream: true,
             name: DEFINE_CLAUSE,
             variables: variables.clone(),
             copies: vec![],
@@ -670,29 +673,6 @@ impl Pass<'_> {
             ));
         }
         let measures = clause.measures()?.measures().collect::<Vec<_>>();
-        for measure in &measures {
-            for call in measure
-                .syntax()
-                .descendants()
-                .filter_map(ast::CallExpr::cast)
-            {
-                let name = call.path()?.names()?.join(".").to_ascii_uppercase();
-                if matches!(
-                    name.as_str(),
-                    "CLASSIFIER" | "MATCH_NUMBER" | "MATCH_ROW_NUMBER"
-                ) || call.arg_list().is_some_and(|a| {
-                    a.distinct_kw().is_some()
-                        || a.call_where().is_some()
-                        || a.order_by().is_some()
-                        || a.having_clause().is_some()
-                        || a.call_limit().is_some()
-                        || a.null_treatment().is_some()
-                }) {
-                    self.error(call.syntax().text_range(),"Use FIRST, LAST, COUNT, MIN or MAX without modifiers for completed stream matches.");
-                    return None;
-                }
-            }
-        }
         let output_names = self.mr_output_names(&[], &measures);
         let position = unused_name(input.schema(), "$position");
         let number = unused_name(input.schema(), MATCH_NUMBER);
@@ -837,6 +817,7 @@ impl Pass<'_> {
         self.match_recognize.push(Frame {
             depth,
             clause: Clause::Keys,
+            stream: false,
             name: PARTITION_CLAUSE,
             variables: variables.clone(),
             copies: Vec::new(),
@@ -1274,6 +1255,7 @@ impl Pass<'_> {
         self.match_recognize.push(Frame {
             depth: matched.depth,
             clause: Clause::Measures,
+            stream,
             name: MEASURES_CLAUSE,
             variables: matched.variables.to_vec(),
             copies: matched.copies.clone(),
@@ -1304,12 +1286,61 @@ impl Pass<'_> {
             match self.expr(&expr, scope) {
                 Some(planned) if self.mr_local(&planned, &expr) => {
                     if stream {
-                        let allowed=planned.apply(|e|{
-                            match e{
-                                Expr::AggregateFunction(a) if !matches!(a.func.name().to_ascii_lowercase().as_str(),"min"|"max"|"count"|"first_value"|"last_value"|"first"|"last")=>return datafusion::common::plan_err!("Use FIRST, LAST, COUNT, MIN or MAX for completed matches, found {}",a.func.name()),
-                                Expr::ScalarFunction(f) if f.func.signature().volatility!=datafusion::logical_expr::Volatility::Immutable=>return datafusion::common::plan_err!("Use immutable expressions in stream measures"),
-                                Expr::Placeholder(_)|Expr::ScalarVariable(..)|Expr::ScalarSubquery(_)=>return datafusion::common::plan_err!("Stream measures cannot read changing state"),
-                                _=>()
+                        let allowed = planned.apply(|e| {
+                            match e {
+                                Expr::AggregateFunction(a) => {
+                                    let name = a.func.name().to_ascii_lowercase();
+                                    if !matches!(
+                                        name.as_str(),
+                                        "min"
+                                            | "max"
+                                            | "count"
+                                            | "sum"
+                                            | "avg"
+                                            | "first_value"
+                                            | "last_value"
+                                            | "first"
+                                            | "last"
+                                    ) {
+                                        return datafusion::common::plan_err!(
+                                            "Use FIRST, LAST, COUNT, COUNTIF, MIN, MAX, SUM or AVG in stream measures, found {}",
+                                            a.func.name()
+                                        );
+                                    }
+                                    let ordered_ok = matches!(
+                                        name.as_str(),
+                                        "first_value" | "last_value" | "first" | "last"
+                                    ) || (a.params.order_by.is_empty()
+                                        && a.params.null_treatment.is_none());
+                                    if a.params.distinct
+                                        || !ordered_ok
+                                        || (a.params.filter.is_some() && name != "count")
+                                    {
+                                        return datafusion::common::plan_err!(
+                                            "Use FIRST, LAST, COUNT, COUNTIF, MIN, MAX, SUM or AVG without modifiers in stream measures."
+                                        );
+                                    }
+                                }
+                                Expr::ScalarFunction(f)
+                                    if f.func.signature().volatility
+                                        != datafusion::logical_expr::Volatility::Immutable =>
+                                {
+                                    return datafusion::common::plan_err!(
+                                        "Use immutable expressions in stream measures"
+                                    );
+                                }
+                                Expr::Placeholder(_)
+                                | Expr::ScalarVariable(..)
+                                | Expr::ScalarSubquery(_)
+                                | Expr::Exists(_)
+                                | Expr::InSubquery(_)
+                                | Expr::WindowFunction(_)
+                                | Expr::Unnest(_) => {
+                                    return datafusion::common::plan_err!(
+                                        "Stream measures cannot read changing state, subqueries, or windows"
+                                    );
+                                }
+                                _ => (),
                             }
                             Ok(TreeNodeRecursion::Continue)
                         });
