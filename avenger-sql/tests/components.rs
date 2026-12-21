@@ -665,8 +665,12 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
 }
 
 #[test]
-fn choice_controls_require_choices_even_when_the_title_is_given() {
-    for (control, ty) in [("radio", "INT64"), ("checkboxes", "ARRAY<INT64>")] {
+fn fitted_controls_require_a_column_or_domain_even_with_a_title() {
+    for (control, ty) in [
+        ("radio", "INT64"),
+        ("checkboxes", "ARRAY<INT64>"),
+        ("slider", "INT64"),
+    ] {
         let sql = format!(
             "IMPORT MODULE avenger.controls.{control}; DECLARE picked {ty};
              FROM one_row |> AGGREGATE {control}(&picked, title => 'Pick') AS chart"
@@ -680,6 +684,45 @@ fn choice_controls_require_choices_even_when_the_title_is_given() {
             "{errors:?}"
         );
     }
+}
+
+#[test]
+fn a_temporal_slider_requires_the_native_import() {
+    let errors = analysis_messages(
+        "IMPORT MODULE avenger.controls.slider;
+         DECLARE day DATE;
+         FROM one_row |> AGGREGATE slider(&day, domain => [DATE '2025-01-01', DATE '2025-02-01']) AS chart",
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("expected INT64 | FLOAT64")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn slider_bounds_must_be_finite_and_ordered() {
+    for domain in ["[0.0, CAST('NaN' AS FLOAT64)]", "[2.0, 1.0]"] {
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.slider; DECLARE n FLOAT64;
+             FROM one_row |> AGGREGATE slider(&n, domain => {domain}) AS chart"
+        );
+        let errors = pass::run(&sql).await.unwrap_err().join(" ");
+        assert!(errors.contains("two finite, ordered bounds"), "{errors}");
+    }
+}
+
+#[tokio::test]
+async fn slider_readout_shows_the_target_even_outside_the_rail() {
+    let labels = captions(
+        "IMPORT MODULE avenger.controls.slider;
+         DECLARE n INT64 DEFAULT 120; DECLARE m INT64;
+         FROM one_row |> AGGREGATE layout(
+           slider(&n, domain => [0, 100]), slider(&m, domain => [0, 100])) AS chart",
+    )
+    .await;
+    assert_eq!(labels, ["n", "120", "m", "—"]);
 }
 
 #[test]

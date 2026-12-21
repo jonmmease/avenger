@@ -2693,11 +2693,17 @@ show variable n",
     let values = trace
         .iter()
         .filter_map(|r| r.get("variables"))
-        .map(|v| &v["n"])
+        .map(|v| v.get("n").expect("slider variable").clone())
         .collect::<Vec<_>>();
     assert_eq!(
-        serde_json::json!(values),
-        serde_json::json!([16, null, 23, 22, 1])
+        values,
+        [
+            Value::from(16),
+            Value::Null,
+            Value::from(23),
+            Value::from(22),
+            Value::from(1)
+        ]
     );
 }
 

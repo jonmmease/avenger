@@ -655,7 +655,7 @@ A `NULL` array stays `NULL` until the first toggle. Each toggle writes the check
 
 Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
 
-Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Fit it to a column with `slider(&minimum, score)`, or specify both bounds.
+Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a column, as in `slider(&minimum, score)`, or set `domain` to two finite bounds in ascending order. Equal bounds give a single stop.
 
 ```sql
 IMPORT MODULE avenger.controls.slider;
@@ -664,7 +664,9 @@ FROM one_row
 |> AGGREGATE slider(&minimum, domain => [0, 6], title => 'Minimum score') AS control
 ```
 
-Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
+Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.
+
+Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
 
 The title defaults to the variable name. Use `title => ''` to hide it and `readout => FALSE` to hide the number. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]`.
 

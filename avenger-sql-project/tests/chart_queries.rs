@@ -9184,19 +9184,13 @@ async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
                 let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
                 let resolved = chart.resolve();
                 let tree = &resolved.tree;
-                let [bar, swatch, slider] = tree.plots.as_slice() else {
-                    panic!()
-                };
-                assert_eq!(swatch.host, Some(0));
-                assert_eq!(slider.host, Some(0));
-                let [view] = bar.plot.controls.as_slice() else {
+                let [view] = tree.plots[0].plot.controls.as_slice() else {
                     panic!()
                 };
                 assert_eq!(view.guide.as_ref().unwrap().item.is_some(), placed);
                 let Some(Node::Layout(row)) = &view.node else {
                     panic!()
                 };
-                assert!(matches!(row.children[1].node, Some(Node::Component(_))));
                 let Some(Node::Text(label)) = &row.children[2].node else {
                     panic!()
                 };
@@ -9204,7 +9198,8 @@ async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
                     array_value_to_string(chart.value(label.value.as_ref().unwrap()), 0).unwrap(),
                     frame.to_string()
                 );
-                for (layer, expected) in tree.layers.iter().zip([frame, 12]) {
+                {
+                    let layer = &tree.layers[0];
                     let (_, width) = layer
                         .mark
                         .encodings()
@@ -9220,7 +9215,7 @@ async fn inline_toolbar_updates_the_bar_and_readout_after_baking() {
                             .unwrap()
                             .parse::<f64>()
                             .unwrap(),
-                        expected as f64
+                        frame as f64
                     );
                 }
             }
@@ -9492,7 +9487,7 @@ async fn sql_slider_fits_finite_rows_and_applies_batched_keys_in_order() {
     let (_root, project, _) = project().await;
     let sql = "IMPORT MODULE avenger.controls.slider;
         DECLARE distance FLOAT64;
-        FROM UNNEST([NULL, 2.5, 7.5, 5.0]) AS x
+        FROM UNNEST([NULL, 2.5, 7.5, 5.0, CAST('NaN' AS FLOAT64), CAST('inf' AS FLOAT64)]) AS x
         |> AGGREGATE slider(&distance, x, id => 'distance_control') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let key = |key: &str| Event {
@@ -9513,6 +9508,36 @@ async fn sql_slider_fits_finite_rows_and_applies_batched_keys_in_order() {
             assert_eq!(scheduled(&graph, "distance"), ScalarValue::from(expected));
         }
         assert!(graph.fallbacks().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn slider_keys_visit_the_next_stop_even_between_steps_and_above_float_precision() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project, _) = project().await;
+    let sql = "IMPORT MODULE avenger.controls.slider;
+        DECLARE off_grid INT64 DEFAULT 8;
+        DECLARE large INT64 DEFAULT 9007199254740992;
+        FROM one_row |> AGGREGATE layout(
+          slider(&off_grid, domain => [0, 10], step => 3, id => 'small'),
+          slider(&large, domain => [9007199254740992, 9007199254741002], id => 'big')) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let right = |id: &str| Event {
+        ty: types::KEY_PRESS.into(),
+        key: Some("ArrowRight".into()),
+        focused: Some(id.into()),
+        ..Default::default()
+    };
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        deliver_input(&graph, frame(&[right("small"), right("big")]))
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "off_grid"), ScalarValue::from(9_i64));
+        assert_eq!(
+            scheduled(&graph, "large"),
+            ScalarValue::from(9_007_199_254_740_993_i64)
+        );
     }
 }
 

@@ -244,7 +244,90 @@ BEGIN
   ) AS chart;
 END;
 
-CREATE PUBLIC COMPONENT slider<T>(
+CREATE PRIVATE AGGREGATE FUNCTION slider_bounds<T>(
+  col T, domain ARRAY<T> NOT AGGREGATE, step T NOT AGGREGATE
+) RETURNS ARRAY<T> AS (
+  (FROM GROUP ROWS
+  |> WHERE NOT IS_INF(col) AND NOT IS_NAN(col)
+  |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+  |> SELECT CASE
+    WHEN step <= 0 OR IS_INF(step) OR IS_NAN(step) THEN ERROR('slider step must be positive')
+    WHEN domain IS NULL THEN [lo, hi]
+    WHEN ARRAY_LENGTH(domain) = 2 AND domain[SAFE_OFFSET(0)] <= domain[SAFE_OFFSET(1)]
+      AND NOT IS_INF(domain[SAFE_OFFSET(0)]) AND NOT IS_INF(domain[SAFE_OFFSET(1)])
+      AND NOT IS_NAN(domain[SAFE_OFFSET(0)]) AND NOT IS_NAN(domain[SAFE_OFFSET(1)]) THEN domain
+    ELSE ERROR('slider domain needs two finite, ordered bounds')
+  END)
+);
+
+-- Casting a half preserves it only for the floating-point specialization.
+CREATE PRIVATE FUNCTION slider_is_float<T>(v T) AS (CAST(0.5 AS T) = 0.5);
+
+CREATE PRIVATE FUNCTION slider_label<T>(v T) AS (
+  CASE WHEN v IS NULL THEN '—'
+    WHEN slider_is_float(v) THEN FORMAT('%.6g', CAST(v AS FLOAT64))
+    ELSE CAST(v AS STRING) END
+);
+
+-- Snap pointer positions to the nearest stop, including a short final step.
+CREATE PRIVATE FUNCTION slider_snap<T>(pointed FLOAT64, start_at T, end_at T, increment FLOAT64) AS (
+  WITH(
+    lo AS CAST(start_at AS FLOAT64),
+    hi AS CAST(end_at AS FLOAT64),
+    point AS GREATEST(lo, LEAST(hi, pointed)),
+    lower AS lo + FLOOR((point - lo) / increment) * increment,
+    upper AS LEAST(hi, lower + increment),
+    nearest AS IF(increment IS NULL, point, IF(point - lower < upper - point, lower, upper)),
+    CASE WHEN pointed IS NULL THEN NULL
+      WHEN nearest <= lo THEN start_at WHEN nearest >= hi THEN end_at
+      ELSE CAST(nearest AS T) END
+  )
+);
+
+CREATE PRIVATE FUNCTION slider_action<T>(action STRING, pointed FLOAT64, start_at T, end_at T, step T) AS (
+  WITH(
+    lo AS CAST(start_at AS FLOAT64),
+    hi AS CAST(end_at AS FLOAT64),
+    increment AS IFNULL(CAST(step AS FLOAT64), IF(slider_is_float(start_at), NULL, 1.0)),
+    STRUCT(action, start_at, end_at, lo, hi, step, pointed,
+      increment IS NULL AS continuous, IFNULL(increment, (hi - lo) / 100.0) AS unit,
+      slider_snap(pointed, start_at, end_at, increment) AS snapped,
+      CASE action WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
+        WHEN 'ArrowLeft' THEN -1 WHEN 'ArrowDown' THEN -1 ELSE 1 END AS delta)
+  )
+);
+
+-- Widen before subtracting endpoints or adding ten steps. Both operations
+-- can overflow INT64 even when the clamped answer is representable.
+CREATE PRIVATE FUNCTION slider_integer_move(v NUMERIC, lo NUMERIC, hi NUMERIC, step NUMERIC, delta INT64) AS (
+  WITH(
+    unit AS IFNULL(step, NUMERIC '1'),
+    remainder AS MOD(v - lo, unit),
+    count_steps AS IF(delta < 0 AND remainder > 0, delta + 1, delta),
+    GREATEST(lo, LEAST(hi, v - remainder + count_steps * unit))
+  )
+);
+
+CREATE PRIVATE FUNCTION slider_move<T, E>(v T, e E) AS (
+  CASE
+    WHEN e.action = 'Home' THEN e.start_at
+    WHEN e.action = 'End' THEN e.end_at
+    WHEN NOT slider_is_float(v) THEN CAST(slider_integer_move(
+      CAST(v AS NUMERIC), CAST(e.start_at AS NUMERIC), CAST(e.end_at AS NUMERIC),
+      CAST(e.step AS NUMERIC), e.delta) AS T)
+    ELSE WITH(
+      at_value AS CAST(v AS FLOAT64),
+      idx AS (at_value - e.lo) / NULLIF(e.unit, 0.0),
+      -- Treat roundoff from an earlier step as an exact stop.
+      base AS CASE WHEN ABS(idx - ROUND(idx)) < 1e-9 THEN ROUND(idx)
+                   WHEN e.delta > 0 THEN FLOOR(idx) ELSE CEIL(idx) END,
+      moved AS IF(e.continuous, at_value + e.delta * e.unit, e.lo + (base + e.delta) * e.unit),
+      CAST(GREATEST(e.lo, LEAST(e.hi, moved)) AS T)
+    )
+  END
+);
+
+CREATE PUBLIC COMPONENT slider<T: INT64 | FLOAT64>(
   INOUT target T OPTIONS (description = 'Numeric variable to edit. A NULL stays unset until the first edit.'),
   col T DEFAULT NULL OPTIONS (description = 'Row expression whose minimum and maximum set the bounds.'),
   domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
@@ -257,6 +340,7 @@ CREATE PUBLIC COMPONENT slider<T>(
 )
 OPTIONS (
   focusable = TRUE,
+  at_least_one_of = ['col', 'domain'],
   description = 'Drag to change a number. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
 )
 BEGIN
@@ -265,18 +349,7 @@ BEGIN
   DECLARE saved T;
 
   -- The fitted extent follows the input rows without writing the caller's variable.
-  SET bounds = (
-    FROM GROUP ROWS
-    |> WHERE NOT IS_INF(col) AND NOT IS_NAN(col)
-    |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
-    |> SELECT CASE
-      WHEN step <= 0 OR IS_INF(step) OR IS_NAN(step) THEN ERROR('slider step must be positive')
-      WHEN domain IS NULL THEN [lo, hi]
-      WHEN ARRAY_LENGTH(domain) = 2 AND domain[SAFE_OFFSET(0)] <= domain[SAFE_OFFSET(1)]
-        AND NOT IS_INF(domain[SAFE_OFFSET(0)]) AND NOT IS_INF(domain[SAFE_OFFSET(1)]) THEN domain
-      ELSE ERROR('slider domain needs two ordered bounds')
-    END
-  );
+  SET bounds = (FROM GROUP ROWS |> AGGREGATE slider_bounds(col, domain, step));
 
   CREATE EVENT STREAM actions AS (
     FROM avenger.events
@@ -291,39 +364,21 @@ BEGIN
   -- Apply the frame in order. Keep the value before a press, including NULL.
   SET (target, dragging, saved) = ARRAY(
     FROM NEW_EVENTS(actions)
-    -- An integral target rounds a half to a whole number. Its default increment is one.
-    |> EXTEND CAST(bounds[SAFE_OFFSET(0)] AS FLOAT64) AS lo,
-              CAST(bounds[SAFE_OFFSET(1)] AS FLOAT64) AS hi,
-              IFNULL(CAST(step AS FLOAT64), IF(CAST(0.5 AS T) = 0.5, NULL, 1.0)) AS increment
-    |> EXTEND COALESCE(increment, NULLIF((hi - lo) / 100.0, 0.0), 1.0) AS unit,
-              GREATEST(lo, LEAST(hi, pointed)) AS point
-    |> EXTEND lo + FLOOR((point - lo) / unit) * unit AS lower
-    |> EXTEND LEAST(hi, lower + unit) AS upper
     |> ORDER BY seq
-    |> SELECT STRUCT(action, lo, hi, unit, increment IS NULL AS continuous,
-        IF(pointed IS NULL, NULL, CAST(IF(increment IS NULL, point,
-            IF(point - lower < upper - point, lower, upper)) AS T)) AS snapped,
-        CASE action WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
-          WHEN 'ArrowLeft' THEN -1 WHEN 'ArrowDown' THEN -1 ELSE 1 END AS delta)
+    |> SELECT slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step)
   ).ARRAY_REDUCE(
     STRUCT(target AS pos, dragging AS held, saved AS undo),
-    (s, e) -> WITH(
-      current_value AS GREATEST(e.lo, LEAST(e.hi, IFNULL(CAST(s.pos AS FLOAT64), e.lo))),
-      idx AS IF(current_value >= e.hi, CEIL((e.hi - e.lo) / e.unit - 1e-9), ROUND((current_value - e.lo) / e.unit)),
-      moved AS IF(e.continuous, current_value + e.delta * e.unit, e.lo + (idx + e.delta) * e.unit),
-      CASE
-        WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, FALSE, NULL)
-        WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, FALSE, NULL)
-        WHEN e.lo IS NULL OR e.hi IS NULL THEN s
-        WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL THEN STRUCT(e.snapped, TRUE, s.pos)
-        WHEN e.action = 'cursor_moved' AND s.held AND e.snapped IS NOT NULL
-          THEN REPLACE_FIELDS(s, e.snapped AS pos)
-        WHEN s.held OR e.action IN ('cursor_moved', 'mouse_down', 'mouse_cancel', 'Escape') THEN s
-        WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, bounds[OFFSET(0)] AS pos)
-        WHEN e.action = 'End' THEN REPLACE_FIELDS(s, bounds[OFFSET(1)] AS pos)
-        ELSE REPLACE_FIELDS(s, CAST(GREATEST(e.lo, LEAST(e.hi, moved)) AS T) AS pos)
-      END
-    )
+    (s, e) -> CASE
+      WHEN e.action IN ('Escape', 'mouse_cancel') AND s.held THEN STRUCT(s.undo, FALSE, NULL)
+      WHEN e.action IN ('mouse_up', 'blur', 'reload') THEN STRUCT(s.pos, FALSE, NULL)
+      WHEN e.lo IS NULL OR e.hi IS NULL THEN s
+      WHEN e.action = 'mouse_down' AND e.snapped IS NOT NULL THEN STRUCT(e.snapped, TRUE, s.pos)
+      WHEN e.action = 'cursor_moved' AND s.held AND e.snapped IS NOT NULL
+        THEN REPLACE_FIELDS(s, e.snapped AS pos)
+      WHEN s.held OR e.action IN ('cursor_moved', 'mouse_down', 'mouse_cancel', 'Escape') THEN s
+      ELSE REPLACE_FIELDS(s, slider_move(
+        GREATEST(e.start_at, LEAST(e.end_at, IFNULL(s.pos, e.start_at))), e) AS pos)
+    END
   );
 
   FROM one_row
@@ -333,10 +388,8 @@ BEGIN
   |> AGGREGATE layout(
     IF(caption != '' OR readout, layout(
       item(text_box(caption, syntax => 'plain'), flex_grow => 1),
-      IF(readout, text_box(
-        CASE WHEN thumb_at IS NULL THEN '—'
-          WHEN CAST(0.5 AS T) = 0.5 THEN FORMAT('%.6g', CAST(thumb_at AS FLOAT64))
-          ELSE CAST(thumb_at AS STRING) END, syntax => 'plain', text_align => 'end'), NULL),
+      IF(readout, text_box(slider_label(target),
+        syntax => 'plain', text_align => 'end'), NULL),
       gap => 8
     ), NULL),
     layer(
