@@ -73,9 +73,15 @@ pub(super) fn header(bytes: &[u8], at: usize) -> Option<Header> {
     };
     let code = header.word(bytes, at + 1)? as u32;
     // ISO codes add 1000 for Z, 2000 for M and 3000 for both. Extended codes set high bits, the
-    // third of which says that an identifier of a reference system follows.
-    let iso = (code & 0x1fff_ffff) / 1000;
-    header.kind = (code & 0x1fff_ffff) % 1000;
+    // third of which says that an identifier of a reference system follows. The two encodings do
+    // not mix.
+    let high = code & 0xe000_0000;
+    let low = code & 0x1fff_ffff;
+    let iso = low / 1000;
+    header.kind = low % 1000;
+    if high != 0 && iso != 0 {
+        return None;
+    }
     header.z = iso == 1 || iso == 3 || code & 0x8000_0000 != 0;
     header.m = iso == 2 || iso == 3 || code & 0x4000_0000 != 0;
     if code & 0x2000_0000 != 0 {
@@ -203,11 +209,13 @@ pub(super) fn count(bytes: &[u8]) -> Option<usize> {
     Some(total)
 }
 
-/// The bits of the numbers of coordinate `place` of a sequence.
-pub(super) fn numbers(bytes: &[u8], sequence: &Sequence, place: usize) -> Vec<u64> {
-    (0..sequence.header.dimensions())
-        .map(|n| (sequence.header.number(bytes, sequence.at(place, n))).to_bits())
-        .collect()
+/// The bits of the numbers of coordinate `place` of a sequence, with `-0.0` normalized to `0.0`.
+pub(super) fn coordinate_bits(bytes: &[u8], sequence: &Sequence, place: usize) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    for (n, slot) in out.iter_mut().enumerate().take(sequence.header.dimensions()) {
+        *slot = (sequence.header.number(bytes, sequence.at(place, n)) + 0.0).to_bits();
+    }
+    out
 }
 
 /// Appends the numbers of coordinate `place` of a sequence.
@@ -255,23 +263,43 @@ pub(super) fn area(bytes: &[u8]) -> Option<f64> {
     Some(total)
 }
 
+/// The result of reading a geometry's bounding box.
+#[derive(Clone, Copy)]
+pub(super) enum Bounds {
+    Box([f64; 4]),
+    NonFinite,
+    Invalid,
+}
+
 /// The bounding box of the geometry of `bytes` as `[min x, min y, max x, max y]`. A geometry
-/// with no coordinates has a box that meets no other.
-pub(super) fn bounds(bytes: &[u8]) -> Option<[f64; 4]> {
+/// with no coordinates has a box that meets no other. A non-finite x or y (other than an empty
+/// point's `(NaN, NaN)`) gives `Bounds::NonFinite`.
+pub(super) fn bounds(bytes: &[u8]) -> Bounds {
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     ];
-    sequences(bytes, 0, &mut |s| {
+    let mut non_finite = false;
+    let known = sequences(bytes, 0, &mut |s| {
         for i in 0..s.count {
             let (x, y) = s.xy(bytes, i);
-            // An empty point has coordinates that are not numbers, which no comparison takes.
+            if s.header.kind == POINT && x.is_nan() && y.is_nan() {
+                continue;
+            }
+            if !(x.is_finite() && y.is_finite()) {
+                non_finite = true;
+                return;
+            }
             b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         }
-    })?;
-    Some(b)
+    });
+    match (known, non_finite) {
+        (None, _) => Bounds::Invalid,
+        (Some(_), true) => Bounds::NonFinite,
+        (Some(_), false) => Bounds::Box(b),
+    }
 }
 
 /// The distance between two boxes, which is 0 where they meet and no more than the distance
@@ -304,19 +332,29 @@ fn dimension_within(bytes: &[u8], at: usize, depth: usize) -> Option<(Option<u8>
     Some((Some(((header.kind - 1) % 3) as u8), end))
 }
 
+/// The greatest dimension of the geometry at 0 without walking non-collection bodies.
+/// Assumes the caller has already validated the bytes.
+pub(super) fn top_dimension(bytes: &[u8]) -> Option<Option<u8>> {
+    let header = header(bytes, 0)?;
+    if header.kind == COLLECTION {
+        return dimension(bytes, 0).map(|(dim, _)| dim);
+    }
+    Some(Some(((header.kind - 1) % 3) as u8))
+}
+
 /// The bounding boxes of the geometries of one call, by the place of their bytes. The rows of
 /// a join repeat the geometries of its smaller side, and each repeat is a view of the same
 /// bytes, so its box is found here and not computed again.
-pub(super) struct Boxes([(usize, usize, Option<[f64; 4]>); 256]);
+pub(super) struct Boxes([(usize, usize, Bounds); 256]);
 
 impl Default for Boxes {
     fn default() -> Self {
-        Self([(0, 0, None); 256])
+        Self([(0, 0, Bounds::Invalid); 256])
     }
 }
 
 impl Boxes {
-    pub fn of(&mut self, bytes: &[u8]) -> Option<[f64; 4]> {
+    pub fn of(&mut self, bytes: &[u8]) -> Bounds {
         // The box of a point costs less than a lookup.
         if bytes.len() <= 64 {
             return bounds(bytes);

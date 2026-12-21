@@ -38,12 +38,12 @@ pub(super) static GEOMETRY_OF_WKB: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     }))
 });
 
-/// Refuses bytes that the reader of the geometry functions does not know, which include
-/// collections inside more collections than the functions read.
+/// Refuses bytes that the reader of the geometry functions does not know, including trailing
+/// bytes and collections nested more deeply than the reader allows.
 fn checked(bytes: &[u8]) -> Result<()> {
     match wkb::sequences(bytes, 0, &mut |_| {}) {
-        Some(_) => Ok(()),
-        None => value_err!("ST_GeomFromWKB takes well-known binary"),
+        Some(end) if end == bytes.len() => Ok(()),
+        _ => value_err!("ST_GeomFromWKB takes well-known binary"),
     }
 }
 
@@ -118,7 +118,10 @@ pub(super) fn functions() -> Vec<Function> {
             "ST_GeomFromWKB",
             "Returns the geometry that well-known binary describes.",
         )
-        .description("Bytes that are not well-known binary are an error.")
+        .description(
+            "Reads ISO and extended well-known binary; any SRID in extended well-known binary is \
+             ignored. Bytes that are not well-known binary are an error.",
+        )
         .param("wkb", "The well-known binary.")
         .form("(wkb: BYTES) -> GEOMETRY", |call| {
             Ok(GEOMETRY_OF_WKB.call(vec![cast(call.arg(0), DataType::BinaryView)]))
@@ -235,7 +238,7 @@ pub(super) fn functions() -> Vec<Function> {
                  the factors of the coordinates of those names. With an origin, a point, the \
                  geometry grows from the origin and not from the point (0, 0), and its Z from \
                  the Z of an origin that has one. A factor or an origin that is a geometry \
-                 other than a point is an error.",
+                 other than a point is an error, and an empty factor or origin point gives `NULL`.",
             )
             .param("geometry", "The geometry.")
             .param("x_factor", "The factor of each x.")

@@ -1,27 +1,21 @@
 //! The functions that read the parts of a geometry: its boundary, the outer ring of a polygon,
 //! and its parts and its points by their places. Each copies coordinates with their Z and M.
 
-use std::sync::Arc;
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::Arc,
+};
 
 use datafusion::{
-    arrow::{
-        array::{Array, ArrayRef, AsArray, BinaryViewBuilder, Int64Builder},
-        datatypes::Int64Type,
-    },
+    arrow::array::{ArrayRef, BinaryViewBuilder, Int64Builder},
     common::Result,
 };
 
 use super::{
-    kernel::{bytes, unknown},
+    kernel::{bytes, integer, unknown},
     wkb::{self, Sequence, COLLECTION, LINE, MULTILINE, MULTIPOINT, MULTIPOLYGON, POINT, POLYGON},
 };
 use crate::library::error::value_err;
-
-fn integer(array: &ArrayRef, i: usize) -> Option<i64> {
-    let array = array.as_primitive::<Int64Type>();
-    let i = if array.len() == 1 { 0 } else { i };
-    array.is_valid(i).then(|| array.value(i))
-}
 
 /// The coordinate sequences of the geometry of `bytes`.
 fn sequences(bytes: &[u8]) -> Result<Vec<Sequence>> {
@@ -55,7 +49,7 @@ pub(super) fn st_numgeometries(arrays: &[ArrayRef], rows: usize) -> Result<Array
         let header = wkb::header(bytes, 0)?;
         match (wkb::count(bytes)?, header.kind >= MULTIPOINT) {
             (0, _) => Some(0),
-            (_, true) => Some(wkb::parts(bytes, 0)?.len()),
+            (_, true) => header.word(bytes, header.body),
             (_, false) => Some(1),
         }
     })
@@ -184,23 +178,31 @@ pub(super) fn st_boundary(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> 
             LINE | MULTILINE => {
                 // An end that two lines share is inside the lines, so the ends that remain
                 // are those that an odd count of lines have.
-                let mut ends: Vec<(Vec<u64>, &Sequence, usize)> = Vec::new();
+                let mut seen: HashMap<[u64; 4], usize> = HashMap::new();
+                let mut slots: Vec<Option<(&Sequence, usize)>> = Vec::new();
                 for line in all.iter().filter(|line| line.count > 0) {
                     for place in [0, line.count - 1] {
-                        let key = wkb::numbers(bytes, line, place);
-                        match ends.iter().position(|end| end.0 == key) {
-                            Some(found) => drop(ends.remove(found)),
-                            None => ends.push((key, line, place)),
+                        let key = wkb::coordinate_bits(bytes, line, place);
+                        match seen.entry(key) {
+                            Entry::Occupied(entry) => {
+                                let idx = entry.remove();
+                                slots[idx] = None;
+                            }
+                            Entry::Vacant(entry) => {
+                                entry.insert(slots.len());
+                                slots.push(Some((line, place)));
+                            }
                         }
                     }
                 }
+                let ends: Vec<(&Sequence, usize)> = slots.into_iter().flatten().collect();
                 if ends.is_empty() {
                     empty(out, MULTIPOINT);
                     return Ok(true);
                 }
                 wkb::put_header(out, MULTIPOINT, z, m);
                 wkb::put_count(out, ends.len());
-                for (_, line, place) in ends {
+                for (line, place) in ends {
                     wkb::put_header(out, POINT, z, m);
                     wkb::put_numbers(out, bytes, line, place);
                 }

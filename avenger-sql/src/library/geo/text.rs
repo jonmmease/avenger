@@ -40,8 +40,8 @@ fn number(out: &mut String, value: f64) {
     out.push_str(exponent);
 }
 
-/// The decimal `text` with at most fifteen digits after its point, rounded half up, and without
-/// zeros at its end.
+/// The decimal `text` with at most fifteen digits after its point, rounded to the nearest, or
+/// to an even digit from halfway, and without zeros at its end.
 fn rounded(text: &str) -> String {
     let Some((whole, fraction)) = text.split_once('.') else {
         return text.to_string();
@@ -56,7 +56,10 @@ fn rounded(text: &str) -> String {
     let mut digits: Vec<u8> = (whole.bytes().chain(fraction.bytes().take(15)))
         .map(|digit| digit - b'0')
         .collect();
-    if fraction.as_bytes()[15] >= b'5' {
+    let rest = &fraction.as_bytes()[15..];
+    let halfway = rest[0] == b'5' && rest[1..].iter().all(|digit| *digit == b'0');
+    let odd = digits.last().is_some_and(|digit| digit % 2 == 1);
+    if rest[0] > b'5' || (rest[0] == b'5' && (!halfway || odd)) {
         let mut i = digits.len();
         loop {
             if i == 0 {
@@ -206,7 +209,10 @@ fn invalid<G: GeometryTrait<T = f64>>(geometry: &G) -> Option<&'static str> {
                 return Some("a ring has no points");
             }
             let (first, last) = (ring.coord(0)?, ring.coord(count - 1)?);
-            if (first.x(), first.y()) != (last.x(), last.y()) {
+            let same_xy = (first.x(), first.y()) == (last.x(), last.y());
+            let same_z = !matches!(ring.dim(), Dimensions::Xyz | Dimensions::Xyzm)
+                || first.nth(2) == last.nth(2);
+            if !(same_xy && same_z) {
                 Some("a ring is not closed")
             } else if count < 4 {
                 Some("a ring has fewer than four points")
@@ -249,8 +255,29 @@ fn dimensioned(text: &str) -> String {
         if !names.iter().any(|name| word.eq_ignore_ascii_case(name)) || !after.starts_with('(') {
             continue;
         }
-        let numbers = after.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
-        let point = numbers.split([',', ')']).next().unwrap_or("");
+        // Restrict inspection to this geometry's balanced `(...)` body so a leading EMPTY does
+        // not bleed into a sibling geometry in a collection.
+        let mut depth = 0usize;
+        let mut close = after.len();
+        for (idx, byte) in after.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = idx;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body = &after[..close];
+        let point = body
+            .split([',', '(', ')'])
+            .map(str::trim)
+            .find(|part| !part.is_empty() && !part.eq_ignore_ascii_case("EMPTY"))
+            .unwrap_or("");
         match point.split_whitespace().count() {
             3 => out.push_str(" Z"),
             4 => out.push_str(" ZM"),

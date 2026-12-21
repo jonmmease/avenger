@@ -272,7 +272,7 @@ Use a whole number of days or months for dates, a fixed duration for timestamps 
 
 A column of well-known binary whose field has the GeoArrow extension `geoarrow.wkb` has the type `GEOMETRY`, which is separate from `BYTES`. A script writes the type where it writes any other: a parameter or the result of a function, a variable, a column of a typed table, a field of a struct, an element of an array and a type alias. A conditional, a field read, an array element and a subquery keep the type.
 
-`ST_GeomFromWKB(bytes)` reads a geometry from its well-known binary, with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
+`ST_GeomFromWKB(bytes)` reads a geometry from ISO or extended well-known binary (ignoring any EWKB SRID), with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
 
 The geometry functions have the names and the results of PostGIS. A `NULL` argument gives `NULL`.
 

@@ -12,7 +12,7 @@ use datafusion::{
             Array, ArrayRef, AsArray, BinaryViewBuilder, BooleanBuilder, Float64Builder,
             StringViewBuilder,
         },
-        datatypes::{DataType, FieldRef, Float64Type},
+        datatypes::{DataType, FieldRef, Float64Type, Int64Type},
     },
     common::Result,
     logical_expr::{
@@ -198,16 +198,38 @@ pub(super) fn call(
     }
 }
 
+/// Row index for `i`, clamping a single-row constant array to 0.
+#[inline]
+pub(super) fn at(array: &ArrayRef, i: usize) -> usize {
+    if array.len() == 1 {
+        0
+    } else {
+        i
+    }
+}
+
 /// The well-known binary of row `i` of an argument.
 pub(super) fn bytes(array: &ArrayRef, i: usize) -> Option<&[u8]> {
+    let i = at(array, i);
     let array = array.as_binary_view();
-    let i = if array.len() == 1 { 0 } else { i };
     array.is_valid(i).then(|| array.value(i))
 }
 
-fn number(array: &ArrayRef, i: usize) -> Option<f64> {
+pub(super) fn number(array: &ArrayRef, i: usize) -> Option<f64> {
+    let i = at(array, i);
     let array = array.as_primitive::<Float64Type>();
-    let i = if array.len() == 1 { 0 } else { i };
+    array.is_valid(i).then(|| array.value(i))
+}
+
+pub(super) fn integer(array: &ArrayRef, i: usize) -> Option<i64> {
+    let i = at(array, i);
+    let array = array.as_primitive::<Int64Type>();
+    array.is_valid(i).then(|| array.value(i))
+}
+
+pub(super) fn text(array: &ArrayRef, i: usize) -> Option<&str> {
+    let i = at(array, i);
+    let array = array.as_string_view();
     array.is_valid(i).then(|| array.value(i))
 }
 
@@ -215,9 +237,33 @@ pub(super) fn unknown<T>() -> Result<T> {
     value_err!("a geometry is not well-known binary")
 }
 
-/// The geometry of `bytes` as a value of the `geo` crate.
+pub(super) fn non_finite<T>() -> Result<T> {
+    value_err!("the geometry has a coordinate that is NaN or infinite")
+}
+
+/// Whether each x and each y of a geometry is a finite number.
+pub(super) fn finite(geometry: &geo_types::Geometry) -> bool {
+    use geo::CoordsIter;
+    geometry
+        .coords_iter()
+        .all(|c| c.x.is_finite() && c.y.is_finite())
+}
+
+/// The geometry of `bytes` as a value of the `geo` crate, rejecting non-finite coordinates.
 fn value(bytes: &[u8]) -> Result<geo_types::Geometry> {
-    wkb::value(bytes).map_or_else(unknown, Ok)
+    let geometry = wkb::value(bytes).map_or_else(unknown, Ok)?;
+    if !finite(&geometry) {
+        return non_finite();
+    }
+    Ok(geometry)
+}
+
+fn bounds(boxes: &mut Boxes, bytes: &[u8]) -> Result<[f64; 4]> {
+    match boxes.of(bytes) {
+        wkb::Bounds::Box(b) => Ok(b),
+        wkb::Bounds::NonFinite => non_finite(),
+        wkb::Bounds::Invalid => unknown(),
+    }
 }
 
 /// The header of the point of `bytes`, with the error of `function` for another geometry, or
@@ -242,15 +288,13 @@ fn point_xy(bytes: &[u8], function: &str) -> Result<(f64, f64)> {
 }
 
 fn st_geomfromtext(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
-    let texts = arrays[0].as_string_view();
     let mut out = BinaryViewBuilder::with_capacity(rows);
     for i in 0..rows {
-        let i = if texts.len() == 1 { 0 } else { i };
-        if texts.is_null(i) {
+        let Some(input) = text(&arrays[0], i) else {
             out.append_null();
             continue;
-        }
-        match text::read(texts.value(i)) {
+        };
+        match text::read(input) {
             Ok(bytes) => out.append_value(bytes),
             Err(reason) => return value_err!("ST_GeomFromText takes well-known text: {reason}"),
         }
@@ -474,26 +518,36 @@ fn st_scale(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         if origin == Some(None) {
             return Ok(None);
         }
-        // The factor of a Z or an M that the point lacks is 1.
-        let mut factors = [f64::NAN, f64::NAN, 1.0, 1.0];
-        if let Some(h) = point(factor, "The factor of ST_Scale")? {
-            factors[0] = h.number(factor, h.body);
-            factors[1] = h.number(factor, h.body + 8);
-            let mut at = h.body + 16;
-            for (n, has) in [(2, h.z), (3, h.m)] {
-                if has {
-                    factors[n] = h.number(factor, at);
-                    at += 8;
-                }
+        // The factor of a Z or an M that the point lacks is 1. An empty point gives NULL.
+        let Some(h) = point(factor, "The factor of ST_Scale")? else {
+            return Ok(None);
+        };
+        let mut factors = [
+            h.number(factor, h.body),
+            h.number(factor, h.body + 8),
+            1.0,
+            1.0,
+        ];
+        let mut at = h.body + 16;
+        for (n, has) in [(2, h.z), (3, h.m)] {
+            if has {
+                factors[n] = h.number(factor, at);
+                at += 8;
             }
         }
-        // A Z grows from the Z of an origin that has one, and from 0 otherwise.
+        // A Z grows from the Z of an origin that has one, and from 0 otherwise. An empty origin
+        // gives NULL, matching ST_Rotate and PostGIS.
         let origin = match origin.flatten() {
-            Some(origin) => Some(match point(origin, "The origin of ST_Scale")? {
-                Some(h) if h.z => [0, 8, 16].map(|at| h.number(origin, h.body + at)),
-                Some(h) => [h.number(origin, h.body), h.number(origin, h.body + 8), 0.0],
-                None => [f64::NAN, f64::NAN, 0.0],
-            }),
+            Some(origin) => {
+                let Some(h) = point(origin, "The origin of ST_Scale")? else {
+                    return Ok(None);
+                };
+                Some(if h.z {
+                    [0, 8, 16].map(|at| h.number(origin, h.body + at))
+                } else {
+                    [h.number(origin, h.body), h.number(origin, h.body + 8), 0.0]
+                })
+            }
             None => None,
         };
         Ok(Some(Move::Scale(factors, origin)))
@@ -559,6 +613,7 @@ fn st_area(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 fn test(
     arrays: &[ArrayRef],
     rows: usize,
+    extra_null: impl Fn(usize) -> bool,
     far: impl Fn(usize, f64) -> Option<bool>,
     f: impl Fn(usize, geo_types::Geometry, geo_types::Geometry) -> Option<bool>,
 ) -> Result<ArrayRef> {
@@ -569,9 +624,11 @@ fn test(
             out.append_null();
             continue;
         };
-        let (Some(box_a), Some(box_b)) = (boxes.of(a), boxes.of(b)) else {
-            return unknown();
-        };
+        if extra_null(i) {
+            out.append_null();
+            continue;
+        }
+        let (box_a, box_b) = (bounds(&mut boxes, a)?, bounds(&mut boxes, b)?);
         match far(i, apart(&box_a, &box_b)) {
             Some(true) => out.append_value(false),
             Some(false) => out.append_option(f(i, value(a)?, value(b)?)),
@@ -583,7 +640,9 @@ fn test(
 
 fn st_intersects(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     let far = |_, gap| Some(gap > 0.0);
-    test(arrays, rows, far, |_, a, b| Some(a.intersects(&b)))
+    test(arrays, rows, |_| false, far, |_, a, b| {
+        Some(a.intersects(&b))
+    })
 }
 
 fn st_dwithin(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
@@ -597,6 +656,7 @@ fn st_dwithin(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     test(
         arrays,
         rows,
+        |i| bound(i).is_none(),
         // The gap of a geometry without points is infinite, and so within no distance.
         |i, gap| Some(gap > bound(i)? || gap == f64::INFINITY),
         |i, a, b| Some(Euclidean.distance(&a, &b) <= bound(i)?),
@@ -612,13 +672,7 @@ fn st_intersection(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
             out.append_null();
             continue;
         };
-        let (Some(box_a), Some(box_b)) = (boxes.of(a), boxes.of(b)) else {
-            return unknown();
-        };
-        let (Some((dim_a, _)), Some((dim_b, _))) = (wkb::dimension(a, 0), wkb::dimension(b, 0))
-        else {
-            return unknown();
-        };
+        let (box_a, box_b) = (bounds(&mut boxes, a)?, bounds(&mut boxes, b)?);
         // An empty geometry shares itself, the second before the first.
         if let Some(empty) = [(b, box_b), (a, box_a)]
             .iter()
@@ -632,6 +686,14 @@ fn st_intersection(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         let parts = match apart(&box_a, &box_b) > 0.0 {
             true => intersection::Parts::default(),
             false => intersection::intersection(&value(a)?, &value(b)?),
+        };
+        let (dim_a, dim_b) = if parts.is_empty() {
+            (
+                wkb::top_dimension(a).map_or_else(unknown, Ok)?,
+                wkb::top_dimension(b).map_or_else(unknown, Ok)?,
+            )
+        } else {
+            (None, None)
         };
         parts.write(&mut result, dim_a, dim_b);
         out.append_value(&result);

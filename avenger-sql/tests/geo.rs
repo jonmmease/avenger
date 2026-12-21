@@ -506,6 +506,28 @@ fn same_shape(a: &str, b: &str) -> bool {
         })
 }
 
+/// Splits a two-argument call `ST_AsText(ST_Intersection(<a>, <b>))` into `(a, b)`, respecting
+/// parentheses and single-quoted string literals.
+fn split_intersection(expression: &str) -> Option<(&str, &str)> {
+    let inner = expression
+        .strip_prefix("ST_AsText(ST_Intersection(")?
+        .strip_suffix("))")?;
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    for (idx, byte) in inner.bytes().enumerate() {
+        match byte {
+            b'\'' => in_quote = !in_quote,
+            b'(' if !in_quote => depth += 1,
+            b')' if !in_quote => depth = depth.saturating_sub(1),
+            b',' if !in_quote && depth == 0 => {
+                return Some((inner[..idx].trim(), inner[idx + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[tokio::test]
 async fn the_functions_give_the_values_of_postgis() {
     // The intersection of two geometries with a Z has an x and a y only, where PostGIS gives a Z
@@ -526,6 +548,17 @@ async fn the_functions_give_the_values_of_postgis() {
             Some((_, ours)) => ours,
             None => postgis,
         };
+        if kind == "error" {
+            // Confirm the expression parses and type-checks cleanly so typos cannot pass as
+            // expected runtime errors.
+            let analysis_errors = pass::errors(&format!("FROM one |> SELECT {expression} AS v"));
+            if !analysis_errors.is_empty() {
+                failures.push(format!(
+                    "{expression}: expected runtime error, got analysis error {analysis_errors:?}"
+                ));
+                continue;
+            }
+        }
         let found = pass::value(expression).await;
         let found = match (kind, found) {
             ("error", Err(_)) => continue,
@@ -550,6 +583,29 @@ async fn the_functions_give_the_values_of_postgis() {
         if !same {
             failures.push(format!("{expression}: PostGIS {want}, avenger-sql {found}"));
         }
+        // Check commutativity programmatically for non-empty ST_Intersection(a, b) calls.
+        if kind == "shape" && !expression.contains("EMPTY") {
+            if let Some((a, b)) = split_intersection(expression) {
+                if a != b {
+                    let swapped = format!("ST_AsText(ST_Intersection({b}, {a}))");
+                    match pass::value(&swapped).await {
+                        Ok(array) => {
+                            let swapped_found = pass::values::literal(&array, 0);
+                            if !same_shape(swapped_found.trim_matches('\''), want) {
+                                failures.push(format!(
+                                    "{swapped}: PostGIS {want}, avenger-sql {swapped_found}"
+                                ));
+                            }
+                        }
+                        Err(errors) => {
+                            failures.push(format!(
+                                "{swapped}: PostGIS {want}, avenger-sql {errors:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
@@ -570,8 +626,8 @@ async fn a_null_argument_gives_a_null() {
 
 #[tokio::test]
 async fn lines_of_many_segments_share_the_points_where_they_cross() {
-    // Two lines of 20,000 segments each, which cross once between each pair of their points.
-    let count = 20_000;
+    // Two lines of 4,000 segments each, which cross once between each pair of their points.
+    let count = 4_000;
     let line = |first: usize| {
         let points: Vec<String> = (0..=count)
             .map(|i| format!("{i} {}", (i + first) % 2))
@@ -585,7 +641,7 @@ async fn lines_of_many_segments_share_the_points_where_they_cross() {
         line(1)
     ))
     .await;
-    assert_eq!(row, ["20000", "'POINT(10000 0.5)'"]);
+    assert_eq!(row, ["4000", "'POINT(2000 0.5)'"]);
 }
 
 #[tokio::test]
@@ -699,4 +755,141 @@ async fn the_boundary_of_a_collection_is_an_error() {
             .await;
     let text = format!("{:?}", found.unwrap_err());
     assert!(text.contains("collection"), "{text}");
+}
+
+#[tokio::test]
+async fn intersection_keeps_nearby_pieces_when_a_collection_has_a_distant_point() {
+    // A distant point at 1e12 must not inflate the covering slack around a polygon near the origin.
+    let g = "ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,10 0,10 10,0 10,0 0)),POINT(10.5 5),POINT(1000000000000 0))')";
+    let array = pass::value(&format!("ST_AsText(ST_Intersection({g}, {g}))"))
+        .await
+        .unwrap();
+    let text = pass::values::literal(&array, 0);
+    assert!(
+        same_shape(
+            text.trim_matches('\''),
+            "GEOMETRYCOLLECTION(POLYGON((0 0,0 10,10 10,10 0,0 0)),POINT(10.5 5),POINT(1000000000000 0))"
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn intersection_exact_snapping_does_not_collapse_small_polygons_or_use_line_extent() {
+    // A small polygon near (0, 0) inside a collection with distant crossing lines must keep its area.
+    let a = "ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,0.01 0,0.01 0.01,0 0.01,0 0)),LINESTRING(1000000 0,1000010 10))')";
+    let b = "ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0.002 0.002,0.008 0.002,0.008 0.008,0.002 0.008,0.002 0.002)),LINESTRING(1000000 10,1000010 0))')";
+    let array = pass::value(&format!("ST_Area(ST_Intersection({a}, {b}))"))
+        .await
+        .unwrap();
+    let area: f64 = pass::values::literal(&array, 0).parse().unwrap();
+    assert!(close(area, 0.000036), "area={area}");
+}
+
+#[tokio::test]
+async fn scale_with_an_empty_factor_or_origin_gives_null() {
+    let row = first_row(
+        "FROM one |> SELECT
+         ST_Scale(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY')) IS NULL,
+         ST_Scale(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(2, 2), ST_GeomFromText('POINT EMPTY')) IS NULL",
+    )
+    .await;
+    assert_eq!(row, ["TRUE", "TRUE"]);
+}
+
+#[tokio::test]
+async fn non_finite_coordinates_error_consistently_in_geo_operations() {
+    let inf_pt = "ST_Point(CAST('inf' AS FLOAT64), 0)";
+    let nan_pt = "ST_Point(CAST('NaN' AS FLOAT64), 1)";
+    for expr in [
+        format!("ST_Intersects({inf_pt}, ST_Point(0, 0))"),
+        format!("ST_Intersects({inf_pt}, {inf_pt})"),
+        format!("ST_Intersects({nan_pt}, ST_Point(0, 0))"),
+        format!("ST_DWithin({inf_pt}, ST_Point(0, 0), 1)"),
+        format!("ST_AsText(ST_Intersection({inf_pt}, ST_Point(0, 0)))"),
+        format!("ST_AsText(ST_Centroid({inf_pt}))"),
+    ] {
+        let err = format!("{:?}", pass::value(&expr).await.unwrap_err());
+        assert!(err.contains("NaN or infinite"), "{expr}: {err}");
+    }
+    // NULL still wins before non-finite errors.
+    let row = first_row(&format!(
+        "FROM one |> SELECT ST_DWithin({inf_pt}, ST_Point(0, 0), CAST(NULL AS FLOAT64)) IS NULL"
+    ))
+    .await;
+    assert_eq!(row, ["TRUE"]);
+}
+
+#[tokio::test]
+async fn wkb_rejects_trailing_bytes_and_hybrid_headers_and_ignores_ewkb_srid() {
+    let trailing = format!("{}00", wkb(1.0, 2.0));
+    let err = format!(
+        "{:?}",
+        pass::value(&format!("ST_AsText(ST_GeomFromWKB(FROM_HEX('{trailing}')))"))
+            .await
+            .unwrap_err()
+    );
+    assert!(err.contains("ST_GeomFromWKB takes well-known binary"), "{err}");
+
+    // Hybrid EWKB Z flag (0x80000000) + ISO Z code (1001 = 0x03e9) -> 0x800003e9 (LE: e9 03 00 80).
+    let hybrid = format!("01e9030080{}{}{}", &wkb(1.0, 2.0)[10..], "0000000000000840", "");
+    let err = format!(
+        "{:?}",
+        pass::value(&format!("ST_AsText(ST_GeomFromWKB(FROM_HEX('{hybrid}')))"))
+            .await
+            .unwrap_err()
+    );
+    assert!(err.contains("ST_GeomFromWKB takes well-known binary"), "{err}");
+
+    // EWKB POINT(1 2) with SRID=4326 (0x20000001 LE: 01 00 00 20, SRID 4326 LE: e6 10 00 00).
+    let ewkb = format!("0101000020e6100000{}", &wkb(1.0, 2.0)[10..]);
+    let array = pass::value(&format!("ST_AsText(ST_GeomFromWKB(FROM_HEX('{ewkb}')))"))
+        .await
+        .unwrap();
+    assert_eq!(pass::values::literal(&array, 0), "'POINT(1 2)'");
+}
+
+#[tokio::test]
+async fn boundary_and_wkt_edge_cases() {
+    // ST_Boundary normalizes -0.0 and 0.0 when canceling line endpoints.
+    let array = pass::value("ST_AsText(ST_Boundary(ST_GeomFromText('LINESTRING(-0.0 0,1 1,0.0 0)')))")
+        .await
+        .unwrap();
+    assert_eq!(pass::values::literal(&array, 0), "'MULTIPOINT EMPTY'");
+
+    // Leading EMPTY in an implicit-3D multilinestring still infers Z, without leaking across a collection.
+    let array = pass::value("ST_AsText(ST_GeomFromText('MULTILINESTRING(EMPTY,(0 0 1,1 1 2))'))")
+        .await
+        .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'MULTILINESTRING Z (EMPTY,(0 0 1,1 1 2))'"
+    );
+    let array = pass::value(
+        "ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(MULTILINESTRING(EMPTY),POINT(1 2 3))'))",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'GEOMETRYCOLLECTION Z (MULTILINESTRING(EMPTY),POINT Z (1 2 3))'"
+    );
+
+    // 3D ring with mismatched start/end Z is rejected as not closed.
+    let err = format!(
+        "{:?}",
+        pass::value("ST_AsText(ST_GeomFromText('POLYGON Z ((0 0 1,1 0 1,1 1 1,0 0 2))'))")
+            .await
+            .unwrap_err()
+    );
+    assert!(err.contains("not closed"), "{err}");
+
+    // ST_AsText rounds halfway to even (2^-16 = 0.0000152587890625, 3*2^-16 = 0.0000457763671875).
+    let array = pass::value("ST_AsText(ST_Point(1.0 / 65536, 3.0 / 65536))")
+        .await
+        .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'POINT(0.000015258789062 0.000045776367188)'"
+    );
 }

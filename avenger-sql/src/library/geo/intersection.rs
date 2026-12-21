@@ -167,12 +167,14 @@ fn along(segment: &Line, point: Coord) -> f64 {
 /// Adds to `pieces` the pieces of path `id` that the other side shares: the pieces along the
 /// segments of the other side, and those of a line inside the polygons `inside` of the other
 /// side. A piece ends where another segment meets the path, and not at the other points of
-/// the path. `nodes` collects the points where a segment of the other side meets the path.
+/// the path. `nodes` collects the points where a segment of the other side meets the path, and
+/// `ring_nodes` collects only crossings between polygon rings of the two sides.
 fn shared(
     segments: &Segments,
     id: usize,
     inside: &MultiPolygon,
     nodes: &mut Vec<Coord>,
+    ring_nodes: &mut Vec<Coord>,
     pieces: &mut Vec<Vec<Coord>>,
 ) {
     let (side, path, ring) = segments.paths[id];
@@ -209,6 +211,9 @@ fn shared(
             };
             if other.side != side {
                 nodes.extend(&ends);
+                if ring && segments.paths[other.path].2 {
+                    ring_nodes.extend(&ends);
+                }
             }
             cuts.extend(ends.into_iter().map(|c| (along(&segment, c), c)));
         }
@@ -286,28 +291,24 @@ pub(super) fn intersection(a: &Geometry, b: &Geometry) -> Parts {
     let areas_a = MultiPolygon(side_a.areas.clone());
     let areas_b = MultiPolygon(side_b.areas.clone());
     let segments = Segments::of(&[&side_a, &side_b]);
-    let (mut nodes, mut lines) = (Vec::new(), Vec::new());
+    let (mut nodes, mut ring_nodes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     for (id, (side, _, _)) in segments.paths.iter().enumerate() {
         let other = [&areas_b, &areas_a][*side];
-        shared(&segments, id, other, &mut nodes, &mut lines);
+        shared(&segments, id, other, &mut nodes, &mut ring_nodes, &mut lines);
     }
     let mut areas = match side_a.areas.is_empty() || side_b.areas.is_empty() {
         true => MultiPolygon(Vec::new()),
         // PostGIS turns the outside of a polygon clockwise.
         false => areas_a.intersection(&areas_b).orient(Direction::Reversed),
     };
-    exact(&mut areas, &side_a, &side_b, &nodes);
+    exact(&mut areas, &side_a, &side_b, &ring_nodes);
     tidy(&mut lines);
 
-    // A piece is covered within the rounding of a distance between coordinates of this size.
-    let size = (nodes
-        .iter()
-        .chain(side_a.points.iter())
-        .chain(side_b.points.iter()))
-    .chain(lines.iter().flatten())
-    .fold(0.0f64, |size, c| size.max(c.x.abs()).max(c.y.abs()));
-    let slack = size.max(1.0) * 1e-12;
-    let in_areas = |c: Coord| !areas.0.is_empty() && Euclidean.distance(&Point(c), &areas) <= slack;
+    // A piece is covered within the local rounding tolerance of its own coordinate magnitude.
+    let slack = |c: Coord| c.x.abs().max(c.y.abs()).max(1.0) * 1e-13;
+    let in_areas = |c: Coord| {
+        !areas.0.is_empty() && Euclidean.distance(&Point(c), &areas) <= slack(c)
+    };
     lines.retain(|line| {
         let covered = line.iter().all(|c| in_areas(*c))
             && line
@@ -321,7 +322,11 @@ pub(super) fn intersection(a: &Geometry, b: &Geometry) -> Parts {
     nodes.sort_by(order);
     nodes.dedup();
     let on_lines = |c: Coord| {
-        (lines.iter()).any(|line| Euclidean.distance(&Point(c), &LineString(line.clone())) <= slack)
+        let limit = slack(c);
+        lines.iter().any(|line| {
+            line.windows(2)
+                .any(|pair| Euclidean.distance(&Point(c), &Line::new(pair[0], pair[1])) <= limit)
+        })
     };
     nodes.retain(|c| !in_areas(*c) && !on_lines(*c));
 
@@ -334,22 +339,27 @@ pub(super) fn intersection(a: &Geometry, b: &Geometry) -> Parts {
 
 /// Moves each point of `areas` to its exact place. The overlay computes on a grid, so its
 /// points are near their places and not at them. A point of the area that two polygons share
-/// is a point of one of them or a point where their edges meet, which `nodes` holds: each point
-/// moves to the nearest of those, when one is within the step of the grid.
-fn exact(areas: &mut MultiPolygon, a: &Side, b: &Side, nodes: &[Coord]) {
+/// is a point of one of them or a point where their edges meet, which `ring_nodes` holds: each
+/// point moves to the nearest of those within `1e-8` of the polygons' extent, unless snapping
+/// would collapse two distinct vertices of a ring onto the same point.
+fn exact(areas: &mut MultiPolygon, a: &Side, b: &Side, ring_nodes: &[Coord]) {
     if areas.0.is_empty() {
         return;
     }
     let rings = (a.paths().chain(b.paths())).filter(|path| path.1);
     let mut places: Vec<Coord> = rings.flat_map(|(ring, _)| ring.iter().copied()).collect();
-    places.extend(nodes);
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+    for c in &places {
+        min_x = min_x.min(c.x);
+        max_x = max_x.max(c.x);
+        min_y = min_y.min(c.y);
+        max_y = max_y.max(c.y);
+    }
+    places.extend(ring_nodes);
     places.sort_by(order);
-    let (least, greatest) = (places[0].x, places[places.len() - 1].x);
-    let height = (places.iter()).fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(least, greatest), c| (least.min(c.y), greatest.max(c.y)),
-    );
-    let reach = (greatest - least).max(height.1 - height.0) * 1e-6;
+    places.dedup();
+    let reach = (max_x - min_x).max(max_y - min_y) * 1e-8;
     let nearest = |c: Coord| {
         let from = places.partition_point(|place| place.x < c.x - reach);
         (places[from..].iter())
@@ -360,18 +370,31 @@ fn exact(areas: &mut MultiPolygon, a: &Side, b: &Side, nodes: &[Coord]) {
             .map_or(c, |(_, place)| place)
     };
     let moved = |ring: &LineString| {
-        let mut coords: Vec<Coord> = ring.0.iter().map(|c| nearest(*c)).collect();
-        coords.dedup();
-        LineString(coords)
+        let n = ring.0.len();
+        if n < 4 {
+            return ring.clone();
+        }
+        let open = &ring.0[..n - 1];
+        let mut snapped: Vec<Coord> = open.iter().map(|c| nearest(*c)).collect();
+        let mut counts = std::collections::HashMap::with_capacity(snapped.len());
+        for c in &snapped {
+            *counts
+                .entry(((c.x + 0.0).to_bits(), (c.y + 0.0).to_bits()))
+                .or_insert(0usize) += 1;
+        }
+        for (dst, &orig) in snapped.iter_mut().zip(open) {
+            let key = ((dst.x + 0.0).to_bits(), (dst.y + 0.0).to_bits());
+            if counts[&key] > 1 {
+                *dst = orig;
+            }
+        }
+        snapped.push(snapped[0]);
+        LineString(snapped)
     };
     for polygon in &mut areas.0 {
-        let holes = polygon.interiors().iter().map(moved);
-        *polygon = Polygon::new(
-            moved(polygon.exterior()),
-            holes.filter(|ring| ring.0.len() > 3).collect(),
-        );
+        let holes = polygon.interiors().iter().map(moved).collect();
+        *polygon = Polygon::new(moved(polygon.exterior()), holes);
     }
-    areas.0.retain(|polygon| polygon.exterior().0.len() > 3);
 }
 
 fn pairs(coords: &[Coord]) -> impl ExactSizeIterator<Item = (f64, f64)> + '_ {
@@ -379,6 +402,10 @@ fn pairs(coords: &[Coord]) -> impl ExactSizeIterator<Item = (f64, f64)> + '_ {
 }
 
 impl Parts {
+    pub(super) fn is_empty(&self) -> bool {
+        self.polygons.is_empty() && self.lines.is_empty() && self.points.is_empty()
+    }
+
     fn polygon(out: &mut Vec<u8>, polygon: &Polygon) {
         wkb::put_header(out, POLYGON, false, false);
         wkb::put_count(out, 1 + polygon.interiors().len());
