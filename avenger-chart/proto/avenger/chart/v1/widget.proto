@@ -53,6 +53,8 @@ message Widget {
   optional double width = 5;
 
   // The kind of the widget, with its options.
+  reserved 14;
+  reserved "checkbox";
   oneof kind {
     option (avenger.chart.v1.required_oneof) = true;
     SliderWidget slider = 10;
