@@ -23,7 +23,7 @@ use datafusion::{
 use geo::{Centroid, Distance, Euclidean, Intersects};
 
 use super::{
-    access, intersection, text,
+    access, build, edit, intersection, text,
     wkb::{self, apart, Boxes, Header, LINE, POINT},
 };
 use crate::library::{error::value_err, form::geometry_field, Call, CallError};
@@ -176,6 +176,152 @@ static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
         ),
         kernel("$st_npoints", &[&[G]], Out::Int, access::st_npoints),
         kernel("$st_pointn", &[&[G, I]], Out::Geometry, access::st_pointn),
+        kernel(
+            "$st_geometrytype",
+            &[&[G]],
+            Out::Text,
+            access::st_geometrytype,
+        ),
+        kernel("$st_dimension", &[&[G]], Out::Int, access::st_dimension),
+        kernel("$st_coorddim", &[&[G]], Out::Int, access::st_coorddim),
+        kernel("$st_numpoints", &[&[G]], Out::Int, access::st_numpoints),
+        kernel(
+            "$st_numinteriorrings",
+            &[&[G]],
+            Out::Int,
+            access::st_numinteriorrings,
+        ),
+        kernel("$st_nrings", &[&[G]], Out::Int, access::st_nrings),
+        kernel("$st_isempty", &[&[G]], Out::Bool, access::st_isempty),
+        kernel("$st_isclosed", &[&[G]], Out::Bool, access::st_isclosed),
+        kernel(
+            "$st_iscollection",
+            &[&[G]],
+            Out::Bool,
+            access::st_iscollection,
+        ),
+        kernel("$st_hasz", &[&[G]], Out::Bool, access::st_hasz),
+        kernel("$st_hasm", &[&[G]], Out::Bool, access::st_hasm),
+        kernel(
+            "$st_startpoint",
+            &[&[G]],
+            Out::Geometry,
+            access::st_startpoint,
+        ),
+        kernel("$st_endpoint", &[&[G]], Out::Geometry, access::st_endpoint),
+        kernel("$st_envelope", &[&[G]], Out::Geometry, access::st_envelope),
+        kernel("$st_points", &[&[G]], Out::Geometry, access::st_points),
+        kernel(
+            "$st_interiorringn",
+            &[&[G, I]],
+            Out::Geometry,
+            access::st_interiorringn,
+        ),
+        kernel("$st_xmin", &[&[G]], Out::Float, access::st_xmin),
+        kernel("$st_ymin", &[&[G]], Out::Float, access::st_ymin),
+        kernel("$st_xmax", &[&[G]], Out::Float, access::st_xmax),
+        kernel("$st_ymax", &[&[G]], Out::Float, access::st_ymax),
+        kernel("$st_length", &[&[G]], Out::Float, access::st_length),
+        kernel("$st_perimeter", &[&[G]], Out::Float, access::st_perimeter),
+        kernel("$st_z", &[&[G]], Out::Float, st_z),
+        kernel("$st_m", &[&[G]], Out::Float, st_m),
+        kernel("$st_azimuth", &[&[G, G]], Out::Float, access::st_azimuth),
+        kernel(
+            "$st_angle",
+            &[&[G, G], &[G, G, G], &[G, G, G, G]],
+            Out::Float,
+            access::st_angle,
+        ),
+        kernel(
+            "$st_makepoint",
+            &[&[F, F], &[F, F, F], &[F, F, F, F]],
+            Out::Geometry,
+            build::st_makepoint,
+        ),
+        kernel("$st_pointm", &[&[F, F, F]], Out::Geometry, build::st_pointm),
+        kernel(
+            "$st_makeenvelope",
+            &[&[F, F, F, F]],
+            Out::Geometry,
+            build::st_makeenvelope,
+        ),
+        kernel(
+            "$st_makepolygon",
+            &[&[G]],
+            Out::Geometry,
+            build::st_makepolygon,
+        ),
+        kernel("$st_collect", &[&[G, G]], Out::Geometry, build::st_collect),
+        kernel("$st_multi", &[&[G]], Out::Geometry, build::st_multi),
+        kernel(
+            "$st_affine",
+            &[&[G, F, F, F, F, F, F]],
+            Out::Geometry,
+            st_affine,
+        ),
+        kernel("$st_reverse", &[&[G]], Out::Geometry, edit::st_reverse),
+        kernel(
+            "$st_flipcoordinates",
+            &[&[G]],
+            Out::Geometry,
+            edit::st_flipcoordinates,
+        ),
+        kernel("$st_force2d", &[&[G]], Out::Geometry, edit::st_force2d),
+        kernel("$st_force3d", &[&[G]], Out::Geometry, edit::st_force3d),
+        kernel(
+            "$st_forcepolygoncw",
+            &[&[G]],
+            Out::Geometry,
+            edit::st_forcepolygoncw,
+        ),
+        kernel(
+            "$st_forcepolygonccw",
+            &[&[G]],
+            Out::Geometry,
+            edit::st_forcepolygonccw,
+        ),
+        kernel(
+            "$st_removerepeatedpoints",
+            &[&[G]],
+            Out::Geometry,
+            edit::st_removerepeatedpoints,
+        ),
+        kernel(
+            "$st_addpoint",
+            &[&[G, G], &[G, G, I]],
+            Out::Geometry,
+            edit::st_addpoint,
+        ),
+        kernel(
+            "$st_removepoint",
+            &[&[G, I]],
+            Out::Geometry,
+            edit::st_removepoint,
+        ),
+        kernel(
+            "$st_setpoint",
+            &[&[G, I, G]],
+            Out::Geometry,
+            edit::st_setpoint,
+        ),
+        kernel(
+            "$st_snaptogrid",
+            &[&[G, F], &[G, F, F]],
+            Out::Geometry,
+            edit::st_snaptogrid,
+        ),
+        kernel(
+            "$st_collectionextract",
+            &[&[G, I]],
+            Out::Geometry,
+            edit::st_collectionextract,
+        ),
+        kernel(
+            "$st_segmentize",
+            &[&[G, F]],
+            Out::Geometry,
+            edit::st_segmentize,
+        ),
     ]
 });
 
@@ -280,7 +426,7 @@ fn point(bytes: &[u8], function: &str) -> Result<Option<Header>> {
 }
 
 /// The x and y of the point of `bytes`, which are not numbers of an empty point.
-fn point_xy(bytes: &[u8], function: &str) -> Result<(f64, f64)> {
+pub(super) fn point_xy(bytes: &[u8], function: &str) -> Result<(f64, f64)> {
     Ok(match point(bytes, function)? {
         Some(h) => (h.number(bytes, h.body), h.number(bytes, h.body + 8)),
         None => (f64::NAN, f64::NAN),
@@ -470,6 +616,13 @@ fn st_translate(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     })
 }
 
+fn st_affine(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    moved(arrays, rows, |i| {
+        let numbers: Option<Vec<f64>> = (1..7).map(|n| number(&arrays[n], i)).collect();
+        Ok(numbers.map(|n| Move::Affine([n[0], n[1], n[2], n[3], n[4], n[5]])))
+    })
+}
+
 fn st_rotate(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     moved(arrays, rows, |i| {
         let Some(angle) = number(&arrays[1], i) else {
@@ -595,6 +748,34 @@ fn st_x(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn st_y(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     ordinate(arrays, rows, 1, "ST_Y")
+}
+
+/// The Z of a point, or its M for `m`, or `NULL` for a point without it.
+fn extra(arrays: &[ArrayRef], rows: usize, m: bool, function: &str) -> Result<ArrayRef> {
+    let mut out = Float64Builder::with_capacity(rows);
+    for i in 0..rows {
+        let header = match bytes(&arrays[0], i) {
+            Some(bytes) => point(bytes, function)?.map(|header| (bytes, header)),
+            None => None,
+        };
+        out.append_option(header.and_then(|(bytes, h)| {
+            let (has, n) = if m {
+                (h.m, 2 + usize::from(h.z))
+            } else {
+                (h.z, 2)
+            };
+            has.then(|| h.number(bytes, h.body + 8 * n))
+        }));
+    }
+    Ok(Arc::new(out.finish()))
+}
+
+fn st_z(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    extra(arrays, rows, false, "ST_Z")
+}
+
+fn st_m(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    extra(arrays, rows, true, "ST_M")
 }
 
 fn st_area(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {

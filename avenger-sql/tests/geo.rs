@@ -530,13 +530,34 @@ fn split_intersection(expression: &str) -> Option<(&str, &str)> {
 
 #[tokio::test]
 async fn the_functions_give_the_values_of_postgis() {
-    // The intersection of two geometries with a Z has an x and a y only, where PostGIS gives a Z
-    // from the Z of the geometries.
-    let differences = [(
-        "ST_AsText(ST_Intersection(ST_GeomFromText('LINESTRING Z (0 0 0,2 2 4)'), \
-         ST_GeomFromText('LINESTRING(0 2,2 0)')))",
-        "POINT(1 1)",
-    )];
+    // Intentional differences from PostGIS 3.5:
+    // - ST_Intersection returns 2D (x, y) only.
+    // - ST_ForcePolygonCCW reorients polygon rings only and leaves lines untouched (PostGIS
+    //   reverses lines as a side effect of implementing it via ST_Reverse(ST_ForcePolygonCW)).
+    // - ST_SnapToGrid rejects negative grid sizes as an error (PostGIS leaves coordinates unchanged).
+    let differences = [
+        (
+            "ST_AsText(ST_Intersection(ST_GeomFromText('LINESTRING Z (0 0 0,2 2 4)'), \
+             ST_GeomFromText('LINESTRING(0 2,2 0)')))",
+            "POINT(1 1)",
+        ),
+        (
+            "ST_AsText(ST_ForcePolygonCCW(ST_GeomFromText('LINESTRING(0 0,3 4,3 0)')))",
+            "LINESTRING(0 0,3 4,3 0)",
+        ),
+        (
+            "ST_AsText(ST_ForcePolygonCCW(ST_GeomFromText('MULTILINESTRING((0 0,1 1),(2 2,2 5,6 5))')))",
+            "MULTILINESTRING((0 0,1 1),(2 2,2 5,6 5))",
+        ),
+        (
+            "ST_AsText(ST_ForcePolygonCCW(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,3 4),POLYGON((0 0,4 0,4 3,0 0)))')))",
+            "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,3 4),POLYGON((0 0,4 0,4 3,0 0)))",
+        ),
+        (
+            "ST_AsText(ST_SnapToGrid(ST_GeomFromText('POINT(1.26 2.74)'), -0.5))",
+            "ERROR",
+        ),
+    ];
     let mut failures = Vec::new();
     let lines = include_str!("data/postgis_geometry.tsv").lines();
     for line in lines.filter(|line| !line.starts_with('#')) {
@@ -544,9 +565,10 @@ async fn the_functions_give_the_values_of_postgis() {
         let [kind, expression, postgis] = fields[..] else {
             panic!("{line}");
         };
-        let want = match differences.iter().find(|(e, _)| *e == expression) {
-            Some((_, ours)) => ours,
-            None => postgis,
+        let (kind, want) = match differences.iter().find(|(e, _)| *e == expression) {
+            Some((_, "ERROR")) => ("error", "ERROR"),
+            Some((_, ours)) => (kind, *ours),
+            None => (kind, postgis),
         };
         if kind == "error" {
             // Confirm the expression parses and type-checks cleanly so typos cannot pass as
@@ -891,5 +913,206 @@ async fn boundary_and_wkt_edge_cases() {
     assert_eq!(
         pass::values::literal(&array, 0),
         "'POINT(0.000015258789062 0.000045776367188)'"
+    );
+}
+
+#[tokio::test]
+async fn the_functions_of_a_line_take_no_other_geometry() {
+    for (call, word) in [
+        ("ST_AddPoint(ST_Point(1, 1), ST_Point(2, 2))", "line"),
+        (
+            "ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('POINT EMPTY'))",
+            "empty",
+        ),
+        (
+            "ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(2, 2), 3)",
+            "place",
+        ),
+        (
+            "ST_SetPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 2, ST_Point(2, 2))",
+            "place",
+        ),
+        (
+            "ST_RemovePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 0)",
+            "three",
+        ),
+        (
+            "ST_MakePolygon(ST_GeomFromText('LINESTRING(0 0,1 0,1 1,0 1)'))",
+            "ends",
+        ),
+        ("ST_CollectionExtract(ST_Point(1, 1), 4)", "kind"),
+        (
+            "ST_Segmentize(ST_GeomFromText('LINESTRING(0 0,1 1)'), 0)",
+            "more than 0",
+        ),
+        (
+            "ST_Collect(ST_Point(1, 1), ST_MakePoint(1, 1, 1))",
+            "dimensions",
+        ),
+    ] {
+        let found = pass::value(&format!("ST_AsText({call})")).await;
+        let text = format!("{:?}", found.unwrap_err());
+        assert!(text.contains(word), "{call}: {text}");
+    }
+    // An empty point has no direction, where PostGIS reads numbers that the point lacks.
+    let found = pass::value("ST_Azimuth(ST_GeomFromText('POINT EMPTY'), ST_Point(1, 1))").await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("empty"), "{text}");
+}
+
+#[tokio::test]
+async fn a_null_argument_of_a_function_of_points_gives_a_null() {
+    let row = first_row(
+        "FROM one |> SELECT ST_MakePoint(1, 2, CAST(NULL AS FLOAT64)) IS NULL,
+         ST_AddPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(2, 2), CAST(NULL AS INT64)) IS NULL,
+         ST_SnapToGrid(ST_Point(1, 1), CAST(NULL AS FLOAT64)) IS NULL,
+         ST_MakeEnvelope(1, 2, 3, CAST(NULL AS FLOAT64)) IS NULL,
+         ST_Collect(ST_GeomFromText(CAST(NULL AS STRING)), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Angle(ST_Point(0, 0), ST_Point(1, 1), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_IsEmpty(ST_GeomFromText(CAST(NULL AS STRING))) IS NULL",
+    )
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+/// The hex text of a collection inside `depth` collections.
+fn nested(depth: usize) -> String {
+    format!("{}010700000000000000", "010700000001000000".repeat(depth))
+}
+
+#[tokio::test]
+async fn bytes_with_many_collections_inside_each_other_are_not_read() {
+    for call in [
+        "ST_IsEmpty",
+        "ST_Dimension",
+        "ST_IsClosed",
+        "ST_AsText",
+        "ST_Area",
+    ] {
+        let deep = format!("{call}(ST_GeomFromWKB(FROM_HEX('{}')))", nested(20_000));
+        let text = format!("{:?}", pass::value(&deep).await.unwrap_err());
+        assert!(text.contains("well-known binary"), "{call}: {text}");
+    }
+    let shallow = format!("ST_IsEmpty(ST_GeomFromWKB(FROM_HEX('{}')))", nested(8));
+    let array = pass::value(&shallow).await.unwrap();
+    assert_eq!(pass::values::literal(&array, 0), "TRUE");
+}
+
+#[tokio::test]
+async fn a_collection_gives_the_z_of_its_parts() {
+    // A collection whose own header names no Z, as most writers of well-known binary give it.
+    let iso = "ST_GeomFromWKB(FROM_HEX('01070000000100000001e9030000000000000000f03f\
+               00000000000000400000000000000840'))";
+    for (call, want) in [
+        (format!("CAST(ST_HasZ({iso}) AS STRING)"), "'true'"),
+        (format!("CAST(ST_CoordDim({iso}) AS STRING)"), "'3'"),
+        (format!("ST_AsText(ST_Points({iso}))"), "'MULTIPOINT Z ((1 2 3))'"),
+        (format!("ST_AsText(ST_StartPoint({iso}))"), "'POINT Z (1 2 3)'"),
+        (
+            "ST_AsText(ST_Points(ST_Collect(ST_Collect(ST_MakePoint(1, 2, 3), ST_MakePoint(4, 5, 6)), \
+             ST_Force3D(ST_Point(7, 8)))))"
+                .to_string(),
+            "'MULTIPOINT Z ((1 2 3),(4 5 6),(7 8 0))'",
+        ),
+        (
+            format!("ST_AsText(ST_Collect({iso}, ST_MakePoint(4, 5, 6)))"),
+            "'GEOMETRYCOLLECTION Z (GEOMETRYCOLLECTION(POINT Z (1 2 3)),POINT Z (4 5 6))'",
+        ),
+    ] {
+        let array = pass::value(&call).await.unwrap_or_else(|e| panic!("{call}: {e:?}"));
+        assert_eq!(pass::values::literal(&array, 0), want, "{call}");
+    }
+}
+
+#[tokio::test]
+async fn a_segmentized_geometry_has_a_bounded_count_of_points() {
+    let found =
+        pass::value("ST_NPoints(ST_Segmentize(ST_GeomFromText('LINESTRING(0 0,1 0)'), 1e-9))")
+            .await;
+    let text = format!("{:?}", found.unwrap_err());
+    assert!(text.contains("points"), "{text}");
+}
+
+#[tokio::test]
+async fn a_small_ring_far_from_the_origin_keeps_its_direction() {
+    let ring = "ST_GeomFromText('POLYGON((100000000 100000000,100000001 100000000,\
+                100000001 100000001,100000000 100000001,100000000 100000000))')";
+    let array = pass::value(&format!("ST_AsText(ST_ForcePolygonCW({ring}))"))
+        .await
+        .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'POLYGON((100000000 100000000,100000000 100000001,100000001 100000001,\
+         100000001 100000000,100000000 100000000))'"
+    );
+}
+
+#[tokio::test]
+async fn a_null_argument_gives_a_null_before_an_error_of_another() {
+    let row = first_row(
+        "FROM one |> SELECT ST_AddPoint(ST_Point(1, 2), ST_Point(3, 4), CAST(NULL AS INT64)) IS NULL,
+         ST_RemovePoint(ST_Point(1, 2), CAST(NULL AS INT64)) IS NULL,
+         ST_SetPoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), CAST(NULL AS INT64),
+           ST_GeomFromText('POINT EMPTY')) IS NULL,
+         ST_Azimuth(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText(CAST(NULL AS STRING))) IS NULL,
+         ST_Angle(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_Point(0, 0),
+           ST_GeomFromText(CAST(NULL AS STRING))) IS NULL",
+    )
+    .await;
+    assert!(row.iter().all(|v| v == "TRUE"), "{row:?}");
+}
+
+#[tokio::test]
+async fn snap_segmentize_azimuth_and_dedup_edge_cases() {
+    // ST_SnapToGrid rejects negative, NaN, and infinite grid sizes.
+    for size in ["-1", "CAST('NaN' AS FLOAT64)", "CAST('inf' AS FLOAT64)"] {
+        let call = format!("ST_AsText(ST_SnapToGrid(ST_Point(1, 2), {size}))");
+        let err = format!("{:?}", pass::value(&call).await.unwrap_err());
+        assert!(err.contains("finite and not negative"), "{call}: {err}");
+    }
+
+    // ST_Segmentize rejects non-finite coordinates and caps at 2^20 points.
+    let err = format!(
+        "{:?}",
+        pass::value(
+            "ST_AsText(ST_Segmentize(ST_MakeLine(ST_Point(CAST('NaN' AS FLOAT64), 0), ST_Point(1, 0)), 1))"
+        )
+        .await
+        .unwrap_err()
+    );
+    assert!(err.contains("NaN or infinite"), "{err}");
+    let err = format!(
+        "{:?}",
+        pass::value("ST_NPoints(ST_Segmentize(ST_GeomFromText('LINESTRING(0 0,2000000 0)'), 1))")
+            .await
+            .unwrap_err()
+    );
+    assert!(err.contains("1048576"), "{err}");
+
+    // ST_Azimuth stays accurate for tiny angles east of North (no pi/2 cancellation).
+    let array = pass::value("ST_Azimuth(ST_Point(0, 0), ST_Point(1e-12, 1))")
+        .await
+        .unwrap();
+    let angle: f64 = pass::values::literal(&array, 0).parse().unwrap();
+    assert!((angle - 1e-12).abs() < 1e-24, "angle={angle}");
+
+    // ST_RemoveRepeatedPoints strips empty members and normalizes -0.0/0.0 in MULTIPOINT.
+    let array = pass::value(
+        "ST_AsText(ST_RemoveRepeatedPoints(ST_GeomFromText('MULTILINESTRING(EMPTY,(0 0,1 1))')))",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'MULTILINESTRING((0 0,1 1))'"
+    );
+    let array = pass::value(
+        "ST_AsText(ST_RemoveRepeatedPoints(ST_GeomFromText('MULTIPOINT((-0.0 0),(0 0),(1 1))')))",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pass::values::literal(&array, 0),
+        "'MULTIPOINT((0 0),(1 1))'"
     );
 }
