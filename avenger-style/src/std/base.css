@@ -146,8 +146,11 @@ component[module="avenger.controls"][type=checkboxes] layout.checkbox-option:act
 
 component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] {
   fill: none;
-  stroke: #2962ff;
+  stroke: env(accent, #4c78a8);
   stroke-width: 1.5;
+}
+component[module="avenger.controls"][type=checkboxes]:active mark[role=checkbox-cursor] {
+  fill: color-mix(in srgb, env(accent, #4c78a8) 25%, transparent);
 }
 
 /* Each option has its own hit area. The group owns keyboard focus. */
@@ -266,6 +269,6 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
   component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-ring] { stroke: CanvasText !important; fill: Canvas !important; }
   component[module="avenger.controls"][type=radio] mark[role=radio-dot] { fill: Highlight !important; }
-  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] { stroke: Highlight !important; }
+  component[module="avenger.controls"][type=checkboxes] mark[role=checkbox-cursor] { stroke: Highlight !important; fill: none !important; }
   :focus-visible { outline-color: Highlight !important; }
 }
