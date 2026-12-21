@@ -687,11 +687,7 @@ impl Pass<'_> {
             }
             let alias = ast::ColumnAlias::cast(node)?;
             for resolved in self.resolve_column_alias(&alias, cols, true, using)? {
-                names.push((
-                    resolved.col.name,
-                    alias.range(),
-                    Some(resolved.col.column),
-                ));
+                names.push((resolved.col.name, alias.range(), Some(resolved.col.column)));
             }
         }
         Some(names)

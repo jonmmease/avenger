@@ -334,7 +334,10 @@ async fn set_column_selector_preserves_order_origin_and_type() {
         );
         FROM UNNEST([-2.0, 3.0]) AS n |> SELECT n |> CALL clamp_zero(n)";
     let text = pass::table_text(case_sql).await;
-    assert!(text.contains("| 0.0 |") && text.contains("| 3.0 |"), "{text}");
+    assert!(
+        text.contains("| 0.0 |") && text.contains("| 3.0 |"),
+        "{text}"
+    );
 
     // Error cases: typed mismatch, untyped SET breaking aliased typed selector, COLUMNS
     // cardinality, non-selector / COLUMN NAME / outside body, unavailable, ambiguous, duplicate

@@ -1913,10 +1913,7 @@ impl Pass<'_> {
             items.into_iter().map(|item| (item, None)).collect();
         let mut ok = true;
         if let Some(except) = wildcard.except_list() {
-            let visible = items
-                .iter()
-                .map(|(item, _)| item.col())
-                .collect::<Vec<_>>();
+            let visible = items.iter().map(|(item, _)| item.col()).collect::<Vec<_>>();
             for (name, at, selected) in self.column_names(
                 except.name_list()?,
                 &visible.iter().collect::<Vec<_>>(),
@@ -1961,7 +1958,9 @@ impl Pass<'_> {
                     if !replaced.insert(position) {
                         self.error(
                             name_node.syntax().text_range(),
-                            format!("Column {name} is replaced more than once in SELECT * REPLACE list"),
+                            format!(
+                                "Column {name} is replaced more than once in SELECT * REPLACE list"
+                            ),
                         );
                         ok = false;
                         continue;
@@ -1980,7 +1979,8 @@ impl Pass<'_> {
                         Some(Vec::new()),
                     );
                 } else if let Some(alias) = item.column_alias() {
-                    let Some(resolved) = self.resolve_single_column_alias(&alias, &base_refs) else {
+                    let Some(resolved) = self.resolve_single_column_alias(&alias, &base_refs)
+                    else {
                         ok = false;
                         continue;
                     };
@@ -2167,8 +2167,7 @@ impl Pass<'_> {
                     ok = false;
                     continue;
                 };
-                let dropped: HashSet<Column> =
-                    resolved.into_iter().map(|r| r.col.column).collect();
+                let dropped: HashSet<Column> = resolved.into_iter().map(|r| r.col.column).collect();
                 rows.columns.retain(|col| !dropped.contains(&col.column));
             }
         }

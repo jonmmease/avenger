@@ -356,7 +356,9 @@ impl Pass<'_> {
             .and_then(|names| names.last().cloned())
             .unwrap_or_default();
         let decode_label = |pass: &mut Self, literal: ast::Literal| match literal.kind() {
-            Some(LiteralKind::String) => literal.string_value().map(|text| pass.string_literal(&text)),
+            Some(LiteralKind::String) => literal
+                .string_value()
+                .map(|text| pass.string_literal(&text)),
             Some(LiteralKind::Int) => Some(Expr::Literal(
                 ScalarValue::Int64(literal.int_value().and_then(|v| i64::try_from(v).ok())),
                 None,
