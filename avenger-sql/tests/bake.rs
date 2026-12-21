@@ -1234,3 +1234,42 @@ async fn baked_masks_validate_the_mode_at_each_execution() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_geometry_functions_run_in_a_baked_session() {
+    let batches = baked_rows(
+        "FROM UNNEST([1.0]) AS d
+         |> EXTEND ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))') AS a,
+            ST_Translate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), d + 1, d + 1) AS b
+         |> SELECT ST_AsText(ST_Intersection(a, b)) AS shared,
+            ST_AsText(ST_Centroid(ST_Intersection(a, b))) AS contact,
+            ST_AsText(ST_GeomFromWKB(ST_AsBinary(ST_MakeLine(ST_Point(d, 0), ST_Point(0, d))))) AS line,
+            ST_AsText(ST_Scale(ST_Rotate(ST_Point(d, 0), 0), 2, 2)) AS moved,
+            CAST(ST_X(ST_Centroid(a)) + ST_Y(ST_Centroid(a)) + ST_Area(b) AS STRING) AS numbers,
+            CAST(ST_Intersects(a, b) AND ST_DWithin(a, ST_Point(5, 5), d + 1) AS STRING) AS tests,
+            ST_AsText(ST_GeometryN(ST_Intersection(ST_Boundary(a), ST_Boundary(b)), 2)) AS crossing,
+            ST_AsText(ST_PointN(ST_ExteriorRing(a), -2)) AS corner,
+            CAST(ST_NPoints(a) + ST_NumGeometries(ST_Intersection(ST_Boundary(a), ST_Boundary(b)))
+              AS STRING) AS counts",
+    )
+    .await;
+    let row: Vec<_> = batches[0]
+        .columns()
+        .iter()
+        .map(|c| pass::values::literal(c, 0))
+        .collect();
+    assert_eq!(
+        row.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
+        [
+            "'POLYGON((2 4,4 4,4 2,2 2,2 4))'",
+            "'POINT(3 3)'",
+            "'LINESTRING(1 0,0 1)'",
+            "'POINT(2 0)'",
+            "'20'",
+            "'true'",
+            "'POINT(4 2)'",
+            "'POINT(0 4)'",
+            "'7'",
+        ]
+    );
+}

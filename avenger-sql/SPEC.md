@@ -272,7 +272,41 @@ Use a whole number of days or months for dates, a fixed duration for timestamps 
 
 A column of well-known binary whose field has the GeoArrow extension `geoarrow.wkb` has the type `GEOMETRY`, which is separate from `BYTES`. A script writes the type where it writes any other: a parameter or the result of a function, a variable, a column of a typed table, a field of a struct, an element of an array and a type alias. A conditional, a field read, an array element and a subquery keep the type.
 
-`ST_GeomFromWKB(bytes)` reads a geometry from its well-known binary, with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
+`ST_GeomFromWKB(bytes)` reads a geometry from ISO or extended well-known binary (ignoring any EWKB SRID), with an error for bytes that are not well-known binary, and `ST_AsBinary(geometry)` gives the bytes. A geometry casts to no other type and from none, and `CAST(NULL AS GEOMETRY)` is a `NULL` geometry. A geometry is planar: it has no coordinate reference system.
+
+The geometry functions have the names and the results of PostGIS. A `NULL` argument gives `NULL`.
+
+| Function | Result |
+| --- | --- |
+| `ST_GeomFromText(wkt)` | The geometry of well-known text. Text with an `SRID=` prefix is an error |
+| `ST_AsText(geometry)` | The well-known text of a geometry |
+| `ST_Point(x, y)` | A point |
+| `ST_MakeLine(start, end)` | The line through the points of two points or lines |
+| `ST_Translate(geometry, delta_x, delta_y)` | The geometry moved |
+| `ST_Rotate(geometry, angle)` | The geometry turned counterclockwise by radians about the origin, about `(origin_x, origin_y)` or about a point `origin` as later arguments |
+| `ST_Scale(geometry, x_factor, y_factor)` | The geometry scaled from the origin. `ST_Scale(geometry, factor)` takes the factors of a point, and a third point is the origin of the scale |
+| `ST_Centroid(geometry)` | The center of mass, a point |
+| `ST_X(point)`, `ST_Y(point)` | A coordinate of a point, `NULL` for an empty point |
+| `ST_Area(geometry)` | The area of the polygons |
+| `ST_Intersects(a, b)` | Whether two geometries share a point |
+| `ST_DWithin(a, b, distance)` | Whether two geometries are within a distance |
+| `ST_Intersection(a, b)` | The shared part of two geometries: areas, lines and points, as one geometry, a multi-geometry or a collection |
+| `ST_Boundary(geometry)` | The boundary: the rings of polygons as lines, and the ends of lines. A geometry collection is an error |
+| `ST_ExteriorRing(polygon)` | The outer ring of a polygon as a line, `NULL` for another geometry |
+| `ST_NumGeometries(geometry)` | The count of the parts of a multi-geometry or a collection |
+| `ST_GeometryN(geometry, n)` | Part `n`, from 1, or `NULL` |
+| `ST_NPoints(geometry)` | The count of the points |
+| `ST_PointN(line, n)` | Point `n` of a line, from 1 or from the end for a negative `n`, or `NULL` |
+
+The result of `ST_Intersection` has an x and a y only. The functions that copy points keep Z and M. An origin of `ST_Rotate` or `ST_Scale` that is not a point is an error.
+
+```sql
+FROM UNNEST([1.0, 3.0, 9.0]) AS x
+|> EXTEND ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))') AS rock,
+     ST_Translate(ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))'), x, 1) AS ship
+|> WHERE ST_Intersects(rock, ship)
+|> SELECT x, ST_AsText(ST_Centroid(ST_Intersection(rock, ship))) AS contact
+```
 
 ## Window functions
 
