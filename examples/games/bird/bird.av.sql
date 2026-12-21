@@ -165,15 +165,20 @@ CREATE TABLE bird_parts (
        )
 );
 
-CREATE TABLE cloud_shape (geom GEOMETRY) AS (
+-- Precomputed vector scenery: cloud template and distant rolling hills silhouette.
+CREATE TABLE scenery (cloud GEOMETRY, hills GEOMETRY) AS (
     FROM one_row
-    |> SELECT st_union(
+    |> SELECT
         st_union(
-            st_scale(st_buffer(st_point(0.0, 0.0), 1.0, 5), 18.0, 7.5),
-            st_buffer(st_point(-9.0, -4.0), 7.5, 5),
-        ),
-        st_buffer(st_point(7.0, -5.0), 9.0, 5),
-       ) AS geom
+            st_union(
+                st_scale(st_buffer(st_point(0.0, 0.0), 1.0, 5), 18.0, 7.5),
+                st_buffer(st_point(-9.0, -4.0), 7.5, 5),
+            ),
+            st_buffer(st_point(7.0, -5.0), 9.0, 5),
+        ) AS cloud,
+        st_geomfromtext(
+            'POLYGON ((0 236, 0 212, 30 216, 60 218, 95 234, 130 217, 165 215, 195 210, 230 232, 265 224, 295 222, 325 208, 360 227, 395 225, 425 229, 455 210, 480 216, 480 236, 0 236))',
+        ) AS hills,
 );
 
 -- ============================================================================
@@ -249,7 +254,7 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
                     |> AGGREGATE count(*)
                 )
         |> SELECT
-            if(start_round, 122.0, 122.0 + 6.0 * sin(clock * 4.5)) AS y,
+            if(start_round, 128.0, 166.0 + 6.0 * sin(clock * 4.5)) AS y,
             if(start_round, -flap_speed, 0.0) AS vy,
             if(start_round, 0.0, 1.0) AS flap_age,
        )
@@ -390,7 +395,7 @@ CREATE COMPONENT stage(
 ) OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     FROM (
-        -- Layered sky backdrop.
+        -- Soft stepped sky gradient (no hard mid-sky horizon seam).
         FROM one_row
         |> AGGREGATE layer(
             mark_canvas_rect(
@@ -404,22 +409,50 @@ BEGIN
             ),
             mark_canvas_rect(
                 x => 0,
-                y => 145,
+                y => 110,
                 width => field_width,
-                height => ground_y - 145,
+                height => ground_y - 110,
                 fill => '#bae6fd',
-                opacity => 0.65,
+                opacity => 0.28,
+                interactive => FALSE,
+            ),
+            mark_canvas_rect(
+                x => 0,
+                y => 155,
+                width => field_width,
+                height => ground_y - 155,
+                fill => '#e0f2fe',
+                opacity => 0.35,
+                interactive => FALSE,
+            ),
+            mark_canvas_rect(
+                x => 0,
+                y => 195,
+                width => field_width,
+                height => ground_y - 195,
+                fill => '#f0f9ff',
+                opacity => 0.40,
                 interactive => FALSE,
             ),
            ) AS backdrop
     ) CROSS JOIN (
+        -- Distant rolling hills silhouette (static 1-row geometry).
+        FROM scenery
+        |> AGGREGATE mark_canvas_shape(
+            geometry => hills,
+            fill => '#86efac',
+            opacity => 0.45,
+            interactive => FALSE,
+            coord => canvas(view_box => [field_width, field_height]),
+           ) AS hill_marks
+    ) CROSS JOIN (
         -- Parallax clouds.
         FROM clouds
-        |> CROSS JOIN cloud_shape
+        |> CROSS JOIN scenery
         |> AGGREGATE mark_canvas_shape(
-            geometry => placed(cloud_shape.geom, clouds.scale, 0.0, clouds.x, clouds.y),
+            geometry => placed(scenery.cloud, clouds.scale, 0.0, clouds.x, clouds.y),
             fill => '#f8fafc',
-            opacity => 0.85,
+            opacity => 0.88,
             interactive => FALSE,
             coord => canvas(view_box => [field_width, field_height]),
            ) AS cloud_marks
@@ -520,16 +553,43 @@ BEGIN
             coord => canvas(view_box => [field_width, field_height]),
            ) AS bird_marks
     ) CROSS JOIN (
-        -- Score, best readout, and ready / Game Over prompts.
+        -- Translucent rounded card behind Ready / Game Over overlays (0 rows while playing!).
+        FROM one_row
+        |> WHERE game.phase != 'playing'
+        |> AGGREGATE mark_canvas_rect(
+            x => 118.0,
+            y => 72.0,
+            width => 244.0,
+            height => 70.0,
+            corner_radius => 10,
+            fill => '#f8fafc',
+            stroke => '#94a3b8',
+            stroke_width => 1.2,
+            opacity => 0.92,
+            interactive => FALSE,
+            coord => canvas(view_box => [field_width, field_height]),
+           ) AS card_mark
+    ) CROSS JOIN (
+        -- Score with drop shadow, best readout, and Ready / Game Over text.
         FROM UNNEST(
             [
                 STRUCT(
                     'center' AS align,
                     if(game.phase != 'ready', CAST(game.score AS STRING), '') AS label,
-                    field_width / 2.0 AS x,
-                    36.0 AS y,
+                    field_width / 2.0 + 1.4 AS x,
+                    37.6 AS y,
                     24.0 AS size,
-                    '#ffffff' AS fill,
+                    '#0f172a' AS fill,
+                    0.45 AS opacity,
+                ),
+                STRUCT(
+                    'center',
+                    if(game.phase != 'ready', CAST(game.score AS STRING), ''),
+                    field_width / 2.0,
+                    36.0,
+                    24.0,
+                    '#ffffff',
+                    1.0,
                 ),
                 STRUCT(
                     'right',
@@ -538,6 +598,7 @@ BEGIN
                     20.0,
                     11.0,
                     '#0f172a',
+                    0.85,
                 ),
                 STRUCT(
                     'center',
@@ -547,9 +608,10 @@ BEGIN
                         ELSE ''
                     END,
                     field_width / 2.0,
-                    108.0,
+                    102.0,
                     24.0,
                     '#0f172a',
+                    1.0,
                 ),
                 STRUCT(
                     'center',
@@ -565,9 +627,10 @@ BEGIN
                         ELSE ''
                     END,
                     field_width / 2.0,
-                    132.0,
+                    126.0,
                     11.5,
-                    '#1e293b',
+                    '#334155',
+                    1.0,
                 ),
             ],
         ) AS line
@@ -578,6 +641,7 @@ BEGIN
                 text => if(line.align = 'center', line.label, NULL),
                 size => value(line.size),
                 fill => value(line.fill),
+                opacity => value(line.opacity),
                 align => 'center',
                 interactive => FALSE,
                 coord => canvas(view_box => [field_width, field_height]),
@@ -588,6 +652,7 @@ BEGIN
                 text => if(line.align = 'right', line.label, NULL),
                 size => value(line.size),
                 fill => value(line.fill),
+                opacity => value(line.opacity),
                 align => 'right',
                 interactive => FALSE,
             ),
@@ -595,10 +660,12 @@ BEGIN
     )
     |> SELECT layer(
         backdrop,
+        hill_marks,
         cloud_marks,
         pipe_marks,
         floor_marks,
         bird_marks,
+        card_mark,
         words,
         width => 960,
         height => 540,
