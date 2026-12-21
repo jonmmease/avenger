@@ -1259,7 +1259,15 @@ async fn the_geometry_functions_run_in_a_baked_session() {
             CONCAT(ST_GeometryType(a), CAST(ST_Dimension(a) + ST_NRings(a) AS STRING),
               CAST(ST_IsClosed(a) AND NOT ST_IsEmpty(a) AS STRING),
               CAST(ST_Perimeter(a) + ST_XMax(a) + ST_Angle(ST_Point(0, d), ST_Point(0, 0), ST_Point(0, d))
-                AS STRING)) AS read",
+                AS STRING)) AS read,
+            CONCAT(ST_Relate(a, b), CAST(ST_Relate(a, b, 'T*T***T**') AND ST_Overlaps(a, b)
+                AND ST_IsValid(a) AND ST_IsSimple(ST_Boundary(a)) AS STRING),
+              CAST(ROUND(ST_Distance(a, ST_Point(0, d))
+                + ST_LineLocatePoint(ST_ExteriorRing(a), ST_PointOnSurface(a))
+                + ST_Area(ST_Difference(ST_Buffer(ST_Union(a, b), d, 'join=mitre'), a)), 3)
+                AS STRING),
+              ST_AsText(ST_Simplify(ST_ConvexHull(ST_SymDifference(a, b)), d)))
+              AS related",
     )
     .await;
     let row: Vec<_> = batches[0]
@@ -1283,6 +1291,7 @@ async fn the_geometry_functions_run_in_a_baked_session() {
             "'MULTIPOINT((0 0),(1 2))'",
             "'POLYGON((0 0,1 0,1 1,0 0))'",
             "'ST_Polygon3true20'",
+            "'212101212true40.125POLYGON((4 0,6 2,6 6,2 6,0 4,0 0,4 0))'",
         ]
     );
 }

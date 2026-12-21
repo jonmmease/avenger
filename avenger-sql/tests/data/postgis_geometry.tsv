@@ -906,3 +906,409 @@ number	ST_NRings(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0,1 0,1 1,0 0)))
 text	ST_AsText(ST_Reverse(ST_GeomFromText('POINT M (1 2 3)')))	POINT M (1 2 3)
 text	ST_AsText(ST_SnapToGrid(ST_GeomFromText('POINT(1.26 2.74)'), -0.5))	POINT(1.26 2.74)
 text	ST_AsText(ST_StartPoint(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON EMPTY,POINT(1 2))')))	NULL
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	0FFFFFFF2
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	0
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(5 5)'))	FF0FFF0F2
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(5 5)'))	5.656854249492381
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	0FFFFF102
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	0
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 4,4 0)'))	FF0FFF102
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 4,4 0)'))	1.4142135623730951
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	F0FFFF102
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	0FFFFF212
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	0
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	FF0FFF212
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	1.4142135623730951
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))	F0FFFF212
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	0FFFFF0F2
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	0
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	0
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	0
+text	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT EMPTY'))	FF0FFFFF2
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT EMPTY'))	NULL
+number	ST_Distance(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	NULL
+number	ST_Distance(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	1.4142135623730951
+number	ST_Distance(ST_GeomFromText('POINT(2 0)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	1.4142135623730951
+number	ST_Distance(ST_GeomFromText('POINT(2 0)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	1
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	0F1FF0FF2
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(5 5)'))	FF1FF00F2
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	1FFF0FFF2
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	0
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 4,4 0)'))	0F1FF0102
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	101FF0FF2
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(4 4,8 8)'))	FF1F00102
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	1FFF0F212
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	0
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	1010F0212
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))	101FF0212
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((4 0,8 0,8 4,4 4,4 0))'))	FF1F00212
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 3,3 3,3 1,1 1))'))	101F0F212
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	0F1FF00F2
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	0
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	101F00212
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	0
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	1FFF0F102
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	0
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT EMPTY'))	FF1FF0FF2
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT EMPTY'))	NULL
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON EMPTY'))	NULL
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	F01FF0102
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('LINESTRING(4 4,8 8)'))	FF1FF0102
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('LINESTRING(4 4,8 8)'))	2.8284271247461903
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	F01FF0212
+text	ST_Relate(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('POLYGON((4 4,6 4,6 6,4 6,4 4))'))	FF1FF0212
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('POLYGON((4 4,6 4,6 6,4 6,4 4))'))	2.8284271247461903
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 4,4 0)'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	1.4142135623730951
+text	ST_Relate(ST_GeomFromText('LINESTRING(1 1,2 2)'), ST_GeomFromText('POINT(1 1)'))	FF10F0FF2
+number	ST_Distance(ST_GeomFromText('LINESTRING(0 0,4 0)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	1
+number	ST_Distance(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	0
+number	ST_Distance(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOINT((1 1),(5 5))'))	0
+number	ST_Distance(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	0
+text	ST_Relate(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('POINT(1 1)'))	FFFFFF0F2
+text	ST_Relate(ST_GeomFromText('POINT EMPTY'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FFFFFF102
+bool	ST_Contains(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Contains(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Contains(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Contains(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Contains(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Contains(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Contains(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Contains(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Contains(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Contains(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	FALSE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	FALSE
+bool	ST_Within(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Within(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Within(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Within(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_Covers(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Covers(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Covers(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Covers(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Covers(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Covers(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Covers(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Covers(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Covers(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Covers(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(-1 2,5 2)'))	FALSE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	FALSE
+bool	ST_CoveredBy(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_CoveredBy(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_CoveredBy(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_CoveredBy(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	TRUE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))	TRUE
+bool	ST_Touches(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Touches(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Touches(ST_GeomFromText('LINESTRING(1 1,2 2)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Touches(ST_GeomFromText('LINESTRING(1 1,2 2)'), ST_GeomFromText('LINESTRING(-1 2,5 2)'))	TRUE
+bool	ST_Touches(ST_GeomFromText('LINESTRING(1 1,2 2)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	TRUE
+bool	ST_Crosses(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Crosses(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Crosses(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Crosses(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Crosses(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Crosses(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(-1 2,5 2)'))	TRUE
+bool	ST_Crosses(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	TRUE
+bool	ST_Crosses(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	TRUE
+bool	ST_Crosses(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('LINESTRING(-1 2,5 2)'))	TRUE
+bool	ST_Crosses(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Overlaps(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Overlaps(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Overlaps(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Overlaps(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Overlaps(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Overlaps(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	TRUE
+bool	ST_Overlaps(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	TRUE
+bool	ST_Overlaps(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(-1 2,5 2)'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Disjoint(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(2 0)'))	TRUE
+bool	ST_Disjoint(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Equals(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_Equals(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_Equals(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_Equals(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_Equals(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_Equals(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	FALSE
+bool	ST_Equals(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	TRUE
+bool	ST_Equals(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	TRUE
+bool	ST_Equals(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY'))	TRUE
+bool	ST_ContainsProperly(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_ContainsProperly(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_ContainsProperly(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('LINESTRING(0 0,4 4)'))	FALSE
+bool	ST_ContainsProperly(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	FALSE
+bool	ST_ContainsProperly(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON EMPTY'))	FALSE
+bool	ST_ContainsProperly(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_ContainsProperly(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('POINT(2 0)'))	FALSE
+bool	ST_ContainsProperly(ST_GeomFromText('LINESTRING(0 0,4 4)'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	TRUE
+bool	ST_ContainsProperly(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_ContainsProperly(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('LINESTRING(1 1,2 2)'))	TRUE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), 'T*T***T**')	TRUE
+bool	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 'T*T***T**')	FALSE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), 'FF*FF****')	FALSE
+bool	ST_Relate(ST_GeomFromText('POINT(5 5)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 'FF*FF****')	TRUE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), 'T*F**F***')	FALSE
+bool	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 'T*F**F***')	TRUE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), '2********')	TRUE
+bool	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), '2********')	FALSE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), '*********')	TRUE
+bool	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), '0FFFFF212')	FALSE
+bool	ST_Relate(ST_GeomFromText('POINT(1 1)'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), '0FFFFF212')	TRUE
+error	ST_Relate(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), 'T*T')	ERROR GEOSRelatePattern: IllegalArgumentException: IllegalArgumentException: Should be length 9, is [T*T] instead
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('POINT(1 1)')))	POINT(1 1)
+bool	ST_IsValid(ST_GeomFromText('POINT(1 1)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POINT(1 1)'))	TRUE
+error	ST_IsRing(ST_GeomFromText('POINT(1 1)'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 2),(1 3))')))	POLYGON((0 0,0 4,4 4,4 0,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 2),(1 3))')))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+bool	ST_IsValid(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 2),(1 3))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 2),(1 3))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 2),(1 3))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)')))	POLYGON((0 0,1 3,5 5,6 0,0 0))
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,1 3,2 1,5 5,6 0)'))	FALSE
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('LINESTRING(0 0,5 0)')))	LINESTRING(0 0,5 0)
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('LINESTRING(0 0,5 0)')))	LINESTRING(0 0,5 0)
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,5 0)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,5 0)'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,5 0)'))	FALSE
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))')))	POLYGON((0 0,0 4,4 4,4 0,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))')))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))')))	POLYGON((0 0,7 7,7 5,1 0,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))')))	POLYGON((0 0,1 -1,8 6,7 7,0 0))
+bool	ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,7 5,7 7,5 5)))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))')))	POLYGON((0 0,3 4,9 9,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))')))	POLYGON((9 9,8.5 9.5,-0.5 0.5,0 0,9 9))
+bool	ST_IsValid(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(9 9),LINESTRING(0 0,3 4))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+bool	ST_IsValid(ST_GeomFromText('POLYGON EMPTY'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON EMPTY'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('POLYGON EMPTY'))	FALSE
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT((0 0),(1 1))')))	LINESTRING(0 0,1 1)
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(1 1))')))	LINESTRING(0 0,1 1)
+bool	ST_IsValid(ST_GeomFromText('MULTIPOINT((0 0),(1 1))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOINT((0 0),(1 1))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('MULTIPOINT((0 0),(1 1))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('MULTIPOINT((0 0),(1 1),(2 2))')))	LINESTRING(0 0,2 2)
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('MULTIPOINT((0 0),(1 1),(2 2))')))	LINESTRING(0 0,2 2)
+bool	ST_IsValid(ST_GeomFromText('MULTIPOINT((0 0),(1 1),(2 2))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOINT((0 0),(1 1),(2 2))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('MULTIPOINT((0 0),(1 1),(2 2))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))')))	POLYGON((0 0,0 6,2 6,6 2,6 0,0 0))
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))')))	POLYGON((0 0,0 10,10 10,10 0,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))')))	POLYGON((0 0,10 0,10 10,0 10,0 0))
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))'))	ERROR ST_IsRing() should only be called on a linear feature
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('LINESTRING(0 0,3 1,5 0,8 3)')))	POLYGON((0 0,8 3,5 0,0 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('LINESTRING(0 0,3 1,5 0,8 3)')))	POLYGON((0 0,0.616438356164384 -1.643835616438356,8.616438356164384 1.356164383561644,8 3,0 0))
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,3 1,5 0,8 3)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,3 1,5 0,8 3)'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,3 1,5 0,8 3)'))	FALSE
+shape	ST_AsText(ST_ConvexHull(ST_GeomFromText('POLYGON((1 0,3 1,2 3,0 2,1 0))')))	POLYGON((1 0,0 2,2 3,3 1,1 0))
+shape	ST_AsText(ST_OrientedEnvelope(ST_GeomFromText('POLYGON((1 0,3 1,2 3,0 2,1 0))')))	POLYGON((1 0,3 1,2 3,0 2,1 0))
+bool	ST_IsValid(ST_GeomFromText('POLYGON((1 0,3 1,2 3,0 2,1 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((1 0,3 1,2 3,0 2,1 0))'))	TRUE
+error	ST_IsRing(ST_GeomFromText('POLYGON((1 0,3 1,2 3,0 2,1 0))'))	ERROR ST_IsRing() should only be called on a linear feature
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 4,4 0,0 4,0 0))'))	FALSE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,4 4,4 0,0 4,0 0))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4)'))	FALSE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4)'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,4 0,4 4,0 0)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,4 0,4 4,0 0)'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,4 0,4 4,0 0)'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4,0 0)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4,0 0)'))	FALSE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,4 4,4 0,0 4,0 0)'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(5 5,6 5,6 6,5 5))'))	FALSE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(5 5,6 5,6 6,5 5))'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('MULTIPOLYGON(((0 0,4 0,4 4,0 4,0 0)),((2 2,6 2,6 6,2 6,2 2)))'))	FALSE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOLYGON(((0 0,4 0,4 4,0 4,0 0)),((2 2,6 2,6 6,2 6,2 2)))'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('MULTIPOINT((1 1),(1 1))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTIPOINT((1 1),(1 1))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 3,3 3,3 1,1 1))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 3,3 3,3 1,1 1))'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,4 4),(0 4,4 0))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)'))	FALSE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING(0 0,1 1,0 0)'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(0 0,2 1,1 2,0 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(0 0,2 1,1 2,0 0))'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING EMPTY'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('LINESTRING EMPTY'))	TRUE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING EMPTY'))	FALSE
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.05))	LINESTRING(0 0,5 0,5 5)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5))	LINESTRING(0 0,5 0,5 5)
+text	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0))	POINT(0 0)
+text	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.25))	POINT(2.5 0)
+text	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 0.5))	POINT(5 0)
+text	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), 1))	POINT(5 5)
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), ST_GeomFromText('POINT(2 3)'))	0.2
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), ST_GeomFromText('POINT(5 2)'))	0.7
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), ST_GeomFromText('POINT(-4 -4)'))	0
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), ST_GeomFromText('POINT(100 100)'))	1
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,5 0,5 5)'), ST_GeomFromText('POINT(5 0)'))	0.5
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 -0.1,3 5,4 6,5 7,6 8.1,7 9,8 9,9 9)'), 0.05))	LINESTRING(0 0,1 0.1,2 -0.1,3 5,6 8.1,7 9,9 9)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 -0.1,3 5,4 6,5 7,6 8.1,7 9,8 9,9 9)'), 0.5))	LINESTRING(0 0,2 -0.1,3 5,7 9,9 9)
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 -0.1,3 5,4 6,5 7,6 8.1,7 9,8 9,9 9)'), ST_GeomFromText('POINT(2 3)'))	0.34046237837194404
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 -0.1,3 5,4 6,5 7,6 8.1,7 9,8 9,9 9)'), ST_GeomFromText('POINT(5 0)'))	0.1814347094794232
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,10 0)'), 0.05))	LINESTRING(0 0,10 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,10 0)'), 0.5))	LINESTRING(0 0,10 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING Z (0 0 0,10 0 10)'), 0.05))	LINESTRING Z (0 0 0,10 0 10)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING Z (0 0 0,10 0 10)'), 0.5))	LINESTRING Z (0 0 0,10 0 10)
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING Z (0 0 0,10 0 10)'), ST_GeomFromText('POINT(2 3)'))	0.2
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING Z (0 0 0,10 0 10)'), ST_GeomFromText('POINT(100 100)'))	1
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,0 0)'), 0.05))	LINESTRING(0 0,0 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,0 0)'), 0.5))	LINESTRING(0 0,0 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING EMPTY'), 0.05))	LINESTRING EMPTY
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING EMPTY'), 0.5))	LINESTRING EMPTY
+number	ST_LineLocatePoint(ST_GeomFromText('LINESTRING EMPTY'), ST_GeomFromText('POINT(2 3)'))	0
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,4 0,4.1 0.1,4 4,0 4,0.1 2,0 0))'), 0.05))	POLYGON((0 0,4 0,4.1 0.1,4 4,0 4,0.1 2,0 0))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,4 0,4.1 0.1,4 4,0 4,0.1 2,0 0))'), 0.5))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('MULTILINESTRING((0 0,1 0.1,2 0),(5 5,6 5.1,7 5,8 8))'), 0.05))	MULTILINESTRING((0 0,1 0.1,2 0),(5 5,6 5.1,7 5,8 8))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('MULTILINESTRING((0 0,1 0.1,2 0),(5 5,6 5.1,7 5,8 8))'), 0.5))	MULTILINESTRING((0 0,2 0),(5 5,7 5,8 8))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(4 4,4 4.1,4.1 4,4 4))'), 0.05))	POLYGON((0 0,10 0,10 10,0 10,0 0),(4 4,4 4.1,4.1 4,4 4))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(4 4,4 4.1,4.1 4,4 4))'), 0.5))	POLYGON((0 0,10 0,10 10,0 10,0 0))
+error	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), 1.5))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+error	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('POINT(0 0)'), 0.5))	ERROR line_interpolate_point: 1st arg isn't a line
+error	ST_LineLocatePoint(ST_GeomFromText('POINT(0 0)'), ST_GeomFromText('POINT(0 0)'))	ERROR line_locate_point: 1st arg isn't a line
+error	ST_LineLocatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), ST_GeomFromText('LINESTRING(0 0,1 1)'))	ERROR line_locate_point: 2nd arg isn't a point
+error	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING(0 0,1 1)'), -0.1))	ERROR line_interpolate_point: 2nd arg isn't within [0,1]
+region	ST_Union(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	POLYGON((0 4,4 4,4 0,0 0,0 4))
+region	ST_Union(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((4 4,6 4,6 6,4 6,4 4))'))	MULTIPOLYGON(((0 4,4 4,4 0,0 0,0 4)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_Union(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	MULTIPOLYGON(((0 4,4 4,4 0,0 0,0 4)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_Union(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON EMPTY'))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+region	ST_Union(ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	POLYGON((2 6,6 6,6 2,2 2,2 6))
+region	ST_Union(ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	POLYGON((1 3,2 3,2 6,4 6,6 6,6 4,6 2,3 2,3 1,1 1,1 3))
+region	ST_Union(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	MULTIPOLYGON(((0 4,4 4,4 0,0 0,0 4)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_Union(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	POLYGON((1 3,2 3,2 6,4 6,6 6,6 4,6 2,3 2,3 1,1 1,1 3))
+region	ST_Union(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	MULTIPOLYGON(((1 3,3 3,3 1,1 1,1 3)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_Union(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON EMPTY'))	MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))
+region	ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+region	ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))
+shape	ST_AsText(ST_Union(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')))	POLYGON EMPTY
+region	ST_Difference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	POLYGON((0 4,2 4,2 2,4 2,4 0,0 0,0 4))
+region	ST_Difference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	POLYGON((0 4,4 4,4 0,0 0,0 4),(3 1,3 3,1 3,1 1,3 1))
+region	ST_Difference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON EMPTY'))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))')))	POLYGON EMPTY
+region	ST_Difference(ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,1 3,3 3,3 1,1 1))'))	MULTIPOLYGON(((2 3,3 3,3 2,2 2,2 3)),((2 6,6 6,6 2,4 2,4 4,2 4,2 6)))
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))')))	POLYGON EMPTY
+region	ST_Difference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	POLYGON((4 6,6 6,6 4,4 4,4 6))
+region	ST_Difference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((4 0,8 0,8 4,4 4,4 0))'))	MULTIPOLYGON(((1 3,3 3,3 1,1 1,1 3)),((4 6,6 6,6 4,4 4,4 6)))
+shape	ST_AsText(ST_Difference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))')))	POLYGON EMPTY
+region	ST_Difference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON EMPTY'))	MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')))	POLYGON EMPTY
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))')))	POLYGON EMPTY
+shape	ST_AsText(ST_Difference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+shape	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')))	POLYGON EMPTY
+region	ST_SymDifference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'))	MULTIPOLYGON(((0 4,2 4,2 2,4 2,4 0,0 0,0 4)),((2 6,6 6,6 2,4 2,4 4,2 4,2 6)))
+region	ST_SymDifference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))	POLYGON((0 4,4 4,4 0,0 0,0 4),(3 1,3 3,1 3,1 1,3 1))
+region	ST_SymDifference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	MULTIPOLYGON(((0 4,4 4,4 0,0 0,0 4),(3 1,3 3,1 3,1 1,3 1)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_SymDifference(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), ST_GeomFromText('POLYGON EMPTY'))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+shape	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))'), ST_GeomFromText('POLYGON((2 2,6 2,6 6,2 6,2 2))')))	POLYGON EMPTY
+region	ST_SymDifference(ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	POLYGON((4 6,6 6,6 4,4 4,4 6))
+region	ST_SymDifference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	MULTIPOLYGON(((0 4,4 4,4 0,0 0,0 4),(3 1,3 3,1 3,1 1,3 1)),((4 6,6 6,6 4,4 4,4 6)))
+region	ST_SymDifference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON((1 1,3 1,3 3,1 3,1 1))'))	POLYGON((4 6,6 6,6 4,4 4,4 6))
+shape	ST_AsText(ST_SymDifference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))')))	POLYGON EMPTY
+region	ST_SymDifference(ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'), ST_GeomFromText('POLYGON EMPTY'))	MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))
+region	ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+region	ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))'))	MULTIPOLYGON(((1 1,3 1,3 3,1 3,1 1)),((4 4,6 4,6 6,4 6,4 4)))
+shape	ST_AsText(ST_SymDifference(ST_GeomFromText('POLYGON EMPTY'), ST_GeomFromText('POLYGON EMPTY')))	POLYGON EMPTY
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1)	POLYGON((1 0,0.98078528040323 -0.195090322016128,0.923879532511287 -0.382683432365089,0.831469612302546 -0.555570233019602,0.707106781186548 -0.707106781186547,0.555570233019603 -0.831469612302545,0.382683432365091 -0.923879532511286,0.19509032201613 -0.98078528040323,1.615544574432587e-15 -1,-0.195090322016126 -0.980785280403231,-0.382683432365088 -0.923879532511288,-0.5555702330196 -0.831469612302546,-0.707106781186546 -0.707106781186549,-0.831469612302544 -0.555570233019604,-0.923879532511286 -0.382683432365092,-0.98078528040323 -0.195090322016131,-1 -3.231089148865174e-15,-0.980785280403231 0.195090322016125,-0.923879532511288 0.382683432365086,-0.831469612302548 0.555570233019599,-0.70710678118655 0.707106781186545,-0.555570233019606 0.831469612302543,-0.382683432365094 0.923879532511285,-0.195090322016133 0.98078528040323,-4.624589118372729e-15 1,0.195090322016123 0.980785280403231,0.382683432365085 0.923879532511289,0.555570233019597 0.831469612302548,0.707106781186544 0.707106781186552,0.831469612302542 0.555570233019607,0.923879532511284 0.382683432365095,0.980785280403229 0.195090322016135,1 0))
+number	ST_Area(ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1))	3.121445152258052
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 2)	POLYGON((1 0,0.707106781186548 -0.707106781186547,1.615544574432587e-15 -1,-0.707106781186546 -0.707106781186549,-1 -3.231089148865174e-15,-0.70710678118655 0.707106781186545,-4.624589118372729e-15 1,0.707106781186544 0.707106781186552,1 0))
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'join=mitre')	POLYGON((1 0,0.98078528040323 -0.195090322016128,0.923879532511287 -0.382683432365089,0.831469612302546 -0.555570233019602,0.707106781186548 -0.707106781186547,0.555570233019603 -0.831469612302545,0.382683432365091 -0.923879532511286,0.19509032201613 -0.98078528040323,1.615544574432587e-15 -1,-0.195090322016126 -0.980785280403231,-0.382683432365088 -0.923879532511288,-0.5555702330196 -0.831469612302546,-0.707106781186546 -0.707106781186549,-0.831469612302544 -0.555570233019604,-0.923879532511286 -0.382683432365092,-0.98078528040323 -0.195090322016131,-1 -3.231089148865174e-15,-0.980785280403231 0.195090322016125,-0.923879532511288 0.382683432365086,-0.831469612302548 0.555570233019599,-0.70710678118655 0.707106781186545,-0.555570233019606 0.831469612302543,-0.382683432365094 0.923879532511285,-0.195090322016133 0.98078528040323,-4.624589118372729e-15 1,0.195090322016123 0.980785280403231,0.382683432365085 0.923879532511289,0.555570233019597 0.831469612302548,0.707106781186544 0.707106781186552,0.831469612302542 0.555570233019607,0.923879532511284 0.382683432365095,0.980785280403229 0.195090322016135,1 0))
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'join=bevel')	POLYGON((1 0,0.98078528040323 -0.195090322016128,0.923879532511287 -0.382683432365089,0.831469612302546 -0.555570233019602,0.707106781186548 -0.707106781186547,0.555570233019603 -0.831469612302545,0.382683432365091 -0.923879532511286,0.19509032201613 -0.98078528040323,1.615544574432587e-15 -1,-0.195090322016126 -0.980785280403231,-0.382683432365088 -0.923879532511288,-0.5555702330196 -0.831469612302546,-0.707106781186546 -0.707106781186549,-0.831469612302544 -0.555570233019604,-0.923879532511286 -0.382683432365092,-0.98078528040323 -0.195090322016131,-1 -3.231089148865174e-15,-0.980785280403231 0.195090322016125,-0.923879532511288 0.382683432365086,-0.831469612302548 0.555570233019599,-0.70710678118655 0.707106781186545,-0.555570233019606 0.831469612302543,-0.382683432365094 0.923879532511285,-0.195090322016133 0.98078528040323,-4.624589118372729e-15 1,0.195090322016123 0.980785280403231,0.382683432365085 0.923879532511289,0.555570233019597 0.831469612302548,0.707106781186544 0.707106781186552,0.831469612302542 0.555570233019607,0.923879532511284 0.382683432365095,0.980785280403229 0.195090322016135,1 0))
+shape	ST_AsText(ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'endcap=flat'))	POLYGON EMPTY
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'endcap=square')	POLYGON((1 1,1 -1,-1 -1,-1 1,1 1))
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'quad_segs=2')	POLYGON((1 0,0.707106781186548 -0.707106781186547,1.615544574432587e-15 -1,-0.707106781186546 -0.707106781186549,-1 -3.231089148865174e-15,-0.70710678118655 0.707106781186545,-4.624589118372729e-15 1,0.707106781186544 0.707106781186552,1 0))
+region	ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1, 'endcap=square join=mitre')	POLYGON((1 1,1 -1,-1 -1,-1 1,1 1))
+region	ST_Buffer(ST_GeomFromText('LINESTRING(0 0,10 0)'), 1)	POLYGON((10 1,10.19509032201613 0.98078528040323,10.382683432365091 0.923879532511286,10.555570233019603 0.831469612302545,10.707106781186548 0.707106781186547,10.831469612302545 0.555570233019602,10.923879532511286 0.382683432365089,10.98078528040323 0.195090322016128,11 0,10.98078528040323 -0.195090322016128,10.923879532511286 -0.382683432365089,10.831469612302545 -0.555570233019602,10.707106781186548 -0.707106781186547,10.555570233019603 -0.831469612302545,10.382683432365091 -0.923879532511286,10.19509032201613 -0.98078528040323,10 -1,0 -1,-0.19509032201613 -0.98078528040323,-0.382683432365091 -0.923879532511286,-0.555570233019604 -0.831469612302544,-0.707106781186548 -0.707106781186547,-0.831469612302546 -0.555570233019602,-0.923879532511287 -0.382683432365089,-0.98078528040323 -0.195090322016128,-1 1.224646799147353e-16,-0.98078528040323 0.195090322016128,-0.923879532511287 0.382683432365089,-0.831469612302546 0.555570233019602,-0.707106781186548 0.707106781186547,-0.555570233019603 0.831469612302545,-0.382683432365091 0.923879532511286,-0.19509032201613 0.98078528040323,0 1,10 1))
+region	ST_Buffer(ST_GeomFromText('LINESTRING(0 0,10 0)'), 1, 'endcap=flat')	POLYGON((10 1,10 -1,0 -1,0 1,10 1))
+region	ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 1)	POLYGON((-1 0,-1 4,-0.98078528040323 4.195090322016129,-0.923879532511287 4.38268343236509,-0.831469612302545 4.555570233019602,-0.707106781186548 4.707106781186548,-0.555570233019602 4.831469612302546,-0.38268343236509 4.923879532511287,-0.195090322016128 4.98078528040323,0 5,4 5,4.195090322016128 4.98078528040323,4.38268343236509 4.923879532511287,4.555570233019602 4.831469612302545,4.707106781186548 4.707106781186548,4.831469612302545 4.555570233019602,4.923879532511287 4.38268343236509,4.98078528040323 4.195090322016128,5 4,5 0,4.98078528040323 -0.195090322016128,4.923879532511287 -0.38268343236509,4.831469612302545 -0.555570233019602,4.707106781186548 -0.707106781186548,4.555570233019602 -0.831469612302545,4.38268343236509 -0.923879532511287,4.195090322016128 -0.98078528040323,4 -1,0 -1,-0.195090322016128 -0.98078528040323,-0.382683432365088 -0.923879532511287,-0.5555702330196 -0.831469612302547,-0.707106781186545 -0.70710678118655,-0.831469612302543 -0.555570233019605,-0.923879532511285 -0.382683432365094,-0.980785280403229 -0.195090322016134,-1 0))
+region	ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), -1)	POLYGON((1 1,1 3,3 3,3 1,1 1))
+number	ST_Area(ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), -1))	4
+shape	ST_AsText(ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), -3))	POLYGON EMPTY
+region	ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 0)	POLYGON((0 0,0 4,4 4,4 0,0 0))
+number	ST_Area(ST_Buffer(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), 0))	16
+number	ST_Area(ST_Buffer(ST_GeomFromText('LINESTRING(0 0,10 0,10 10)'), 2))	91.60722576129027
+region	ST_Buffer(ST_GeomFromText('LINESTRING(0 0,10 0,10 10)'), 2, 'endcap=square')	POLYGON((8 2,8 10,8 12,12 12,12 0,11.96157056080646 -0.390180644032256,11.847759065022574 -0.76536686473018,11.66293922460509 -1.111140466039204,11.414213562373096 -1.414213562373095,11.111140466039204 -1.66293922460509,10.76536686473018 -1.847759065022574,10.390180644032256 -1.961570560806461,10 -2,0 -2,-2 -2,-2 2,8 2))
+region	ST_Buffer(ST_GeomFromText('LINESTRING(0 0,10 0,10 10)'), 2, 'endcap=square join=mitre')	POLYGON((8 2,8 10,8 12,12 12,12 -2,0 -2,-2 -2,-2 2,8 2))
+region	ST_Buffer(ST_GeomFromText('MULTIPOINT((0 0),(10 0))'), 1)	MULTIPOLYGON(((11 0,10.98078528040323 -0.195090322016128,10.923879532511286 -0.382683432365089,10.831469612302545 -0.555570233019602,10.707106781186548 -0.707106781186547,10.555570233019603 -0.831469612302545,10.382683432365091 -0.923879532511286,10.19509032201613 -0.98078528040323,10.000000000000002 -1,9.804909677983874 -0.980785280403231,9.617316567634912 -0.923879532511288,9.444429766980399 -0.831469612302546,9.292893218813454 -0.707106781186549,9.168530387697457 -0.555570233019604,9.076120467488714 -0.382683432365092,9.01921471959677 -0.195090322016131,9 -3.231089148865174e-15,9.01921471959677 0.195090322016125,9.076120467488712 0.382683432365086,9.168530387697453 0.555570233019599,9.29289321881345 0.707106781186545,9.444429766980393 0.831469612302543,9.617316567634907 0.923879532511285,9.804909677983867 0.98078528040323,9.999999999999995 1,10.195090322016123 0.980785280403231,10.382683432365084 0.923879532511289,10.555570233019598 0.831469612302548,10.707106781186544 0.707106781186552,10.831469612302541 0.555570233019607,10.923879532511284 0.382683432365095,10.980785280403229 0.195090322016135,11 0)),((1 0,0.98078528040323 -0.195090322016128,0.923879532511287 -0.382683432365089,0.831469612302546 -0.555570233019602,0.707106781186548 -0.707106781186547,0.555570233019603 -0.831469612302545,0.382683432365091 -0.923879532511286,0.19509032201613 -0.98078528040323,1.615544574432587e-15 -1,-0.195090322016126 -0.980785280403231,-0.382683432365088 -0.923879532511288,-0.5555702330196 -0.831469612302546,-0.707106781186546 -0.707106781186549,-0.831469612302544 -0.555570233019604,-0.923879532511286 -0.382683432365092,-0.98078528040323 -0.195090322016131,-1 -3.231089148865174e-15,-0.980785280403231 0.195090322016125,-0.923879532511288 0.382683432365086,-0.831469612302548 0.555570233019599,-0.70710678118655 0.707106781186545,-0.555570233019606 0.831469612302543,-0.382683432365094 0.923879532511285,-0.195090322016133 0.98078528040323,-4.624589118372729e-15 1,0.195090322016123 0.980785280403231,0.382683432365085 0.923879532511289,0.555570233019597 0.831469612302548,0.707106781186544 0.707106781186552,0.831469612302542 0.555570233019607,0.923879532511284 0.382683432365095,0.980785280403229 0.195090322016135,1 0)))
+shape	ST_AsText(ST_Buffer(ST_GeomFromText('POINT EMPTY'), 1))	POLYGON EMPTY
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 4),(2 1))')))	GEOMETRYCOLLECTION(POLYGON((0 4,0 0,2 1,0 4)),POLYGON((0 4,2 1,4 4,0 4)),POLYGON((4 4,2 1,4 0,4 4)),POLYGON((0 0,4 0,2 1,0 0)))
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(1 3))')))	GEOMETRYCOLLECTION(POLYGON((1 3,0 0,4 0,1 3)))
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('POLYGON((0 0,4 0,4 4,2 1,0 4,0 0))')))	GEOMETRYCOLLECTION(POLYGON((0 4,0 0,2 1,0 4)),POLYGON((0 4,2 1,4 4,0 4)),POLYGON((4 4,2 1,4 0,4 4)),POLYGON((0 0,4 0,2 1,0 0)))
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(1 1))')))	GEOMETRYCOLLECTION EMPTY
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('MULTIPOINT((0 0),(4 0),(4 4),(0 5),(2 1),(7 2))')))	GEOMETRYCOLLECTION(POLYGON((0 5,0 0,2 1,0 5)),POLYGON((0 5,2 1,4 4,0 5)),POLYGON((4 4,2 1,4 0,4 4)),POLYGON((4 4,4 0,7 2,4 4)),POLYGON((4 0,2 1,0 0,4 0)))
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('POINT(1 1)')))	GEOMETRYCOLLECTION EMPTY
+shape	ST_AsText(ST_DelaunayTriangles(ST_GeomFromText('LINESTRING(0 0,5 0,3 4)')))	GEOMETRYCOLLECTION(POLYGON((0 0,5 0,3 4,0 0)))
+bool	ST_IsSimple(ST_GeomFromText('MULTILINESTRING((0 0,2 0),(1 0,1 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 2),LINESTRING(0 2,2 0))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POINT(1 1))'))	TRUE
+bool	ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(MULTIPOINT((1 1),(1 1)))'))	FALSE
+bool	ST_IsSimple(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(0 0,2 2,2 0,0 2))'))	FALSE
+bool	ST_IsRing(ST_GeomFromText('LINESTRING Z (0 0 0,1 0 0,1 1 0,0 0 5)'))	TRUE
+shape	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING Z (0 0 0,0 0 10,10 0 10)'), 0.0))	POINT Z (0 0 0)
+shape	ST_AsText(ST_LineInterpolatePoint(ST_GeomFromText('LINESTRING Z (0 0 0,10 0 10,10 0 20)'), 1.0))	POINT Z (10 0 20)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING Z (0 0 0,1 0 0,0 0 5)'), 2.0))	NULL
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(2 0,3 2,2 4,1 2,2 0))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 0,1 0,0 0))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,2 2,1 3,0 2,1 1))'))	TRUE
+bool	ST_IsValid(ST_GeomFromText('POLYGON((0 0,2 0,2 2,1 0,0 2,0 0))'))	FALSE
+bool	ST_IsValid(ST_GeomFromText('LINESTRING(0 0,0 0)'))	FALSE
+number	ST_NPoints(ST_Buffer(ST_GeomFromText('LINESTRING(0 0,0 0)'), 1.0, 1))	5
+# The distance of geometries with empty parts, and the points that stay at a tolerance of 0.
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON EMPTY,POINT(0 0),POINT(10 10))'), ST_Point(5, 5))	7.0710678118654755
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING EMPTY,POINT(0 0),POINT(10 10))'), ST_Point(5, 5))	7.0710678118654755
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(POINT EMPTY,POINT(0 0),POINT(10 10))'), ST_Point(5, 5))	7.0710678118654755
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POLYGON EMPTY),POINT(0 0),POINT(10 10))'), ST_Point(5, 5))	7.0710678118654755
+number	ST_Distance(ST_GeomFromText('MULTIPOLYGON(EMPTY,((0 0,1 0,1 1,0 0)))'), ST_Point(5, 5))	5.656854249492381
+number	ST_Distance(ST_GeomFromText('MULTILINESTRING(EMPTY,(0 0,1 0))'), ST_Point(5, 5))	6.4031242374328485
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON EMPTY,POINT(0 0),POINT(10 10))'), ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING EMPTY,POINT(0 0),POINT(10 10))'))	0
+number	ST_Distance(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON EMPTY)'), ST_Point(5, 5))	NULL
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0,2 0)'), 0))	LINESTRING(0 0,2 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0.1,2 0)'), 0))	LINESTRING(0 0,1 0.1,2 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 1,2 2,3 3,3 6,3 9)'), 0))	LINESTRING(0 0,3 3,3 9)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING Z (0 0 1,1 0 5,2 0 1)'), 0))	LINESTRING Z (0 0 1,2 0 1)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,2 0,4 0,4 4,0 4,0 0))'), 0))	POLYGON((0 0,4 0,4 4,0 4,0 0))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 2,0 0),(1 1,2 1,3 1,3 3,1 3,1 1))'), 0))	POLYGON((0 0,4 0,4 4,0 4,0 0),(1 1,3 1,3 3,1 3,1 1))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('MULTILINESTRING((0 0,1 0,2 0),(0 1,1 2,2 1))'), 0))	MULTILINESTRING((0 0,2 0),(0 1,1 2,2 1))
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0,0 0)'), 0))	LINESTRING(0 0,1 0,0 0)
+shape	ST_AsText(ST_Simplify(ST_GeomFromText('LINESTRING(0 0,1 0)'), 0))	LINESTRING(0 0,1 0)

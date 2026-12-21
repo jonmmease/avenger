@@ -23,7 +23,7 @@ use datafusion::{
 use geo::{Centroid, Distance, Euclidean, Intersects};
 
 use super::{
-    access, build, edit, intersection, text,
+    access, build, check, derive, edit, intersection, lines, relate, text,
     wkb::{self, apart, Boxes, Header, LINE, POINT},
 };
 use crate::library::{error::value_err, form::geometry_field, Call, CallError};
@@ -322,6 +322,93 @@ static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
             Out::Geometry,
             edit::st_segmentize,
         ),
+        kernel("$st_relate", &[&[G, G]], Out::Text, relate::st_relate),
+        kernel(
+            "$st_relate_match",
+            &[&[G, G, DataType::Utf8View]],
+            Out::Bool,
+            relate::st_relate,
+        ),
+        kernel("$st_contains", &[&[G, G]], Out::Bool, relate::st_contains),
+        kernel("$st_within", &[&[G, G]], Out::Bool, relate::st_within),
+        kernel("$st_covers", &[&[G, G]], Out::Bool, relate::st_covers),
+        kernel("$st_coveredby", &[&[G, G]], Out::Bool, relate::st_coveredby),
+        kernel("$st_touches", &[&[G, G]], Out::Bool, relate::st_touches),
+        kernel("$st_crosses", &[&[G, G]], Out::Bool, relate::st_crosses),
+        kernel("$st_overlaps", &[&[G, G]], Out::Bool, relate::st_overlaps),
+        kernel("$st_disjoint", &[&[G, G]], Out::Bool, relate::st_disjoint),
+        kernel("$st_equals", &[&[G, G]], Out::Bool, relate::st_equals),
+        kernel(
+            "$st_containsproperly",
+            &[&[G, G]],
+            Out::Bool,
+            relate::st_containsproperly,
+        ),
+        kernel("$st_distance", &[&[G, G]], Out::Float, relate::st_distance),
+        kernel(
+            "$st_convexhull",
+            &[&[G]],
+            Out::Geometry,
+            derive::st_convexhull,
+        ),
+        kernel(
+            "$st_orientedenvelope",
+            &[&[G]],
+            Out::Geometry,
+            derive::st_orientedenvelope,
+        ),
+        kernel(
+            "$st_pointonsurface",
+            &[&[G]],
+            Out::Geometry,
+            derive::st_pointonsurface,
+        ),
+        kernel(
+            "$st_delaunaytriangles",
+            &[&[G]],
+            Out::Geometry,
+            derive::st_delaunaytriangles,
+        ),
+        kernel(
+            "$st_simplify",
+            &[&[G, F]],
+            Out::Geometry,
+            lines::st_simplify,
+        ),
+        kernel(
+            "$st_buffer",
+            &[&[G, F], &[G, F, I], &[G, F, DataType::Utf8View]],
+            Out::Geometry,
+            derive::st_buffer,
+        ),
+        kernel("$st_union", &[&[G, G]], Out::Geometry, derive::st_union),
+        kernel(
+            "$st_difference",
+            &[&[G, G]],
+            Out::Geometry,
+            derive::st_difference,
+        ),
+        kernel(
+            "$st_symdifference",
+            &[&[G, G]],
+            Out::Geometry,
+            derive::st_symdifference,
+        ),
+        kernel("$st_isvalid", &[&[G]], Out::Bool, check::st_isvalid),
+        kernel("$st_issimple", &[&[G]], Out::Bool, check::st_issimple),
+        kernel("$st_isring", &[&[G]], Out::Bool, check::st_isring),
+        kernel(
+            "$st_lineinterpolatepoint",
+            &[&[G, F]],
+            Out::Geometry,
+            check::st_lineinterpolatepoint,
+        ),
+        kernel(
+            "$st_linelocatepoint",
+            &[&[G, G]],
+            Out::Float,
+            check::st_linelocatepoint,
+        ),
     ]
 });
 
@@ -396,7 +483,7 @@ pub(super) fn finite(geometry: &geo_types::Geometry) -> bool {
 }
 
 /// The geometry of `bytes` as a value of the `geo` crate, rejecting non-finite coordinates.
-fn value(bytes: &[u8]) -> Result<geo_types::Geometry> {
+pub(super) fn value(bytes: &[u8]) -> Result<geo_types::Geometry> {
     let geometry = wkb::value(bytes).map_or_else(unknown, Ok)?;
     if !finite(&geometry) {
         return non_finite();
