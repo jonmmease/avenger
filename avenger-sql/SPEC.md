@@ -885,7 +885,8 @@ contains `'red'` leaves it as `'red'`.
 | `disabled` | TRUE keeps the current value visible and skips the picker in keyboard navigation. |
 
 Click the field or press Enter or Space to open it. Tab and Shift+Tab move
-between controls. Arrows browse swatches. In palette-only mode, click or
+between controls. Arrows browse swatches. When a hex or field edit matches
+a swatch, keyboard navigation resumes from that swatch. In palette-only mode, click or
 press Enter or Space to select one. In custom mode, preview a swatch or
 drag horizontally for saturation and vertically for brightness. Use the
 hue rail to change the hue. On a short canvas, separate S and V rails

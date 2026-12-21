@@ -10048,5 +10048,18 @@ async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() 
         assert_eq!(scheduled(&graph, "ink").to_string(), "#ff000000");
         deliver_input(&graph, frame(&[apply("B")])).await.unwrap();
         assert_eq!(scheduled(&graph, "ink").to_string(), "#12345678");
+        // A typed palette color becomes the starting point for arrow navigation.
+        let right = Event {
+            key: Some("ArrowRight".into()),
+            focused: Some("picker.presets".into()),
+            ..row(types::KEY_PRESS, "presets", "C", None)
+        };
+        deliver_input(
+            &graph,
+            frame(&[open("C"), edit("C", "475569"), right, apply("C")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "ink").to_string(), "#94a3b8");
     }
 }

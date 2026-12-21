@@ -1107,8 +1107,9 @@ BEGIN
       fill => value(ink), stroke => '#64748b55', interactive => TRUE, id => 'chip',
       keys => ['pos']),
     mark_canvas_rect(x => left_x + 1, y => top_y + 1, width => 28, height => 28, corner_radius => 5,
-      fill => 'transparent', role => 'color-cursor', interactive => FALSE WHERE pos = draft.idx AND (NOT custom OR ink = draft.paint)),
-    mark_canvas_path(path => FORMAT('M%d %d l4 4 l8 -8', left_x + 9, top_y + 15), stroke_width => 2, interactive => FALSE,
+      fill => 'transparent', role => 'color-cursor', interactive => FALSE WHERE IF(custom, ink = draft.paint, pos = draft.idx)),
+    mark_canvas_path(path => FORMAT('M%d %d l4 4 l8 -8', left_x + 9, top_y + 15),
+      fill => 'transparent', stroke_width => 2, interactive => FALSE,
       stroke => value(IF(tone.a < 0.5 OR (tone.v > 0.8 AND (tone.s < 0.4 OR tone.h BETWEEN 40 AND 180)),
         '#0f172a', 'white')) WHERE ink = draft.paint)
   ) AS chart;
@@ -1219,12 +1220,15 @@ CREATE PRIVATE FUNCTION picker_edit<T, E>(d T, e E, colors ARRAY<STRING>, custom
       IF(ink IS NULL, REPLACE_FIELDS(d, e.action AS line, FALSE AS valid),
         REPLACE_FIELDS(d, ink AS paint, e.action AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv)))
     WHEN e.part = 'palette' THEN WITH(
+      -- A hex or field edit can select a different swatch. Resume there
+      -- when the user returns to the palette with the keyboard.
+      current_idx AS IF(custom, IFNULL(ARRAY_OFFSET(colors, d.paint), d.idx), d.idx),
       last_idx AS ARRAY_LENGTH(colors) - 1,
       pos AS GREATEST(0, LEAST(last_idx, CASE e.action
         WHEN 'click' THEN CAST(e.x AS INT64)
         WHEN 'Home' THEN 0 WHEN 'End' THEN last_idx
-        WHEN 'ArrowLeft' THEN d.idx - 1 WHEN 'ArrowRight' THEN d.idx + 1
-        WHEN 'ArrowUp' THEN d.idx - 8 WHEN 'ArrowDown' THEN d.idx + 8 ELSE d.idx END)),
+        WHEN 'ArrowLeft' THEN current_idx - 1 WHEN 'ArrowRight' THEN current_idx + 1
+        WHEN 'ArrowUp' THEN current_idx - 8 WHEN 'ArrowDown' THEN current_idx + 8 ELSE current_idx END)),
       ink AS colors[SAFE_OFFSET(pos)],
       IF(custom OR e.action IN ('click', 'Enter', 'Space'),
         REPLACE_FIELDS(d, pos AS idx, ink AS paint, ink AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv),
