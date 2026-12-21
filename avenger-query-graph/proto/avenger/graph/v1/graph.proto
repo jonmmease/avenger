@@ -280,10 +280,14 @@ message StreamFile {
     bytes schema = 5;
     RecognitionFile recognition = 6;
 }
+message PreviousColumn {
+    uint32 column = 1;
+    uint32 offset = 2;
+}
 message RecognitionFile {
     StreamPlanFile input = 1;
     StreamPlanFile predicates = 2;
-    repeated uint32 previous = 3;
+    repeated PreviousColumn previous = 3;
     repeated string labels = 4;
     bytes pattern = 5;
     StreamPlanFile measures = 6;

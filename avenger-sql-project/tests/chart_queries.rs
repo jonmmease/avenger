@@ -7853,6 +7853,99 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
     }
 }
 
+#[tokio::test]
+async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveries() {
+    use avenger_chart::events::{frame, types, Event};
+    // Exercises multiple offsets on the same column (`PREV(x, 1)` and `PREV(x, 3)`),
+    // completed mode (`PREV(x, 2)`), and chunk sizes n=1, n=2 (offset 1 <= n < max_offset 3),
+    // n=3 (n == offset), and full batch (n > max_offset).
+    let text = "CREATE EVENT STREAM echoed AS (
+        FROM avenger.events
+        |> WHERE type = 'cursor_moved'
+        |> SELECT CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
+            PATTERN (echo | step)
+            DEFINE
+                echo AS x = PREV(x, 3),
+                step AS x = PREV(x, 1) + 1
+        )
+    );
+    CREATE EVENT STREAM comp_echo AS (
+        FROM avenger.events
+        |> WHERE type = 'cursor_moved'
+        |> SELECT CAST(px AS INT64) AS x
+        |> MATCH_RECOGNIZE(
+            MEASURES FIRST(x) AS fx, COUNT(*) AS n
+            PATTERN (hit)
+            DEFINE hit AS x = PREV(x, 2)
+        )
+    );
+    CREATE TABLE seen (id INT64, x INT64, label INT64) OPTIONS(every='frame') AS (
+        FROM avenger.previous.seen
+        |> UNION ALL (
+            FROM NEW_EVENTS(echoed)
+            |> SELECT seq, x, CASE phase WHEN 'echo' THEN 1 ELSE 2 END
+        )
+    );
+    CREATE TABLE comp_seen (id INT64, fx INT64, n INT64) OPTIONS(every='frame') AS (
+        FROM avenger.previous.comp_seen
+        |> UNION ALL (FROM NEW_EVENTS(comp_echo) |> SELECT seq, fx, n)
+    );
+    FROM seen
+    |> EXTEND (FROM comp_seen |> AGGREGATE COUNT(*)) AS comp_hits
+    |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let xs = [10.0, 11.0, 20.0, 10.0, 11.0, 12.0, 10.0, 12.0];
+    let mk = |px: f64| Event {
+        ty: types::CURSOR_MOVED.into(),
+        px: Some(px),
+        ..Event::default()
+    };
+    // Rows:
+    // 0: 10 (p1=NULL, p2=NULL, p3=NULL)
+    // 1: 11 (p1=10 -> step=2)
+    // 2: 20 (p1=11, p2=10, p3=NULL)
+    // 3: 10 (p1=20, p2=11, p3=10 -> echo=1)
+    // 4: 11 (p1=10 -> step, p3=11 -> echo=1 wins priority)
+    // 5: 12 (p1=11 -> step=2, p2=10, p3=20)
+    // 6: 10 (p1=12, p2=11, p3=10 -> echo=1)
+    // 7: 12 (p1=10, p2=12 -> comp_echo hit #1, p3=11)
+    let expected = table(
+        "id,x,label,comp_hits",
+        &["1,11,2,1", "2,10,1,1", "3,11,1,1", "4,12,2,1", "5,10,1,1"],
+    );
+    for chunks in [
+        vec![xs.as_slice()],                              // full batch (n > max_offset)
+        xs.chunks(1).collect(),                           // single-row deliveries (n < offset)
+        vec![&xs[0..2], &xs[2..4], &xs[4..7], &xs[7..8]], // n=2 (offset 1 <= n < max_offset 3) & n=3 (n == offset)
+    ] {
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        tick(&graph, 0).await;
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            let events: Vec<_> = chunk.iter().copied().map(mk).collect();
+            graph
+                .update(
+                    vec![frame(&events)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            tick(&graph, i as u64 + 1).await;
+        }
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(first_rows(&graph).await, expected);
+    }
+}
+
 // Run with cargo test --release -p avenger-sql-project --test chart_queries
 // event_stream_controls -- --ignored --nocapture
 #[tokio::test]
