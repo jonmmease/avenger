@@ -3999,6 +3999,25 @@ impl Pass<'_> {
                 Some(_) => NullTreatment::IgnoreNulls,
                 None => NullTreatment::RespectNulls,
             });
+        if function.kind == library::FunctionKind::Aggregate
+            && self.mr_frame().is_some_and(|frame| {
+                frame.stream && frame.clause == super::match_recognize::Clause::Measures
+            })
+            && (distinct
+                || null_treatment.is_some()
+                || list.as_ref().is_some_and(|list| {
+                    list.call_where().is_some()
+                        || list.order_by().is_some()
+                        || list.having_clause().is_some()
+                        || list.call_limit().is_some()
+                }))
+        {
+            self.error(
+                range,
+                "Use FIRST, LAST, COUNT, COUNTIF, MIN, MAX, SUM or AVG without modifiers in stream measures.",
+            );
+            return None;
+        }
         if null_treatment.is_some() && !clauses.null_treatment {
             self.error(
                 range,

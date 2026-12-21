@@ -93,20 +93,28 @@ impl Plans<'_> {
                         {
                             return Err(invalid("mutable stream function"))
                         }
-                        Expr::AggregateFunction(f)
-                            if !aggregate
-                                || !matches!(
-                                    f.func.name().to_ascii_lowercase().as_str(),
-                                    "first_value"
-                                        | "last_value"
-                                        | "min"
-                                        | "max"
-                                        | "count"
-                                        | "first"
-                                        | "last"
-                                ) =>
-                        {
-                            return Err(invalid("invalid measure"))
+                        Expr::AggregateFunction(f) => {
+                            let name = f.func.name().to_ascii_lowercase();
+                            let allowed_name = matches!(
+                                name.as_str(),
+                                "first_value"
+                                    | "last_value"
+                                    | "min"
+                                    | "max"
+                                    | "count"
+                                    | "sum"
+                                    | "avg"
+                                    | "first"
+                                    | "last"
+                            );
+                            let ordered_ok = matches!(
+                                name.as_str(),
+                                "first_value" | "last_value" | "first" | "last"
+                            ) || (f.params.order_by.is_empty()
+                                && f.params.null_treatment.is_none());
+                            if !aggregate || !allowed_name || f.params.distinct || !ordered_ok {
+                                return Err(invalid("invalid measure"));
+                            }
                         }
                         Expr::Placeholder(_)
                         | Expr::ScalarVariable(..)
@@ -517,6 +525,89 @@ mod tests {
             assert!(
                 decode(&[bad], &readers, Some(&log), &state).is_err(),
                 "expected invalid RecognitionFile to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_rejects_disallowed_measure_aggregates_and_modifiers() {
+        use datafusion::{
+            functions_aggregate::{average::avg_udaf, first_last::first_value_udaf, sum::sum_udaf},
+            logical_expr::{
+                expr::{AggregateFunction, AggregateFunctionParams, NullTreatment},
+                SortExpr,
+            },
+        };
+        let ctx = datafusion::prelude::SessionContext::new();
+        let state = ctx.state();
+        let codec = Plans(&state);
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("m", DataType::Int64, false),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let plan_with = |agg: AggregateFunction| {
+            let scan = LogicalPlanBuilder::scan(
+                "t",
+                provider_as_source(Arc::new(EmptyTable::new(schema.clone()))),
+                None,
+            )
+            .unwrap()
+            .aggregate(vec![col("m")], vec![Expr::AggregateFunction(agg)])
+            .unwrap()
+            .build()
+            .unwrap();
+            codec.encode(&scan).unwrap()
+        };
+
+        // Allowed: SUM(x), AVG(x), FIRST_VALUE(x ORDER BY m IGNORE NULLS)
+        for ok_agg in [
+            AggregateFunction::new_udf(sum_udaf(), vec![col("x")], false, None, vec![], None),
+            AggregateFunction::new_udf(avg_udaf(), vec![col("x")], false, None, vec![], None),
+            AggregateFunction {
+                func: first_value_udaf(),
+                params: AggregateFunctionParams {
+                    args: vec![col("x")],
+                    distinct: false,
+                    filter: None,
+                    order_by: vec![SortExpr::new(col("m"), true, true)],
+                    null_treatment: Some(NullTreatment::IgnoreNulls),
+                },
+            },
+        ] {
+            assert!(codec.decode(Some(&plan_with(ok_agg)), true).is_ok());
+        }
+
+        // Rejected: SUM(DISTINCT x), SUM(x ORDER BY m), SUM(x IGNORE NULLS), FIRST_VALUE(DISTINCT x)
+        for bad_agg in [
+            AggregateFunction::new_udf(sum_udaf(), vec![col("x")], true, None, vec![], None),
+            AggregateFunction::new_udf(
+                sum_udaf(),
+                vec![col("x")],
+                false,
+                None,
+                vec![SortExpr::new(col("m"), true, true)],
+                None,
+            ),
+            AggregateFunction::new_udf(
+                sum_udaf(),
+                vec![col("x")],
+                false,
+                None,
+                vec![],
+                Some(NullTreatment::IgnoreNulls),
+            ),
+            AggregateFunction::new_udf(
+                first_value_udaf(),
+                vec![col("x")],
+                true,
+                None,
+                vec![SortExpr::new(col("m"), true, true)],
+                Some(NullTreatment::IgnoreNulls),
+            ),
+        ] {
+            assert!(
+                codec.decode(Some(&plan_with(bad_agg)), true).is_err(),
+                "expected invalid stream measure aggregate to be rejected"
             );
         }
     }
