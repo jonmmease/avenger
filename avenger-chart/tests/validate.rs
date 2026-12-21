@@ -1504,14 +1504,7 @@ fn with_widget(
     values: Vec<ArrayRef>,
 ) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
     let mut parts = base();
-    let initial = match &widget.kind {
-        Some(proto::widget::Kind::RangeSlider(_)) => low_high(one(0.0), one(1.0)),
-        Some(proto::widget::Kind::Radio(_)) => {
-            Arc::new(StringArray::from(vec!["Japan"])) as ArrayRef
-        }
-        Some(proto::widget::Kind::Checkboxes(_)) => values[0].clone(),
-        _ => one(1.0),
-    };
+    let initial = Arc::new(StringArray::from(vec!["hello"])) as ArrayRef;
     parts.0.variables = vec![variable("filters", values.len() as u32)];
     plot_mut(&mut parts.0).controls = vec![leaf(widget)];
     parts.2 = values;
@@ -1529,27 +1522,11 @@ fn widget(kind: proto::widget::Kind) -> proto::Widget {
     widget
 }
 
-fn explicit_domain(index: u32) -> Option<proto::WidgetDomain> {
-    Some(proto::WidgetDomain {
-        domain: Some(proto::widget_domain::Domain::Explicit(ValueRef { index })),
-    })
-}
-
-/// A slider over the explicit domain of value 0, with the step of value `step`.
-fn slider(step: Option<u32>) -> proto::widget::Kind {
-    proto::widget::Kind::Slider(proto::SliderWidget {
-        domain: explicit_domain(0),
-        step: step.map(|index| ValueRef { index }),
-        ..Default::default()
-    })
+fn text_input() -> proto::widget::Kind {
+    proto::widget::Kind::TextInput(proto::TextInputWidget::default())
 }
 
 const WIDGET: &str = "root.plot.controls[0]";
-
-/// The ends of a slider's domain.
-fn ends() -> ArrayRef {
-    floats(vec![0.0, 10.0])
-}
 
 fn one(value: f64) -> ArrayRef {
     Arc::new(Float64Array::from(vec![value]))
@@ -1557,11 +1534,11 @@ fn one(value: f64) -> ArrayRef {
 
 #[test]
 fn a_widget_names_its_variable_and_its_kind() {
-    let valid = || widget(slider(None));
+    let valid = || widget(text_input());
     let mut kindless = valid();
     kindless.kind = None;
     invalid(
-        with_widget(kindless, vec![ends()]),
+        with_widget(kindless, vec![]),
         &format!("{WIDGET}.widget.widget"),
         "`kind` is required",
     );
@@ -1569,9 +1546,9 @@ fn a_widget_names_its_variable_and_its_kind() {
 
 #[test]
 fn a_widget_without_an_id_takes_the_name_of_its_variable() {
-    let mut keyless = widget(slider(None));
+    let mut keyless = widget(text_input());
     keyless.id.clear();
-    let chart = read(with_widget(keyless, vec![ends()])).unwrap();
+    let chart = read(with_widget(keyless, vec![])).unwrap();
     let mut message = chart.message().clone();
     assert!(
         matches!(&plot_mut(&mut message).controls[0].node,Some(proto::node::Node::Widget(w)) if w.widget.as_ref().unwrap().id=="filters")
@@ -1581,11 +1558,11 @@ fn a_widget_without_an_id_takes_the_name_of_its_variable() {
 #[test]
 fn two_widgets_of_one_variable_without_ids_in_one_plot_fail_at_the_default_id() {
     let keyless = || {
-        let mut keyless = widget(slider(None));
+        let mut keyless = widget(text_input());
         keyless.id.clear();
         keyless
     };
-    let mut parts = with_widget(keyless(), vec![ends()]);
+    let mut parts = with_widget(keyless(), vec![]);
     plot_mut(&mut parts.0).controls.push(leaf(keyless()));
     let error = read(parts).unwrap_err().to_string();
     assert!(
@@ -1594,93 +1571,6 @@ fn two_widgets_of_one_variable_without_ids_in_one_plot_fail_at_the_default_id() 
             && error.contains("`filters` is the default id of a widget of the variable `filters`")
             && error.contains("give each widget an explicit `id`"),
         "{error}"
-    );
-}
-
-#[test]
-fn a_widget_domain_fits_its_kind() {
-    let slider_path = format!("{WIDGET}.slider");
-    let mut no_domain = widget(slider(None));
-    if let Some(proto::widget::Kind::Slider(slider)) = no_domain.kind.as_mut() {
-        slider.domain = None;
-    }
-    invalid(
-        with_widget(no_domain, vec![]),
-        &format!("{WIDGET}.widget.widget.slider.domain"),
-        "`domain` is required",
-    );
-    let range = |values: ArrayRef| {
-        with_widget(
-            widget(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
-                domain: explicit_domain(0),
-                ..Default::default()
-            })),
-            vec![values],
-        )
-    };
-    invalid(
-        range(floats(vec![10.0, 0.0])),
-        &format!("{WIDGET}.range_slider.domain.explicit"),
-        "ascending order",
-    );
-    invalid(
-        range(floats(vec![1.0, 2.0, 3.0])),
-        &format!("{WIDGET}.range_slider.domain.explicit"),
-        "two ends",
-    );
-    let items = with_widget(
-        widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        })),
-        vec![floats(vec![])],
-    );
-    invalid(
-        items,
-        &format!("{WIDGET}.checkboxes.domain.explicit"),
-        "one or more",
-    );
-    let mut fit = widget(slider(None));
-    if let Some(proto::widget::Kind::Slider(slider)) = fit.kind.as_mut() {
-        slider.domain = Some(proto::WidgetDomain {
-            domain: Some(proto::widget_domain::Domain::Summary(
-                proto::WidgetSummaryDomain {
-                    values: Some(ValueRef { index: 0 }),
-                    sort: Some(proto::widget_summary_domain::Sort::Direction(
-                        proto::CategorySort::Ascending as i32,
-                    )),
-                    ..Default::default()
-                },
-            )),
-        });
-    }
-    invalid(
-        with_widget(fit, vec![ends()]),
-        &format!("{slider_path}.domain.summary.sort"),
-        "fits as an interval",
-    );
-    // A slider runs over numbers, dates, or timestamps, which its domain holds.
-    let texts = list_value(Arc::new(StringArray::from(vec!["x", "y"])));
-    invalid(
-        with_widget(widget(slider(None)), vec![texts]),
-        &format!("{slider_path}.domain"),
-        "numbers, dates, or timestamps",
-    );
-}
-
-#[test]
-fn a_slider_step_is_positive() {
-    let step = format!("{WIDGET}.slider.step");
-    invalid(
-        with_widget(widget(slider(Some(1))), vec![ends(), one(0.0)]),
-        &step,
-        "more than 0",
-    );
-    let duration: ArrayRef = Arc::new(arrow::array::DurationSecondArray::from(vec![60]));
-    invalid(
-        with_widget(widget(slider(Some(1))), vec![ends(), duration]),
-        &step,
-        "a number for a domain of numbers",
     );
 }
 
@@ -1708,78 +1598,17 @@ fn table_free(
 
 const LEAF_WIDGET: &str = "root.concat.children[0].widget.widget";
 
-fn summary_domain(index: u32) -> Option<proto::WidgetDomain> {
-    Some(proto::WidgetDomain {
-        domain: Some(proto::widget_domain::Domain::Summary(
-            proto::WidgetSummaryDomain {
-                values: Some(ValueRef { index }),
-                ..Default::default()
-            },
-        )),
-    })
-}
-
-/// A widget of a plot or of a leaf reads no table: its domain is explicit or a summary, and its
-/// column is a name that no table needs to hold.
+/// A widget of a plot or of a leaf reads no table.
 #[test]
 fn a_widget_reads_no_table() {
-    let texts = |values: &[&str]| list_value(Arc::new(StringArray::from(values.to_vec())));
     for leaf in [false, true] {
         let at = if leaf { LEAF_WIDGET } else { WIDGET };
-        let kinds = [
-            (
-                proto::widget::Kind::Slider(proto::SliderWidget {
-                    domain: explicit_domain(0),
-                    ..Default::default()
-                }),
-                vec![floats(vec![0.0, 10.0])],
-            ),
-            (
-                proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
-                    domain: summary_domain(0),
-                    ..Default::default()
-                }),
-                vec![floats(vec![3.0, 1.0, 7.0])],
-            ),
-            (
-                proto::widget::Kind::Radio(proto::RadioWidget {
-                    domain: explicit_domain(0),
-                    ..Default::default()
-                }),
-                vec![texts(&["Europe", "Japan"])],
-            ),
-            (
-                proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-                    domain: summary_domain(0),
-                    ..Default::default()
-                }),
-                vec![texts(&["USA", "Japan", "USA"])],
-            ),
-        ];
-        for (kind, values) in kinds {
-            read(table_free(widget(kind), leaf, values)).unwrap();
-        }
-        // The domain alone gives the type of the values, which a slider runs over.
-        invalid(
-            table_free(
-                widget(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
-                    domain: summary_domain(0),
-                    ..Default::default()
-                })),
-                leaf,
-                vec![texts(&["a", "b"])],
-            ),
-            &format!("{at}.range_slider.domain"),
-            "numbers, dates, or timestamps",
-        );
-        let mut unknown = widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        }));
+        read(table_free(widget(text_input()), leaf, vec![])).unwrap();
+        let mut unknown = widget(text_input());
         *target_mut(&mut unknown) = "brush".into();
         invalid(
-            table_free(unknown, leaf, vec![texts(&["USA"])]),
-            &format!("{at}.checkboxes.variable"),
+            table_free(unknown, leaf, vec![]),
+            &format!("{at}.text_input.variable"),
             "no variable `brush`",
         );
     }
@@ -1788,14 +1617,9 @@ fn a_widget_reads_no_table() {
 /// A plot declares an id at most once among its widgets.
 #[test]
 fn a_plot_declares_the_id_of_a_widget_once() {
-    let checkboxes = || {
-        widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        }))
-    };
-    let mut parts = table_free(checkboxes(), false, vec![floats(vec![1.0, 2.0])]);
-    plot_mut(&mut parts.0).controls.push(leaf(checkboxes()));
+    let field = || widget(text_input());
+    let mut parts = table_free(field(), false, vec![]);
+    plot_mut(&mut parts.0).controls.push(leaf(field()));
     invalid(
         parts,
         "root.plot.controls[1].id",
@@ -1806,12 +1630,12 @@ fn a_plot_declares_the_id_of_a_widget_once() {
 /// The width of a widget is more than 0, and a widget leaf has its widget.
 #[test]
 fn a_widget_width_is_positive_and_a_leaf_has_a_widget() {
-    let mut wide = widget(slider(None));
+    let mut wide = widget(text_input());
     wide.width = Some(240.0);
-    read(with_widget(wide.clone(), vec![ends()])).unwrap();
+    read(with_widget(wide.clone(), vec![])).unwrap();
     wide.width = Some(0.0);
     invalid(
-        with_widget(wide, vec![ends()]),
+        with_widget(wide, vec![]),
         &format!("{WIDGET}.width"),
         "more than 0",
     );
@@ -1827,18 +1651,12 @@ fn a_widget_width_is_positive_and_a_leaf_has_a_widget() {
 /// A chart whose root is a widget leaf holds no table.
 #[test]
 fn a_chart_of_one_widget_leaf_reads() {
-    let mut message = chart(leaf(widget(proto::widget::Kind::Radio(
-        proto::RadioWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        },
-    ))));
-    message.variables = vec![variable("filters", 1)];
-    let items = list_value(Arc::new(StringArray::from(vec!["Europe", "Japan"])));
+    let mut message = chart(leaf(widget(text_input())));
+    message.variables = vec![variable("filters", 0)];
     let chart = read((
         message,
         vec![],
-        vec![items, Arc::new(StringArray::from(vec!["Japan"]))],
+        vec![Arc::new(StringArray::from(vec!["Japan"]))],
     ))
     .unwrap();
     assert!(chart.tables().is_empty());
@@ -1861,109 +1679,24 @@ fn with_variable(
     parts
 }
 
-/// The fields `low` and `high` of a range slider's variable.
-fn low_high(low: ArrayRef, high: ArrayRef) -> ArrayRef {
-    Arc::new(arrow::array::StructArray::from(vec![
-        (
-            Arc::new(Field::new("low", low.data_type().clone(), true)),
-            low,
-        ),
-        (
-            Arc::new(Field::new("high", high.data_type().clone(), true)),
-            high,
-        ),
-    ]))
-}
-
-/// Each kind sets a variable whose initial value has the type of the kind's value, which can be
-/// null.
+/// A text input sets a non-null single-line string variable.
 #[test]
-fn each_kind_of_widget_sets_a_variable_of_its_type() {
-    let texts = |values: &[&str]| list_value(Arc::new(StringArray::from(values.to_vec())));
+fn text_input_sets_a_string_variable() {
     let text = |value: Option<&str>| Arc::new(StringArray::from(vec![value])) as ArrayRef;
-    let slider = || {
-        proto::widget::Kind::Slider(proto::SliderWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        })
-    };
-    let range = || {
-        proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
-            domain: summary_domain(0),
-            ..Default::default()
-        })
-    };
-    let radio = || {
-        proto::widget::Kind::Radio(proto::RadioWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        })
-    };
-    let checkboxes = || {
-        proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        })
-    };
-    let ends = || vec![floats(vec![0.0, 10.0])];
-    let origins = || vec![texts(&["Europe", "Japan"])];
-    let null: ArrayRef = Arc::new(Float64Array::from(vec![None::<f64>]));
-    let valid: Vec<(proto::widget::Kind, Vec<ArrayRef>, ArrayRef)> = vec![
-        (slider(), ends(), one(4.0)),
-        (slider(), ends(), null),
-        (range(), ends(), low_high(one(2.0), one(8.0))),
-        (radio(), origins(), text(Some("Japan"))),
-        (radio(), origins(), text(None)),
-        (checkboxes(), origins(), texts(&["Japan"])),
-    ];
-    for (kind, values, initial) in valid {
-        let chart = read(with_variable(widget(kind), values, initial)).unwrap();
-        assert_eq!(chart.variables()[0].name, "level");
-        assert_eq!(chart.resolve().widgets[0].widget.variable(), Some("level"));
-    }
+    let chart = read(with_variable(
+        widget(text_input()),
+        vec![],
+        text(Some("Japan")),
+    ))
+    .unwrap();
+    assert_eq!(chart.variables()[0].name, "level");
+    assert_eq!(chart.resolve().widgets[0].widget.variable(), Some("level"));
 
-    let wrong: Vec<(proto::widget::Kind, &str, Vec<ArrayRef>, ArrayRef, &str)> = vec![
-        (
-            slider(),
-            "slider",
-            ends(),
-            text(Some("high")),
-            "a value of type Float64",
-        ),
-        (
-            range(),
-            "range_slider",
-            ends(),
-            one(2.0),
-            "a struct of the fields `low` and `high` of type Float64",
-        ),
-        (
-            range(),
-            "range_slider",
-            ends(),
-            low_high(one(2.0), text(Some("8"))),
-            "a struct of the fields `low` and `high`",
-        ),
-        (
-            radio(),
-            "radio",
-            origins(),
-            one(1.0),
-            "a value of type Utf8",
-        ),
-        (
-            checkboxes(),
-            "checkboxes",
-            origins(),
-            text(Some("Japan")),
-            "a list of Utf8",
-        ),
-    ];
-    for (kind, name, values, initial, reason) in wrong {
+    for bad in [one(1.0), text(None), text(Some("two\nlines"))] {
         invalid(
-            with_variable(widget(kind), values, initial),
-            &format!("{WIDGET}.{name}.variable"),
-            reason,
+            with_variable(widget(text_input()), vec![], bad),
+            &format!("{WIDGET}.text_input"),
+            "non-null single-line STRING",
         );
     }
 }
@@ -1972,51 +1705,46 @@ fn each_kind_of_widget_sets_a_variable_of_its_type() {
 /// variables with one name are equal.
 #[test]
 fn the_variables_of_a_chart_are_keyed_by_name() {
-    let slider = || {
-        widget(proto::widget::Kind::Slider(proto::SliderWidget {
-            domain: explicit_domain(0),
-            ..Default::default()
-        }))
-    };
-    let ends = || vec![floats(vec![0.0, 10.0])];
-    let mut absent = with_variable(slider(), ends(), one(4.0));
+    let text = |value: &str| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+    let field = || widget(text_input());
+    let mut absent = with_variable(field(), vec![], text("four"));
     absent.0.variables.clear();
     invalid(
         absent,
-        &format!("{WIDGET}.slider.variable"),
+        &format!("{WIDGET}.text_input.variable"),
         "the chart has no variable `level`",
     );
-    let mut unnamed = with_variable(slider(), ends(), one(4.0));
+    let mut unnamed = with_variable(field(), vec![], text("four"));
     unnamed.0.variables[0].name.clear();
     invalid(unnamed, "variables[0].name", "`name` is required");
-    let mut unset = with_variable(slider(), ends(), one(4.0));
+    let mut unset = with_variable(field(), vec![], text("four"));
     unset.0.variables[0].initial = None;
     invalid(unset, "variables[0].initial", "`initial` is required");
-    let mut selection = with_variable(slider(), ends(), one(4.0));
+    let mut selection = with_variable(field(), vec![], text("four"));
     selection.0.selections = vec![Selection {
         name: "filters".into(),
         resolution: proto::SelectionResolution::Intersect as i32,
         ..Default::default()
     }];
-    selection.0.variables.push(variable("filters", 1));
+    selection.0.variables.push(variable("filters", 0));
     invalid(
         selection,
         "variables[1].name",
         "`filters` names a selection of the chart",
     );
     // Two variables with one name count as one when their values are equal.
-    let mut twice = with_variable(slider(), ends(), one(4.0));
-    twice.2.push(one(4.0));
-    twice.0.variables.push(variable("level", 2));
+    let mut twice = with_variable(field(), vec![], text("four"));
+    twice.2.push(text("four"));
+    twice.0.variables.push(variable("level", 1));
     let chart = read(twice).unwrap();
     assert_eq!(chart.variables().len(), 1);
-    let mut differ = with_variable(slider(), ends(), one(4.0));
-    differ.2.push(one(5.0));
-    differ.0.variables.push(variable("level", 2));
+    let mut differ = with_variable(field(), vec![], text("four"));
+    differ.2.push(text("five"));
+    differ.0.variables.push(variable("level", 1));
     invalid(differ, "variables", "two variables with the key");
     // The variables come in the order of their names.
-    let mut unordered = with_variable(slider(), ends(), one(4.0));
-    unordered.0.variables.push(variable("bins", 1));
+    let mut unordered = with_variable(field(), vec![], text("four"));
+    unordered.0.variables.push(variable("bins", 0));
     let chart = read(unordered).unwrap();
     let names: Vec<&str> = (chart.variables().iter())
         .map(|variable| variable.name.as_str())
@@ -2372,7 +2100,7 @@ fn a_value_step_fits_its_scale() {
 }
 
 #[test]
-fn facets_and_widgets_always_show_their_labels() {
+fn facets_always_show_their_labels() {
     let hidden = Some(proto::Labels {
         display: Some(false),
         ..Default::default()
@@ -2383,25 +2111,13 @@ fn facets_and_widgets_always_show_their_labels() {
     );
     concat_mut(&mut root).facet = Some(proto::Facet {
         column: "sex".to_string(),
-        labels: hidden.clone(),
+        labels: hidden,
         ..Default::default()
     });
     invalid(
         parts(root, strings(&["female"])),
         "root.concat.facet.labels.display",
         "a facet always shows its labels",
-    );
-    invalid(
-        with_widget(
-            widget(proto::widget::Kind::Radio(proto::RadioWidget {
-                domain: summary_domain(0),
-                labels: hidden,
-                ..Default::default()
-            })),
-            vec![floats(vec![3.0, 1.0])],
-        ),
-        &format!("{WIDGET}.radio.labels.display"),
-        "a widget always shows its labels",
     );
 }
 

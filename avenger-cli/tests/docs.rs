@@ -76,10 +76,7 @@ fn a_name_prints_the_page_of_its_function_or_its_constructors() {
         "{stdout}"
     );
     assert!(
-        stdout.contains(
-            "Builds `pin => pin(...)` in `scale(...)`, `pin => pin(...)` in `slider(...)`, \
-             `pin => pin(...)` in `range_slider(...)`."
-        ),
+        stdout.contains("Builds `pin => pin(...)` in `scale(...)`."),
         "{stdout}"
     );
     assert!(
@@ -263,10 +260,10 @@ fn style_entries_and_syntax_forms_have_pages() {
             );
         }
     }
-    let (status, stdout, _) = avenger(&here, &["docs", "avenger.native.range_slider.nice"]);
+    let (status, stdout, _) = avenger(&here, &["docs", "avenger.controls.text_input.placeholder"]);
     assert_eq!(status, 0);
     assert!(
-        stdout.contains("A parameter of `avenger.native.range_slider(...)`."),
+        stdout.contains("A parameter of `avenger.controls.text_input(...)`."),
         "{stdout}"
     );
     let (_, stdout, _) = avenger(&here, &["docs", "style:padding"]);
@@ -363,10 +360,7 @@ fn search_ranks_the_entries_and_names_an_alias() {
         .inspect(|r| assert_eq!(r["kind"], "widget", "{value}"))
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        widgets,
-        ["avenger.native.slider", "avenger.native.range_slider",]
-    );
+    assert!(widgets.is_empty(), "{widgets:?}");
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
     let names: Vec<&str> = (value["results"].as_array().unwrap().iter())
         .map(|r| r["name"].as_str().unwrap())

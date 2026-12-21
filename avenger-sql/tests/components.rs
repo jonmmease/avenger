@@ -450,20 +450,18 @@ fn tool_ids_are_unique_across_statements_ignoring_case() {
 
 #[test]
 fn widgets_and_components_share_a_control_id_scope() {
-    let widget = "FROM one_row |> AGGREGATE slider(&n,domain=>[1,3],id=>'pick') AS chart";
+    let widget = "FROM one_row |> SELECT text_input(&n, id=>'pick') AS chart";
     let component = "FROM one_row |> SELECT label_control(id=>'Pick') AS chart";
     for (first, second) in [(widget, component), (component, widget)] {
         let text = format!(
-            "DECLARE n INT64 DEFAULT 1; IMPORT MODULE avenger.native.slider;
+            "DECLARE n STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input;
             CREATE COMPONENT label_control() BEGIN
             FROM one_row |> AGGREGATE mark_text(text=>'label') AS chart; END;
             {first}; {second}"
         );
         let errors = pass::errors(&text);
         assert!(
-            errors
-                .iter()
-                .any(|(m, _)| m.contains("widget") && m.contains("component")),
+            errors.iter().any(|(m, _)| m.contains("component")),
             "{errors:?}"
         );
     }
@@ -471,12 +469,12 @@ fn widgets_and_components_share_a_control_id_scope() {
 
 #[test]
 fn a_widget_of_a_view_writes_the_target_of_its_instance() {
-    let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.native.slider;
-CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
-    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
+    let text = "DECLARE query STRING DEFAULT 'a';
+IMPORT MODULE avenger.controls.text_input;
+CREATE COMPONENT search_box(INOUT s STRING) BEGIN
+    FROM one_row |> SELECT text_input(&s) AS chart;
 END;
-FROM one_row |> SELECT bins_slider(&bins) AS chart";
+FROM one_row |> SELECT search_box(&query) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -486,17 +484,17 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
     let names: Vec<&str> = (analysis.widget_variables.iter())
         .map(|variable| variable.name.as_str())
         .collect();
-    assert_eq!(names, ["bins"]);
+    assert_eq!(names, ["query"]);
     // A widget of the view of a part of an instance writes the target of the instance.
-    let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.native.slider;
-CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
-    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
+    let text = "DECLARE query STRING DEFAULT 'a';
+IMPORT MODULE avenger.controls.text_input;
+CREATE COMPONENT search_box(INOUT s STRING) BEGIN
+    FROM one_row |> SELECT text_input(&s) AS chart;
 END;
-CREATE COMPONENT panel(INOUT n INT64) BEGIN
-    FROM one_row |> SELECT bins_slider(&n, id => 'a') AS chart;
+CREATE COMPONENT panel(INOUT s STRING) BEGIN
+    FROM one_row |> SELECT search_box(&s, id => 'a') AS chart;
 END;
-FROM one_row |> SELECT panel(&bins) AS chart";
+FROM one_row |> SELECT panel(&query) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -568,13 +566,13 @@ FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) A
 
 #[tokio::test]
 async fn the_widgets_of_two_instances_have_ids_of_their_own() {
-    let text = "DECLARE x INT64 DEFAULT 20;
-DECLARE y INT64 DEFAULT 20;
-IMPORT MODULE avenger.native.slider;
-CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
-    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5, id => 'knob') AS chart;
+    let text = "DECLARE x STRING DEFAULT 'a';
+DECLARE y STRING DEFAULT 'b';
+IMPORT MODULE avenger.controls.text_input;
+CREATE COMPONENT search_box(INOUT s STRING) BEGIN
+    FROM one_row |> SELECT text_input(&s, id => 'knob') AS chart;
 END;
-FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id => 'two')) AS chart";
+FROM one_row |> SELECT vconcat(search_box(&x, id => 'one'), search_box(&y, id => 'two')) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -589,7 +587,7 @@ FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id 
     let ids: Vec<String> = (chart.resolve().widgets.iter())
         .map(|widget| widget.id.clone())
         .collect();
-    assert_eq!(ids, ["one.knob", "two.knob"]);
+    assert_eq!(ids, ["one.knob.line", "two.knob.line"]);
 }
 
 /// A strip of the values of a column of the rows of the call, whose clicks count into its
@@ -1325,14 +1323,14 @@ FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
 
     // A component can still write a selection, but its nested widget needs a variable.
     let with_widget = "DECLARE f SELECTION;
-IMPORT MODULE avenger.native.range_slider;
-CREATE COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
-    FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
+IMPORT MODULE avenger.controls.text_input;
+CREATE COMPONENT text_ctl(INOUT sel SELECTION) BEGIN
+    FROM one_row |> SELECT text_input(&sel) AS chart;
 END;
-FROM penguins |> AGGREGATE range_ctl(&f, body_mass_g, id => 'm') AS controls";
+FROM penguins |> SELECT text_ctl(&f, id => 'm') AS controls";
     assert!(pass::errors(with_widget)
         .iter()
-        .any(|(reason, _)| reason.contains("edits a variable")));
+        .any(|(reason, _)| reason.contains("variable")));
 
     // 4) An invalid component body referencing an outer script selection does not record a bogus
     //    write that poisons the script's reads of that selection.
@@ -1702,7 +1700,7 @@ fn module_component_post_pass_checks_do_not_panic_and_report_at_script_call() {
     // `check_ids`, `check_variables`) on ranges whose byte offsets exceed the script's length.
     let padding = "-- ".to_string() + &"x".repeat(400) + "\n";
     let long_mod = format!(
-        "MODULE longmod;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.native.slider;\n{padding}\
+        "MODULE longmod;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\n{padding}\
 CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
     FROM penguins
     |> WHERE sel
@@ -1715,10 +1713,10 @@ CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
     FROM one_row |> SELECT text_input(&n, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
-    DECLARE flag FLOAT64;
+    DECLARE flag STRING DEFAULT '';
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [slider(&flag, domain => [0, 1], id => 'same')],
+        controls => [text_input(&flag, id => 'same')],
     ) AS chart;
 END;
 "
@@ -1763,7 +1761,7 @@ FROM one_row |> SELECT longmod.bad_id() AS chart";
     );
     assert!(a3.diagnostics[0]
         .message
-        .contains("names a mark and this widget"));
+        .contains("names a mark and this component"));
 
     // 4) Function/component name collision is scoped to the module:
     //    - same module: error
@@ -2509,7 +2507,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
             "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
         ),
         (
-            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.native.slider;\nCREATE COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
+            "DECLARE t STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nCREATE COMPONENT nudge(INOUT v STRING) BEGIN SET v = 'hi'; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => v, id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total STRING) BEGIN FROM one_row |> SELECT hconcat(nudge(&total, id => 'a'), text_input(&total, id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
             "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
         ),
     ];

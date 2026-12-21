@@ -512,22 +512,22 @@ end",
 fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
     let dir = project();
     fs::write(
-        dir.path().join("slider.av.sql"),
-        "DECLARE bins INT64 DEFAULT 20;
+        dir.path().join("input.av.sql"),
+        "DECLARE bins_text STRING DEFAULT '20';
+DECLARE bins INT64;
 DECLARE doubled INT64;
-IMPORT MODULE avenger.native.slider;
+IMPORT MODULE avenger.controls.text_input;
+SET bins = CAST(bins_text AS INT64);
 SET doubled = 2 * bins;
-FROM UNNEST([1]) |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;",
+FROM one_row |> SELECT text_input(&bins_text) AS controls;",
     )
     .unwrap();
     fs::write(
         dir.path().join("steps.txt"),
         "show variables
 log changes
-move 137 29
-down
-move 345 29
-up
+key Tab
+type \"45\"
 show variable bins
 show query FROM UNNEST([1]) |> SELECT bins AS seen, doubled",
     )
@@ -535,7 +535,7 @@ show query FROM UNNEST([1]) |> SELECT bins AS seen, doubled",
     let out = interact()
         .current_dir(dir.path())
         .args([
-            "slider.av.sql",
+            "input.av.sql",
             "--size",
             "400x300",
             "--json",
@@ -548,8 +548,11 @@ show query FROM UNNEST([1]) |> SELECT bins AS seen, doubled",
     assert!(out.status.success(), "{stdout}");
     let replies: Vec<_> = json_lines(&stdout).collect();
     assert_eq!(replies[0]["variables"]["bins"], 20);
-    let drag = replies.iter().find(|r| r["text"] == "move 345 29").unwrap();
-    assert_eq!(drag["variables"]["bins"], 45, "{stdout}");
+    let typed = replies
+        .iter()
+        .rfind(|r| r["text"] == "type \"45\"" && r["variables"]["bins"].is_number())
+        .unwrap();
+    assert_eq!(typed["variables"]["bins"], 45, "{stdout}");
     let mut reports = replies.iter().filter(|r| r["kind"] == "report").skip(1);
     assert_eq!(reports.next().unwrap()["variables"]["bins"], 45);
     let report = reports.next().unwrap();

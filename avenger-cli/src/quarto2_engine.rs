@@ -766,12 +766,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("avenger.toml"), "").unwrap();
         let path = root.path().join("page.av.qmd");
-        let text = "```{avenger-sql}\nIMPORT MODULE avenger.native.slider;
+        let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.text_input;
 DECLARE b SELECTION;
-DECLARE n INT64 DEFAULT 1;
-FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
+DECLARE n STRING DEFAULT '1';
+FROM one_row |> SELECT text_input(&n) AS control\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
-```{avenger-sql}\nSET b = x = n OPTIONS (id='pick')\n```\n";
+```{avenger-sql}\nSET b = x = CAST(n AS INT64) OPTIONS (id='pick')\n```\n";
         std::fs::write(&path, text).unwrap();
         let request = json!({"protocol":PROTOCOL,"document":path,"text":text,
             "projectDir":root.path(),"interactive":true,"colorSchemes":["light"],

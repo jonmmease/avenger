@@ -4822,10 +4822,6 @@ impl Pass<'_> {
                             }
                         }
                     }
-                    // The patterns of a widget's readout and labels format its column's values.
-                    if widget.is_some() && param_is(crate::functions::widget::COLUMN) {
-                        text_type = self.type_of(&expr, arg_scope);
-                    }
                     if position == 0 && (bit_aggregate || fname == "BIT_COUNT") {
                         if let Some(ast::Expr::Literal(lit)) = unparen(value.clone()) {
                             if let Some(s) = lit.string_value().filter(|s| s.is_ascii()) {

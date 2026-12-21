@@ -355,9 +355,11 @@ async fn native_refresh_uses_the_values_at_each_assignment() {
 async fn a_widget_can_reach_an_earlier_output_only_through_a_guard() {
     let (_root, project) = project().await;
     let text = "DECLARE picked SELECTION;
-        DECLARE least INT64 DEFAULT 1;
-        IMPORT MODULE avenger.native.slider;
-        FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;
+        DECLARE least_text STRING DEFAULT '1';
+        DECLARE least INT64;
+        IMPORT MODULE avenger.controls.text_input;
+        SET least = CAST(least_text AS INT64);
+        FROM one_row |> SELECT text_input(&least_text) AS controls;
         CREATE VIEW v AS (FROM UNNEST([1,2]) AS x |> WHERE picked);
         FROM v;
         SET picked = IF(least > 0, x = 1, NULL)";
@@ -468,10 +470,12 @@ async fn writer_graphs_keep_operands_lazy_and_merge_consecutive_contributions() 
 #[tokio::test]
 async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.native.slider;
+    let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION OPTIONS (resolution='global');
-        DECLARE least INT64 DEFAULT 1;
-        FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS control;
+        DECLARE least_text STRING DEFAULT '1';
+        DECLARE least INT64;
+        SET least = CAST(least_text AS INT64);
+        FROM one_row |> SELECT text_input(&least_text) AS control;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x;
         SET b = x >= least OPTIONS (id='cutoff')";
     let graphs = graphs(&p, text).await;
@@ -484,9 +488,9 @@ async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     )
     .unwrap();
     for graph in graphs {
-        assert!(graph.variable_reads().contains("least"));
+        assert!(graph.variable_reads().contains("least_text"));
         let empty = Map::new();
-        let vars = |n| Map::from([("least".into(), ScalarValue::Int64(Some(n)))]);
+        let vars = |n: i64| Map::from([("least_text".into(), ScalarValue::from(n.to_string()))]);
         let r = graph.run_candidate(&empty, &vars(2), None).await.unwrap();
         assert_eq!(result_ids(&r.batches[1]), [2, 3]);
         assert!(graph.accept(&r));
@@ -588,16 +592,16 @@ async fn an_operand_only_table_tracks_an_independent_selection() {
 #[tokio::test]
 async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.native.slider;
+    let text="IMPORT MODULE avenger.controls.text_input;
         DECLARE picked SELECTION;
         DECLARE n INT64 DEFAULT 0;
-        DECLARE divisor INT64 DEFAULT 1;
+        DECLARE divisor STRING DEFAULT '1';
         SET n = n + 1 OPTIONS (every='frame');
         SET picked = x = n;
-        FROM one_row |> AGGREGATE slider(&divisor,domain => [0,3]) AS widget;
-        FROM UNNEST([1,2,3]) AS x |> WHERE picked |> SELECT x, CAST(IF(divisor=0,'bad','1') AS INT64) AS checked";
+        FROM one_row |> SELECT text_input(&divisor) AS widget;
+        FROM UNNEST([1,2,3]) AS x |> WHERE picked |> SELECT x, CAST(IF(divisor='0','bad','1') AS INT64) AS checked";
     for graph in graphs(&p, text).await {
-        let vars = |n| Map::from([("divisor".into(), ScalarValue::Int64(Some(n)))]);
+        let vars = |n: i64| Map::from([("divisor".into(), ScalarValue::from(n.to_string()))]);
         assert!(graph
             .run_candidate(&Map::new(), &vars(0), None)
             .await
@@ -622,16 +626,16 @@ async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
 #[tokio::test]
 async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.native.slider;
+    let text="IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION;
-        DECLARE n INT64 DEFAULT 1;
-        FROM one_row |> AGGREGATE slider(&n,domain => [1,3]) AS widget;
-        SET b = x = n;
+        DECLARE n STRING DEFAULT '1';
+        FROM one_row |> SELECT text_input(&n) AS widget;
+        SET b = x = CAST(n AS INT64);
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     for graph in graphs(&p, text).await {
         let native = Map::new();
         let first = graph.run(&native, &Map::new(), None).await.unwrap();
-        let vars = Map::from([("n".to_owned(), ScalarValue::from(2i64))]);
+        let vars = Map::from([("n".to_owned(), ScalarValue::from("2"))]);
         for t in 0..2 {
             assert!(graph
                 .tick(Duration::from_millis(t), &native, &vars)
@@ -657,12 +661,12 @@ async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
 #[tokio::test]
 async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.native.slider;
+    let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION;
-        DECLARE delta INT64 DEFAULT 1;
+        DECLARE delta STRING DEFAULT '1';
         DECLARE sample FLOAT64 DEFAULT 0.0;
-        FROM one_row |> AGGREGATE slider(&delta,domain => [0,3]) AS widget;
-        SET sample = RAND() + delta;
+        FROM one_row |> SELECT text_input(&delta) AS widget;
+        SET sample = RAND() + CAST(delta AS INT64);
         SET b = x = sample;
         FROM one_row |> SELECT sample AS x |> WHERE b";
     let queries = outputs(&p, text).await.unwrap();
@@ -672,7 +676,7 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     assert_eq!(first[0].column(0), live[1][0].column(0));
     let (baked, decoded) = round_trip(&graph).await;
     for g in [graph, baked, decoded] {
-        let vars = Map::from([("delta".to_owned(), ScalarValue::from(2_i64))]);
+        let vars = Map::from([("delta".to_owned(), ScalarValue::from("2"))]);
         let pass = g.run_candidate(&Map::new(), &vars, None).await.unwrap();
         let avenger_selection::Condition::Set { values, .. } =
             &pass.selections()["b"][0].conditions[0]
@@ -706,13 +710,13 @@ async fn a_volatile_operand_runs_again_on_identical_inputs() {
 #[tokio::test]
 async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.native.slider;
+    let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION OPTIONS (resolution='union');
-        DECLARE n INT64 DEFAULT 1;
-        FROM one_row |> AGGREGATE slider(&n, domain => [0, 5]) AS control;
+        DECLARE n STRING DEFAULT '1';
+        FROM one_row |> SELECT text_input(&n) AS control;
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart;
         FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.2))) AS chart;
-        SET b = x = n OPTIONS (id='pick')";
+        SET b = x = CAST(n AS INT64) OPTIONS (id='pick')";
     let queries = outputs(&p, text).await.unwrap();
     let names: Vec<_> = queries.iter().map(|q| Some(q.shared_names())).collect();
     assert_eq!(crate::connected_queries(&names, 1), [0, 1, 2]);
@@ -732,16 +736,18 @@ async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
 async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
     let (_root, p) = project().await;
     // A through D in row order. Inspect the input to each histogram.
-    let head = "IMPORT MODULE avenger.native.slider;
+    let head = "IMPORT MODULE avenger.controls.text_input;
         DECLARE picked SELECTION OPTIONS (resolution='intersect');
-        DECLARE step_no INT64 DEFAULT 0;
+        DECLARE step_text STRING DEFAULT '0';
+        DECLARE step_no INT64;
         DECLARE upper_mass INT64;
         DECLARE on_mass BOOL;
         DECLARE on_fin BOOL;
+        SET step_no = CAST(step_text AS INT64);
         CREATE VIEW birds AS (
             FROM UNNEST([1,2,3,4]) AS i
             |> SELECT i, IF(i <= 2,4000,5000) AS grams, IF(i IN (1,3),200,215) AS mm);
-        FROM one_row |> AGGREGATE slider(&step_no, domain => [0,4]) AS control;
+        FROM one_row |> SELECT text_input(&step_text) AS control;
 ";
     let script = "
         SET picked = IF(step_no IN (0,2), grams BETWEEN 3500 AND 4500 - step_no * 600, NULL) OPTIONS (id='mass');
@@ -780,7 +786,7 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
             .iter()
             .enumerate()
             {
-                let vars = Map::from([("step_no".into(), ScalarValue::from(step as i64))]);
+                let vars = Map::from([("step_text".into(), ScalarValue::from(step.to_string()))]);
                 let rows = graph.run(&Map::new(), &vars, None).await.unwrap();
                 assert_eq!(
                     rows[rows.len() - 3..]
@@ -800,7 +806,7 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
         .unwrap();
     let (graph, pages) = ChartQuery::window_graph(&queries, 3).unwrap();
     for (step, want) in [(0, &[1][..]), (4, &[1]), (1, &[1, 3])] {
-        let vars = Map::from([("step_no".into(), ScalarValue::from(step as i64))]);
+        let vars = Map::from([("step_text".into(), ScalarValue::from(step.to_string()))]);
         let run = graph.run(&Map::new(), &vars, None).await;
         assert_eq!(run.is_err(), step == 4);
         let detail = pages[2]
@@ -1643,13 +1649,13 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
 #[tokio::test]
 async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.checkbox;
-    DECLARE minimum INT64 DEFAULT 500;
+    let text="IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.checkbox;
+    DECLARE minimum STRING DEFAULT '500';
     DECLARE enabled BOOL DEFAULT TRUE;
-    DECLARE unrelated INT64 DEFAULT 1;
+    DECLARE unrelated STRING DEFAULT '1';
     DECLARE picked SELECTION OPTIONS (resolution = 'global');
-    FROM one_row |> AGGREGATE layout(slider(&minimum,domain => [0,700]),checkbox(&enabled),slider(&unrelated,domain => [0,10])) AS controls;
-    SET picked = IF(enabled, x >= minimum, NULL) OPTIONS (id = 'cutoff');
+    FROM one_row |> SELECT layout(text_input(&minimum),checkbox(&enabled),text_input(&unrelated)) AS controls;
+    SET picked = IF(enabled, x >= CAST(minimum AS INT64), NULL) OPTIONS (id = 'cutoff');
     FROM UNNEST([400,500,600]) AS x |> WHERE picked |> SELECT x,unrelated |> ORDER BY x";
     for graph in graphs(&p, text).await {
         let native = Map::from([("picked".to_string(), vec![brush("native", "x", 400)])]);
@@ -1660,8 +1666,8 @@ async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
             (&native, 600, 2, "cutoff", vec![600]),
         ] {
             let vars = Map::from([
-                ("minimum".into(), ScalarValue::Int64(Some(minimum))),
-                ("unrelated".into(), ScalarValue::Int64(Some(other))),
+                ("minimum".into(), ScalarValue::from(minimum.to_string())),
+                ("unrelated".into(), ScalarValue::from(other.to_string())),
             ]);
             let run = graph.run_candidate(input, &vars, None).await.unwrap();
             assert_eq!(result_ids(&run.batches[1]), expected);

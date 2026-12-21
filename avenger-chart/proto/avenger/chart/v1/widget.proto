@@ -1,4 +1,4 @@
-// Chart widgets set variables or switch modes.
+// Chart widgets edit variables or display controlled text fields.
 
 syntax = "proto3";
 
@@ -6,18 +6,16 @@ package avenger.chart.v1;
 
 import "avenger/chart/v1/annotation.proto";
 import "avenger/chart/v1/element.proto";
-
-import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/value.proto";
 
-// A widget edits a variable or changes the active modes.
+// A widget edits a variable or renders a controlled single-line text input.
 //
 // A chart declares a widget in one of two places. A plot declares a widget in `Plot.controls`,
 // which draws in the guide area of the plot, with its legends. A `WidgetNode` is a leaf of the
 // tree whose content is one widget, which draws in a cell of its own.
 //
-// A widget reads no table. Its domain is explicit or a summary.
+// A widget reads no table.
 //
 // A widget has an id, and it draws in one place of its chart. A widget leaf holds its widget
 // alone: no other leaf and no plot declares the id of its widget. The plots of a chart can each
@@ -26,20 +24,18 @@ import "avenger/chart/v1/value.proto";
 // once, in the guide area of the innermost node that holds them all. The declarations of one
 // widget must agree, by the rule of `Scale`: their kinds, their targets, and the types of their
 // values are equal, an option that one sets and another leaves unset takes the set value, two
-// that both set are equal, and their classes join. Their domains are of one kind: summary
-// domains merge, and explicit domains must be equal.
+// that both set are equal, and their classes join.
 //
 // The id of a widget is in the one namespace of ids, as `Node` describes: it is the id of no
 // plot, layer, concat, wrap, or facet of the chart, and of no axis or legend. The declarations
 // of one widget on several plots are the one case of several declarations with one id.
 // A stylesheet selects the widget with `#id`.
 message Widget {
-  // Defaults to the name of the variable, mode group or toggle.
+  // Defaults to the name of the variable.
   string id = 1;
   // The title, Typst markup unless its syntax is plain, as for every `Title`. When unset, the
-  // title is the name of the variable as plain text. The title of a mode widget of a toggle is the toggle's label, as Typst markup,
-  // and a mode widget of a group has no title. An empty text keeps that title, and a title that
-  // does not show draws no title.
+  // title is the name of the variable as plain text. An empty text keeps that title, and a title
+  // that does not show draws no title.
   Title title = 2;
   // The side of the plot or the concat that the widget stands on, where it draws in a guide area.
   // When unset, the styles give it. A leaf draws in its cell, whatever the side.
@@ -53,15 +49,10 @@ message Widget {
   optional double width = 5;
 
   // The kind of the widget, with its options.
-  reserved 14;
-  reserved "checkbox";
+  reserved 10, 11, 12, 13, 14, 15;
+  reserved "slider", "range_slider", "radio", "checkboxes", "checkbox", "mode";
   oneof kind {
     option (avenger.chart.v1.required_oneof) = true;
-    SliderWidget slider = 10;
-    RangeSliderWidget range_slider = 11;
-    RadioWidget radio = 12;
-    CheckboxesWidget checkboxes = 13;
-    ModeWidget mode = 15;
     TextInputWidget text_input = 16;
   }
 }
@@ -75,130 +66,8 @@ message Variable {
   // not a conflict when their initial values are equal: they count as one variable, as the
   // variables of two charts that combine do.
   string name = 1 [(avenger.chart.v1.required) = true];
-  // The value before any gesture, a scalar whose Arrow type is the type of the variable, which
-  // the kind of the widgets that target the variable decides: the type of the domain of a slider,
-  // a struct of the fields `low` and `high` of the type of the domain of a range slider, the type
-  // of the items of a radio group, a list of the type of the items of a check box list, and a
-  // string for a text input. The value can be null, which no widget draws as a value: a slider
-  // draws its thumb at the start of its domain, a range slider its thumbs at the ends, a radio
-  // group no chosen item, and a check box list no checked item.
+  // The value before any gesture, a scalar whose Arrow type is the type of the variable.
   ValueRef initial = 2 [(avenger.chart.v1.required) = true];
-}
-
-// A slider with one thumb over its domain of numbers, dates, or timestamps.
-// The variable receives the value at the thumb, including either endpoint.
-message SliderWidget {
-  // What the widget writes.
-  string variable = 1 [(avenger.chart.v1.required) = true];
-  // The extent that the thumb runs over.
-  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
-  // The step between the values of the thumb: a number for a domain of numbers, or a duration for
-  // a domain of dates or timestamps, more than 0. Without a step the thumb moves continuously.
-  ValueRef step = 4;
-  // The readout of the thumb's value. When unset, the styles give the readout.
-  Labels readout = 5;
-}
-
-// A range slider sets a struct with low and high values in the domain type.
-message RangeSliderWidget {
-  // What the widget writes.
-  string variable = 1 [(avenger.chart.v1.required) = true];
-  // The extent that the thumbs run over.
-  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
-  // The step between the values of the thumbs, as for `SliderWidget.step`. When unset, the thumbs
-  // move continuously.
-  ValueRef step = 3;
-  // The readouts of the thumbs' values. When unset, the styles give the readouts.
-  Labels readout = 4;
-}
-
-// A radio group sets the chosen value or null when the user clears the choice.
-message RadioWidget {
-  // What the widget writes.
-  string variable = 1 [(avenger.chart.v1.required) = true];
-  // The items, in their order.
-  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
-  // The labels of the items. When unset, the styles give them.
-  Labels labels = 3;
-  // The label of an item before the others that clears the widget, such as `All regions`, as
-  // Typst markup, or empty for no such item. Choosing it sets the variable to null.
-  string clear_label = 4 [(avenger.chart.v1.markup) = true];
-}
-
-// A checkbox list writes the checked items in domain order.
-message CheckboxesWidget {
-  // What the widget writes.
-  string variable = 1 [(avenger.chart.v1.required) = true];
-  // The items, in their order.
-  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
-  // The labels of the items. When unset, the styles give them.
-  Labels labels = 3;
-}
-
-// A widget of the chart's modes, which turns them on and off and draws whether they are on. It
-// writes no clause and sets no variable, so it has no target and no domain. Copies of a mode
-// widget agree as copies of the other kinds do.
-message ModeWidget {
-  // The modes that the widget turns on and off.
-  oneof modes {
-    option (avenger.chart.v1.required_oneof) = true;
-    // The name of a group of `Chart.modes`, which the widget draws as a radio group of the group's
-    // modes, in their order, labeled with their labels.
-    string group = 1;
-    // The name of a toggle of `Chart.modes`, which the widget draws as a check box.
-    string toggle = 2;
-  }
-}
-
-// Where a widget's domain comes from: the extent of a slider's thumbs, or the items of a radio
-// group or a check box list. The values of each kind are in the type of the widget's column, and
-// the domain's type is the type of the widget's values, which a widget takes from its domain. A
-// widget domain does not depend on the size of the chart, so a renderer fits it once for each
-// chart.
-message WidgetDomain {
-  oneof domain {
-    option (avenger.chart.v1.required_oneof) = true;
-    // A list of the domain: the two ends of a slider, in ascending order, or the items of a radio
-    // group or a check box list, one or more, in their order.
-    ValueRef explicit = 1;
-    // Values that the widget fits, such as a summary of a column over all of the data. A producer
-    // that filters its rows by a predicate based on the widget's value summarizes the rows before the filter,
-    // because a summary of the filtered rows shrinks to the rows that the widget kept.
-    WidgetSummaryDomain summary = 2;
-  }
-}
-
-// A summary of the values that a widget's domain covers, and how the domain fits it. The fit
-// fields say how the domain fits the values, as the fit fields of a scale do: `zero`, `nice`,
-// `pin`, and `domain_empty` for a slider, whose domain is the extent of the values, with zero,
-// round ends, and its domain without values as they give them, and `sort` for a radio group or a
-// check box list, whose items are the distinct values in the order that it gives. A widget takes
-// the fit fields of its kind only. When they are unset, the fit of the widget's kind applies with
-// its defaults.
-message WidgetSummaryDomain {
-  // A list of values in the type of the column, in any order, with repeats: for a slider, such as
-  // the smallest and the largest value, and for a radio group or a check box list, the items.
-  ValueRef values = 1 [(avenger.chart.v1.required) = true];
-  // Whether the domain contains zero, as for `Scale.zero`. When unset, it does not.
-  optional bool zero = 2;
-  // Whether the domain has nice ends, as for `Scale.nice`.
-  oneof nice {
-    // As for `Scale.enabled`.
-    bool enabled = 3;
-    // As for `Scale.nice_count`.
-    double nice_count = 4;
-  }
-  // A value that the domain holds exactly, as for `Scale.pin`.
-  DomainPin pin = 5;
-  // The domain when there are no values, as for `Scale.domain_empty`.
-  ValueRef domain_empty = 6;
-  // The order of the items, as for `Scale.sort`.
-  oneof sort {
-    // As for `Scale.direction`.
-    CategorySort direction = 7 [(avenger.chart.v1.required) = true];
-    // As for `Scale.preferred`.
-    ValueRef preferred = 8;
-  }
 }
 
 // A single-line string editor. The draft belongs to the mounted control.

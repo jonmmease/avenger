@@ -784,7 +784,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("widgets.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.native.slider;\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins_text STRING DEFAULT '20';\nDECLARE bins INT64;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.controls.slider;\nSET bins = CAST(bins_text AS INT64);\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&bins_text) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -814,13 +814,13 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let read: Vec<String> = graph.variable_reads().into_iter().collect();
-    assert_eq!(read, ["bins"]);
+    assert_eq!(read, ["bins_text"]);
     let chart = |batches: &[arrow::array::RecordBatch]| {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
     let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(10_i64))]);
+    let moved = BTreeMap::from([("bins_text".to_string(), ScalarValue::from("10"))]);
     let moved = block(graph.run(&BTreeMap::new(), &moved, None));
     for (cell, follows) in [false, true, false, true, false].into_iter().enumerate() {
         let same = chart(&first[cell]) == chart(&moved[cell]);
@@ -859,7 +859,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let (_directory, root) = project();
     let document = root.join("ids.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power STRUCT<low INT64, high INT64>; DECLARE mpg STRUCT<low FLOAT64, high FLOAT64>;\nIMPORT MODULE avenger.native.range_slider;\nIMPORT MODULE vega_datasets; SET f = IF(power IS NOT NULL, Horsepower BETWEEN power.low AND power.high, NULL) OPTIONS (id='power_filter'); SET f = IF(mpg IS NOT NULL, Miles_per_Gallon BETWEEN mpg.low AND mpg.high, NULL) OPTIONS (id='mpg_filter'); FROM vega_datasets.cars |> AGGREGATE range_slider(&power, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(&mpg, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE origin_q STRING DEFAULT ''; DECLARE name_q STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; SET f = IF(origin_q != '', Origin = origin_q, NULL) OPTIONS (id='origin_filter'); SET f = IF(name_q != '', Name = name_q, NULL) OPTIONS (id='name_filter'); FROM one_row |> SELECT text_input(&origin_q) AS controls\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&name_q) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -886,7 +886,10 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
         };
         widget.id.clone()
     };
-    assert_eq!([widget(0), widget(1)], ["range_slider_1", "range_slider_2"]);
+    assert_eq!(
+        [widget(0), widget(1)],
+        ["text_input_1.line", "text_input_2.line"]
+    );
 }
 
 /// A slider beside the chart that reads its variable, in one cell: the slider has a `domain` and
@@ -901,7 +904,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("beside.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(slider(&bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins_text STRING DEFAULT '10';\nDECLARE bins INT64;\nIMPORT MODULE avenger.controls.text_input;\nSET bins = CAST(bins_text AS INT64);\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(text_input(&bins_text), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -924,7 +927,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
     let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(30_i64))]);
+    let moved = BTreeMap::from([("bins_text".to_string(), ScalarValue::from("30"))]);
     let moved = block(graph.run(&BTreeMap::new(), &moved, None));
     assert_ne!(chart(&first[0]), chart(&moved[0]));
 }
@@ -938,7 +941,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
     let document = root.join("sizes.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE slider(&narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE slider(&narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -1118,8 +1121,8 @@ fn a_static_document_keeps_its_charts_images_and_loads_no_runtime() {
 
 /// A document of each kind of widget, as a reader writes one: the widgets in one cell, a
 /// histogram that reads every variable, and a scatter whose title reads a `SET` of one.
-fn widgets_document(defaults: [&str; 5]) -> String {
-    let [bins, power, origins, cyl, by_origin] = defaults;
+fn widgets_document(defaults: [&str; 6]) -> String {
+    let [bins, power, origins, cyl, by_origin, search] = defaults;
     format!(
         "```{{avenger-sql}}\n\
          DECLARE bins INT64 DEFAULT {bins};\n\
@@ -1127,20 +1130,22 @@ fn widgets_document(defaults: [&str; 5]) -> String {
          DECLARE origins ARRAY<STRING> DEFAULT {origins};\n\
          DECLARE cyl INT64 DEFAULT {cyl};\n\
          DECLARE by_origin BOOL DEFAULT {by_origin};\n\
+         DECLARE search STRING DEFAULT {search};\n\
          DECLARE widest INT64;\n\
-         IMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n\
+         IMPORT MODULE avenger.controls.*;\n\
          SET widest = power.high - power.low;\n\
          IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
-           native.slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
-           native.range_slider(&power, Horsepower, id => 'power'),\n\
+           slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
+           range_slider(&power, Horsepower, id => 'power'),\n\
            checkboxes(&origins, Origin, id => 'origins'),\n\
            radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
-           radio(&by_origin, domain => [FALSE, TRUE], id => 'by_origin')) AS controls\n\
+           radio(&by_origin, domain => [FALSE, TRUE], id => 'by_origin'),\n\
+           text_input(&search, id => 'search')) AS controls\n\
          ```\n\n\
          ```{{avenger-sql}}\n\
          FROM vega_datasets.cars\n\
          |> WHERE Horsepower BETWEEN power.low AND power.high AND Origin IN UNNEST(origins)\n\
-              AND (cyl IS NULL OR Cylinders = cyl)\n\
+              AND (cyl IS NULL OR Cylinders = cyl) AND (search = '' OR Origin = search)\n\
          |> EXTEND IF(by_origin, Origin, 'All cars') AS color\n\
          |> AGGREGATE mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), \
          y => stack(COUNT(*)), fill => color ORDER BY MIN(Name)) AS chart\n\
@@ -1220,8 +1225,8 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
-/// The graph of the document `text`, as the engine writes its file for a page.
-fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+/// The published graph bytes of the document `text`, as the engine writes its file for a page.
+fn graph_bytes_of(root: &Path, text: &str) -> Vec<u8> {
     let document = root.join("every.av.qmd");
     std::fs::write(&document, "").unwrap();
     let mut interactive = request(&document, text);
@@ -1238,7 +1243,12 @@ fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartG
         .nth(1)
         .expect("an element of a graph");
     let graph = graph.split('"').next().unwrap();
-    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(graph)).unwrap();
+    std::fs::read(root.join("_avenger/published/graphs").join(graph)).unwrap()
+}
+
+/// The graph of the document `text`, as the engine writes its file for a page.
+fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let bytes = graph_bytes_of(root, text);
     let session = avenger_sql::bake::baked_session().unwrap();
     avenger_query_graph::chart_graph::ChartGraph::decode(&bytes, &session.state()).unwrap()
 }
@@ -1274,8 +1284,12 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         "['Europe', 'Japan', 'USA']",
         "NULL",
         "TRUE",
+        "''",
     ];
-    let graph = graph_of(&root, &widgets_document(first));
+    let first_bytes = graph_bytes_of(&root, &widgets_document(first));
+    let baked = avenger_sql::bake::baked_session().unwrap();
+    let graph =
+        avenger_query_graph::chart_graph::ChartGraph::decode(&first_bytes, &baked.state()).unwrap();
     let chart = |batches: &[arrow::array::RecordBatch]| {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
@@ -1283,16 +1297,12 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
     let mut evaluator = evaluator_of(controls);
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
-    // Each gesture, with the `DEFAULT` that gives its value: the place of the default among
-    // the document's, and its text.
-    let gestures = [
-        ("bins", WidgetValue::Number(30.0), 0, "30"),
-        ("power", WidgetValue::Range([70.0, 150.0]), 1, "(70, 150)"),
-    ];
+    // Each native widget gesture, with the `DEFAULT` that gives its value.
+    let gestures = [("search", WidgetValue::Text("Japan".into()), 5, "'Japan'")];
     for (name, value, place, default) in gestures {
         let evaluated = evaluator.evaluate(&host).unwrap();
         let widget = (evaluated.widgets.iter())
-            .find(|widget| widget.id == name)
+            .find(|widget| widget.id == name || widget.id == format!("{name}.line"))
             .unwrap_or_else(|| panic!("the widget `{name}` draws"));
         evaluator.write_widget(widget, &value);
         let reported = evaluator.variables()[name].clone();
@@ -1319,14 +1329,18 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         );
     }
 
-    // SQL choice controls receive keyboard input through the event stream.
+    // SQL controls receive keyboard input through the event stream.
     use avenger_chart::events::{frame, types, Event};
     for (id, place, default) in [
+        ("bins", 0, "5"),
+        ("power", 1, "(60, 230)"),
         ("cyl", 3, "3"),
         ("by_origin", 4, "FALSE"),
         ("origins", 2, "['Japan', 'USA']"),
     ] {
-        let graph = graph_of(&root, &widgets_document(first));
+        let graph =
+            avenger_query_graph::chart_graph::ChartGraph::decode(&first_bytes, &baked.state())
+                .unwrap();
         block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
         let key = |ty: &str, key: &str| Event {
             ty: ty.into(),
@@ -1334,13 +1348,14 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
             focused: Some(id.into()),
             ..Default::default()
         };
-        let keys = if id == "origins" {
-            vec![
+        let keys = match id {
+            "bins" => vec![key(types::KEY_PRESS, "ArrowLeft")],
+            "origins" => vec![
                 key(types::KEY_PRESS, "Space"),
                 key(types::KEY_RELEASE, "Space"),
-            ]
-        } else {
-            vec![key(types::KEY_PRESS, "ArrowRight")]
+            ],
+            "power" => vec![key(types::KEY_PRESS, "PageUp")],
+            _ => vec![key(types::KEY_PRESS, "ArrowRight")],
         };
         assert!(block(graph.update(
             vec![frame(&keys)],
@@ -1422,9 +1437,9 @@ fn a_cell_fails_only_for_the_errors_of_its_part() {
 fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
     let (_directory, root) = project();
     let cells = [
-        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart",
-        "SET least = 150;\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
-        "FROM vega_datasets.cars |> WHERE Horsepower >= least |> AGGREGATE COUNT(*) AS n",
+        "DECLARE least STRING DEFAULT '100';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS chart",
+        "SET least = '150';\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        "FROM vega_datasets.cars |> WHERE Horsepower >= CAST(least AS INT64) |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
     ];
     let ran = outcomes(&root, &cells_document(&cells));

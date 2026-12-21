@@ -70,7 +70,6 @@ pub(super) enum Owner {
     Set,
     Component,
     Tool,
-    Widget,
 }
 
 impl Owner {
@@ -81,7 +80,6 @@ impl Owner {
             Owner::Mark => "mark",
             Owner::Layer => "layer",
             Owner::Composition => "composition",
-            Owner::Widget => "widget",
             Owner::Set => "selection SET",
         }
     }
@@ -151,123 +149,6 @@ impl Pass<'_> {
                 "Use a bound of type {expected} in SET or convert the reader's column explicitly"
             ));
             break;
-        }
-    }
-
-    // Only a WHERE on the input of this exact call can shrink its fitted domain.
-    // A sibling's filter or a conditional mark encoding does not affect it.
-    fn check_widget_domains(
-        &mut self,
-        root: &SyntaxNode,
-        reads: &[Read],
-        statements: &[super::Statement],
-    ) {
-        if !self.variable_widgets.iter().any(|w| w.fitted) {
-            return;
-        }
-        // Share the graph's dependency analysis, including intermediate SETs.
-        let writers: Vec<_> = statements
-            .iter()
-            .enumerate()
-            .filter_map(|(at, statement)| {
-                let super::StatementPlan::Clause(writer) = &statement.plan else {
-                    return None;
-                };
-                let variables: std::collections::BTreeSet<_> = writer
-                    .plans()
-                    .flat_map(|plan| super::variable_reads(&statements[..at], plan))
-                    .collect();
-                Some((writer, variables))
-            })
-            .collect();
-        for widget in self.variable_widgets.iter().filter(|w| w.fitted) {
-            let (mut scope, mut call, mut statement) =
-                (widget.instance, widget.call, widget.statement);
-            loop {
-                let tree = match scope {
-                    Some(i) => self.instances[i].body.as_ref().map(|b| b.syntax()),
-                    None => Some(root),
-                };
-                let Some(tree) = tree else { break };
-                let filters = |range| filters_input(tree, call, range);
-                let script = self.model.names.iter().filter(|_| scope.is_none());
-                let local = self
-                    .instance_names
-                    .iter()
-                    .filter(|(index, _)| Some(*index) == scope)
-                    .map(|(_, name)| name);
-                let direct = script.chain(local).find(|usage| {
-                    matches!(&usage.definition, super::Definition::Variable { name, .. }
-                    if name == &widget.variable)
-                        && filters(usage.range)
-                });
-                let warning = direct.map(|u| (u.range, String::new())).or_else(|| {
-                    let inputs = reads.iter().filter(|r| {
-                        r.instance == scope
-                            && r.statement == statement
-                            && !r.restyle
-                            && filters(r.range)
-                    });
-                    for read in inputs {
-                        for (writer, variables) in &writers {
-                            if writer.selection != read.selection
-                                || !variables.contains(&widget.variable)
-                            {
-                                continue;
-                            }
-                            let excluded = read
-                                .excluded
-                                .iter()
-                                .chain(&read.partition_ids)
-                                .any(|(exclude, _)| self.excludes(exclude, &writer.id));
-                            if excluded {
-                                continue;
-                            }
-                            // The compiler qualifies local IDs at the call site.
-                            // Suggest an exclusion only when the ID is visible here.
-                            let local = match scope {
-                                None => Some(writer.id.as_str()),
-                                Some(i) => writer
-                                    .id
-                                    .strip_prefix(&self.instances[i].id)
-                                    .and_then(|s| s.strip_prefix('.')),
-                            };
-                            let hint = local.map_or_else(String::new, |id| {
-                                format!(" or add `exclude => '{id}'` to `selected`")
-                            });
-                            return Some((read.range, hint));
-                        }
-                    }
-                    None
-                });
-                if let Some((range, hint)) = warning {
-                    let name = &widget.variable;
-                    let message = format!(
-                        "This filter uses `{name}` to limit the rows that set its widget's domain. \
-                         Use unfiltered rows or supply a fixed `domain`{hint}."
-                    );
-                    let (at, message) = self.check_span(scope, range, message);
-                    self.warnings.push(Diagnostic::new(at, message));
-                    break;
-                }
-                // Only GROUP ROWS connects a component's own query to the
-                // input of its call. A fixed input inside the body is independent.
-                let Some(i) = scope else { break };
-                let Some(query) = query_of(tree, call) else {
-                    break;
-                };
-                let element = tree.covering_element(query);
-                if element
-                    .as_node()
-                    .and_then(|node| super::inputs::source(self, node))
-                    .is_none()
-                {
-                    break;
-                }
-                let caller = &self.instances[i];
-                let Some(index) = caller.statement else { break };
-                (scope, call, statement) = (caller.parent, caller.range(), index);
-            }
         }
     }
 
@@ -547,12 +428,7 @@ impl Pass<'_> {
             .is_none()
             .then(|| self.next_id(spec.name, range));
         let id = call.id.or_else(|| generated.clone());
-        let owner = if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
-            Owner::Component
-        } else {
-            Owner::Widget
-        };
-        self.owner_id(list, id.as_deref(), owner, range);
+        self.owner_id(list, id.as_deref(), Owner::Component, range);
         let kind = spec.kind;
         let Some((name, at)) = call.target else {
             return generated;
@@ -577,7 +453,6 @@ impl Pass<'_> {
                 variable,
                 id,
                 kind,
-                fitted: spec.has_column() && named(list, "domain").is_none(),
                 call: range,
                 target: at,
                 instance: self.instance,
@@ -677,20 +552,15 @@ impl Pass<'_> {
             let earlier = ids[..index].iter().find(|earlier| {
                 use Owner::*;
                 match (earlier.owner, later.owner) {
-                    (Component, Component | Tool)
-                    | (Tool, Component)
-                    | (Set, _)
-                    | (_, Set)
-                    | (Widget, Component | Tool | Widget)
-                    | (Component | Tool, Widget) => earlier.id.eq_ignore_ascii_case(&later.id),
-                    (Widget, _) | (_, Widget) => earlier.id == later.id,
+                    (Component, Component | Tool) | (Tool, Component) | (Set, _) | (_, Set) => {
+                        earlier.id.eq_ignore_ascii_case(&later.id)
+                    }
+                    (Component, _) | (_, Component) => earlier.id == later.id,
                     _ => false,
                 }
             });
             if let Some(earlier) = earlier {
-                if earlier.owner == later.owner
-                    && matches!(later.owner, Owner::Widget | Owner::Component)
-                {
+                if earlier.owner == Owner::Component && later.owner == Owner::Component {
                     let (at, message) = self.check_span(
                         later.instance,
                         later.at,
@@ -726,7 +596,6 @@ impl Pass<'_> {
         statements: &mut [super::Statement],
     ) {
         let reads = std::mem::take(&mut self.selection_reads);
-        self.check_widget_domains(root, &reads, statements);
         let mut writes = std::mem::take(&mut self.selection_writes);
         let mut clauses: Vec<_> = statements
             .iter_mut()
@@ -1034,43 +903,6 @@ impl Pass<'_> {
             }
         }
     }
-}
-
-/// Follow only the pipeline that feeds this widget, including a FROM
-/// subquery. A scalar subquery or a sibling conditional arm has its own rows.
-fn filters_input(tree: &SyntaxNode, call: TextRange, read: TextRange) -> bool {
-    if read.start() >= call.start() || !tree.text_range().contains_range(read) {
-        return false;
-    }
-    let element = tree.covering_element(read);
-    let Some(node) = element.as_node().cloned().or_else(|| element.parent()) else {
-        return false;
-    };
-    let mut filtered = false;
-    for ancestor in node.ancestors() {
-        if ast::PipeWhere::can_cast(ancestor.kind()) {
-            filtered = true;
-        }
-        if ast::Subpipeline::can_cast(ancestor.kind())
-            && !ancestor.text_range().contains_range(call)
-        {
-            return false;
-        }
-        if ast::Query::can_cast(ancestor.kind()) {
-            if ancestor.text_range().contains_range(call) {
-                return filtered && query_of(tree, call) == Some(ancestor.text_range());
-            }
-            if !ancestor
-                .ancestors()
-                .skip(1)
-                .find(|parent| !ast::ParenQuery::can_cast(parent.kind()))
-                .is_some_and(|parent| ast::SubquerySource::can_cast(parent.kind()))
-            {
-                return false;
-            }
-        }
-    }
-    false
 }
 
 /// The range of the innermost query of `root` that holds `range`.

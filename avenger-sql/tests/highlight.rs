@@ -138,9 +138,9 @@ fn avengers_functions_and_their_enum_values() {
 
 #[test]
 fn a_widget_and_its_target() {
-    let text = "DECLARE picks FLOAT64;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM penguins |> AGGREGATE slider(&picks, body_mass_g, \
+    let text = "DECLARE picks STRING DEFAULT '';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM penguins |> SELECT text_input(&picks, \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
     assert!(
@@ -149,7 +149,10 @@ fn a_widget_and_its_target() {
         analysis.diagnostics
     );
     let ranges = refined(text, &analysis);
-    assert_eq!(class(&ranges, "slider", 0), function(FunctionRole::Widget));
+    assert_eq!(
+        class(&ranges, "text_input", 0),
+        function(FunctionRole::Component)
+    );
     assert_eq!(class(&ranges, "picks", 1), name(NameRole::Variable));
     assert_eq!(class(&ranges, "'Mass'", 0), Highlight::String);
 }

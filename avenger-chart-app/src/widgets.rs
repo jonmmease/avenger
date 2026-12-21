@@ -8,15 +8,13 @@ use avenger_widgets::{WidgetList, Widgets};
 use crate::{
     focus::KeyboardFocus,
     state::{ChartAppState, ChartChange},
-    BRUSH_SCENE, TOOLTIP_SCENE, WIDGET_SCENE,
+    WIDGET_SCENE,
 };
 
 #[derive(Default)]
 pub(crate) struct WidgetControls {
     pub(crate) widgets: Vec<EvaluatedWidget>,
     pub(crate) list: WidgetList<ChartAppState>,
-    unsettled: Option<String>,
-    drag_start: Option<(String, arrow::array::ArrayRef)>,
     editors: crate::updates::Editors,
     drafts: std::collections::HashMap<String, (u64, String)>,
     pub(crate) pending: Option<crate::updates::Editors>,
@@ -90,30 +88,22 @@ impl WidgetControls {
 }
 
 fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
-    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle};
-
-    // All mode controls share WidgetTarget::Modes. Their specs name the actual modes.
-    a.target == b.target
-        && match (&a.spec, &b.spec) {
-            (ModeToggle { mode: a }, ModeToggle { mode: b }) => a == b,
-            (ModeGroup { modes: a, .. }, ModeGroup { modes: b, .. }) => a == b,
-            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
-        }
+    a.target == b.target && std::mem::discriminant(&a.spec) == std::mem::discriminant(&b.spec)
 }
 
-/// Bind the control to the variable or modes of the chart.
+/// Bind the control to the variable or controlled editor of the chart.
 fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
     let control = Control::new(
         widget,
         move |state: &ChartAppState| state.widget_value(index),
         move |state: &mut ChartAppState, value| {
             state
-                .write_widget(index, value, false)
+                .write_widget(index, value)
                 .unwrap_or_else(Rebuild::none)
         },
-        move |state: &mut ChartAppState, value| state.write_widget(index, value, true),
+        move |state: &mut ChartAppState, value| state.write_widget(index, value),
     );
-    let control = match control {
+    match control {
         Control::TextInput(input, _) if widget.editor.is_some() => Control::TextInput(
             input,
             Some(Box::new(move |state: &ChartAppState| {
@@ -121,33 +111,6 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
                 state.interaction.editor(line)
             })),
         ),
-        other => other,
-    };
-    let Some(name) = widget.variable() else {
-        return control;
-    };
-    let name = name.to_owned();
-    let save = move |state: &mut ChartAppState| {
-        state.controls.drag_start = state
-            .evaluator
-            .variables()
-            .get(&name)
-            .map(|v| (name.clone(), v.clone()));
-    };
-    let restore = move |state: &mut ChartAppState| {
-        if let Some((name, start)) = state.controls.drag_start.take() {
-            if state.controls.widgets[index].variable() == Some(&name)
-                && state.evaluator.set_variable(&name, start)
-            {
-                state.touch_variable(&name);
-                state.report(ChartChange::default());
-            }
-        }
-        Rebuild::none()
-    };
-    match control {
-        Control::Slider(slider) => Control::Slider(slider.drag_restore(save, restore)),
-        Control::Range(slider) => Control::Range(slider.drag_restore(save, restore)),
         other => other,
     }
 }
@@ -188,13 +151,6 @@ impl ChartAppState {
             }
             // A retired widget no longer has a binding to notify on the next input.
             self.capture.disarm();
-            if let Some(name) = self.controls.unsettled.take() {
-                self.touch_variable(&name);
-                self.report(ChartChange {
-                    settled: true,
-                    ..Default::default()
-                });
-            }
         }
         let next = next.or_else(|| {
             let old = old_editors.filter(|_| self.host_focused)?;
@@ -233,14 +189,13 @@ impl ChartAppState {
         self.evaluator.widget_value(widget)
     }
 
-    /// Update variables or modes and report whether the gesture has settled.
-    fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Option<Rebuild> {
+    /// Update variables or dispatch controlled editor events.
+    fn write_widget(&mut self, index: usize, value: WidgetValue) -> Option<Rebuild> {
         let widget = self.controls.widgets[index].clone();
         // Reject input from an editor that a pending chart already retired.
-        if matches!(value, WidgetValue::Submit(_) | WidgetValue::Text(_))
-            && !self
-                .updates
-                .current_editor(&widget.id, &self.controls.editors)
+        if !self
+            .updates
+            .current_editor(&widget.id, &self.controls.editors)
         {
             return None;
         }
@@ -255,7 +210,6 @@ impl ChartAppState {
                     (types::INPUT, text, revision)
                 }
                 WidgetValue::Submit(text) => (types::SUBMIT, text, self.capture.next_edit()),
-                _ => return None,
             };
             self.capture.edits.push(Event {
                 ty: ty.into(),
@@ -269,51 +223,18 @@ impl ChartAppState {
             });
             return Some(Rebuild::none());
         }
-        let on = |state: &Self| -> Vec<String> {
-            state.modes().into_iter().map(str::to_string).collect()
-        };
-        let before = on(self);
-        let slider = matches!(value, WidgetValue::Number(_) | WidgetValue::Range(_));
-        // Slider changes have already been applied. Rewriting the displayed
-        // position here would replace a restored NULL with a concrete value.
-        let written = if let (true, Some(name)) = (settled && slider, widget.variable()) {
-            self.controls.drag_start = None;
-            // Reconciliation can finish a clipped slider before the tool has
-            // a chance to deliver its deferred blur.
-            if self.controls.unsettled.as_deref() != Some(name) {
-                return Some(Rebuild::none());
-            }
-            Some(vec![name.to_owned()])
-        } else {
-            self.evaluator.write_widget(&widget, &value)
-        };
-        let modes = match &written {
-            Some(names) => {
-                if names.is_empty() {
-                    return Some(Rebuild::none());
-                }
-                for name in names {
-                    self.touch_variable(name);
-                }
-                None
-            }
-            None if matches!(value, WidgetValue::Submit(_) | WidgetValue::Text(_)) => return None,
-            None => Some(on(self)).filter(|after| *after != before),
-        };
-        if slider {
-            self.controls.unsettled = widget.variable().filter(|_| !settled).map(str::to_owned);
+        let names = self.evaluator.write_widget(&widget, &value)?;
+        if names.is_empty() {
+            return Some(Rebuild::none());
         }
-        let turned = modes.is_some();
+        for name in &names {
+            self.touch_variable(name);
+        }
         self.report(ChartChange {
-            settled: settled || !slider,
-            modes,
+            settled: true,
             ..ChartChange::default()
         });
-        Some(if turned {
-            Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE)
-        } else {
-            Rebuild::none()
-        })
+        Some(Rebuild::none())
     }
 }
 

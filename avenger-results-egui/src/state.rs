@@ -226,10 +226,6 @@ fn texts(array: &ArrayRef, count: usize) -> Vec<String> {
 /// A widget's value as text.
 fn widget_value(value: &WidgetValue) -> String {
     match value {
-        WidgetValue::Number(number) => number.to_string(),
-        WidgetValue::Range([low, high]) => format!("{low} to {high}"),
-        WidgetValue::Item(Some(item)) => format!("item {}", item + 1),
-        WidgetValue::Item(None) => "none".to_string(),
-        other => format!("{other:?}"),
+        WidgetValue::Text(text) | WidgetValue::Submit(text) => text.clone(),
     }
 }

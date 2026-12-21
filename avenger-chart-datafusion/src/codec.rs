@@ -33,13 +33,13 @@ use datafusion_proto::{
 };
 use prost::Message;
 
-use crate::functions::{CompositionInstance, MarkInstance, WidgetInstance};
+use crate::functions::{CompositionInstance, MarkInstance};
 
 /// The kinds of the bytes of a function's state, the first byte of each.
 const MARK: u8 = 1;
 const COMPOSITION: u8 = 2;
 const HOST: u8 = 3;
-const WIDGET: u8 = 4;
+// 4 was WIDGET.
 const CHART_VALUE: u8 = 5;
 
 /// The codec of the functions and the extension nodes that a host adds to its plans beyond
@@ -485,9 +485,6 @@ impl LogicalExtensionCodec for PlanCodec {
             Some((&COMPOSITION, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
                 CompositionInstance::from_bytes(bytes)?,
             ))),
-            Some((&WIDGET, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
-                WidgetInstance::from_bytes(bytes)?,
-            ))),
             Some((&HOST, bytes)) => (self.hosts.0.iter())
                 .find_map(|host| host.decode_udaf(name, bytes))
                 .unwrap_or_else(|| not_impl_err!("the reader does not know the aggregate {name}")),
@@ -503,9 +500,6 @@ impl LogicalExtensionCodec for PlanCodec {
         } else if let Some(composition) = inner.downcast_ref::<CompositionInstance>() {
             buf.push(COMPOSITION);
             buf.extend(composition.to_bytes()?);
-        } else if let Some(widget) = inner.downcast_ref::<WidgetInstance>() {
-            buf.push(WIDGET);
-            buf.extend(widget.to_bytes()?);
         } else if let Some(bytes) = (self.hosts.0.iter()).find_map(|host| host.encode_udaf(node)) {
             buf.push(HOST);
             buf.extend(bytes?);

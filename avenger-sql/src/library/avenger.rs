@@ -54,7 +54,7 @@ use datafusion::{
 };
 
 use super::{
-    form::{coercion, Accept, Arity, FormArg, Signature, Ty},
+    form::{Accept, Arity, FormArg, Signature, Ty},
     null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
 };
 use crate::functions::{
@@ -63,7 +63,7 @@ use crate::functions::{
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
-    widget::{target_of, Target, WidgetDeclaration, COLUMN, TARGET},
+    widget::{target_of, TARGET},
 };
 
 /// The doc of the argument of the charts of a composition aggregate.
@@ -590,53 +590,29 @@ fn positional(values: Vec<Option<Expr>>) -> Vec<Expr> {
         .collect()
 }
 
-const TARGET_DOC: &str = "The variable to edit, marked with `&`. Without a DEFAULT, the variable starts as NULL until the first change.";
-const COLUMN_DOC: &str =
-    "The expression whose values determine the domain. Supply a column or a domain.";
-const WIDGET_ID_NOTE: &str =
-    "Give each widget a unique ID. Several charts can read the same variable.";
-
-/// Native control bindings. A slider summarizes the group and a text editor is scalar. Bind the
-/// target and optional column by position, then options by name. The form reports the errors of
-/// a call that the text of its arguments shows, each at its argument, and the bound call checks
-/// the rest when the plan folds its constants.
+/// Native control binding (`text_input`). Bind `&target` by position or pass `value => ...`,
+/// plus options by name.
 fn widget(spec: &'static WidgetFunction) -> Function {
-    let udaf = Arc::new(AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)));
     let name = spec.name;
-    let editor = spec.kind == WidgetKind::TextInput;
-    let mut function = if editor {
-        Function::scalar(name, summary(spec.doc))
-            .family(Family::Component)
-            .note(
-                "Use &target for direct binding or value for a SQL-owned draft. Size the editor with CSS or item().",
-            )
-    } else {
-        Function::aggregate(name, summary(spec.doc))
-            .family(Family::Widget)
-            .note(WIDGET_ID_NOTE)
-    }
-    .description(if editor {
-        "Use FROM one_row |> SELECT for a standalone field, or pass it in controls on a mark or layer. Publish on each edit by default or choose update => 'submit' to publish on Enter. Escape restores the draft to its initial or last submitted value."
-    }else{spec.doc})
-    .param(
-        TARGET,
-        if spec.kind == WidgetKind::TextInput {
-            "An INOUT STRING variable with a non-null single-line DEFAULT."
-        } else {
-            TARGET_DOC
-        },
-    );
+    let WidgetKind::TextInput = spec.kind;
+    let mut function = Function::scalar(name, summary(spec.doc))
+        .family(Family::Component)
+        .note(
+            "Use &target for direct binding or value for a SQL-owned draft. Size the editor with CSS or item().",
+        )
+        .description(
+            "Use FROM one_row |> SELECT for a standalone field, or pass it in controls on a mark or layer. Publish on each edit by default or choose update => 'submit' to publish on Enter. Escape restores the draft to its initial or last submitted value.",
+        )
+        .param(
+            TARGET,
+            "An INOUT STRING variable with a non-null single-line DEFAULT.",
+        );
     function.clauses.over = super::Over::Forbidden;
-    // A widget reads every row of its group, which gives its items and its extent.
     function = function.without_where();
     function.clauses.having = false;
     let target = FormArg {
         writes: true,
-        ..arg(
-            TARGET,
-            Accept::Value(if editor { Ty::String } else { Ty::Any }),
-            !editor,
-        )
+        ..arg(TARGET, Accept::Value(Ty::String), false)
     };
     let mut args = vec![target];
     for output in spec.outputs() {
@@ -647,27 +623,19 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             ..arg(output.name, Accept::Value(Ty::Int64), false)
         });
     }
-    if spec.has_column() {
-        function = function.param(COLUMN, COLUMN_DOC);
-        args.push(any(COLUMN, false));
-    }
-    let params: Vec<_> = spec
-        .params
-        .iter()
-        .filter(|p| !editor || p.name != "width")
-        .collect();
+    let params: Vec<_> = spec.params.iter().filter(|p| p.name != "width").collect();
     for param in &params {
-        let accept = if editor && param.name == "title" {
+        let accept = if param.name == "title" {
             function = function.param(
                 "title",
                 "Plain caption above the field. Defaults to the variable name. Use '' to omit it.",
             );
             Accept::Value(Ty::String)
         } else {
-            let doc = match (editor,param.name) {
-                (true,"id") => "A literal ID for this component. Use it to select the field in CSS and identify its focus events.",
-                (true,"classes") => "An array of class names on this component.",
-                (true,"orient") => "The side of the host plot for a field in controls.",
+            let doc = match param.name {
+                "id" => "A literal ID for this component. Use it to select the field in CSS and identify its focus events.",
+                "classes" => "An array of class names on this component.",
+                "orient" => "The side of the host plot for a field in controls.",
                 _ => param.doc,
             };
             function = function.chart_param(param.name, doc, takes(param));
@@ -679,44 +647,32 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         });
     }
     let value_index = args.len();
-    if editor {
-        function = function.param("value", "Single-line STRING displayed instead of a variable binding. Listen for input and submit with keys.<id>.text.");
-        args.push(FormArg {
-            named_only: true,
-            ..arg("value", Accept::Value(Ty::String), false)
-        });
-    }
+    function = function.param("value", "Single-line STRING displayed instead of a variable binding. Listen for input and submit with keys.<id>.text.");
+    args.push(FormArg {
+        named_only: true,
+        ..arg("value", Accept::Value(Ty::String), false)
+    });
     let signature = Signature {
         args,
         result: Ty::Chart,
         vars: Vec::new(),
     };
     let function = function.with_signature(signature, move |call| {
-        let option = |param: &str| params.iter().position(|p| p.name == param).map(|i| i + spec.options_start());
-        let column = spec
-            .has_column()
-            .then(|| call.value(1 + spec.outputs().len()))
-            .flatten()
-            .filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
+        let option = |param: &str| {
+            params
+                .iter()
+                .position(|p| p.name == param)
+                .map(|i| i + spec.options_start())
+        };
         // An option is a constant, which the rows don't give.
         for (index, param) in params.iter().enumerate() {
             let reads = (call.value(index + spec.options_start()))
                 .is_some_and(|value| value.any_column_refs());
             if reads {
-                if !spec.has_column() {
-                    return Err(call.error_at(
-                        index + spec.options_start(),
-                        format!(
-                            "`{}` of {name} takes a constant and cannot read the rows",
-                            param.name
-                        ),
-                    ));
-                }
                 return Err(call.error_at(
                     index + spec.options_start(),
                     format!(
-                        "`{}` of {name} takes a constant, and its value reads the rows: only \
-                         the column of {name}, its second argument, reads them",
+                        "`{}` of {name} takes a constant and cannot read the rows",
                         param.name
                     ),
                 ));
@@ -724,8 +680,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         }
         let given = |param: &str| option(param).and_then(|index| call.value(index));
         let at = |param: &str| option(param).expect("an option that the call gives");
-        let described =
-            |ty: &DataType| Ty::of_arrow(ty).map_or_else(|| ty.to_string(), |ty| ty.to_string());
         for (index, output) in spec.outputs().iter().enumerate() {
             if let Some(expr) = call.value(index + 1) {
                 if target_of(expr).is_none() {
@@ -739,275 +693,91 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 }
             }
         }
-        if editor {
-            let controlled = call.value(value_index);
-            if call.value(0).is_some() == controlled.is_some() {
-                return Err(call.error_at(0, "text_input requires exactly one of &target or value"));
+        let controlled = call.value(value_index);
+        if call.value(0).is_some() == controlled.is_some() {
+            return Err(call.error_at(0, "text_input requires exactly one of &target or value"));
+        }
+        if let Some(text) = controlled {
+            if text.any_column_refs() {
+                return Err(call.error_at(value_index, "value of text_input cannot read the rows"));
             }
-            if let Some(text) = controlled {
-                if text.any_column_refs() {
-                    return Err(call.error_at(value_index, "value of text_input cannot read the rows"));
-                }
-                if call.value(1).is_some() || given("initial_text").is_some() || given("clear_on_submit").is_some() {
-                    return Err(call.error_at(value_index, "value cannot be combined with submissions, initial_text or clear_on_submit"));
-                }
-            } else {
-                let Some(target) = call.value(0).and_then(target_of) else {
-                    return Err(call.error_at(0, "text_input requires a variable target"));
-                };
-                if spec.kind.domain_type(&call.type_of(&target.value)?).is_none() {
-                    return Err(call.error_at(0, "text_input requires a STRING variable with a DEFAULT"));
-                }
+            if call.value(1).is_some()
+                || given("initial_text").is_some()
+                || given("clear_on_submit").is_some()
+            {
+                return Err(call.error_at(
+                    value_index,
+                    "value cannot be combined with submissions, initial_text or clear_on_submit",
+                ));
             }
-            let mode = match given("update") {
-                None => Some("input"),
-                Some(Expr::Literal(value, _)) => {
-                    Some(value.try_as_str().flatten().unwrap_or_default())
-                }
-                Some(_) => None,
+        } else {
+            let Some(target) = call.value(0).and_then(target_of) else {
+                return Err(call.error_at(0, "text_input requires a variable target"));
             };
-            if controlled.is_some() && mode == Some("submit") {
-                return Err(call.error_at(at("update"), "value cannot be combined with update => 'submit'"));
-            }
-            if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
-                return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
-            }
-            if given("initial_text").is_some() && mode == Some("input") {
-                return Err(call.error_at(
-                    at("initial_text"),
-                    "initial_text requires update => 'submit'",
-                ));
-            }
-            if mode == Some("input")
-                && matches!(
-                    given("clear_on_submit"),
-                    Some(Expr::Literal(ScalarValue::Boolean(Some(true)), _))
-                )
+            if spec
+                .kind
+                .domain_type(&call.type_of(&target.value)?)
+                .is_none()
             {
-                return Err(call.error_at(
-                    at("clear_on_submit"),
-                    "clear_on_submit requires update => 'submit'",
-                ));
+                return Err(
+                    call.error_at(0, "text_input requires a STRING variable with a DEFAULT")
+                );
             }
-            // Placement, classes and the public id live on the enclosing component.
-            let mut args = vec![
-                call.value(0).cloned().unwrap_or_else(null),
-                call.value(1).cloned().unwrap_or_else(null),
-                controlled.cloned().unwrap_or_else(null),
-            ];
-            args.extend(spec.params.iter().map(|p| match p.name {
-                "classes" | "id" | "orient" | "width" => null(),
-                _ => given(p.name).cloned().unwrap_or_else(null),
-            }));
-            return Ok(Planned::Scalar(crate::functions::text_input::udf().call(args)));
         }
-        let Some(Target { name: variable, value }) = call.value(0).and_then(target_of) else {
-            return Err(call.error_at(0, format!("{name} requires a variable target")));
+        let mode = match given("update") {
+            None => Some("input"),
+            Some(Expr::Literal(value, _)) => Some(value.try_as_str().flatten().unwrap_or_default()),
+            Some(_) => None,
         };
-        let declared = &call.type_of(&value)?;
-        let listed = given("domain")
-            .and_then(|domain| call.type_of(domain).ok())
-            .and_then(|ty| match ty {
-                DataType::List(item) => Some(item.data_type().clone()),
-                _ => None,
-            });
-        let column_type = column.map(|column| call.type_of(column)).transpose()?;
-        // The type of the values that the call fits or lists, when its text gives one.
-        let values = column_type.as_ref().or(listed.as_ref());
-        let Some(ty) = spec.kind.domain_type(declared) else {
-            let item = values.map_or_else(|| "T".to_string(), described);
+        if controlled.is_some() && mode == Some("submit") {
             return Err(call.error_at(
-                0,
-                format!(
-                    "{name} sets its variable to a `STRUCT<low T, high T>` of the values at its two thumbs, and `{variable}` is of type \
-                     {}: declare it as `DECLARE {variable} STRUCT<low {item}, high {item}>`",
-                    described(declared)
-                ),
-            ));
-        };
-        let example = "[0, 10]";
-        match (column, given("domain")) {
-            (Some(_), Some(_)) => {
-                return Err(call.error_at(
-                    at("domain"),
-                    format!(
-                        "`domain` gives {name} a domain, and {name} fits the domain of \
-                         the variable `{variable}` to its column: leave out the \
-                         column, or leave out `domain`"
-                    ),
-                ))
-            }
-            (None, None) => {
-                return Err(super::CallError::call(format!(
-                    "{name} of the variable `{variable}` takes a column, to whose \
-                     values it fits its domain, as `{name}(&{variable}, year)`, or a \
-                     `domain`, as `{name}(&{variable}, domain => {example})`"
-                )))
-            }
-            _ => {}
-        }
-        if !runs(&ty) {
-            return Err(call.error_at(
-                0,
-                format!(
-                    "{name} runs over numbers, dates, or timestamps, and it sets \
-                     `{variable}` to values of type {}: a radio group or a check box \
-                     list takes such values as its items",
-                    described(&ty)
-                ),
+                at("update"),
+                "value cannot be combined with update => 'submit'",
             ));
         }
-        // The values of the column, and the constants of the domain, are of the type
-        // of the values that the widget sets, to which a constant coerces as a literal
-        // does.
-        let want = Ty::of_arrow(&ty);
-        let fault = match (&column_type, &listed) {
-            (Some(found), _) if Ty::of_arrow(found) != want => {
-                Some((0, found, "a column", "cast the column"))
-            }
-            (None, Some(found))
-                if (Ty::of_arrow(found).zip(want.as_ref()))
-                    .is_none_or(|(found, want)| coercion(&found, true, want).is_none()) =>
-            {
-                Some((
-                    at("domain"),
-                    found,
-                    "a domain",
-                    "write the domain in that type",
-                ))
-            }
-            _ => None,
-        };
-        if let Some((index, found, over, fix)) = fault {
+        if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
+            return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
+        }
+        if given("initial_text").is_some() && mode == Some("input") {
             return Err(call.error_at(
-                index,
-                format!(
-                    "the variable `{variable}` is of type {}, and {name} over {over} \
-                     of {} values sets a value of type {}: declare `{variable}` as \
-                     that type, or {fix}",
-                    described(declared),
-                    described(found),
-                    described(&spec.kind.value_type(found)),
-                ),
+                at("initial_text"),
+                "initial_text requires update => 'submit'",
             ));
         }
-        if let Some(domain) = Ty::of_arrow(&ty) {
-            domain.key(name).map_err(|message| call.error_at(0, message))?;
-        }
-        // An explicit domain, a list, takes no fit option, which fits a domain to values.
-        if listed.is_some() {
-            let fit = ["zero", "nice", "pin", "domain_empty"]
-                .into_iter()
-                .find(|fit| given(fit).is_some());
-            if let Some(fit) = fit {
-                return Err(call.error_at(
-                    at(fit),
-                    format!(
-                        "`{fit}` fits a domain to values, and `domain` gives {name} an explicit \
-                         domain: leave out `{fit}`, or give the values to fit as \
-                         `domain(summary => ...)`"
-                    ),
-                ));
-            }
-        }
-        // A domain of dates or timestamps fits as a time scale does, without `zero` and
-        // without `nice`.
-        let temporal = match &ty {
-            DataType::Dictionary(_, values) => values.is_temporal(),
-            ty => ty.is_temporal(),
-        };
-        let fit = ["zero", "nice"]
-            .into_iter()
-            .find(|fit| given(fit).is_some());
-        if let (true, Some(fit)) = (temporal, fit) {
-            let holds = format!("{name} sets `{variable}` to values of type");
+        if mode == Some("input")
+            && matches!(
+                given("clear_on_submit"),
+                Some(Expr::Literal(ScalarValue::Boolean(Some(true)), _))
+            )
+        {
             return Err(call.error_at(
-                at(fit),
-                format!(
-                    "`{fit}` fits a domain of numbers, and {holds} {}: leave out `{fit}`, \
-                     and give the ends of the domain with `domain`, as `domain => [DATE \
-                     '2020-01-01', DATE '2021-01-01']`",
-                    described(&ty)
-                ),
+                at("clear_on_submit"),
+                "clear_on_submit requires update => 'submit'",
             ));
         }
-        if let Some(item) = &listed {
-            if !runs(item) {
-                return Err(call.error_at(
-                    at("domain"),
-                    format!(
-                        "the domain of {name} holds its two ends, which are numbers, \
-                         dates, or timestamps, not {} values",
-                        described(item)
-                    ),
-                ));
-            }
-        }
-        if let Some(step) = given("step") {
-            if matches!(Ty::of_arrow(&call.type_of(step)?), Some(Ty::Calendar | Ty::Interval)) {
-                return Err(call.error_at(
-                    at("step"),
-                    format!("{name}(): `step` takes an interval of days and smaller units, since a month has no fixed length"),
-                ));
-            }
-        }
-        Ok(Planned::Aggregate {
-            having: None,
-            func: udaf.clone(),
-            args: positional(call.values()),
-            filter: None,
-            result: None,
-        })
+        // Placement, classes and the public id live on the enclosing component.
+        let mut args = vec![
+            call.value(0).cloned().unwrap_or_else(null),
+            call.value(1).cloned().unwrap_or_else(null),
+            controlled.cloned().unwrap_or_else(null),
+        ];
+        args.extend(spec.params.iter().map(|p| match p.name {
+            "classes" | "id" | "orient" | "width" => null(),
+            _ => given(p.name).cloned().unwrap_or_else(null),
+        }));
+        Ok(Planned::Scalar(
+            crate::functions::text_input::udf().call(args),
+        ))
     });
-    let (query, result) = match spec.kind {
-        WidgetKind::TextInput => (
+    function
+        .example(
             "DECLARE search STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&search, placeholder => 'Find a movie') AS controls",
             "Each edit updates `search`.",
-        ),
-        WidgetKind::Slider => (
-            "DECLARE minimum FLOAT64; IMPORT MODULE avenger.native.slider; FROM penguins |> AGGREGATE slider(&minimum, body_mass_g) AS chart",
-            "The slider fits the body masses. The first edit sets minimum.",
-        ),
-        WidgetKind::RangeSlider => (
-            "DECLARE mass STRUCT<low FLOAT64, high FLOAT64>; IMPORT MODULE avenger.native.range_slider; FROM penguins |> AGGREGATE range_slider(&mass, body_mass_g, nice => TRUE) AS chart",
-            "A slider with two thumbs over the body masses, between round ends.",
-        ),
-        WidgetKind::Radio | WidgetKind::Checkboxes => unreachable!("choice lists are SQL components"),
-    };
-    let (variable_query, variable_result) = match spec.kind {
-        WidgetKind::TextInput => (
+        )
+        .example(
             "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS controls",
             "Enter publishes the guess, increments `attempts` and clears the field.",
-        ),
-        WidgetKind::Slider => (
-            "DECLARE mass FLOAT64 DEFAULT 4000; IMPORT MODULE avenger.native.slider; FROM \
-             penguins |> AGGREGATE slider(&mass, body_mass_g) AS chart",
-            "A slider over the body masses that sets the variable `mass`, which a query reads, \
-             as `WHERE body_mass_g >= mass`.",
-        ),
-        WidgetKind::RangeSlider => (
-            "DECLARE masses STRUCT<low FLOAT64, high FLOAT64> DEFAULT (3000.0, 5000.0); IMPORT \
-             MODULE avenger.native.range_slider; FROM penguins |> AGGREGATE \
-             range_slider(&masses, body_mass_g) AS chart",
-            "A slider with two thumbs that sets the variable `masses` to the masses at its \
-             thumbs, which a query reads as `masses.low` and `masses.high`.",
-        ),
-        WidgetKind::Radio | WidgetKind::Checkboxes => unreachable!("choice lists are SQL components"),
-    };
-    function
-        .example(query, result)
-        .example(variable_query, variable_result)
-}
-
-/// Whether a slider runs over values of the type `ty`: numbers, dates, or timestamps.
-fn runs(ty: &DataType) -> bool {
-    match ty {
-        DataType::Dictionary(_, values) => runs(values),
-        DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _) => true,
-        // An array without elements, whose domain the bound call checks.
-        DataType::Null => true,
-        ty => ty.is_numeric(),
-    }
+        )
 }
 
 /// Omission defers to CSS. Only child values can be NULL.

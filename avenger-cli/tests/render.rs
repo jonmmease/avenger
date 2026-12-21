@@ -216,10 +216,10 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     write("plain", plot);
     write(
         "attached",
-        "DECLARE minimum INT64;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE minimum IS NULL OR Cylinders >= minimum\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE query STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE query = '' OR Origin = query\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
-         controls => [slider(&minimum, domain => [3, 8])],\n   ) AS chart\n",
+         controls => [text_input(&query, placeholder => 'Origin')],\n   ) AS chart\n",
     );
     let size = |name: &str| -> [f32; 2] {
         let chart = format!("charts/{name}.av.sql");

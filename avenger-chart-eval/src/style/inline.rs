@@ -871,25 +871,17 @@ pub(crate) fn sphere(tree: &mut Styled, node: NodeId, geo: &proto::Geo) {
     px(tree, node, Property::StrokeWidth, geo.sphere_stroke_width);
 }
 
-/// The nodes of a widget and of the parts that its kind draws.
+/// The nodes of a widget and its title.
 #[derive(Clone, Debug)]
 pub(crate) struct WidgetNodes {
     pub(crate) widget: NodeId,
-    /// The title, which names the widget, and which a mode toggle draws as its label.
+    /// The title, which names the widget.
     pub(crate) title: NodeId,
-    /// The labels of the items of a radio group, a check box list, or a mode widget of a group.
-    pub(crate) label: Option<NodeId>,
-    /// The rail, the thumbs, and the readout of a slider or a range slider.
-    pub(crate) rail: Option<NodeId>,
-    pub(crate) thumb: Option<NodeId>,
-    pub(crate) readout: Option<NodeId>,
 }
 
-/// A `Widget` on its nodes: its width, whether its title shows and its font, and the fonts of the
-/// labels of its items and of its readout.
+/// A `Widget` on its nodes: its width and whether its title shows and its font.
 pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Widget) {
     keyword(tree, nodes.widget, Property::Orient, side(widget.orient));
-    use proto::widget::Kind;
     // A leaf shares its style node with its outer item, which wins.
     if !tree
         .tree
@@ -906,19 +898,6 @@ pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Wid
         );
     }
     guide_title(tree, nodes.title, widget.title.as_ref());
-    let (labels, readout) = match &widget.kind {
-        Some(Kind::Radio(radio)) => (radio.labels.as_ref(), None),
-        Some(Kind::Checkboxes(checkboxes)) => (checkboxes.labels.as_ref(), None),
-        Some(Kind::Slider(slider)) => (None, slider.readout.as_ref()),
-        Some(Kind::RangeSlider(slider)) => (None, slider.readout.as_ref()),
-        _ => (None, None),
-    };
-    if let (Some(node), Some(labels)) = (nodes.label, labels) {
-        font(tree, node, Font::of_labels(labels));
-    }
-    if let (Some(node), Some(readout)) = (nodes.readout, readout) {
-        font(tree, node, Font::of_labels(readout));
-    }
 }
 
 /// The nodes of the parts of a graticule.

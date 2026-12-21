@@ -2097,10 +2097,6 @@ impl Library {
         name: &str,
     ) -> Option<(&str, &str)> {
         let mut matches = self.module_functions().filter_map(|(module, function)| {
-            // A bare name selects the SQL control. Native alternatives require an explicit import.
-            if qualifier.is_none() && module.path == "avenger.native" {
-                return None;
-            }
             let alias = module.path.rsplit('.').next()?;
             let item = function.name.rsplit('.').next()?;
             (qualifier.is_none_or(|q| alias.eq_ignore_ascii_case(q))

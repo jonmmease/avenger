@@ -1518,16 +1518,15 @@ mod tests {
         std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
         std::fs::create_dir(dir.path().join("charts")).unwrap();
         let path = dir.path().join("charts/writer.av.sql");
-        let sql = "IMPORT MODULE avenger.native.slider;
+        let sql = "IMPORT MODULE avenger.controls.text_input;
             DECLARE b SELECTION;
-            DECLARE n INT64 DEFAULT 1;
+            DECLARE n STRING DEFAULT '1';
             DECLARE runs INT64 DEFAULT 0;
-            SET runs = avenger.previous.runs + n;
+            SET runs = avenger.previous.runs + CAST(n AS INT64);
             SET b = x >= runs OPTIONS (id = 'cutoff');
             FROM UNNEST([1,2,3]) AS x
             |> AGGREGATE
-                mark_symbol(x => x, y => x, opacity => IF(b, value(1.0), value(0.1))) AS chart,
-                slider(&n, domain => [0,5]) AS control";
+                mark_symbol(x => x, y => x, opacity => IF(b, value(1.0), value(0.1)), controls => [text_input(&n)]) AS chart";
         std::fs::write(&path, sql).unwrap();
         let (mut session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
         if let Outcome::Failed(errors) = first {
@@ -1538,7 +1537,7 @@ mod tests {
         let change = |n: i64| ChartChange {
             variables: vec![(
                 "n".into(),
-                Arc::new(arrow::array::Int64Array::from(vec![n])),
+                Arc::new(arrow::array::StringArray::from(vec![n.to_string()])),
             )],
             settled: true,
             ..Default::default()

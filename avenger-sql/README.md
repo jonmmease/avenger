@@ -283,8 +283,6 @@ A click or drag moves the nearer thumb. When the thumbs coincide, drag left to m
 
 Both components use the variable name as the title. Use `title => ''` to hide it and `readout => FALSE` to hide the values. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]` or `component[module="avenger.controls"][type=range_slider]`. The range slider also has an `active-end` mark for keyboard focus.
 
-For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)` or `native.range_slider(...)`. The two modules can share a script.
-
 Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql

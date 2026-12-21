@@ -1168,7 +1168,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
     );
     // A variable of a schedule that asks for no rows, a variable that a script computes, and
     // the variable of a widget.
-    let slider = "FROM t |> AGGREGATE slider(&level, domain => [0, 9]) AS chart;";
+    let input = "FROM t |> SELECT text_input(&level) AS chart;";
     for (script, name) in [
         (
             format!("{ROWS}FROM NEW_EVENTS(avenger.events) |> SELECT value.n"),
@@ -1180,7 +1180,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
         ),
         (
             format!(
-                "DECLARE level INT64 DEFAULT 1;\nIMPORT MODULE avenger.native.slider;\n{slider}\n\
+                "DECLARE level STRING DEFAULT 'a';\nIMPORT MODULE avenger.controls.text_input;\n{input}\n\
                  FROM NEW_EVENTS(avenger.events) |> SELECT value.level"
             ),
             "level",

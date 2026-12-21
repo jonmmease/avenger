@@ -3382,9 +3382,13 @@ impl Pass<'_> {
                 .map(|(lifting, _)| lifting.printed.clone())
                 .filter(|call| expr.syntax().text_range().contains_range(call.range))
                 .collect();
-            let aggregates = print::aggregates(expr, &calls, self.library, &|names| {
-                self.imported_builtin_function(names)
-            });
+            let aggregates = print::aggregates(
+                expr,
+                &calls,
+                self.library,
+                &|names| self.imported_builtin_function(names),
+                &|call| self.is_aggregate_component(call),
+            );
             printed.push(print::PrintedItem {
                 range: expr.syntax().text_range(),
                 name: item.name.clone(),

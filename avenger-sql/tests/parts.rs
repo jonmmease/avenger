@@ -105,15 +105,15 @@ fn a_chain_of_failed_definitions_reports_the_first_cause() {
 
 #[tokio::test]
 async fn an_error_of_a_check_of_the_whole_script_fails_the_statements_that_read_its_statement() {
-    let slider = "FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS chart";
+    let input = "FROM penguins |> SELECT text_input(&query) AS chart";
     let text = format!(
-        "DECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.native.slider;\n{slider};\nSET bins = 30;\n\
-         FROM t |> LIMIT bins;\nFROM u"
+        "DECLARE query STRING DEFAULT 'a';\nIMPORT MODULE avenger.controls.text_input;\n{input};\nSET query = 'b';\n\
+         FROM t |> WHERE s = query;\nFROM u"
     );
     // The error stands at the `SET`, which has a plan.
     let all = script(&text).diagnostics();
     assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(&text[all[0].range], "bins");
+    assert_eq!(&text[all[0].range], "query");
     // The query that reads the variable after the `SET` fails.
     let errors = errors(&text, "FROM t");
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -172,9 +172,9 @@ async fn a_part_evaluates_only_the_variables_that_it_reads() {
 
 #[tokio::test]
 async fn a_part_holds_the_variable_of_a_widget_that_its_rows_do_not_read() {
-    let text = "DECLARE bins INT64 DEFAULT 20;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS chart;\nFROM u";
+    let text = "DECLARE query STRING DEFAULT 'a';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM penguins |> SELECT text_input(&query) AS chart;\nFROM u";
     let (ctx, script) = (pass::session(), script(text));
     let range = statement(text, "FROM penguins");
     let query = (script.analysis)
@@ -186,7 +186,7 @@ async fn a_part_holds_the_variable_of_a_widget_that_its_rows_do_not_read() {
     let names: Vec<&str> = (query.variables.iter())
         .map(|variable| variable.name.as_str())
         .collect();
-    assert_eq!(names, ["bins"]);
+    assert_eq!(names, ["query"]);
     assert!(query.variable_reads.is_empty());
     assert_eq!(query.widget_variables.len(), 1);
     // The part of a query without the widget holds no variable, and tells the variables that
@@ -263,12 +263,12 @@ fn a_failed_import_of_one_item_fails_the_statements_that_read_its_name() {
 #[tokio::test]
 async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads() {
     let text = "DECLARE brush SELECTION;\n\
-                DECLARE picks SELECTION; DECLARE mass_range STRUCT<low FLOAT64, high FLOAT64>;\n\
-                DECLARE top INT64 DEFAULT 3000;\n\
+                DECLARE picks SELECTION; DECLARE mass_query STRING DEFAULT '';\n\
+                DECLARE top_text STRING DEFAULT '3000';\n\
                 IMPORT MODULE avenger.tools.*;\n\
-                IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;\n\
-                FROM penguins |> AGGREGATE slider(&top, domain => [2000, 6000]) AS controls;\n\
-                FROM penguins |> WHERE body_mass_g > top\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM penguins |> SELECT text_input(&top_text) AS controls |> LIMIT 1;\n\
+                FROM penguins |> WHERE body_mass_g > CAST(top_text AS INT64)\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
                      tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM penguins |> WHERE brush\n\
@@ -276,9 +276,9 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
                 FROM penguins\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
                      opacity => IF(brush, value(0.9), value(0.2))) AS restyled;\n\
-                SET picks = IF(mass_range IS NOT NULL, body_mass_g BETWEEN mass_range.low AND mass_range.high, NULL) OPTIONS (id = 'mass_filter');
-FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
-                |> AGGREGATE range_slider(&mass_range, body_mass_g, id => 'mass') AS filter;\n\
+                SET picks = IF(mass_query != '', species = mass_query, NULL) OPTIONS (id = 'mass_filter');\n\
+                FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
+                |> SELECT text_input(&mass_query, id => 'mass') AS filter |> LIMIT 1;\n\
                 FROM penguins |> AGGREGATE COUNT(*) AS n";
     let (ctx, script) = (pass::session(), script(text));
     assert_eq!(script.diagnostics(), Vec::new());
@@ -294,7 +294,12 @@ FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
         &'static [&'static str],
     );
     let cases: [Case; 6] = [
-        ("FROM penguins |> AGGREGATE slider", &[], &[], &["top"]),
+        (
+            "FROM penguins |> SELECT text_input",
+            &[],
+            &[],
+            &["top_text"],
+        ),
         ("FROM penguins |> WHERE body_mass_g", &["brush"], &[], &[]),
         ("FROM penguins |> WHERE brush", &[], &["brush"], &[]),
         (
@@ -307,7 +312,7 @@ FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
             "FROM penguins |> WHERE selected",
             &["picks"],
             &["picks"],
-            &["mass_range"],
+            &["mass_query"],
         ),
         ("FROM penguins |> AGGREGATE COUNT", &[], &[], &[]),
     ];

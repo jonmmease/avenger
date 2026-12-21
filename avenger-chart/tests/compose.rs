@@ -565,14 +565,11 @@ fn an_overlay_moves_the_role_of_each_plot_to_its_layers() {
 #[test]
 fn combined_charts_share_the_widgets_that_they_declare() {
     let filtered = || {
-        let magnitude = Widget::slider(SliderWidget::new(
-            "filters",
-            WidgetDomain::explicit(vec![0.0, 5.0]),
-        ))
-        .id("magnitude");
+        let magnitude =
+            Widget::text_input(TextInputWidget::builder().variable("filters")).id("magnitude");
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).widgets([magnitude]))
-            .variables([Variable::new("filters", 2.0)])
+            .variables([Variable::new("filters", "two")])
             .build()
             .unwrap()
     };
@@ -595,13 +592,7 @@ fn combined_charts_share_the_widgets_that_they_declare() {
 /// plot, after the widgets of the overlaid plots.
 #[test]
 fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
-    let slider = |key: &str| {
-        Widget::slider(SliderWidget::new(
-            key,
-            WidgetDomain::explicit(vec![0.0, 5.0]),
-        ))
-        .id(key)
-    };
+    let field = |key: &str| Widget::text_input(TextInputWidget::builder().variable(key)).id(key);
     let scatter = || {
         Plot::cartesian([CartesianLayer::symbol(
             points(),
@@ -609,8 +600,8 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
         )])
     };
     // A chart of one widget, whose root is a leaf, holds no table.
-    let panel = Chart::builder(WidgetNode::new(slider("leaf")))
-        .variables([Variable::new("leaf", 2.0)])
+    let panel = Chart::builder(WidgetNode::new(field("leaf")))
+        .variables([Variable::new("leaf", "two")])
         .build()
         .unwrap();
     assert!(panel.tables().is_empty());
@@ -618,10 +609,10 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
 
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(panel.clone()),
-        scatter().widgets([slider("plot")]).into(),
-        WidgetNode::new(slider("last")).into(),
+        scatter().widgets([field("plot")]).into(),
+        WidgetNode::new(field("last")).into(),
     ]))
-    .variables([Variable::new("plot", 2.0), Variable::new("last", 2.0)])
+    .variables([Variable::new("plot", "two"), Variable::new("last", "two")])
     .build()
     .unwrap();
     let plot = root_plot(&chart);
@@ -746,15 +737,10 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
 /// among their own widgets declares the id twice, which the format rejects.
 #[test]
 fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots() {
-    let slider = || {
-        Widget::slider(SliderWidget::new(
-            "filters",
-            WidgetDomain::explicit(vec![0.0, 5.0]),
-        ))
-        .id("magnitude")
-    };
-    let filters = || [Variable::new("filters", 2.0)];
-    let leaf = NodeBuilder::from(WidgetNode::new(slider()))
+    let field =
+        || Widget::text_input(TextInputWidget::builder().variable("filters")).id("magnitude");
+    let filters = || [Variable::new("filters", "two")];
+    let leaf = NodeBuilder::from(WidgetNode::new(field()))
         .partition([PartitionValue::new("sex", "female")]);
     fails(
         Chart::builder(leaf).variables(filters()).build(),
@@ -766,7 +752,7 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
             points(),
             SymbolMark::builder().x("a").y("b"),
         )])
-        .widgets([slider()])
+        .widgets([field()])
     };
     fails(
         Chart::builder(Plot::overlay([scatter(), scatter()]))
@@ -781,37 +767,33 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
 /// with one name count as one.
 #[test]
 fn embedded_charts_bring_their_variables() {
-    let panel = |initial: i64| {
-        let bins = Widget::slider(SliderWidget::new(
-            "bins",
-            WidgetDomain::explicit(vec![5_i64, 50]),
-        ));
+    let panel = |initial: &str| {
+        let bins = Widget::text_input(TextInputWidget::builder().variable("bins"));
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).widgets([bins]))
             .variables([Variable::new("bins", initial)])
             .build()
             .unwrap()
     };
-    let row = |left: i64, right: i64| {
+    let row = |left: &str, right: &str| {
         Chart::builder(Concat::new(Direction::Row).children([panel(left), panel(right)])).build()
     };
-    let chart = row(20, 20).unwrap();
+    let chart = row("twenty", "twenty").unwrap();
     let [bins] = chart.variables() else {
         panic!("one variable: {:?}", chart.variables());
     };
     let initial = chart.value(bins.initial.as_ref().unwrap());
-    assert_eq!(
-        initial
-            .as_primitive::<arrow::datatypes::Int64Type>()
-            .value(0),
-        20
-    );
+    assert_eq!(initial.as_string::<i32>().value(0), "twenty");
     // The widgets of the two plots are copies of one widget, whose key is the name of the
     // variable.
     let resolved = chart.resolve();
     assert_eq!(resolved.widgets[0].id, "bins");
     assert_eq!(resolved.widgets[0].members.len(), 2);
-    fails(row(20, 30), "variables", "two variables with the key");
+    fails(
+        row("twenty", "thirty"),
+        "variables",
+        "two variables with the key",
+    );
 }
 
 #[test]

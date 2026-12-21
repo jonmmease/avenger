@@ -10,7 +10,7 @@ use avenger_chart::{
     events::{types, Event},
     prelude::*,
 };
-use avenger_chart_app::{ChartAppState, ChartUpdate, RING_SCENE, WIDGET_SCENE};
+use avenger_chart_app::{ChartAppState, ChartUpdate, RING_SCENE};
 use avenger_eventstream::window::{ElementState, Key, NamedKey, WindowEvent, WindowKeyboardInput};
 use avenger_scenegraph::marks::mark::SceneMark;
 
@@ -261,41 +261,13 @@ async fn a_press_gives_the_focus_to_a_focusable_instance_and_a_press_beside_it_e
     );
 }
 
-/// The position of the text `text` in the scene of the widgets.
-fn label_at(app: &AvengerApp<ChartAppState>, text: &str) -> [f32; 2] {
-    fn find(marks: &[SceneMark], origin: [f32; 2], text: &str) -> Option<[f32; 2]> {
-        marks.iter().find_map(|mark| match mark {
-            SceneMark::Group(group) => find(
-                &group.marks,
-                [origin[0] + group.origin[0], origin[1] + group.origin[1]],
-                text,
-            ),
-            SceneMark::Text(mark) if mark.text.as_vec(1, None)[0] == text => {
-                let [x, y] = [mark.x.as_vec(1, None)[0], mark.y.as_vec(1, None)[0]];
-                Some([origin[0] + x, origin[1] + y])
-            }
-            _ => None,
-        })
-    }
-    let scene = app.scene(WIDGET_SCENE).unwrap();
-    find(&scene.marks, scene.origin, text).expect("the label")
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_focus_moves_between_an_instance_and_the_widgets() {
-    let origins = cars().column_by_name("origin").unwrap().clone();
-    let radio = Widget::radio(
-        RadioWidget::new(
-            "origin",
-            WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins))),
-        )
-        .clear_label("All"),
-    )
-    .id("origin");
+    let field = Widget::text_input(TextInputWidget::builder().variable("origin")).id("origin");
     let filtered = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
     let children = vec![
         NodeBuilder::from(instance(cars(), "first", true)),
-        NodeBuilder::from(Plot::cartesian([filtered]).widgets(vec![radio])),
+        NodeBuilder::from(Plot::cartesian([filtered]).widgets(vec![field])),
     ];
     let chart = Chart::builder(Concat::new(Direction::Column).children(children))
         .variables([Variable::new("origin", "Japan")])
@@ -333,9 +305,9 @@ async fn the_focus_moves_between_an_instance_and_the_widgets() {
         ]
     );
     // A click on a widget takes the focus from the instance, and the rows tell the widget's id.
-    let japan = label_at(&app, "Japan");
+    let [x, y, w, h] = app.state().widgets()[0].rect;
     let click = [
-        moved(japan),
+        moved([x + w / 2.0, y + h / 2.0]),
         mouse(ElementState::Pressed),
         mouse(ElementState::Released),
     ];
@@ -1219,32 +1191,24 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
 #[tokio::test(flavor = "multi_thread")]
 async fn tab_interleaves_sql_and_widgets_in_both_directions() {
     let controls = |id: &str| {
-        let weights = cars().column_by_name("weight").unwrap().clone();
-        let slider = Widget::slider(
-            SliderWidget::new(
-                id,
-                WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(weights))),
-            )
-            .step(100.),
-        )
-        .id(id);
+        let input = Widget::text_input(TextInputWidget::builder().variable(id)).id(id);
         NodeBuilder::from(
             Plot::cartesian([CartesianLayer::symbol(
                 cars(),
                 SymbolMark::builder().x("weight"),
             )])
-            .widgets(vec![slider]),
+            .widgets(vec![input]),
         )
     };
     let chart = Chart::builder(Concat::new(Direction::Column).children([
         NodeBuilder::from(instance(cars(), "first", true)),
         controls("a"),
         NodeBuilder::from(instance(cars(), "second", true)),
-        // A shared slider keeps its first position, even when traversing in reverse.
+        // A shared widget keeps its first position, even when traversing in reverse.
         controls("a"),
         controls("b"),
     ]))
-    .variables([Variable::new("a", 1800.), Variable::new("b", 1800.)])
+    .variables([Variable::new("a", ""), Variable::new("b", "")])
     .build()
     .unwrap();
     let mut app = capturing(chart).await;
@@ -1253,20 +1217,24 @@ async fn tab_interleaves_sql_and_widgets_in_both_directions() {
     for (i, id) in ["first", "a", "second", "b"].iter().enumerate() {
         assert!(prediction.tab);
         prediction.advance(true);
-        let right = Key::Named(NamedKey::ArrowRight);
+        let type_x = |repeat| {
+            WindowEvent::KeyboardInput(WindowKeyboardInput {
+                physical: None,
+                repeat,
+                key: Key::Character('x'),
+                state: ElementState::Pressed,
+                text: Some("x".into()),
+            })
+        };
         send(&mut app, [tab()]).await;
         if i > 0 {
-            // Holding an arrow through Tab cannot step the next slider or
+            // Holding a key through Tab cannot type into the next text input or
             // activate the next SQL control. The script still observes the repeat.
-            let mut repeated = press(right);
-            if let WindowEvent::KeyboardInput(event) = &mut repeated {
-                event.repeat = true;
-            }
-            send(&mut app, [repeated]).await;
+            send(&mut app, [type_x(true)]).await;
             let events = app.state_mut().take_events();
             assert!(events.last().unwrap().canceled_key);
         }
-        send(&mut app, [press(right)]).await;
+        send(&mut app, [type_x(false)]).await;
         let events = app.state_mut().take_events();
         let last = events.last().unwrap();
         assert_eq!(last.focused.as_deref(), Some(*id));
@@ -1274,7 +1242,7 @@ async fn tab_interleaves_sql_and_widgets_in_both_directions() {
         if let Some(widget) = app.state().widgets().iter().find(|w| w.id == *id) {
             assert_eq!(
                 app.state().evaluator().widget_value(widget),
-                avenger_chart_app::WidgetValue::Number(1900.)
+                avenger_chart_app::WidgetValue::Text("x".into())
             );
         }
         let keys = app.state().kept_keys();

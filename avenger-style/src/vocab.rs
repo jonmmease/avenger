@@ -64,9 +64,6 @@ elements! {
     Swatch = "swatch",
     Ramp = "ramp",
     Widget = "widget",
-    Rail = "rail",
-    Thumb = "thumb",
-    Readout = "readout",
     Other = "other",
     Null = "null",
 }
@@ -140,9 +137,9 @@ impl Element {
             Legend => &[Title, Swatch, Label, Ramp, Tick, Rule],
             Facet => &[Title, Label, Tick, Rule],
             Graticule => &[Grid, Label],
-            Widget => &[Title, Label, Rail, Thumb, Readout],
+            Widget => &[Title],
             Empty | PlotArea | Subtitle | Scale | Attribution | Sphere | Tick | Rule | Grid
-            | Swatch | Ramp | Rail | Thumb | Readout | Other | Null => &[],
+            | Swatch | Ramp | Other | Null => &[],
         }
     }
 

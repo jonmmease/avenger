@@ -76,11 +76,6 @@ pub const MODULES: &[StandardModule] = &[
         family: Some(Family::Component),
         text: include_str!("avenger/controls.av.sql"),
     },
-    StandardModule {
-        path: &["avenger", "native"],
-        family: None,
-        text: include_str!("avenger/native.av.sql"),
-    },
 ];
 
 /// A Rust-implemented built-in function that belongs to a standard module rather than the
@@ -124,16 +119,6 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         module: &["avenger", "tools"],
         key: "#avenger.tools",
         name: "select",
-    },
-    StandardBuiltin {
-        module: &["avenger", "native"],
-        key: "#avenger.native",
-        name: "slider",
-    },
-    StandardBuiltin {
-        module: &["avenger", "native"],
-        key: "#avenger.native",
-        name: "range_slider",
     },
     StandardBuiltin {
         module: &["avenger", "controls"],

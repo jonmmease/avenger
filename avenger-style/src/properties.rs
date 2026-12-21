@@ -54,9 +54,6 @@ const ADJUSTABLE: &[Element] = with_views!(
     Swatch,
     Ramp,
     Widget,
-    Rail,
-    Thumb,
-    Readout,
     Empty,
     PlotArea,
 );
@@ -84,7 +81,6 @@ const COLORED: &[Element] = with_views!(
     Rule,
     Grid,
     Widget,
-    Readout,
 );
 /// The nodes that draw text, and the nodes above them, which pass a font to them.
 const FONTED: &[Element] = with_views!(
@@ -100,28 +96,16 @@ const FONTED: &[Element] = with_views!(
     Graticule,
     Label,
     Widget,
-    Readout,
 );
 /// The nodes that draw text in a style of their own, and the nodes above them.
-const STYLED_TEXTS: &[Element] =
-    with_views!(Chart, Tool, Title, Subtitle, Mark, Label, Widget, Readout);
+const STYLED_TEXTS: &[Element] = with_views!(Chart, Tool, Title, Subtitle, Mark, Label, Widget);
 /// The nodes that lay out text in a box of their own: text marks, and the labels and titles of
 /// guides.
 const TEXT_BOXES: &[Element] = &[Mark, Title, Subtitle, Label];
 /// The nodes that fill a shape or a text.
-const FILLED: &[Element] = &[
-    Mark,
-    Title,
-    Subtitle,
-    Attribution,
-    Label,
-    Sphere,
-    Rail,
-    Thumb,
-    Readout,
-];
+const FILLED: &[Element] = &[Mark, Title, Subtitle, Attribution, Label, Sphere];
 /// The nodes that stroke a line or an outline.
-const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere, Thumb];
+const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];

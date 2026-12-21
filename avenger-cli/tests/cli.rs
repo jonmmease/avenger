@@ -450,9 +450,9 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
     // document at the `SET`: of its cell and of a later cell that reads the variable, and not
     // of the cell of the widget.
     let cells = [
-        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart".to_string(),
-        format!("SET least = 150;\n{}",bars.trim_start_matches("IMPORT MODULE vega_datasets; ")),
-        bars.trim_start_matches("IMPORT MODULE vega_datasets; ").replace("|> AGGREGATE", "|> WHERE Horsepower >= least |> AGGREGATE"),
+        "DECLARE least STRING DEFAULT '100';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS chart".to_string(),
+        format!("SET least = '150';\n{}",bars.trim_start_matches("IMPORT MODULE vega_datasets; ")),
+        bars.trim_start_matches("IMPORT MODULE vega_datasets; ").replace("|> AGGREGATE", "|> WHERE Horsepower >= CAST(least AS INT64) |> AGGREGATE"),
     ];
     let document: String = (cells.iter())
         .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
@@ -577,7 +577,7 @@ fn a_declare_starts_a_cell() {
 fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS again\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE bins STRING DEFAULT '20';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&bins) AS controls\n```\n\n```{avenger-sql}\nSET bins = '30';\nFROM one_row |> SELECT text_input(&bins) AS again\n```\n";
     std::fs::write(root.join("reports/widgets.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.av.qmd"]);
     assert_eq!(status, 1);
@@ -589,15 +589,15 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     };
     assert!(
         set.starts_with(
-            "reports/widgets.av.qmd:8:5: error: the widget `slider_1` sets `bins`, so SET can't \
-             assign it"
+            "reports/widgets.av.qmd:8:5: error: the widget `text_input_1` sets `bins`, so SET \
+             can't assign it"
         ),
         "{stdout}"
     );
     assert!(
         widgets.starts_with(
-            "reports/widgets.av.qmd:9:46: error: the widgets `slider_1` and `slider_2` set `bins`, \
-             and one widget sets a variable"
+            "reports/widgets.av.qmd:9:36: error: the widgets `text_input_1` and `text_input_2` \
+             set `bins`, and one widget sets a variable"
         ),
         "{stdout}"
     );
@@ -609,7 +609,7 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
 fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&power, Horsepower, id => 'cars') AS controls\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power STRING DEFAULT '';\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&power, id => 'cars') AS controls\n```\n";
     std::fs::write(root.join("reports/ids.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/ids.av.qmd"]);
     assert_eq!(status, 1);
@@ -621,7 +621,7 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     };
     assert!(
         id.starts_with(
-            "reports/ids.av.qmd:9:71: error: the id `cars` names a mark and this widget, and an \
+            "reports/ids.av.qmd:9:49: error: the id `cars` names a mark and this component, and an \
              id names one part"
         ),
         "{stdout}"

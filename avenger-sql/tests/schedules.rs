@@ -64,7 +64,7 @@ fn a_set_takes_a_period_of_milliseconds_or_of_a_frame() {
 
 #[test]
 fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
-    let slider = "FROM t |> AGGREGATE slider(&n, domain => [0, 9]) AS chart";
+    let input = "FROM t |> SELECT text_input(&n) AS chart";
     let cases = [
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5);\nFROM one_row |> SELECT n".into(),
@@ -162,8 +162,8 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
         ),
         // The widget of a variable sets it.
         (
-            format!("DECLARE n INT64 DEFAULT 1;\nIMPORT MODULE avenger.native.slider;\nSET n = n + 1 OPTIONS (every = 5);\n{slider}"),
-            "the widget `slider_1` sets `n`, so SET can't assign it",
+            format!("DECLARE n STRING DEFAULT 'a';\nIMPORT MODULE avenger.controls.text_input;\nSET n = CONCAT(n, 'x') OPTIONS (every = 5);\n{input}"),
+            "the widget `text_input_1` sets `n`, so SET can't assign it",
             "n",
         ),
         // The statement is the one `SET` of its variable, above another and below it.

@@ -19,6 +19,10 @@ fn same_values(found: &DataType, declared: &DataType) -> bool {
                         && same_values(found.data_type(), declared.data_type())
                 })
         }
+        (
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+        ) => true,
         (found, declared) => found == declared,
     }
 }
