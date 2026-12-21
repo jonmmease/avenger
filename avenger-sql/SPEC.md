@@ -734,7 +734,7 @@ Its `domain` parameter declares `OPTIONS (excludes = ['label', 'group_label', 'o
 Component and tool authors can use `excludes` to prevent callers from supplying
 two arguments together. An explicit NULL counts as a supplied argument.
 
-The first six arguments match `radio`. Use a row expression to fit distinct non-null values, or `domain` to keep an explicit order. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
+The first six arguments match `radio`. Supply a row expression to fit distinct non-null values or `domain` to keep an explicit order. Use a typed empty array for an empty list. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
 
 `clear_label` adds a first row that writes `NULL`. Without that row a null value shows `placeholder` (default `Choose…`), or `empty_label` (default `No options`) if the list is empty. Set `disabled => TRUE` to skip the field during Tab traversal. A missing or unavailable choice stays in the variable until the user picks another. Set `title => ''` to hide the caption. The variable name still identifies the field.
 

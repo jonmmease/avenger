@@ -668,6 +668,7 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
 fn fitted_controls_require_a_column_or_domain_even_with_a_title() {
     for (control, ty) in [
         ("radio", "INT64"),
+        ("dropdown", "INT64"),
         ("checkboxes", "ARRAY<INT64>"),
         ("slider", "INT64"),
         ("range_slider", "STRUCT<low INT64, high INT64>"),

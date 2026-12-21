@@ -323,8 +323,14 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             state.popup.open = None;
             state.popup.press = None;
         }
-        E::KeyPress(e) if e.traverses_focus() => {
-            state.popup.open = None;
+        E::KeyPress(e) if e.traverses_focus() || claimed => {
+            if e.traverses_focus() {
+                state.popup.open = None;
+            }
+            // A held pointer must not commit over a newer keyboard choice.
+            if state.popup.press.is_some() {
+                state.popup.press = Some(Press::Dismiss);
+            }
         }
         E::CursorLeft => {
             if let Some(o) = &mut state.popup.open {

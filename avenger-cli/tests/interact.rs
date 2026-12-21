@@ -2962,7 +2962,7 @@ fn listbox_activations_work_inline_in_a_form_and_in_select_mode() {
     let inline = include_str!("../../examples/popups/sizes.av.sql");
     let trace = replay_at(
         inline,
-        "key Tab\nkey ArrowDown\nkey Enter\nshow variables\nclick 32 36\nshow variables",
+        "key Tab\nmove 32 36\ndown\nkey End\nkey Enter\nup\nshow variables\nclick 32 36\nshow variables",
         &["--size", "320x240"],
     );
     let values = trace

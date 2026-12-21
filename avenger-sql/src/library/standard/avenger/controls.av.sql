@@ -92,6 +92,7 @@ CREATE PUBLIC COMPONENT dropdown<T>(
   empty_label STRING DEFAULT 'No options' NOT AGGREGATE OPTIONS (description = 'Message for an empty list.')
 )
 OPTIONS (
+  at_least_one_of = ['col', 'domain'],
   description = 'Choose a value from a popup list. Use dropdown(&kind, species) or dropdown(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
 )
 BEGIN
