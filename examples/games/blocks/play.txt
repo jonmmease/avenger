@@ -1,0 +1,110 @@
+# Verify Blocks lifecycle: ready -> start -> hold -> DAS move -> SRS rotate ->
+# soft/hard drop -> pause/resume -> top-out game over -> restart.
+wait 100ms
+shot blocks_ready.png
+show variable game
+show query FROM queue |> AGGREGATE count(*) AS queued, count(DISTINCT kind) AS kinds
+
+# Start on Enter (also works with Space or click).
+key Enter
+wait 80ms
+show variable active
+show variable game
+
+# Hold piece (C) and verify hold_kind is populated and can_hold = false.
+key c
+wait 60ms
+show variable game
+show variable active
+
+# Hold ArrowLeft for DAS/ARR to glide cleanly to the left wall, then test SRS wall kick!
+keydown ArrowLeft
+wait 320ms
+keyup ArrowLeft
+wait 40ms
+show variable active
+key ArrowUp
+wait 40ms
+key z
+wait 40ms
+key ArrowUp
+wait 40ms
+show variable active
+
+# Soft drop briefly then hard drop with Space.
+keydown ArrowDown
+wait 140ms
+keyup ArrowDown
+wait 40ms
+key Space
+wait 60ms
+show variable game
+show query FROM board |> AGGREGATE count(*) AS cells, min(row) AS top_row
+
+# Drop several more pieces across the well to build a realistic stack.
+key ArrowRight
+wait 40ms
+key ArrowRight
+wait 40ms
+key Space
+wait 60ms
+
+key ArrowLeft
+wait 40ms
+key ArrowUp
+wait 40ms
+key Space
+wait 60ms
+
+keydown ArrowRight
+wait 280ms
+keyup ArrowRight
+wait 40ms
+key Space
+wait 60ms
+
+# Capture mid-game frame showing stack, active piece, ghost, hold, and 3 next pieces.
+shot blocks_playing.png
+
+# Verify Pause / Resume.
+key p
+wait 80ms
+shot blocks_paused.png
+show variable game
+key p
+wait 80ms
+show variable game
+
+# Stack straight up the middle to trigger Top-Out -> Game Over.
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 30ms
+key Space
+wait 60ms
+shot blocks_over.png
+show variable game
+
+# Restart cleanly with R (preserving best score).
+key r
+wait 80ms
+show variable game
+show query FROM board |> AGGREGATE count(*) AS cells, min(row) AS top_row
