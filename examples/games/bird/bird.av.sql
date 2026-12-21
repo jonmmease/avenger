@@ -23,15 +23,15 @@ DECLARE ground_y FLOAT64 DEFAULT 236.0;
 -- Bird kinematics, pipe layout, and difficulty curve.
 DECLARE bird_x FLOAT64 DEFAULT 126.0;
 DECLARE bird_radius FLOAT64 DEFAULT 8.5;
-DECLARE gravity FLOAT64 DEFAULT 760.0;
-DECLARE flap_speed FLOAT64 DEFAULT 225.0;
-DECLARE max_fall FLOAT64 DEFAULT 340.0;
+DECLARE gravity FLOAT64 DEFAULT 780.0;
+DECLARE flap_speed FLOAT64 DEFAULT 250.0;
+DECLARE max_fall FLOAT64 DEFAULT 360.0;
 DECLARE base_scroll FLOAT64 DEFAULT 105.0;
 DECLARE max_scroll FLOAT64 DEFAULT 148.0;
 DECLARE pipe_width FLOAT64 DEFAULT 34.0;
 DECLARE pipe_spacing FLOAT64 DEFAULT 148.0;
-DECLARE base_gap FLOAT64 DEFAULT 74.0;
-DECLARE min_gap FLOAT64 DEFAULT 58.0;
+DECLARE base_gap FLOAT64 DEFAULT 72.0;
+DECLARE min_gap FLOAT64 DEFAULT 56.0;
 DECLARE crash_lockout FLOAT64 DEFAULT 0.35;
 
 -- Persistent model state (carried across frames).
@@ -277,7 +277,7 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
         |> SELECT
             unix_micros(now) AS id,
             field_width + 12.0 AS x,
-            52.0 + gh / 2.0 + rand() * (ground_y - 104.0 - gh) AS gap_y,
+            26.0 + gh / 2.0 + rand() * (ground_y - 52.0 - gh) AS gap_y,
             gh AS gap_h,
             FALSE AS scored,
        )
