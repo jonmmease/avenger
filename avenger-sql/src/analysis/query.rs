@@ -1894,7 +1894,13 @@ impl Pass<'_> {
         let items = (fields.iter())
             .map(|field| Item::Compute {
                 name: field.name().clone(),
-                expr: get_field(base.clone(), field.name().as_str()),
+                expr: match crate::library::form::is_geometry(field) {
+                    true => crate::library::form::as_geometry(get_field(
+                        base.clone(),
+                        field.name().as_str(),
+                    )),
+                    false => get_field(base.clone(), field.name().as_str()),
+                },
                 definition: Some(range),
             })
             .collect();

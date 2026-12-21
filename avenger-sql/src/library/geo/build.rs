@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use datafusion::{
-    arrow::array::{ArrayRef, BinaryViewBuilder},
+    arrow::{
+        array::{ArrayRef, BinaryViewBuilder},
+        datatypes::DataType,
+    },
     common::Result,
 };
 
 use super::{
-    kernel::{bytes, number},
+    kernel::{bytes, non_finite, number},
     shape::{shapes, Body, Shape},
     wkb::{self, COLLECTION, LINE, POINT, POLYGON},
 };
@@ -130,4 +133,99 @@ pub(super) fn st_multi(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         }
         Ok(Some(multi))
     })
+}
+
+/// The point at a distance from a point: in the direction of an azimuth, or past a second
+/// point in the direction from the first to the second.
+pub(super) fn st_project(arrays: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    let towards = arrays[1].data_type() == &DataType::BinaryView;
+    let mut out = BinaryViewBuilder::with_capacity(rows);
+    let mut result = Vec::new();
+    let point = |bytes: &[u8]| -> Result<Shape> {
+        let shape = Shape::of(bytes)?;
+        match &shape.body {
+            _ if shape.kind != POINT => value_err!("ST_Project takes points"),
+            Body::Coords(numbers) if numbers.iter().take(2).any(|n| !n.is_finite()) => {
+                non_finite()
+            }
+            _ => Ok(shape),
+        }
+    };
+    for i in 0..rows {
+        let (Some(from), Some(distance)) = (
+            bytes(&arrays[0], i),
+            number(&arrays[2 - usize::from(!towards)], i),
+        ) else {
+            out.append_null();
+            continue;
+        };
+        let projected = match towards {
+            false => {
+                let Some(azimuth) = number(&arrays[2], i) else {
+                    out.append_null();
+                    continue;
+                };
+                let mut from = point(from)?;
+                if !(distance.is_finite() && azimuth.is_finite()) {
+                    return value_err!(
+                        "ST_Project takes a distance and an azimuth that are numbers"
+                    );
+                }
+                if let Body::Coords(numbers) = &mut from.body {
+                    if let [x, y, ..] = numbers.as_mut_slice() {
+                        *x += distance * azimuth.sin();
+                        *y += distance * azimuth.cos();
+                        if !(x.is_finite() && y.is_finite()) {
+                            return non_finite();
+                        }
+                    }
+                }
+                from
+            }
+            true => {
+                let Some(to) = bytes(&arrays[1], i) else {
+                    out.append_null();
+                    continue;
+                };
+                let (from, mut to) = (point(from)?, point(to)?);
+                if !distance.is_finite() {
+                    return value_err!("ST_Project takes a distance that is a number");
+                }
+                if (from.z, from.m) != (to.z, to.m) {
+                    return value_err!("ST_Project takes points of the same dimensions");
+                }
+                if let (Body::Coords(start), Body::Coords(end)) = (&from.body, &mut to.body) {
+                    if start.is_empty() {
+                        end.clear();
+                    }
+                    if let ([x0, y0, ..], [x1, y1, ..]) = (start.as_slice(), end.as_slice()) {
+                        // Each number of the point goes on at its rate between the two points.
+                        // Scale by 0.5 if the span overflows f64 so `inf / inf` never becomes NaN.
+                        let (scale, length) = match (x1 - x0).hypot(y1 - y0) {
+                            l if l.is_finite() => (1.0, l),
+                            _ => (0.5, (x1 * 0.5 - x0 * 0.5).hypot(y1 * 0.5 - y0 * 0.5)),
+                        };
+                        if length > 0.0 && length.is_finite() {
+                            for (end, start) in end.iter_mut().zip(start) {
+                                let delta = (*end * scale - *start * scale) / length;
+                                *end += delta * distance;
+                            }
+                            if !(end[0].is_finite() && end[1].is_finite()) {
+                                return non_finite();
+                            }
+                        }
+                    }
+                }
+                to
+            }
+        };
+        if projected.is_empty() {
+            out.append_null();
+            continue;
+        }
+        result.clear();
+        projected.write(&mut result);
+        out.append_value(&result);
+    }
+    Ok(Arc::new(out.finish()))
 }

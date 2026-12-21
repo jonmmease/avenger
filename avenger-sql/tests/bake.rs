@@ -1267,7 +1267,11 @@ async fn the_geometry_functions_run_in_a_baked_session() {
                 + ST_Area(ST_Difference(ST_Buffer(ST_Union(a, b), d, 'join=mitre'), a)), 3)
                 AS STRING),
               ST_AsText(ST_Simplify(ST_ConvexHull(ST_SymDifference(a, b)), d)))
-              AS related",
+              AS related,
+            CONCAT(ST_AsText(ST_ShortestLine(a, ST_Point(6, d))),
+              ST_AsText(ST_ClosestPoint(a, ST_Project(ST_Point(d, 5), 2, 0))),
+              CAST(ARRAY_LENGTH(ST_Dump(ST_Split(a, ST_MakeLine(ST_Point(d, -1), ST_Point(d, 5)))))
+                AS STRING)) AS cut",
     )
     .await;
     let row: Vec<_> = batches[0]
@@ -1292,6 +1296,21 @@ async fn the_geometry_functions_run_in_a_baked_session() {
             "'POLYGON((0 0,1 0,1 1,0 0))'",
             "'ST_Polygon3true20'",
             "'212101212true40.125POLYGON((4 0,6 2,6 6,2 6,0 4,0 0,4 0))'",
+            "'LINESTRING(4 1,6 1)POINT(1 4)2'",
         ]
     );
+    // The geometry of a part of a geometry stays a geometry in the rows of the parts.
+    let batches = baked_rows(
+        "FROM UNNEST([ST_GeomFromText('MULTIPOINT((1 2),(3 4))')]) AS g
+         |> CROSS JOIN UNNEST(ST_Dump(g)) AS part
+         |> SELECT CONCAT(CAST(part.path[OFFSET(0)] AS STRING), ST_AsText(part.geom)) AS point
+         |> ORDER BY point",
+    )
+    .await;
+    let points: Vec<String> = (batches.iter())
+        .flat_map(|batch| {
+            (0..batch.num_rows()).map(|row| pass::values::literal(batch.column(0), row))
+        })
+        .collect();
+    assert_eq!(points, ["'1POINT(1 2)'", "'2POINT(3 4)'"]);
 }

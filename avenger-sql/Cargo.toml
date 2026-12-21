@@ -9,6 +9,7 @@ readme = "README.md"
 geo = { workspace = true }
 geo-traits = { workspace = true }
 geo-types = { workspace = true }
+i_overlay = { workspace = true }
 wkb = { workspace = true }
 wkt = { workspace = true }
 avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface" }

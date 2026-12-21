@@ -23,7 +23,7 @@ use datafusion::{
 use geo::{Centroid, Distance, Euclidean, Intersects};
 
 use super::{
-    access, build, check, derive, edit, intersection, lines, relate, text,
+    access, build, check, derive, dump, edit, intersection, lines, nearest, relate, split, text,
     wkb::{self, apart, Boxes, Header, LINE, POINT},
 };
 use crate::library::{error::value_err, form::geometry_field, Call, CallError};
@@ -35,6 +35,8 @@ enum Out {
     Bool,
     Text,
     Int,
+    /// The parts of a geometry, as `ST_Dump` gives them.
+    Parts,
 }
 
 /// The values of the rows of a call from its arguments, each of which has a row for each row
@@ -79,6 +81,7 @@ impl ScalarUDFImpl for Kernel {
             Out::Bool => DataType::Boolean,
             Out::Text => DataType::Utf8View,
             Out::Int => DataType::Int64,
+            Out::Parts => dump::parts_type(),
         })
     }
 
@@ -402,6 +405,26 @@ static KERNELS: LazyLock<Vec<Arc<ScalarUDF>>> = LazyLock::new(|| {
             &[&[G, F]],
             Out::Geometry,
             check::st_lineinterpolatepoint,
+        ),
+        kernel("$st_dump", &[&[G]], Out::Parts, dump::st_dump),
+        kernel("$st_split", &[&[G, G]], Out::Geometry, split::st_split),
+        kernel(
+            "$st_project",
+            &[&[G, F, F], &[G, G, F]],
+            Out::Geometry,
+            build::st_project,
+        ),
+        kernel(
+            "$st_shortestline",
+            &[&[G, G]],
+            Out::Geometry,
+            nearest::st_shortestline,
+        ),
+        kernel(
+            "$st_closestpoint",
+            &[&[G, G]],
+            Out::Geometry,
+            nearest::st_closestpoint,
         ),
         kernel(
             "$st_linelocatepoint",
