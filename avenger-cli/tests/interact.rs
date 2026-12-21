@@ -2625,6 +2625,10 @@ key ArrowRight
 show variables
 key ArrowLeft
 key ArrowUp
+move 30 12
+down
+key Escape
+up
 show variables
 click 30 12
 show variables",
@@ -2632,9 +2636,9 @@ show variables",
     let states = trace
         .iter()
         .filter_map(|r| r.get("variables"))
-        .map(|v| v["n"].as_i64())
+        .map(|v| v.get("n").expect("radio variable").clone())
         .collect::<Vec<_>>();
-    assert_eq!(states, [Some(30), Some(20), None]);
+    assert_eq!(states, [Value::from(30), Value::from(20), Value::Null]);
 }
 
 #[test]

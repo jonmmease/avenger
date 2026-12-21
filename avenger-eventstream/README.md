@@ -68,8 +68,9 @@ the mark under the pointer in the receiving scene's tree.
 - Focus loss sends `MouseCancel` to the press owner and scenes above it.
 - `SceneMouseDownEvent::count` counts consecutive presses of the same button within the
   double-click time and distance thresholds. It starts at 1, with 2 for a double press and 3 for a
-  triple press. Every release on the target of its press makes a `Click`, as in a browser, and the
-  left click that ends the second press in a row is followed by a `DoubleClick`.
+  triple press. A release on the target of its press makes a `Click`. The second left click in a
+  row also makes a `DoubleClick`. Escape during a press cancels the pending click and resets the
+  count. The press owner still receives pointer moves and the release.
 - Hover tracking uses each scene's tree. Without a press, scenes below the topmost interactive hit
   have no hovered mark. During a press, only the owner and scenes above it track hovered marks.
 

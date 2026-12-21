@@ -8,7 +8,7 @@ use avenger_eventstream::manager::{EventStreamHandler, EventStreamManager, Input
 use avenger_eventstream::scene::{SceneGraphEvent, SceneGraphEventType};
 use avenger_eventstream::stream::{Disposition, EventStreamConfig, Rebuild};
 use avenger_eventstream::window::{
-    ElementState, Key, MouseButton, WindowComposing, WindowCursorMoved, WindowEvent,
+    ElementState, Key, MouseButton, NamedKey, WindowComposing, WindowCursorMoved, WindowEvent,
     WindowKeyboardInput, WindowMouseInput,
 };
 use avenger_geometry::rtree::SceneGraphRTree;
@@ -386,6 +386,36 @@ fn a_release_off_its_mark_arms_no_double_click() {
             heard(&log),
             [("box", click.clone(), None), ("chart", click, None)]
         );
+    });
+}
+
+#[test]
+fn escape_cancels_the_click_but_keeps_the_release_and_resets_the_count() {
+    use SceneGraphEventType::{Click, DoubleClick, MouseUp};
+    block_on(async {
+        let log = Heard::default();
+        let mut manager = manager(&[Click, DoubleClick, MouseUp], &log);
+        let trees = trees();
+        let now = Instant::now();
+        let escape = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
+            key: Key::Named(NamedKey::Escape),
+            state: ElementState::Pressed,
+            text: None,
+        });
+        for event in [
+            moved(5.0, 5.0),
+            mouse(ElementState::Pressed),
+            escape,
+            mouse(ElementState::Released),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ] {
+            manager.dispatch_event(&event, &mut (), &trees, now).await;
+        }
+        let events: Vec<_> = heard(&log).into_iter().map(|(_, ty, _)| ty).collect();
+        assert_eq!(events, [MouseUp, Click, MouseUp]);
     });
 }
 
