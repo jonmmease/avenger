@@ -156,13 +156,14 @@ FROM penguins
     sldr(&x, body_mass_g),
 ) AS chart",
         // A temporal widget and a SQL slider can share a script.
-        "DECLARE x INT64; DECLARE d DATE;
+        "DECLARE x INT64; DECLARE d DATE; DECLARE span STRUCT<low DATE, high DATE>;
 IMPORT MODULE avenger.native;
 IMPORT MODULE avenger.controls.*;
 FROM one_row
 |> AGGREGATE layout(
     slider(&x, domain => [0, 10]),
-    native.slider(&d, domain => [DATE '2025-01-01', DATE '2025-01-31'])
+    native.slider(&d, domain => [DATE '2025-01-01', DATE '2025-01-31']),
+    native.range_slider(&span, domain => [DATE '2025-01-01', DATE '2025-01-31'])
 ) AS chart",
         // 4. Wildcard imports
         "DECLARE s SELECTION;
@@ -313,7 +314,7 @@ FROM one_row |> SELECT m.c() AS chart";
 #[test]
 fn lifted_mark_with_qualified_controls_lifts_widget_aggregates() {
     let script = "DECLARE mass STRUCT<low FLOAT64, high FLOAT64> DEFAULT STRUCT(3500, 5000);
-IMPORT MODULE avenger.controls AS c;
+IMPORT MODULE avenger.native AS c;
 FROM penguins
 |> AGGREGATE mark_bar(
     x => bin(bill_length_mm),

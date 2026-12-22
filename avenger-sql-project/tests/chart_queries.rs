@@ -824,7 +824,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "a panel of widgets",
         "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64>; DECLARE kinds ARRAY<STRING>;\n\
-         FROM events |> WHERE brush |> AGGREGATE vconcat(range_slider(&span, v, id => 'values'), \
+         FROM events |> WHERE brush |> AGGREGATE vconcat(native.range_slider(&span, v, id => 'values'), \
          checkboxes(&kinds, k, id => 'items')) AS chart",
         true,
     ),
@@ -839,7 +839,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "range_slider of a variable",
         "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
-         FROM events |> WHERE brush |> AGGREGATE range_slider(&span, v, nice => TRUE) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE native.range_slider(&span, v, nice => TRUE) AS chart",
         true,
     ),
     (
@@ -1609,7 +1609,7 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE span STRUCT<low INT64, high INT64>{};",
         " DEFAULT STRUCT(2 AS low, 5 AS high)",
         " DEFAULT STRUCT(4 AS low, 6 AS high)",
-        "range_slider(&span, v)",
+        "native.range_slider(&span, v)",
         "|> WHERE v BETWEEN span.low AND span.high",
     ),
     (
@@ -2014,7 +2014,7 @@ const PLACES: &[Place] = &[
         "the values of a range slider",
         "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
         ["(2, 20)", "(10, 14)"],
-        "range_slider(&span, km)",
+        "native.range_slider(&span, km)",
         "IMPORT MODULE travel.*; FROM trips |> WHERE km BETWEEN span.low AND span.high \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -2309,7 +2309,7 @@ async fn widget_id(query: &ChartQuery) -> String {
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
     let text = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
-                IMPORT MODULE avenger.controls.*;\n\
+                IMPORT MODULE avenger.native.range_slider;\n\
                 FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
                 FROM events |> AGGREGATE range_slider(&g, v) AS second";
     let first = run_part(
@@ -2323,7 +2323,7 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
     let cut = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
-               IMPORT MODULE avenger.controls.*;\n\
+               IMPORT MODULE avenger.native.range_slider;\n\
                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
                CREATE TABLE second AS (FROM events |> AGGREGATE range_slider(&g, v) AS c);\n\
                FROM second";

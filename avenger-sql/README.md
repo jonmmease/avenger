@@ -244,9 +244,13 @@ Fitting the bounds leaves the variable unchanged. The thumb stays on the rail ev
 
 Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
 
-The title defaults to the variable name. Use `title => ''` to hide it and `readout => FALSE` to hide the number. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]`.
+Use `range_slider(&mass, body_mass_g)` to edit a `STRUCT<low T, high T>` with `INT64` or `FLOAT64` endpoints. Supply a column or an explicit `domain`. For `NULL`, the thumbs span the rail and the readout shows `—`. An explicit full range shows both numbers. The readout follows the stored values even when the rail refits. Editing one end preserves the other wherever the pair stays ordered.
 
-For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)`. The two modules can share a script.
+A click or drag moves the nearer thumb. When the thumbs coincide, drag left to move the low end or right to move the high end. Neither thumb can pass the other. Tab focuses the whole control. The ring marks the end that the keys will move, initially the low end. Each press of Space switches ends once without writing the variable.
+
+Both components use the variable name as the title. Use `title => ''` to hide it and `readout => FALSE` to hide the values. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]` or `component[module="avenger.controls"][type=range_slider]`. The range slider also has an `active-end` mark for keyboard focus.
+
+For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)` or `native.range_slider(...)`. The two modules can share a script.
 
 Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
@@ -261,7 +265,7 @@ FROM penguins
 |> AGGREGATE layout(
      checkbox(&enabled, label => 'Filter by mass'),
      range_slider(&mass, body_mass_g, title => 'Body mass (g)'),
-     flex_direction => 'column'
+     flex_direction => 'column', gap => 10
    ) AS controls;
 
 SET picked = IF(enabled AND mass IS NOT NULL,
@@ -275,7 +279,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 [Two independent filters in a Quarto report](../examples/selection-set/reports/filters.av.qmd) shows how to combine a range with a category list.
 
-- Without `domain`, the SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A list specifies an explicit domain. Use `domain(summary => ...)` to fit a slider to constants.
+- Without `domain`, each SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `native.range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A list specifies an explicit domain. Use `domain(summary => ...)` to fit a slider to constants.
 - Each variable has a single writer. A typed variable used by a slider, range slider, radio group, checkbox list or checkbox can start at `NULL`. A widget displays its initial state without assigning a value. For checkbox lists `NULL` and the empty list look alike, but a filter using `IN UNNEST` can distinguish them.
 - [Widget options and types](SPEC.md#widgets) covers domains, clearing filters and combining selection writers.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.

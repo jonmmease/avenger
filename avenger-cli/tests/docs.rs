@@ -252,10 +252,21 @@ fn style_entries_and_syntax_forms_have_pages() {
         stdout.contains("+ `target`: Checked values in display order."),
         "{stdout}"
     );
-    let (status, stdout, _) = avenger(&here, &["docs", "range_slider.nice"]);
+    for name in ["slider", "range_slider"] {
+        for prefix in ["", "avenger.controls."] {
+            let (status, stdout, _) = avenger(&here, &["docs", &format!("{prefix}{name}.readout")]);
+            assert_eq!(status, 0);
+            assert!(
+                stdout.contains("readout => BOOL\n")
+                    && stdout.contains(&format!("avenger.controls.{name}(...)")),
+                "{stdout}"
+            );
+        }
+    }
+    let (status, stdout, _) = avenger(&here, &["docs", "avenger.native.range_slider.nice"]);
     assert_eq!(status, 0);
     assert!(
-        stdout.starts_with("## `range_slider.nice`\n\nA parameter of `range_slider(...)`.\n"),
+        stdout.contains("A parameter of `avenger.native.range_slider(...)`."),
         "{stdout}"
     );
     let (_, stdout, _) = avenger(&here, &["docs", "style:padding"]);
@@ -349,9 +360,9 @@ fn search_ranks_the_entries_and_names_an_alias() {
     assert_eq!(
         widgets,
         [
-            "avenger.controls.range_slider",
             "avenger.controls.text_input",
             "avenger.native.slider",
+            "avenger.native.range_slider",
         ]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);

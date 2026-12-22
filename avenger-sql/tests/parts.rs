@@ -266,7 +266,7 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
                 DECLARE picks SELECTION; DECLARE mass_range STRUCT<low FLOAT64, high FLOAT64>;\n\
                 DECLARE top INT64 DEFAULT 3000;\n\
                 IMPORT MODULE avenger.tools.*;\n\
-                IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider;\n\
+                IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;\n\
                 FROM penguins |> AGGREGATE slider(&top, domain => [2000, 6000]) AS controls;\n\
                 FROM penguins |> WHERE body_mass_g > top\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\

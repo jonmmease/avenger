@@ -268,7 +268,7 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
         slider(&bins, domain => [5, 50], step => 5),
-        range_slider(&power, Horsepower, readout => '%d'),
+        range_slider(&power, Horsepower),
         checkboxes(&origins, Origin),
         radio(&cyl, Cylinders, clear_label => 'All'),
         checkbox(&heavy, label => 'Heavy cars'),

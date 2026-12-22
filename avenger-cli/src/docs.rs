@@ -348,19 +348,41 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
         /// A parameter, with the name that calls write for its function.
         Param(String, &'a Param),
     }
-    let names: Vec<&str> = path.split('.').collect();
-    let first = names[0];
-    let start = (library
-        .get(first)
-        .or_else(|| library.widget(first))
-        .map(|function| (function, function.name.clone())))
-    .or_else(|| {
-        let (name, constructor) = *library.written_constructors(first).first()?;
-        Some((constructor, name.to_string()))
-    })
-    .ok_or_else(|| format!("`{path}`: no function or constructor `{first}`"))?;
+    // Resolve a full module path before treating dots as parameter separators.
+    // For bare names prefer the SQL control, as in import suggestions.
+    let qualified = library.module_functions().find_map(|(_, function)| {
+        let (prefix, tail) = path.split_at_checked(function.name.len())?;
+        prefix
+            .eq_ignore_ascii_case(&function.name)
+            .then_some((function, tail.strip_prefix('.')?))
+    });
+    let (first, rest) = path.split_once('.').unwrap_or((path, ""));
+    let (start, rest) = if let Some((function, rest)) = qualified {
+        ((function, function.name.clone()), rest)
+    } else {
+        let function = library
+            .get(first)
+            .or_else(|| {
+                let controls = library.module("avenger.controls")?;
+                controls.functions.iter().find(|f| {
+                    f.name
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(first))
+                })
+            })
+            .or_else(|| library.widget(first));
+        let root = function
+            .map(|f| (f, f.name.clone()))
+            .or_else(|| {
+                let (name, constructor) = *library.written_constructors(first).first()?;
+                Some((constructor, name.to_string()))
+            })
+            .ok_or_else(|| format!("`{path}`: no function or constructor `{first}`"))?;
+        (root, rest)
+    };
     let mut node = Node::Function(start.0, start.1);
-    for name in &names[1..] {
+    for name in rest.split('.') {
         node = match node {
             Node::Function(function, written) => match function.param_named(name) {
                 Some(param) => Node::Param(written, param),
@@ -407,7 +429,26 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
             page
         }
         Node::Param(owner, param) => {
-            let forms = param.forms(None).map(|forms| forms.markdown());
+            let forms = param.forms(None).map(|forms| forms.markdown()).or_else(|| {
+                // SQL component parameters have a signature, without constructor forms.
+                let function = start.0;
+                if function.family != Family::Component || function.name != owner {
+                    return None;
+                }
+                let arg = function
+                    .forms
+                    .first()?
+                    .signature
+                    .args
+                    .iter()
+                    .find(|arg| arg.param == param.name)?;
+                match &arg.accept {
+                    Accept::Value(ty) if !arg.writes => {
+                        Some(format!("```googlesql\n{} => {ty}\n```\n", param.name))
+                    }
+                    _ => None,
+                }
+            });
             let markdown = match (options.brief, forms) {
                 (true, Some(forms)) => format!("{forms}\n"),
                 (true, None) => format!("`{path}`\n"),

@@ -1068,16 +1068,21 @@ fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
         (
             "AGGREGATE ",
             " AS chart",
-            &["radio", "checkboxes", "slider"][..],
+            &["radio", "checkboxes", "slider", "range_slider"][..],
         ),
         (
             "AGGREGATE mark_symbol(x => body_mass_g, controls => [",
             "]) AS chart",
-            &["radio", "checkboxes", "slider"][..],
+            &["radio", "checkboxes", "slider", "range_slider"][..],
         ),
         ("AGGREGATE radio(&pick, ", ") AS chart", options),
         (
             "AGGREGATE slider(&bins, ",
+            ") AS chart",
+            &["domain", "step", "title", "readout", "id"][..],
+        ),
+        (
+            "AGGREGATE range_slider(&span, ",
             ") AS chart",
             &["domain", "step", "title", "readout", "id"][..],
         ),
@@ -1088,11 +1093,14 @@ fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
         ),
     ] {
         let text = format!(
-            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; DECLARE picks ARRAY<STRING>; DECLARE bins INT64; FROM penguins |> {prefix}{suffix}"
+            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; DECLARE picks ARRAY<STRING>; DECLARE bins INT64; DECLARE span STRUCT<low INT64, high INT64>; FROM penguins |> {prefix}{suffix}"
         );
         project.add(TYPING, FileRole::Chart, &text);
         let cursor = at(&project, TYPING, prefix, 0, prefix.len());
         let items = project.completions(TYPING, cursor).items;
+        if prefix.contains("slider(") {
+            assert!(!items.iter().any(|item| item.label == "nice"));
+        }
         for name in names {
             assert!(
                 items.iter().any(|item| item.label == *name),

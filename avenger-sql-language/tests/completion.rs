@@ -930,7 +930,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     assert!(item(&unimported, "slider").is_none());
 
     let script = |rest: &str| {
-        format!("DECLARE f FLOAT64;\nIMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> AGGREGATE {rest}")
+        format!("DECLARE f FLOAT64;\nIMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> AGGREGATE {rest}")
     };
     let (completions, _) = complete(&script("$0"));
     let slider = item(&completions, "slider").unwrap();
@@ -1228,14 +1228,14 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
         "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [$0]) AS chart",
     );
     assert_eq!(found, ["tally"]);
-    assert!(item(&completions, "range_slider").is_some());
+    assert!(item(&completions, "text_input").is_some());
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
     assert!(item(&completions, "item").is_some());
     let (_, wrapped) = components(
         "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item($0)]) AS chart",
     );
-    for name in ["layout", "text_box", "range_slider", "tally"] {
+    for name in ["layout", "text_box", "text_input", "tally"] {
         assert!(item(&wrapped, name).is_some(), "{name}");
     }
     assert!(item(&wrapped, "mark_symbol").is_none());

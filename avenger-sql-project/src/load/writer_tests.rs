@@ -1520,10 +1520,6 @@ async fn input_state_survives_a_rejected_writer_candidate() {
 
 #[tokio::test]
 async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
-    use datafusion::arrow::{
-        array::{ArrayRef, Float64Array, StructArray},
-        datatypes::{DataType, Field},
-    };
     let (_root, p) = project().await;
     let example = include_str!("../../../examples/selection-set/reports/filters.av.qmd");
     let cells = example
@@ -1536,80 +1532,63 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
         cells[0].trim().trim_end_matches(';'),
         cells[1]
     );
-    let range = |low: f64| {
-        ScalarValue::Struct(Arc::new(StructArray::from(
-            ["low", "high"]
-                .into_iter()
-                .zip([low, 100.0])
-                .map(|(name, n)| {
-                    (
-                        Arc::new(Field::new(name, DataType::Float64, true)),
-                        Arc::new(Float64Array::from(vec![n])) as ArrayRef,
-                    )
-                })
-                .collect::<Vec<_>>(),
-        )))
-    };
     for (index, graph) in graphs(&p, &text).await.into_iter().enumerate() {
-        let mut vars = Map::new();
+        let vars = Map::new();
         use avenger_chart::events::{frame, Event};
         graph.run(&Map::new(), &vars, None).await.unwrap();
-        // The range is a native widget. The two gates and the origin list
-        // receive events. Choices are ordered Europe, Japan, USA.
-        for (gates, low, keys, expected, owners) in [
+        // Price spans 10 to 100. Each PageUp advances the low end by 9.
+        // Choices are ordered Europe, Japan, USA.
+        for (gates, price_keys, keys, expected, owners) in [
             (
                 vec!["price_gate", "origin_gate"],
-                None,
+                vec![],
                 vec![],
                 vec![10, 40, 100],
                 vec![],
             ),
             (
                 vec!["origin_gate"],
-                Some(20.),
+                vec!["PageUp"],
                 vec!["ArrowLeft", "Space"],
                 vec![40, 100],
                 vec!["price_filter"],
             ),
             (
                 vec!["origin_gate"],
-                None,
+                vec![],
                 vec!["Space", "ArrowLeft", "Space"],
                 vec![40],
                 vec!["price_filter", "origin_filter"],
             ),
             (
                 vec!["price_gate"],
-                None,
+                vec![],
                 vec!["Space"],
                 vec![],
                 vec!["origin_filter"],
             ),
             (
                 vec!["origin_gate"],
-                Some(50.),
+                vec!["PageUp"; 4],
                 vec![],
                 vec![10, 40, 100],
                 vec![],
             ),
             (
                 vec!["price_gate"],
-                None,
+                vec![],
                 vec![],
                 vec![100],
                 vec!["price_filter"],
             ),
             (
                 vec![],
-                Some(10.),
+                vec!["Home"],
                 vec![],
                 vec![10, 40, 100],
                 vec!["price_filter"],
             ),
         ] {
-            if let Some(low) = low {
-                vars.insert("prices".to_owned(), range(low));
-            }
             let mut events = gates
                 .into_iter()
                 .flat_map(|gate| {
@@ -1621,21 +1600,23 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                     })
                 })
                 .collect::<Vec<_>>();
-            for key in keys {
+            for (control, key) in price_keys
+                .into_iter()
+                .map(|key| ("range_slider_1", key))
+                .chain(keys.into_iter().map(|key| ("checkboxes_1", key)))
+            {
                 let event = |ty: &str| Event {
                     ty: ty.into(),
-                    focused: Some("checkboxes_1".into()),
+                    focused: Some(control.into()),
                     key: Some(key.into()),
                     ..Default::default()
                 };
                 events.extend([event("key_press"), event("key_release")]);
             }
-            if !events.is_empty() {
-                graph
-                    .update(vec![frame(&events)], None, false, &Map::new(), &vars)
-                    .await
-                    .unwrap();
-            }
+            graph
+                .update(vec![frame(&events)], None, false, &Map::new(), &vars)
+                .await
+                .unwrap();
             let run = graph.run_candidate(&Map::new(), &vars, None).await.unwrap();
             assert_eq!(
                 result_ids(&run.batches[2]),

@@ -908,7 +908,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "The slider fits the body masses. The first edit sets minimum.",
         ),
         WidgetKind::RangeSlider => (
-            "DECLARE mass STRUCT<low FLOAT64, high FLOAT64>; IMPORT MODULE avenger.controls.range_slider; FROM penguins |> AGGREGATE range_slider(&mass, body_mass_g, nice => TRUE) AS chart",
+            "DECLARE mass STRUCT<low FLOAT64, high FLOAT64>; IMPORT MODULE avenger.native.range_slider; FROM penguins |> AGGREGATE range_slider(&mass, body_mass_g, nice => TRUE) AS chart",
             "A slider with two thumbs over the body masses, between round ends.",
         ),
         WidgetKind::Radio | WidgetKind::Checkboxes => unreachable!("choice lists are SQL components"),
@@ -926,7 +926,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         ),
         WidgetKind::RangeSlider => (
             "DECLARE masses STRUCT<low FLOAT64, high FLOAT64> DEFAULT (3000.0, 5000.0); IMPORT \
-             MODULE avenger.controls.range_slider; FROM penguins |> AGGREGATE \
+             MODULE avenger.native.range_slider; FROM penguins |> AGGREGATE \
              range_slider(&masses, body_mass_g) AS chart",
             "A slider with two thumbs that sets the variable `masses` to the masses at its \
              thumbs, which a query reads as `masses.low` and `masses.high`.",
