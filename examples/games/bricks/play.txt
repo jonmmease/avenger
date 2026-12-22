@@ -1,0 +1,48 @@
+# Verify Bricks lifecycle: ready -> serve -> playing -> brick hits -> paddle aim ->
+# pause/resume -> ball drain -> life loss -> restart.
+wait 100ms
+shot bricks_ready.png
+show variable game
+
+# Start into serving phase (ball rides paddle).
+key Enter
+wait 120ms
+shot bricks_serving.png
+show variable game
+show query FROM bricks |> AGGREGATE count(*) AS bricks, countif(hp > 0) AS breakable
+
+# Move paddle right while serving to verify ball follows paddle.
+keydown ArrowRight
+wait 150ms
+keyup ArrowRight
+wait 50ms
+show variable paddle
+show query FROM balls |> SELECT id, round(x, 1) AS x, round(y, 1) AS y
+
+# Launch ball with Space!
+key Space
+wait 1500ms
+show variable game
+show query FROM balls |> SELECT id, round(x, 1) AS x, round(y, 1) AS y, round(vx, 1) AS vx, round(vy, 1) AS vy
+shot bricks_playing.png
+
+# Verify pause and resume.
+key p
+wait 80ms
+shot bricks_paused.png
+show variable game
+key p
+wait 80ms
+show variable game
+
+# Continue playing briefly while tracking with pointer.
+move 320 400
+wait 1200ms
+show variable game
+show query FROM bricks |> AGGREGATE count(*) AS bricks
+
+# Restart cleanly with R (preserving best score).
+key r
+wait 100ms
+show variable game
+show query FROM bricks |> AGGREGATE count(*) AS bricks
