@@ -1088,7 +1088,6 @@ fn the_widget_functions_take_the_options_of_their_kinds() {
         with(&["domain", "sort", "labels", "clear_label"])
     );
     assert_eq!(names("checkboxes"), with(&["domain", "sort", "labels"]));
-    assert_eq!(names("checkbox"), with(&[]));
     // The domain and the fit options take what they take in `scale(...)`.
     let scale = constructor("scale").unwrap();
     let slider = avenger_chart::functions::widget("slider").unwrap();
@@ -1438,21 +1437,14 @@ fn the_value_of_a_kind_has_the_type_of_its_domain() {
         (WidgetKind::RangeSlider, ends.clone()),
         (WidgetKind::Radio, item.clone()),
         (WidgetKind::Checkboxes, items.clone()),
-        (WidgetKind::Checkbox, DataType::Boolean),
     ];
     for (kind, value) in cases {
         assert_eq!(kind.value_type(&item), value, "{kind:?}");
-        // The type of the domain is the inverse, and a check box has its Boolean.
-        let domain = match kind {
-            WidgetKind::Checkbox => DataType::Boolean,
-            _ => item.clone(),
-        };
-        assert_eq!(kind.domain_type(&value), Some(domain), "{kind:?}");
+        assert_eq!(kind.domain_type(&value), Some(item.clone()), "{kind:?}");
     }
     // A type that is not the type of a value of the kind has no domain.
     assert_eq!(WidgetKind::RangeSlider.domain_type(&item), None);
     assert_eq!(WidgetKind::Checkboxes.domain_type(&item), None);
-    assert_eq!(WidgetKind::Checkbox.domain_type(&item), None);
     let named = DataType::Struct(
         vec![
             Field::new("from", item.clone(), true),
@@ -1465,7 +1457,7 @@ fn the_value_of_a_kind_has_the_type_of_its_domain() {
 
 #[test]
 fn a_widget_of_a_variable_declares_the_variable_with_its_first_value() {
-    use arrow::array::{BooleanArray, Int64Array};
+    use arrow::array::Int64Array;
     use avenger_chart::functions::{WidgetSummary, WidgetTemplate};
     let twenty: ArrayRef = Arc::new(Int64Array::from(vec![20]));
     // An explicit domain, whose constants take the type of the variable.
@@ -1514,24 +1506,12 @@ fn a_widget_of_a_variable_declares_the_variable_with_its_first_value() {
         &chart.list_elements(summary.values.as_ref().unwrap()),
         &extent
     );
-
-    // A check box takes its target alone.
-    let checked: ArrayRef = Arc::new(BooleanArray::from(vec![true]));
-    let template = variable_call("checkbox", checked.clone(), false, vec![]).unwrap();
-    let chart = template.chart(None, NONE).unwrap();
-    let Some(proto::widget::Kind::Checkbox(checkbox)) = &leaf(&chart).kind else {
-        panic!("a check box")
-    };
-    assert_eq!(checkbox.variable, "v");
-    let initial = chart.variables()[0].initial.as_ref().unwrap();
-    assert_eq!(chart.value(initial), &checked);
 }
 
 #[test]
 fn a_widget_of_a_variable_fails_by_the_rules_of_a_variable() {
-    use arrow::array::{BooleanArray, Int64Array};
+    use arrow::array::Int64Array;
     let number = || -> ArrayRef { Arc::new(Int64Array::from(vec![20])) };
-    let checked = || -> ArrayRef { Arc::new(BooleanArray::from(vec![true])) };
     let domain = || ("domain", list(vec![Arg::Int(5), Arg::Int(50)]));
     let error = |name: &str, initial: ArrayRef, column: bool, named: Vec<(&str, Arg)>| {
         variable_call(name, initial, column, named)
@@ -1539,11 +1519,6 @@ fn a_widget_of_a_variable_fails_by_the_rules_of_a_variable() {
             .to_string()
     };
     let cases = [
-        (
-            error("checkbox", checked(), true, vec![]),
-            "checkbox() sets the variable `v` to whether its box is checked, so it takes its \
-             target alone, without a column",
-        ),
         (
             error("slider", number(), true, vec![domain()]),
             "`domain` gives slider() a domain, and slider() fits the domain of the variable `v` \
@@ -1563,11 +1538,6 @@ fn a_widget_of_a_variable_fails_by_the_rules_of_a_variable() {
         (
             error("checkboxes", number(), false, vec![domain()]),
             "checkboxes() sets a list of its checked items, and the variable `v` holds Int64",
-        ),
-        (
-            error("checkbox", number(), false, vec![]),
-            "checkbox() sets a Boolean, whether its box is checked, and the variable `v` holds \
-             Int64",
         ),
         (
             error(

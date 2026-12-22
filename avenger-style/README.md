@@ -45,7 +45,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `level` | A level of the axis of a nested band scale. The `label` of a level shows or hides the level's labels, which draw in the font and the text box of the axis's `label`. | |
 | `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule, and the labels of the items of a widget | |
 | `swatch`, `ramp` | The symbols of a legend and the color ramp of a colorbar | |
-| `widget` | A widget that sets a variable or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type` |
+| `widget` | A widget that sets a variable or turns the chart's modes on and off: a slider, a range slider, a radio group, a checkbox list, a text input or a mode widget | `type` |
 | `rail`, `thumb`, `readout` | The parts of a slider or a range slider: the line that its thumbs run along, its thumbs, and the readout of its value | |
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |
@@ -71,7 +71,7 @@ The attributes have these values:
 | `mark[roles]` | The roles above the mark and its own, from the root, separated by spaces: those of the compositions above its plot, of its plot, of the plots that an overlay merged into the plot, and of its layer |
 | `legend[type]` | `colorbar` for the legend of a continuous color scale, and `symbol` for every other legend |
 | `facet[type]` | `row`, `column`, or `wrap`, the kind of the facet: rows, columns, or a wrapped grid |
-| `widget[type]` | `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, or `mode` |
+| `widget[type]` | `slider`, `range_slider`, `radio`, `checkboxes`, `text_input`, or `mode` |
 | `channel` | The channel of the scale, such as `x`, `theta`, `fill`, or `stroke_dasharray` |
 | `axis[scale]`, `legend[scale]`, `scale[type]` | The type of the scale, such as `linear`, `log`, `band`, or `ordinal` |
 | `kind` | The kind of the scale: `categorical`, `ordinal`, `sequential`, or `diverging` |

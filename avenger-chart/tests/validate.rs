@@ -1905,10 +1905,8 @@ fn each_kind_of_widget_sets_a_variable_of_its_type() {
             ..Default::default()
         })
     };
-    let checkbox = || proto::widget::Kind::Checkbox(proto::CheckboxWidget::default());
     let ends = || vec![floats(vec![0.0, 10.0])];
     let origins = || vec![texts(&["Europe", "Japan"])];
-    let truth: ArrayRef = Arc::new(arrow::array::BooleanArray::from(vec![true]));
     let null: ArrayRef = Arc::new(Float64Array::from(vec![None::<f64>]));
     let valid: Vec<(proto::widget::Kind, Vec<ArrayRef>, ArrayRef)> = vec![
         (slider(), ends(), one(4.0)),
@@ -1917,7 +1915,6 @@ fn each_kind_of_widget_sets_a_variable_of_its_type() {
         (radio(), origins(), text(Some("Japan"))),
         (radio(), origins(), text(None)),
         (checkboxes(), origins(), texts(&["Japan"])),
-        (checkbox(), vec![], truth.clone()),
     ];
     for (kind, values, initial) in valid {
         let chart = read(with_variable(widget(kind), values, initial)).unwrap();
@@ -1960,13 +1957,6 @@ fn each_kind_of_widget_sets_a_variable_of_its_type() {
             origins(),
             text(Some("Japan")),
             "a list of Utf8",
-        ),
-        (
-            checkbox(),
-            "checkbox",
-            vec![],
-            one(1.0),
-            "a value of type Boolean",
         ),
     ];
     for (kind, name, values, initial, reason) in wrong {

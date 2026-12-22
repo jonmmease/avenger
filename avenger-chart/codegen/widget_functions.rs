@@ -9,7 +9,7 @@
 //!   and `sort`, which are parameters of `Scale`, so they take the values and the constructors
 //!   that they take in a scale, and which the function moves into the domain of its widget. A
 //!   slider and a range slider take the fit options of an interval, a radio group and a check box
-//!   list the fit option of items, and a check box none
+//!   list the fit option of items, and a text input none
 //! - the options of its kind, the parameters of the kind's message other than its target and its
 //!   domain
 //! - the options of every widget, the parameters of `Widget`
@@ -123,7 +123,7 @@ const COMMON: [Source; 5] = [
 const PLACES: &str = "The chart of the call is the widget alone, which a concat places in a cell \
      of its own and a layer moves into the guide area of its plot.";
 
-const SPECS: [Spec; 6] = [
+const SPECS: [Spec; 5] = [
     Spec {
         name: "slider",
         kind: "Slider",
@@ -172,13 +172,6 @@ const SPECS: [Spec; 6] = [
         message: "CheckboxesWidget",
         doc: "A list of checkboxes that writes the checked items in domain order. NULL starts with none checked.",
         options: &[DOMAIN_ITEMS, SORT, Source::Kind("labels", None)],
-    },
-    Spec {
-        name: "checkbox",
-        kind: "Checkbox",
-        message: "CheckboxWidget",
-        doc: "A checkbox sets a BOOL variable. NULL starts unchecked.",
-        options: &[],
     },
     Spec {
         name: "text_input",

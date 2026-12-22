@@ -20,8 +20,8 @@ use std::{
 
 use arrow::{
     array::{
-        new_null_array, Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array,
-        ListArray, StructArray, UInt32Array,
+        new_null_array, Array, ArrayRef, AsArray, Float64Array, Int64Array, ListArray, StructArray,
+        UInt32Array,
     },
     buffer::OffsetBuffer,
     compute::{cast, filter, is_not_null, take},
@@ -108,7 +108,6 @@ pub enum WidgetSpec {
         items: ArrayRef,
         labels: Vec<String>,
     },
-    Checkbox,
     TextInput {
         placeholder: String,
         initial_text: Option<String>,
@@ -124,9 +123,7 @@ pub enum WidgetSpec {
         labels: Vec<Text>,
     },
     /// One check box, which turns the toggle `mode` on and off.
-    ModeToggle {
-        mode: String,
-    },
+    ModeToggle { mode: String },
 }
 
 /// The value displayed by a widget.
@@ -323,9 +320,6 @@ impl WidgetSpec {
             Self::TextInput { .. } => WidgetValue::Text(
                 arrow::util::display::array_value_to_string(scalar, 0).unwrap_or_default(),
             ),
-            Self::Checkbox => WidgetValue::Checked(
-                !null && (scalar.as_boolean_opt()).is_some_and(|checked| checked.value(0)),
-            ),
             Self::ModeGroup { .. } => WidgetValue::Item(None),
             Self::ModeToggle { .. } => WidgetValue::Checked(false),
         }
@@ -333,10 +327,9 @@ impl WidgetSpec {
 
     /// The scalar of `data_type`, the type of the widget's variable, that the widget sets for
     /// `value`: the value at the thumb of a slider, a struct of the `low` and the `high` of a range
-    /// slider, the chosen item of a radio group or a null for its clearing item, a list of the
-    /// checked items of a check box list in the order of its items, and whether a check box is
-    /// checked. A thumb at an end of the domain sets the value of that end. `None` for a mode
-    /// widget, and for a value that is not of the widget's kind or that `data_type` cannot hold.
+    /// slider, the chosen radio item or null, the checked items in domain order, or a string.
+    /// A thumb at an end of the domain sets the value of that end. Returns `None` for mode widgets
+    /// and for values incompatible with the widget or `data_type`.
     pub fn scalar(&self, value: &WidgetValue, data_type: &DataType) -> Option<ArrayRef> {
         match (self, value) {
             (Self::Slider { .. }, WidgetValue::Number(value)) => number(*value, data_type),
@@ -378,10 +371,6 @@ impl WidgetSpec {
                 data_type,
             )
             .ok(),
-            (Self::Checkbox, WidgetValue::Checked(checked)) => {
-                let checked: ArrayRef = Arc::new(BooleanArray::from(vec![*checked]));
-                cast(&checked, data_type).ok()
-            }
             _ => None,
         }
     }
@@ -422,19 +411,6 @@ fn temporal_labels(
             LabelError::ArrowText(format!("the numbers of a slider are no {data_type}"))
         })?;
         engine.format_array(&values, pattern, PrecisionSharing::PerValue)
-    }
-}
-
-/// The name of a widget's kind, the `type` of its `widget` style node.
-pub(crate) fn kind_name(kind: &widget::Kind) -> &'static str {
-    match kind {
-        widget::Kind::Slider(_) => "slider",
-        widget::Kind::RangeSlider(_) => "range_slider",
-        widget::Kind::Radio(_) => "radio",
-        widget::Kind::Checkboxes(_) => "checkboxes",
-        widget::Kind::TextInput(_) => "text_input",
-        widget::Kind::Checkbox(_) => "checkbox",
-        widget::Kind::Mode(_) => "mode",
     }
 }
 
@@ -626,7 +602,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 }
                 Self::TextInput(input)
             }
-            WidgetSpec::Checkbox | WidgetSpec::ModeToggle { .. } => {
+            WidgetSpec::ModeToggle { .. } => {
                 let mut checkbox = Checkbox::new(id);
                 if !title.source().is_empty() {
                     checkbox = checkbox.label(title.clone());
@@ -1280,7 +1256,6 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
             clear: input.clear_on_submit(),
             submissions: input.submissions.clone(),
         },
-        widget::Kind::Checkbox(_) => WidgetSpec::Checkbox,
     })
 }
 

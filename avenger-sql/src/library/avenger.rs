@@ -173,12 +173,11 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
-/// Only expose native widgets registered in the standard library. The Rust
-/// chart API also includes controls implemented in SQL, such as checkbox.
+/// The chart crate also exposes controls implemented in SQL.
 pub(super) fn widget_specs() -> impl Iterator<Item = &'static WidgetFunction> {
     widgets()
         .iter()
-        .filter(|w| super::standard::builtin_module(w.name).is_some())
+        .filter(|spec| super::standard::builtin_module(spec.name).is_some())
 }
 
 pub(super) fn widget_functions() -> Vec<Function> {
@@ -939,7 +938,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "DECLARE islands ARRAY<STRING>; IMPORT MODULE avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) AS chart",
             "One check box per island. Each edit writes the checked islands.",
         ),
-        WidgetKind::Checkbox => unreachable!("checkbox is a SQL component"),
     };
     let (variable_query, variable_result) = match spec.kind {
         WidgetKind::TextInput => (
@@ -972,7 +970,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "A check box for each island that sets the variable `islands` to the checked \
              islands, which a query reads, as `WHERE island IN UNNEST(islands)`.",
         ),
-        WidgetKind::Checkbox => unreachable!("checkbox is a SQL component"),
     };
     function
         .example(query, result)

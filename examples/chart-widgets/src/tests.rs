@@ -96,11 +96,6 @@ async fn the_sliders_share_a_row_above_the_plot_until_the_window_narrows() {
     // The leaf of the genres stands right of the plot, at its width, with its items in a column.
     assert!(genres[0] >= plot[0] + plot[2], "{genres:?} {plot:?}");
     assert_eq!(genres[2], GENRES_WIDTH as f32);
-    let genres = (wide.state().widgets().iter()).find(|widget| widget.id == "genres");
-    assert_eq!(
-        genres.unwrap().leaf.as_deref(),
-        Some("root.concat.children[1].concat.children[3].widget")
-    );
     let (action, drama) = (text_at(&wide, "Action"), text_at(&wide, "Drama"));
     assert!(
         drama.unwrap()[1] > action.unwrap()[1],
@@ -161,8 +156,8 @@ async fn a_click_on_a_genre_keeps_its_movies_and_reports_its_clause() {
 }
 
 #[test]
-fn disabling_years_preserves_the_other_filters() {
-    use arrow::array::{BooleanArray, StringArray, StructArray};
+fn toggling_years_preserves_the_range_and_the_other_filters() {
+    use arrow::array::{StringArray, StructArray};
     let span = StructArray::from(
         vec![("low", 1990.0), ("high", 2010.0)]
             .into_iter()
@@ -175,21 +170,14 @@ fn disabling_years_preserves_the_other_filters() {
             .collect::<Vec<_>>(),
     );
     let mut values = BTreeMap::<String, ArrayRef>::new();
-    for key in ["use_years", "use_rating", "use_genres"] {
-        values.insert(key.into(), Arc::new(BooleanArray::from(vec![true])));
-    }
+    let list = |items: Vec<&str>| avenger_chart::list_value(Arc::new(StringArray::from(items)));
+    let all = list(vec!["years", "rating", "genres"]);
+    values.insert("enabled".into(), all.clone());
     values.insert("years".into(), Arc::new(span));
     values.insert("rating".into(), Arc::new(Float64Array::from(vec![7.0])));
-    values.insert(
-        "genres".into(),
-        avenger_chart::list_value(Arc::new(StringArray::from(vec!["Drama"]))),
-    );
-    let all = filters(&values);
-    assert_eq!(all.len(), 3);
-    values.insert(
-        "use_years".into(),
-        Arc::new(BooleanArray::from(vec![false])),
-    );
+    values.insert("genres".into(), list(vec!["Drama"]));
+    assert_eq!(filters(&values).len(), 3);
+    values.insert("enabled".into(), list(vec!["rating", "genres"]));
     let remaining = filters(&values);
     assert_eq!(
         remaining
@@ -198,4 +186,12 @@ fn disabling_years_preserves_the_other_filters() {
             .collect::<Vec<_>>(),
         ["rating_filter", "genre_filter"]
     );
+
+    values.insert("enabled".into(), all);
+    let restored = filters(&values);
+    let years = restored.iter().find(|c| c.owner == "year_filter").unwrap();
+    let Condition::Range { ends, .. } = &years.conditions[0] else {
+        panic!("expected a year range");
+    };
+    assert_eq!(ends.as_ref(), &Float64Array::from(vec![1990.0, 2010.0]));
 }

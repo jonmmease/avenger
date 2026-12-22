@@ -51,8 +51,13 @@ fn a_chart_with_a_tool_anywhere_in_its_tree_is_interactive() {
 
 #[test]
 fn a_chart_with_a_widget_of_a_plot_or_a_widget_leaf_is_interactive() {
-    let origins = || Widget::checkbox(CheckboxWidget::new("filter"));
-    let filter = || [Variable::new("filter", true)];
+    let origins = || {
+        Widget::radio(RadioWidget::new(
+            "filter",
+            WidgetDomain::explicit(vec!["Europe", "Japan"]),
+        ))
+    };
+    let filter = || [Variable::new("filter", "Europe")];
     let plot = Chart::builder(bars().widgets([origins()]))
         .variables(filter())
         .build()

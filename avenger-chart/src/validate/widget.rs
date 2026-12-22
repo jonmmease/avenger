@@ -65,7 +65,7 @@ impl Checker<'_> {
         title(declared.title.as_ref(), &format!("{path}.title"), false)?;
         positive(declared.width, &format!("{path}.width"))?;
         let kind = declared.kind.as_ref().expect(REQUIRED);
-        let kind_path = format!("{path}.{}", kind_name(kind));
+        let kind_path = format!("{path}.{}", kind.field_name());
         if let widget::Kind::Mode(mode) = kind {
             return self.mode_widget(mode, &kind_path);
         }
@@ -199,7 +199,6 @@ impl Checker<'_> {
                 }
                 None
             }
-            widget::Kind::Checkbox(_) => Some(DataType::Boolean),
             widget::Kind::Mode(_) => unreachable!("a mode widget returned before its target"),
         };
         if let Some(value_type) = value_type {
@@ -371,19 +370,6 @@ impl Checker<'_> {
             }
             _ => Ok(()),
         }
-    }
-}
-
-/// The name of the field of a widget's kind.
-fn kind_name(kind: &widget::Kind) -> &'static str {
-    match kind {
-        widget::Kind::Slider(_) => "slider",
-        widget::Kind::RangeSlider(_) => "range_slider",
-        widget::Kind::Radio(_) => "radio",
-        widget::Kind::Checkboxes(_) => "checkboxes",
-        widget::Kind::TextInput(_) => "text_input",
-        widget::Kind::Checkbox(_) => "checkbox",
-        widget::Kind::Mode(_) => "mode",
     }
 }
 

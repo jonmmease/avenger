@@ -231,7 +231,6 @@ pub fn target_mut(widget: &mut proto::Widget) -> &mut String {
         Kind::RangeSlider(slider) => &mut slider.variable,
         Kind::Radio(radio) => &mut radio.variable,
         Kind::Checkboxes(checkboxes) => &mut checkboxes.variable,
-        Kind::Checkbox(checkbox) => &mut checkbox.variable,
         Kind::TextInput(input) => &mut input.variable,
         Kind::Mode(_) => panic!("a mode widget has no target"),
     }

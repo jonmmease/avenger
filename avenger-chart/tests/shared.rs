@@ -1295,9 +1295,9 @@ mod panels {
 
     use super::support::points;
 
-    /// A check box of the variable `name`, in a leaf.
+    /// A text input of the variable `name`, in a leaf.
     fn leaf(name: &str) -> NodeBuilder {
-        let widget = Widget::checkbox(CheckboxWidget::new(name));
+        let widget = Widget::text_input(TextInputWidget::new(name));
         NodeBuilder::from(WidgetNode::new(widget))
     }
 
@@ -1315,7 +1315,7 @@ mod panels {
 
     fn build(root: ConcatBuilder) -> Result<Chart, ChartError> {
         Chart::builder(root)
-            .variables([Variable::new("first", false), Variable::new("second", true)])
+            .variables([Variable::new("first", ""), Variable::new("second", "")])
             .build()
     }
 

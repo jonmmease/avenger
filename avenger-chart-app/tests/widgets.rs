@@ -4,9 +4,7 @@ mod support;
 
 use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
-};
+use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Float64Type};
 use avenger_app::app::AvengerApp;
 use avenger_chart::prelude::*;
@@ -480,7 +478,6 @@ fn variable_widgets() -> Vec<WidgetBuilder> {
         Widget::range_slider(RangeSliderWidget::new("span", numbers())),
         Widget::radio(RadioWidget::new("origin", items()).clear_label("All")),
         Widget::checkboxes(CheckboxesWidget::new("origins", items())),
-        Widget::checkbox(CheckboxWidget::new("trend")),
     ]
 }
 
@@ -491,7 +488,6 @@ fn variable_values() -> Vec<VariableBuilder> {
         Variable::new("span", Value::scalar(ends(10.0, 90.0))),
         Variable::new("origin", "Japan"),
         Variable::new("origins", Value::scalar(strings(&["Europe", "USA"]))),
-        Variable::new("trend", false),
     ]
 }
 
@@ -523,14 +519,13 @@ fn last(changes: &Changes) -> ChartChange {
 #[tokio::test(flavor = "multi_thread")]
 async fn widgets_of_each_kind_set_their_variables_and_report_them() {
     let (mut app, _, changes) = app(leaves(variable_widgets(), variable_values())).await;
-    assert_eq!(app.state().widgets().len(), 5);
+    assert_eq!(app.state().widgets().len(), 4);
     assert!(changes.lock().unwrap().is_empty());
     // The widgets show the first values of their variables.
     assert_eq!(shown(&app, "level"), WidgetValue::Number(20.0));
     assert_eq!(shown(&app, "span"), WidgetValue::Range([10.0, 90.0]));
     assert_eq!(shown(&app, "origin"), WidgetValue::Item(Some(1)));
     assert_eq!(shown(&app, "origins"), WidgetValue::Items(vec![0, 2]));
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(false));
 
     // A drag of the slider reports the variable as it moves, and settles at its release.
     let rect = app.state().widgets()[widget_of(&app, "level")].rect;
@@ -639,17 +634,8 @@ async fn widgets_of_each_kind_set_their_variables_and_report_them() {
         Some(strings(&["Europe", "Japan", "USA"]).to_data())
     );
 
-    // A click on the check box sets its Boolean.
-    let at = texts_at(&app, "trend")[0];
-    send(&mut app, click(at)).await;
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
-    let trend = last(&changes);
-    assert_eq!(
-        trend.variable("trend").map(|value| value.to_data()),
-        Some(BooleanArray::from(vec![true]).to_data())
-    );
     // Each change holds the one variable that its gesture set.
-    assert_eq!(trend.variables.len(), 1);
+    assert_eq!(origins.variables.len(), 1);
 }
 
 /// A host sets a variable through the handle of the app: the widget draws the value, and the app
@@ -660,7 +646,6 @@ async fn a_host_sets_a_variable_without_a_report() {
     let (mut app, updates, changes) = app(leaves(variable_widgets(), variable_values())).await;
     updates.set_variable("level", scalar(Float64Array::from(vec![55.0])));
     updates.set_variable("origin", scalar(StringArray::from(vec!["Europe"])));
-    updates.set_variable("trend", scalar(BooleanArray::from(vec![true])));
     updates.set_variable("span", scalar(Int64Array::from(vec![5])));
     updates.set_variable("other", scalar(Float64Array::from(vec![5.0])));
     refresh_until(&mut app, |app| {
@@ -668,7 +653,6 @@ async fn a_host_sets_a_variable_without_a_report() {
     })
     .await;
     assert_eq!(shown(&app, "origin"), WidgetValue::Item(Some(0)));
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
     assert_eq!(shown(&app, "span"), WidgetValue::Range([10.0, 90.0]));
     assert!(!app.state().evaluator().variables().contains_key("other"));
     assert!(changes.lock().unwrap().is_empty());
@@ -691,18 +675,18 @@ async fn a_host_sets_a_variable_without_a_report() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chart_keeps_the_value_of_a_variable_that_it_still_declares() {
     let (mut app, updates, _) = app(leaves(variable_widgets(), variable_values())).await;
-    let at = text_at(&scene(&app, false), "trend").expect("the label of the check box");
+    let at = text_at(&scene(&app, false), "All").unwrap();
     send(&mut app, click(at)).await;
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
+    assert_eq!(shown(&app, "origin"), WidgetValue::Item(None));
 
     let mut widgets = variable_widgets();
-    widgets.push(Widget::checkbox(CheckboxWidget::new("grid")));
+    widgets.push(Widget::text_input(TextInputWidget::new("query")));
     let mut values = variable_values();
-    values.push(Variable::new("grid", true));
+    values.push(Variable::new("query", "cars"));
     updates.send(ChartUpdate::new(leaves(widgets, values)));
-    refresh_until(&mut app, |app| app.state().widgets().len() == 6).await;
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(true));
-    assert_eq!(shown(&app, "grid"), WidgetValue::Checked(true));
+    refresh_until(&mut app, |app| app.state().widgets().len() == 5).await;
+    assert_eq!(shown(&app, "origin"), WidgetValue::Item(None));
+    assert_eq!(shown(&app, "query"), WidgetValue::Text("cars".into()));
     assert_eq!(shown(&app, "level"), WidgetValue::Number(20.0));
 }
 
@@ -793,21 +777,18 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
         Variable::new("span", null(&span)),
         Variable::new("origin", null(&DataType::Utf8)),
         Variable::new("origins", null(&list)),
-        Variable::new("trend", null(&DataType::Boolean)),
     ];
     let (mut app, updates, changes) = app(leaves(variable_widgets(), nulls)).await;
     assert_eq!(shown(&app, "level"), WidgetValue::Number(0.0));
     assert_eq!(shown(&app, "span"), WidgetValue::Range([0.0, 100.0]));
     assert_eq!(shown(&app, "origin"), WidgetValue::Item(None));
     assert_eq!(shown(&app, "origins"), WidgetValue::Items(Vec::new()));
-    assert_eq!(shown(&app, "trend"), WidgetValue::Checked(false));
-    let names = ["level", "span", "origin", "origins", "trend"];
+    let names = ["level", "span", "origins", "origin"];
     assert!(names.iter().all(|name| variable(&app, name).is_null(0)));
-    // A click on the check box sets its variable, and the others stay null.
-    let at = text_at(&scene(&app, false), "trend").expect("the label of the check box");
+    let at = text_at(&scene(&app, false), "Japan").unwrap();
     send(&mut app, click(at)).await;
-    assert!(!variable(&app, "trend").is_null(0));
-    assert!(names[..4]
+    assert!(!variable(&app, "origin").is_null(0));
+    assert!(names[..3]
         .iter()
         .all(|name| variable(&app, name).is_null(0)));
     assert_eq!(last(&changes).variables.len(), 1);
@@ -818,7 +799,6 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
         Variable::new("span", Value::scalar(ends(-50.0, 40.0))),
         Variable::new("origin", "Mars"),
         Variable::new("origins", Value::scalar(strings(&["Mars", "USA"]))),
-        Variable::new("trend", true),
     ];
     let (app, _, _) = self::app(leaves(variable_widgets(), outside)).await;
     drop(updates);
@@ -845,16 +825,18 @@ fn key(key: NamedKey, state: ElementState) -> WindowEvent {
     })
 }
 
+fn stepper(target: &str, id: &str) -> WidgetBuilder {
+    Widget::slider(SliderWidget::new(target, WidgetDomain::explicit(vec![0.0, 10.0])).step(1.0))
+        .id(id)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tab_reaches_a_widget_after_the_first_64() {
     let names = (0..65).map(|i| format!("option{i}")).collect::<Vec<_>>();
-    let widgets = names
-        .iter()
-        .map(|name| Widget::checkbox(CheckboxWidget::new(name.as_str())).id(name.as_str()))
-        .collect();
+    let widgets = names.iter().map(|name| stepper(name, name)).collect();
     let variables = names
         .iter()
-        .map(|name| Variable::new(name.as_str(), false))
+        .map(|name| Variable::new(name.as_str(), 0.0))
         .collect();
     let (mut app, _, _) = app(leaves(widgets, variables)).await;
     assert_eq!(scene(&app, false).marks.len(), 65);
@@ -867,41 +849,41 @@ async fn tab_reaches_a_widget_after_the_first_64() {
     send(
         &mut app,
         [
-            key(NamedKey::Space, ElementState::Pressed),
-            key(NamedKey::Space, ElementState::Released),
+            key(NamedKey::ArrowRight, ElementState::Pressed),
+            key(NamedKey::ArrowRight, ElementState::Released),
         ],
     )
     .await;
-    assert_eq!(shown(&app, "option64"), WidgetValue::Checked(true));
+    assert_eq!(shown(&app, "option64"), WidgetValue::Number(1.0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
     let chart = |first: bool, target: &str| {
-        let toggle = Widget::checkbox(CheckboxWidget::new(target)).id("toggle");
-        let other = Widget::checkbox(CheckboxWidget::new("other")).id("other");
+        let level = stepper(target, "level");
+        let other = stepper("other", "other");
         let controls = if first {
-            vec![toggle, other]
+            vec![level, other]
         } else {
-            vec![other, toggle]
+            vec![other, level]
         };
         leaves(
             controls,
             vec![
-                Variable::new("a", false),
-                Variable::new("b", false),
-                Variable::new("other", false),
+                Variable::new("a", 0.0),
+                Variable::new("b", 0.0),
+                Variable::new("other", 0.0),
             ],
         )
     };
-    let (mut app, updates, _) = app(chart(true, "a")).await;
+    let (mut app, updates, changes) = app(chart(true, "a")).await;
     updates.capture_events(true);
     app.refresh().await;
     send(
         &mut app,
         [
             key(NamedKey::Tab, ElementState::Pressed),
-            key(NamedKey::Space, ElementState::Pressed),
+            key(NamedKey::ArrowRight, ElementState::Pressed),
         ],
     )
     .await;
@@ -911,26 +893,41 @@ async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
     })
     .await;
     assert!(!app.state().kept_keys().tab);
-    send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
+    assert!(!last(&changes).settled);
+    send(
+        &mut app,
+        [key(NamedKey::ArrowRight, ElementState::Released)],
+    )
+    .await;
     let events = app.state_mut().take_events();
     let release = events
         .iter()
         .find(|row| row.ty == avenger_chart::events::types::KEY_RELEASE)
         .unwrap();
-    assert_eq!(release.focused.as_deref(), Some("toggle"));
-    assert_eq!(shown(&app, "a"), WidgetValue::Checked(true));
-    assert_eq!(shown(&app, "other"), WidgetValue::Checked(false));
+    assert_eq!(release.focused.as_deref(), Some("level"));
+    assert_eq!(changes.lock().unwrap().len(), 2);
+    let settled = last(&changes);
+    assert!(settled.settled);
+    assert_eq!(settled.variable("a"), Some(&variable(&app, "a")));
+    assert_eq!(shown(&app, "a"), WidgetValue::Number(1.0));
+    assert_eq!(shown(&app, "other"), WidgetValue::Number(0.0));
 
-    // Reuse the same id for another variable while Space is down.
-    send(&mut app, [key(NamedKey::Space, ElementState::Pressed)]).await;
+    // Reuse the same id for another variable while ArrowRight is down.
+    send(&mut app, [key(NamedKey::ArrowRight, ElementState::Pressed)]).await;
     updates.send(ChartUpdate::new(chart(false, "b")));
     refresh_until(&mut app, |app| {
         app.state().widgets()[1].variable() == Some("b")
     })
     .await;
     assert!(!app.state().kept_keys().focused);
-    send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
-    assert_eq!(shown(&app, "b"), WidgetValue::Checked(false));
+    changes.lock().unwrap().clear();
+    send(
+        &mut app,
+        [key(NamedKey::ArrowRight, ElementState::Released)],
+    )
+    .await;
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "b"), WidgetValue::Number(0.0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1325,9 +1322,9 @@ async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn autofocus_respects_a_focused_checkbox() {
+async fn autofocus_respects_a_focused_slider() {
     let make = |open: bool| {
-        let mut fields = vec![Widget::checkbox(CheckboxWidget::new("check")).id("check")];
+        let mut fields = vec![stepper("level", "level")];
         if open {
             fields.push(
                 Widget::text_input(TextInputWidget::new("guess").autofocus(true)).id("editor"),
@@ -1336,7 +1333,7 @@ async fn autofocus_respects_a_focused_checkbox() {
         leaves(
             fields,
             vec![
-                Variable::new("check", false),
+                Variable::new("level", 0.0),
                 Variable::new("guess", "select me"),
             ],
         )
