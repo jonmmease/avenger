@@ -595,7 +595,8 @@ CREATE TABLE FUNCTION age_and_prune(
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Lift raw keyboard and stage-click events into self-contained block-game intents.
+-- Lift raw keyboard and stage-click events into per-action intents; PARTITION BY action
+-- suppresses OS key-repeats (protecting DAS/ARR and discrete actions) and stray releases.
 CREATE EVENT STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('key_press', 'key_release', 'pointer_press')
@@ -605,17 +606,28 @@ CREATE EVENT STREAM inputs AS (
             WHEN key IN ('ArrowLeft', 'a', 'A') THEN 'left'
             WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
             WHEN key IN ('ArrowDown', 's', 'S') THEN 'down'
-            WHEN key IN ('ArrowUp', 'x', 'X', 'w', 'W') AND type = 'key_press' THEN 'rot_cw'
-            WHEN key IN ('z', 'Z') AND type = 'key_press' THEN 'rot_ccw'
-            WHEN key = 'Space' AND type = 'key_press' THEN 'hard_drop'
-            WHEN key IN ('c', 'C', 'Tab', 'Shift', 'ShiftLeft', 'ShiftRight')
-                AND type = 'key_press' THEN 'hold'
-            WHEN key IN ('p', 'P', 'Escape') AND type = 'key_press' THEN 'pause'
-            WHEN key IN ('Enter', 'r', 'R') AND type = 'key_press' THEN 'start'
-        END AS action,
-        type IN ('key_press', 'pointer_press') AS down,
+            WHEN key IN ('ArrowUp', 'x', 'X', 'w', 'W') THEN 'rot_cw'
+            WHEN key IN ('z', 'Z') THEN 'rot_ccw'
+            WHEN key = 'Space' THEN 'hard_drop'
+            WHEN key IN ('c', 'C', 'Tab', 'Shift', 'ShiftLeft', 'ShiftRight') THEN 'hold'
+            WHEN key IN ('p', 'P', 'Escape') THEN 'pause'
+            WHEN key IN ('Enter', 'r', 'R') THEN 'start'
+        END AS action
     |> WHERE action IS NOT NULL
-    |> SELECT action, down
+    |> MATCH_RECOGNIZE(
+        PARTITION BY action
+        MEASURES classifier() AS phase
+        ALL ROWS PER MATCH
+        PATTERN ((press hold* release?) | tap)
+        DEFINE
+            press AS type = 'key_press',
+            hold AS type = 'key_press',
+            release AS type = 'key_release',
+            tap AS type = 'pointer_press'
+    )
+    |> WHERE phase IN ('press', 'tap')
+        OR (phase = 'release' AND action IN ('left', 'right', 'down'))
+    |> SELECT action, phase IN ('press', 'tap') AS down
 );
 
 -- ============================================================================

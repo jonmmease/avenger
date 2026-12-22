@@ -911,7 +911,7 @@ FROM (
        ) AS words
 ) CROSS JOIN (
     FROM one_row
-    |> AGGREGATE checkbox(&show_cut_guide, title => 'Cut guide') AS cut_toggle
+    |> SELECT checkbox(&show_cut_guide, label => 'Cut guide') AS cut_toggle
 )
 |> SELECT layer(
     bed,

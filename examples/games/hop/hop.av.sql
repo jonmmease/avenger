@@ -332,7 +332,8 @@ CREATE TABLE level_saws (
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Lift raw keyboard events (Arrows + WASD + Space + R + Enter) into domain platformer intents.
+-- Lift raw keyboard events (Arrows + WASD + Space + R + Enter) into per-action intents;
+-- PARTITION BY action suppresses OS key-repeats (preventing mid-air jump re-triggers) and stray releases.
 CREATE EVENT STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('key_press', 'key_release')
@@ -341,12 +342,23 @@ CREATE EVENT STREAM inputs AS (
             WHEN key IN ('ArrowLeft', 'a', 'A') THEN 'left'
             WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
             WHEN key IN ('Space', 'ArrowUp', 'w', 'W') THEN 'jump'
-            WHEN key IN ('r', 'R') AND type = 'key_press' THEN 'reset'
-            WHEN key = 'Enter' AND type = 'key_press' THEN 'restart'
-        END AS action,
-        type = 'key_press' AS down,
+            WHEN key IN ('r', 'R') THEN 'reset'
+            WHEN key = 'Enter' THEN 'restart'
+        END AS action
     |> WHERE action IS NOT NULL
-    |> SELECT action, down
+    |> MATCH_RECOGNIZE(
+        PARTITION BY action
+        MEASURES classifier() AS phase
+        ALL ROWS PER MATCH
+        PATTERN (press hold* release?)
+        DEFINE
+            press AS type = 'key_press',
+            hold AS type = 'key_press',
+            release AS type = 'key_release'
+    )
+    |> WHERE phase = 'press'
+        OR (phase = 'release' AND action IN ('left', 'right', 'jump'))
+    |> SELECT action, phase = 'press' AS down
 );
 
 -- ============================================================================

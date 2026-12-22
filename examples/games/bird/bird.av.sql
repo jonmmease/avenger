@@ -185,11 +185,25 @@ CREATE TABLE scenery (cloud GEOMETRY, hills GEOMETRY) AS (
 -- 3. Intents (MVI)
 -- ============================================================================
 
--- Unify mouse press on the stage and keyboard Space / Up / W into a single 'flap' intent.
+-- Unify stage clicks and Space / Up / W into a single 'flap' intent; PARTITION BY source
+-- suppresses OS key-repeat while keeping clicks and distinct keys independent.
 CREATE EVENT STREAM actions AS (
     FROM avenger.events
     |> WHERE (type = 'mouse_down' AND px IS NOT NULL)
-        OR (type = 'key_press' AND key IN ('Space', 'ArrowUp', 'w', 'W'))
+        OR (type IN ('key_press', 'key_release') AND key IN ('Space', 'ArrowUp', 'w', 'W'))
+    |> EXTEND if(type = 'mouse_down', 'mouse', key) AS source
+    |> MATCH_RECOGNIZE(
+        PARTITION BY source
+        MEASURES classifier() AS phase
+        ALL ROWS PER MATCH
+        PATTERN ((press hold* release?) | tap)
+        DEFINE
+            press AS type = 'key_press',
+            hold AS type = 'key_press',
+            release AS type = 'key_release',
+            tap AS type = 'mouse_down'
+    )
+    |> WHERE phase IN ('press', 'tap')
     |> SELECT 'flap' AS action
 );
 

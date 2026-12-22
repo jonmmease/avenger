@@ -317,6 +317,8 @@ CREATE TABLE FUNCTION age_and_prune(
 -- 3. Intents (MVI)
 -- ============================================================================
 
+-- Lift keyboard and pointer events into per-channel intents; PARTITION BY channel
+-- suppresses OS key-repeats and stray releases while keeping mouse input independent.
 CREATE EVENT STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'mouse_down', 'pointer_press', 'key_press', 'key_release')
@@ -326,14 +328,28 @@ CREATE EVENT STREAM inputs AS (
             WHEN type IN ('mouse_down', 'pointer_press') THEN 'launch'
             WHEN key IN ('ArrowLeft', 'a', 'A') THEN 'left'
             WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
-            WHEN key IN ('Space', 'ArrowUp', 'w', 'W') AND type = 'key_press' THEN 'launch'
-            WHEN key IN ('p', 'P', 'Escape') AND type = 'key_press' THEN 'pause'
-            WHEN key IN ('Enter', 'r', 'R') AND type = 'key_press' THEN 'start'
+            WHEN key IN ('Space', 'ArrowUp', 'w', 'W') THEN 'launch'
+            WHEN key IN ('p', 'P', 'Escape') THEN 'pause'
+            WHEN key IN ('Enter', 'r', 'R') THEN 'start'
         END AS action,
-        type = 'key_press' AS down,
-        inverted.backdrop.x AS ptr_x,
+        inverted.backdrop.x AS ptr_x
     |> WHERE action IS NOT NULL AND (action != 'pointer' OR ptr_x IS NOT NULL)
-    |> SELECT action, down, ptr_x
+    |> EXTEND if(type IN ('mouse_down', 'pointer_press'), 'mouse_launch', action) AS channel
+    |> MATCH_RECOGNIZE(
+        PARTITION BY channel
+        MEASURES classifier() AS phase
+        ALL ROWS PER MATCH
+        PATTERN ((press hold* release?) | tap | move)
+        DEFINE
+            press AS type = 'key_press',
+            hold AS type = 'key_press',
+            release AS type = 'key_release',
+            tap AS type IN ('mouse_down', 'pointer_press'),
+            move AS type = 'cursor_moved'
+    )
+    |> WHERE phase IN ('press', 'tap', 'move')
+        OR (phase = 'release' AND action IN ('left', 'right'))
+    |> SELECT action, phase = 'press' AS down, ptr_x
 );
 
 -- ============================================================================

@@ -335,6 +335,8 @@ CREATE TABLE FUNCTION age_and_prune(
 -- 3. Intents (MVI)
 -- ============================================================================
 
+-- Lift keyboard and stage-click events into per-action intents; PARTITION BY action
+-- suppresses OS key-repeats on discrete actions (boost/pause/start) and stray releases.
 CREATE EVENT STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('key_press', 'key_release', 'mouse_down', 'pointer_press')
@@ -345,13 +347,25 @@ CREATE EVENT STREAM inputs AS (
             WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
             WHEN key IN ('ArrowUp', 'w', 'W') THEN 'gas'
             WHEN key IN ('ArrowDown', 's', 'S') THEN 'brake'
-            WHEN key = 'Space' AND type = 'key_press' THEN 'boost'
-            WHEN key IN ('p', 'P', 'Escape') AND type = 'key_press' THEN 'pause'
-            WHEN key IN ('Enter', 'r', 'R') AND type = 'key_press' THEN 'start'
-        END AS action,
-        type = 'key_press' AS down,
+            WHEN key = 'Space' THEN 'boost'
+            WHEN key IN ('p', 'P', 'Escape') THEN 'pause'
+            WHEN key IN ('Enter', 'r', 'R') THEN 'start'
+        END AS action
     |> WHERE action IS NOT NULL
-    |> SELECT action, down
+    |> MATCH_RECOGNIZE(
+        PARTITION BY action
+        MEASURES classifier() AS phase
+        ALL ROWS PER MATCH
+        PATTERN ((press hold* release?) | tap)
+        DEFINE
+            press AS type = 'key_press',
+            hold AS type = 'key_press',
+            release AS type = 'key_release',
+            tap AS type IN ('mouse_down', 'pointer_press')
+    )
+    |> WHERE phase IN ('press', 'tap')
+        OR (phase = 'release' AND action IN ('left', 'right', 'gas', 'brake'))
+    |> SELECT action, phase = 'press' AS down
 );
 
 -- ============================================================================
