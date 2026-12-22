@@ -326,3 +326,46 @@ async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
     let parameters = standard(table(&tables, "PARAMETERS", &[0, 2, 3, 5]).await);
     assert_eq!(parameters[1], "avenger.stack | stack | 1 | value");
 }
+
+#[tokio::test]
+async fn struct_spread_and_open_bound_signatures_in_information_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (path, text) in [
+        (
+            "avenger.toml",
+            "[project]\nname = \"struct-info\"\nformat = 1\n",
+        ),
+        (
+            "modules/geom.av.sql",
+            "MODULE geom;
+CREATE PUBLIC TYPE Body AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+CREATE PUBLIC FUNCTION project_3d(p STRUCT<Body.* EXCEPT (r), ...>) RETURNS STRUCT<Body.* EXCEPT (r), z FLOAT64> AS (
+    STRUCT<Body.* EXCEPT (r), z FLOAT64> { x: p.x, y: p.y, z: 0.0 }
+);",
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let files = ProjectFiles::find(root).await.unwrap();
+    let mut analysis = Analysis::new(&files).await.unwrap();
+    let (_, state) = Loader::load(files, SessionContext::new()).await.unwrap();
+    analysis.apply(&state);
+    let schema = information_schema::tables(&analysis, &state, "struct-info");
+    let routines = table(&schema.tables, "ROUTINES", &[0, 2, 7]).await;
+    assert!(
+        routines
+            .iter()
+            .any(|row| row == "geom | project_3d | STRUCT<Body.* EXCEPT (r), z FLOAT64>"),
+        "{routines:?}"
+    );
+    let params = table(&schema.tables, "PARAMETERS", &[0, 2, 5, 6]).await;
+    assert!(
+        params
+            .iter()
+            .any(|row| row == "geom | project_3d | p | STRUCT<Body.* EXCEPT (r), ...>"),
+        "{params:?}"
+    );
+}

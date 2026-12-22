@@ -751,16 +751,24 @@ fn type_name(ty: &ast::Type) -> String {
                 format!("ARRAY<{}>", type_name(&a.ty().unwrap()))
             }
             ast::Type::StructType(s) => {
-                let fields = s
-                    .struct_fields()
-                    .filter_map(|f| {
-                        let ty = type_name(&f.ty()?);
-                        Some(match f.name() {
-                            Some(name) => format!("{} {ty}", name.syntax()),
-                            None => ty,
-                        })
+                let mut fields = s
+                    .struct_entries()
+                    .filter_map(|entry| match entry {
+                        ast::StructEntry::StructField(f) => {
+                            let ty = type_name(&f.ty()?);
+                            Some(match f.name() {
+                                Some(name) => format!("{} {ty}", name.syntax()),
+                                None => ty,
+                            })
+                        }
+                        ast::StructEntry::StructSpread(spread) => {
+                            Some(collapse(&spread.syntax().text().to_string()))
+                        }
                     })
                     .collect::<Vec<_>>();
+                if s.struct_rest().is_some() {
+                    fields.push("...".to_string());
+                }
                 format!("STRUCT<{}>", fields.join(", "))
             }
             _ => collapse(&ty.syntax().text().to_string()),

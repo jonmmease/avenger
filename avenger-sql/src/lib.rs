@@ -163,6 +163,13 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         .with_optimizer_rules(rules)
         .with_physical_optimizer_rules(physical)
         .build();
+    // DataFusion 55's leaf-expression pushdown drops qualifier rewrites when pushing extracted
+    // `get_field` expressions through projections with qualified column aliases (`src.id AS a.id`).
+    state
+        .config_mut()
+        .options_mut()
+        .optimizer
+        .enable_leaf_expression_pushdown = false;
     library::array::lambda::register(&mut *state)?;
     // `selected`, which a read of a selection plans, and the rewrite that names a selection that
     // a run did not bind.
