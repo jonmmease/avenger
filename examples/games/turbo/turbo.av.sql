@@ -14,8 +14,9 @@ DECLARE player_y FLOAT64 DEFAULT 458.0;
 DECLARE base_cruise FLOAT64 DEFAULT 130.0;
 DECLARE max_speed FLOAT64 DEFAULT 255.0;
 DECLARE boost_speed FLOAT64 DEFAULT 330.0;
-DECLARE stage_len FLOAT64 DEFAULT 1800.0;
-DECLARE stage_time FLOAT64 DEFAULT 32.0;
+DECLARE stage_len FLOAT64 DEFAULT 2200.0;
+DECLARE stage_time FLOAT64 DEFAULT 24.0;
+DECLARE total_stages INT64 DEFAULT 4;
 
 DECLARE now TIMESTAMP DEFAULT current_timestamp();
 DECLARE dt FLOAT64 DEFAULT 0.0;
@@ -51,21 +52,24 @@ DECLARE road STRUCT<dist FLOAT64, curve FLOAT64, target_curve FLOAT64, seg_t FLO
     0.0,
 );
 
-DECLARE game STRUCT<phase STRING, score INT64, bonus INT64, best INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, hit_flash FLOAT64> DEFAULT STRUCT(
+DECLARE game STRUCT<phase STRING, score INT64, bonus INT64, best INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, streak INT64, stage_clean BOOL, hit_flash FLOAT64> DEFAULT STRUCT(
     'ready',
     0,
     0,
     0,
     1,
-    32.0,
-    1800.0,
+    24.0,
+    2200.0,
     0,
+    0,
+    TRUE,
     0.0,
 );
 
 DECLARE restart_game BOOL DEFAULT FALSE;
 DECLARE in_play BOOL DEFAULT FALSE;
 DECLARE stage_up BOOL DEFAULT FALSE;
+DECLARE won_rally BOOL DEFAULT FALSE;
 DECLARE hit_car BOOL DEFAULT FALSE;
 DECLARE near_miss_count INT64 DEFAULT 0;
 DECLARE spawn_ok BOOL DEFAULT FALSE;
@@ -389,8 +393,9 @@ SET controls = (
 
 SET restart_game = ((avenger.previous.game.phase = 'ready'
     AND (controls.start_press OR controls.boost_press OR controls.click_press))
-    OR (avenger.previous.game.phase IN ('playing', 'over', 'paused') AND controls.start_press)
-    OR (avenger.previous.game.phase = 'over' AND controls.boost_press)) OPTIONS (
+    OR (avenger.previous.game.phase IN ('playing', 'over', 'won', 'paused')
+        AND controls.start_press)
+    OR (avenger.previous.game.phase IN ('over', 'won') AND controls.boost_press)) OPTIONS (
     every = 'frame',
 );
 
@@ -551,18 +556,29 @@ OPTIONS (every = 'frame') AS (
     |> WHERE alive
     |> SELECT id, lane_x, z, speed, kind, fill, hi, missed
     |> UNION ALL (
+        -- Single car or 2-lane pack (Stages 2-4); always leaves at least 1 open lane.
         FROM one_row
         |> WHERE spawn_ok
         |> EXTEND
-            CAST(floor(rand() * 3) AS INT64) AS lane_idx,
-            rand() AS k_roll,
+            CAST(floor(rand() * 3) AS INT64) AS open_lane,
+            rand()
+                < if(
+                    avenger.previous.game.stage = 1,
+                    0.0,
+                    0.25 + avenger.previous.game.stage * 0.08,
+                ) AS two_pack,
+            CAST(floor(rand() * 2) AS INT64) AS single_pick,
+        |> CROSS JOIN UNNEST([0, 1, 2]) AS lane_idx
+        |> WHERE lane_idx != open_lane
+            AND (two_pack OR lane_idx = mod(open_lane + 1 + single_pick, 3))
+        |> EXTEND rand() AS k_roll
         |> EXTEND
             if(lane_idx = 0, -0.58, if(lane_idx = 1, 0.0, 0.58)) AS lx,
             if(k_roll < 0.24, 'truck', if(k_roll < 0.62, 'coupe', 'sedan')) AS k,
         |> SELECT
-            CAST(floor(clock * 1000.0) AS INT64) AS id,
+            CAST(floor(clock * 1000.0) AS INT64) * 10 + lane_idx AS id,
             lx AS lane_x,
-            1.02 AS z,
+            1.02 + if(two_pack, lane_idx * 0.03, 0.0) AS z,
             CASE k WHEN 'truck' THEN 74.0 WHEN 'coupe' THEN 118.0 ELSE 96.0 END AS speed,
             k AS kind,
             CASE k
@@ -628,34 +644,56 @@ SET player = (
         offroad_now AS offroad,
 ) OPTIONS (every = 'frame');
 
--- Step 5c: Stage checkpoint advancement & atomic game state reducer.
-SET stage_up = in_play AND road.dist >= avenger.previous.game.next_goal OPTIONS (every = 'frame');
+-- Step 5c: 4-Stage Rally checkpoints, finish victory & atomic game state reducer.
+SET stage_up = in_play
+    AND road.dist >= avenger.previous.game.next_goal
+    AND avenger.previous.game.stage < total_stages OPTIONS (every = 'frame');
+
+SET won_rally = in_play
+    AND road.dist >= avenger.previous.game.next_goal
+    AND avenger.previous.game.stage >= total_stages OPTIONS (every = 'frame');
 
 SET game = (
     FROM one_row
     |> EXTEND avenger.previous.game AS old
     |> EXTEND
+        CASE old.stage WHEN 1 THEN 18.0 WHEN 2 THEN 16.0 ELSE 15.0 END AS cp_time,
+        CASE old.stage WHEN 1 THEN 500 WHEN 2 THEN 750 ELSE 1000 END AS cp_pts,
+    |> EXTEND
         if(
             restart_game,
             stage_time,
             if(
-                in_play,
-                greatest(old.time_left - dt + if(stage_up, 22.0, 0.0), 0.0),
+                in_play AND NOT won_rally,
+                greatest(old.time_left - dt + if(stage_up, cp_time, 0.0), 0.0),
                 old.time_left,
             ),
         ) AS next_time,
+        if(
+            restart_game OR hit_car,
+            0,
+            least(old.streak + near_miss_count, 4),
+        ) AS next_streak,
     |> EXTEND
         CASE
             WHEN restart_game THEN 'playing'
             WHEN old.phase = 'playing' AND controls.pause_press THEN 'paused'
             WHEN old.phase = 'paused' AND controls.pause_press THEN 'playing'
+            WHEN won_rally THEN 'won'
             WHEN in_play AND next_time <= 0.0 THEN 'over'
             ELSE old.phase
         END AS next_phase,
         if(
             restart_game,
             0,
-            old.bonus + near_miss_count * 150 + if(stage_up, 500, 0),
+            old.bonus
+                + near_miss_count * 150 * greatest(next_streak, 1)
+                + if(stage_up, cp_pts + if(old.stage_clean, 250, 0), 0)
+                + if(
+                    won_rally,
+                    CAST(ceil(old.time_left) AS INT64) * 100 + if(old.stage_clean, 500, 0),
+                    0,
+                ),
         ) AS next_bonus,
     |> EXTEND
         if(
@@ -676,6 +714,8 @@ SET game = (
             if(stage_up, old.next_goal + stage_len, old.next_goal),
         ) AS next_goal,
         if(restart_game, 0, old.passed + near_miss_count) AS passed,
+        next_streak AS streak,
+        if(restart_game OR stage_up, TRUE, old.stage_clean AND NOT hit_car) AS stage_clean,
         if(restart_game, 0.0, if(hit_car, 0.25, greatest(old.hit_flash - dt, 0.0))) AS hit_flash,
 ) OPTIONS (every = 'frame');
 
@@ -742,20 +782,30 @@ OPTIONS (every = 'frame') AS (
     |> SELECT label, fill, x, y, vx, vy, age, max_age
     |> UNION ALL (
         FROM one_row
-        |> WHERE stage_up OR near_miss_count > 0 OR hit_car
+        |> WHERE stage_up OR won_rally OR near_miss_count > 0 OR hit_car
         |> SELECT
             CASE
-                WHEN stage_up THEN concat('STAGE ', CAST(game.stage AS STRING), '  +22s')
+                WHEN won_rally THEN 'FINISH!'
+                WHEN stage_up THEN concat(
+                    'CHECKPOINT!  +',
+                    CASE avenger.previous.game.stage
+                        WHEN 1 THEN '18s'
+                        WHEN 2 THEN '16s'
+                        ELSE '15s'
+                    END,
+                )
                 WHEN hit_car THEN 'CRASH!'
+                WHEN game.streak > 1 THEN concat('CLOSE!  ×', CAST(game.streak AS STRING))
                 ELSE 'CLOSE!  +150'
             END AS label,
             CASE
+                WHEN won_rally THEN '#facc15'
                 WHEN stage_up THEN '#38bdf8'
                 WHEN hit_car THEN '#f87171'
                 ELSE '#facc15'
             END AS fill,
-            if(stage_up, 240.0, 240.0 + player.x * 155.0) AS x,
-            if(stage_up, 168.0, player_y - 36.0) AS y,
+            if(stage_up OR won_rally, 240.0, 240.0 + player.x * 155.0) AS x,
+            if(stage_up OR won_rally, 168.0, player_y - 36.0) AS y,
             0.0 AS vx,
             -40.0 AS vy,
             0.0 AS age,
@@ -1024,6 +1074,70 @@ OPTIONS (every = 'frame') AS (
                 0.01 AS z_ord,
            )
         |> UNION ALL (
+            -- Visible approaching Checkpoint / Checkered Finish Arch straddling the road in 1/z perspective
+            FROM one_row
+            |> EXTEND (game.next_goal - road.dist) / 520.0 AS z_arch
+            |> WHERE game.phase = 'playing' AND z_arch > 0.015 AND z_arch <= 1.0
+            |> EXTEND (1.0 - z_arch) / (1.0 + z_arch * 5.5) AS e
+            |> EXTEND
+                240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+                (22.0 + e * 190.0)
+                    * (1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08) AS rhw,
+                horizon_y + e * (field_height - horizon_y) AS sy,
+                (16.0 + e * 76.0) AS arch_h,
+                (3.0 + e * 9.0) AS post_w,
+                (6.0 + e * 20.0) AS bar_h,
+            |> CROSS JOIN UNNEST([0, 1, 2]) AS piece
+            |> SELECT
+                CASE piece
+                    WHEN 0 THEN rcx - rhw - post_w
+                    WHEN 1 THEN rcx + rhw
+                    ELSE rcx - rhw - post_w
+                END AS x,
+                if(piece < 2, sy - arch_h, sy - arch_h - bar_h + 2.0) AS y,
+                if(piece < 2, post_w, (rhw + post_w) * 2.0) AS w,
+                if(piece < 2, arch_h, bar_h) AS h,
+                if(
+                    piece < 2,
+                    '#cbd5e1',
+                    if(game.stage >= total_stages, '#facc15', '#0ea5e9'),
+                ) AS fill,
+                if(game.stage >= total_stages, '#fef9c3', '#bae6fd') AS hi,
+                least(e * 5.0, 0.96) AS op,
+                if(piece < 2, 0.0, least(e * 5.0, 0.96) * 0.65) AS hi_op,
+                z_arch AS z_ord,
+           )
+        |> UNION ALL (
+            -- Top 4-Stage Rally progress bar (sits cleanly below the top telemetry strip)
+            FROM one_row
+            |> SELECT
+                0.0 AS x,
+                50.0 AS y,
+                480.0 AS w,
+                4.0 AS h,
+                '#0f172a' AS fill,
+                '#334155' AS hi,
+                0.92 AS op,
+                0.0 AS hi_op,
+                0.004 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM one_row
+            |> SELECT
+                0.0 AS x,
+                50.0 AS y,
+                greatest(
+                    least(road.dist / (stage_len * CAST(total_stages AS FLOAT64)), 1.0) * 480.0,
+                    2.0,
+                ) AS w,
+                4.0 AS h,
+                if(game.stage >= total_stages, '#facc15', '#38bdf8') AS fill,
+                '#ffffff' AS hi,
+                1.0 AS op,
+                0.0 AS hi_op,
+                0.002 AS z_ord,
+           )
+        |> UNION ALL (
             FROM one_row
             |> SELECT
                 348.0 AS x,
@@ -1096,7 +1210,7 @@ OPTIONS (every = 'frame') AS (
             ),
             STRUCT(
                 'left',
-                concat(CAST(game.stage AS STRING), ' · ', pal.name),
+                concat(CAST(game.stage AS STRING), '/4 · ', pal.name),
                 124.0,
                 36.0,
                 12.5,
@@ -1123,10 +1237,24 @@ OPTIONS (every = 'frame') AS (
             ),
             STRUCT('right', CAST(game.best AS STRING), 462.0, 37.0, 16.0, '#cbd5e1', 1.0),
             STRUCT(
+                'left',
+                if(
+                    game.phase = 'playing' AND game.streak >= 2,
+                    concat('STREAK ×', CAST(game.streak AS STRING)),
+                    '',
+                ),
+                18.0,
+                497.0,
+                11.0,
+                '#facc15',
+                1.0,
+            ),
+            STRUCT(
                 'center',
                 CASE game.phase
                     WHEN 'ready' THEN 'TURBO'
                     WHEN 'paused' THEN 'PAUSED'
+                    WHEN 'won' THEN 'FINISH!'
                     WHEN 'over' THEN 'TIME UP'
                     ELSE ''
                 END,
@@ -1134,6 +1262,7 @@ OPTIONS (every = 'frame') AS (
                 236.0,
                 24.0,
                 CASE game.phase
+                    WHEN 'won' THEN '#4ade80'
                     WHEN 'over' THEN '#f87171'
                     WHEN 'paused' THEN '#facc15'
                     ELSE '#38bdf8'
@@ -1143,13 +1272,21 @@ OPTIONS (every = 'frame') AS (
             STRUCT(
                 'center',
                 CASE game.phase
-                    WHEN 'ready' THEN 'Press Space, Enter, or Click'
+                    WHEN 'ready' THEN '4-Stage Rally · Beat the Clock'
                     WHEN 'paused' THEN 'Press P to resume'
+                    WHEN 'won' THEN concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  +',
+                        CAST(CAST(ceil(game.time_left) AS INT64) AS STRING),
+                        's left',
+                    )
                     WHEN 'over' THEN concat(
                         'Score ',
                         CAST(game.score AS STRING),
                         '  ·  Stage ',
                         CAST(game.stage AS STRING),
+                        '/4',
                     )
                     ELSE ''
                 END,
@@ -1164,6 +1301,7 @@ OPTIONS (every = 'frame') AS (
                 CASE game.phase
                     WHEN 'ready' THEN '←/→ steer · ↑ gas · Space nitro'
                     WHEN 'paused' THEN 'Press Enter or R to restart'
+                    WHEN 'won' THEN 'Press Space, Enter, or R to race again'
                     WHEN 'over' THEN 'Press Space, Enter, or R to retry'
                     ELSE ''
                 END,
