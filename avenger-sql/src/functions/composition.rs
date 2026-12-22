@@ -30,7 +30,7 @@ use datafusion::{
     },
 };
 
-use avenger_chart_datafusion::functions::CompositionInstance;
+use avenger_chart_datafusion::functions::{simple_filter, CompositionInstance};
 
 use super::declaration::column_name;
 
@@ -196,7 +196,21 @@ fn bind(
     context: &SimplifyContext,
 ) -> Result<Expr> {
     let name = aggregate_name(spec);
-    if super::unbound(&call.params) {
+    let unbound_options = call
+        .params
+        .args
+        .iter()
+        .skip(leading(spec).len())
+        .any(super::holds_variable);
+    let unbound_order = call
+        .params
+        .order_by
+        .iter()
+        .any(|sort| super::holds_variable(&sort.expr));
+    let unbound_filter = call.params.filter.as_deref().is_some_and(|filter| {
+        super::holds_variable(filter) && !simple_filter(filter, context.schema())
+    });
+    if unbound_options || unbound_order || unbound_filter {
         return Ok(Expr::AggregateFunction(call));
     }
     let params = call.params;

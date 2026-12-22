@@ -1,6 +1,6 @@
 //! The declarations of the chart functions in a plan that travels, such as to a page: the call of
 //! a mark, a widget, or a composition that holds a variable that no run bound stays a declaration,
-//! as [`unbound`](super::unbound) tells, with the constructors, the channel functions, and the
+//! as [`holds_variable`](super::holds_variable) tells, with the constructors, the channel functions, and the
 //! markers of its arguments, and the reader of the plan binds the call once a run binds the
 //! variable. Each travels as its name and the kind of its function, and a constructor with the
 //! name that its call writes, so a reader that knows the functions of avenger-chart builds the
