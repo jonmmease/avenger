@@ -38,6 +38,9 @@ pub(crate) enum Mode {
 pub(crate) struct ComponentParam {
     excludes: Vec<(String, TextRange)>,
     pattern: Option<Ty>,
+    /// Open-struct bound on an `IN` parameter (`STRUCT<field TYPE, ...>`), enforced on field
+    /// reads/updates without truncating the caller's struct type.
+    pub open_bound: Option<Ty>,
     pub definition: TextRange,
     pub name: String,
     pub mode: Mode,
@@ -798,6 +801,8 @@ pub(crate) struct Bindings {
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
     /// read: the argument of the instance's call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Open-struct bounds for `IN` parameters (both `NOT AGGREGATE` and row parameters).
+    pub param_bounds: Vec<(String, Ty)>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1149,6 +1154,7 @@ impl super::Pass<'_> {
                 _ => Mode::In,
             };
             let mut pattern = None;
+            let mut open_bound = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
                 // The validation reports an `OUT` selection, and a selection without a mode is a
@@ -1166,12 +1172,20 @@ impl super::Pass<'_> {
                     Some(crate::types::plain(DataType::Boolean))
                 }
                 Some(ast::ParamType::Type(ty)) => {
-                    let Some(t) = generics.pattern(self, &ty) else {
+                    let resolved = if mode == Mode::In {
+                        generics.open_pattern(self, &ty)
+                    } else {
+                        generics.pattern(self, &ty)
+                    };
+                    let Some(t) = resolved else {
                         valid = false;
                         continue;
                     };
                     if generic::symbolic(&t) {
                         pattern = Some(t);
+                        None
+                    } else if t.contains_open_struct() {
+                        open_bound = Some(t);
                         None
                     } else {
                         Some(t.field(""))
@@ -1208,15 +1222,17 @@ impl super::Pass<'_> {
             }
             let default = match parameter.expr() {
                 Some(default) => {
-                    let want = match &ty {
-                        Some(ty) => match Ty::of_field(ty) {
+                    let want = match (&ty, &open_bound, &pattern) {
+                        (_, Some(bound), _) => ParamTy::Value(bound.clone()),
+                        (_, None, Some(p)) if p.contains_open_struct() => ParamTy::Value(p.clone()),
+                        (Some(ty), _, _) => match Ty::of_field(ty) {
                             Some(want) => ParamTy::Value(want),
                             None => {
                                 valid = false;
                                 continue;
                             }
                         },
-                        None => ParamTy::Any,
+                        (None, None, _) => ParamTy::Any,
                     };
                     match self.param_default(&default, &want) {
                         Some(default) => Some(default),
@@ -1233,6 +1249,7 @@ impl super::Pass<'_> {
             params.push(ComponentParam {
                 excludes: options.excludes,
                 pattern,
+                open_bound,
                 definition: parameter
                     .name()
                     .expect("named parameter")
@@ -1540,6 +1557,7 @@ impl super::Pass<'_> {
             self.module_context.push(module.clone());
         }
         let params = std::mem::take(&mut self.params);
+        let param_bounds = std::mem::take(&mut self.param_bounds);
         let origins = std::mem::take(&mut self.static_args);
         let result = self.inlined(&format!("In {}: ", component.name), at, |pass| {
             for stmt in split_view(&component.body).0 {
@@ -1552,6 +1570,7 @@ impl super::Pass<'_> {
             }
         });
         self.params = params;
+        self.param_bounds = param_bounds;
         self.static_args = origins;
         if component.module.is_some() {
             self.module_context.pop();
@@ -2212,7 +2231,9 @@ impl super::Pass<'_> {
                 self.error(at, "A chart cannot be a private state type");
                 return None;
             }
-            if let Some(actual) = &p.ty {
+            if t.contains_open_struct() {
+                p.open_bound = Some(t.clone());
+            } else if let Some(actual) = &p.ty {
                 if !generic::same_type(&Ty::of_field(actual)?, &t) {
                     self.error(at, format!("Target {} must have type {t}", p.name));
                     return None;
@@ -2597,6 +2618,26 @@ impl super::Pass<'_> {
                 self.scalar_title(instance, value)
             })
             .collect();
+        let mut param_bounds = Vec::new();
+        {
+            let empty = datafusion::common::DFSchema::empty();
+            let arg_scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+            for (param, arg) in component.params.iter().zip(&args) {
+                if param.mode != Mode::In || param.row {
+                    continue;
+                }
+                if let Some(bound) = &param.open_bound {
+                    param_bounds.push((param.name.clone(), bound.clone()));
+                } else if param.ty.is_none() && param.pattern.is_none() {
+                    if let Some(bound) = arg
+                        .as_ref()
+                        .and_then(|(s, _)| self.expr_open_bound(s, arg_scope))
+                    {
+                        param_bounds.push((param.name.clone(), bound));
+                    }
+                }
+            }
+        }
         self.bindings[instance] = Some(Bindings {
             titles,
             options,
@@ -2606,6 +2647,7 @@ impl super::Pass<'_> {
             tables: Vec::new(),
             fields: Vec::new(),
             params,
+            param_bounds,
         });
         plans
     }
@@ -2681,27 +2723,61 @@ impl super::Pass<'_> {
                         continue;
                     }
                     // An argument of ANY TYPE keeps its own type.
-                    match &param.ty {
-                        Some(ty)
-                            if matches!(ty.data_type(), DataType::List(_))
-                                || crate::types::is_geometry(ty)
-                                || crate::library::Ty::of_field(ty)
-                                    .is_some_and(|t| t.has_general()) =>
-                        {
-                            let value = crate::library::Ty::of_field(ty)
-                                .and_then(|want| self.value_of(planned, &want, at, scope));
-                            let Some(value) = value else {
-                                ok = false;
-                                continue;
-                            };
-                            value
+                    if let Some(bound) = &param.open_bound {
+                        let Some(input) = self.call_input(&planned, Some(value), scope) else {
+                            ok = false;
+                            continue;
+                        };
+                        if input.cost(bound).is_none() {
+                            self.error(
+                                at,
+                                format!(
+                                    "The parameter `{}` of {} {} is {bound}, and the call gives {}",
+                                    param.name,
+                                    component.noun(),
+                                    component.name,
+                                    input.ty
+                                ),
+                            );
+                            ok = false;
+                            continue;
                         }
-                        Some(ty) => datafusion::logical_expr::cast(planned, ty.data_type().clone()),
-                        None => planned,
+                        if input.ty == Ty::Null {
+                            datafusion::logical_expr::cast(planned, bound.open_null_arrow())
+                        } else {
+                            planned
+                        }
+                    } else {
+                        match &param.ty {
+                            Some(ty)
+                                if matches!(ty.data_type(), DataType::List(_))
+                                    || crate::types::is_geometry(ty)
+                                    || crate::library::Ty::of_field(ty)
+                                        .is_some_and(|t| t.has_general()) =>
+                            {
+                                let value = crate::library::Ty::of_field(ty)
+                                    .and_then(|want| self.value_of(planned, &want, at, scope));
+                                let Some(value) = value else {
+                                    ok = false;
+                                    continue;
+                                };
+                                value
+                            }
+                            Some(ty) => {
+                                datafusion::logical_expr::cast(planned, ty.data_type().clone())
+                            }
+                            None => planned,
+                        }
                     }
                 }
                 None => match param.default.clone() {
-                    Some(default) => default,
+                    Some(default) => {
+                        if let Some(bound) = &param.open_bound {
+                            datafusion::logical_expr::cast(default, bound.open_null_arrow())
+                        } else {
+                            default
+                        }
+                    }
                     None => {
                         ok = false;
                         continue;
@@ -3117,9 +3193,14 @@ impl super::Pass<'_> {
         use datafusion::logical_expr::Expr;
         let view = definition.view()?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
+        let param_bounds = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.param_bounds.clone())
+            .unwrap_or_default();
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_groups = std::mem::take(&mut self.group_rows);
@@ -3134,6 +3215,7 @@ impl super::Pass<'_> {
         self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;
         self.instance = saved_instance;
@@ -3243,6 +3325,7 @@ impl super::Pass<'_> {
         let mut records = Vec::new();
         let mut made = Vec::new();
         let mut fields = Vec::new();
+        let mut row_bounds: Vec<(String, Ty)> = Vec::new();
         let mut evidence = Evidence::fixed(&definition.types);
         for (index, (param, arg)) in definition.params.iter().zip(args).enumerate() {
             if !param.row {
@@ -3282,12 +3365,20 @@ impl super::Pass<'_> {
             records.push((param.name.clone(), record));
             // Defaults are already typed. Only supplied arguments contribute type evidence.
             let Some((value, _)) = arg else {
+                let planned = if let Some(bound) = &param.open_bound {
+                    row_bounds.push((param.name.clone(), bound.clone()));
+                    datafusion::logical_expr::cast(planned, bound.open_null_arrow())
+                } else {
+                    planned
+                };
                 columns.push((param.name.clone(), planned));
                 continue;
             };
             if let Some(t) = &param.pattern {
                 if param.column {
-                    let actual = if super::expr::is_chart_expr(&planned, arg_scope.schema) {
+                    let actual = if let Some(bound) = self.expr_open_bound(value, arg_scope) {
+                        bound
+                    } else if super::expr::is_chart_expr(&planned, arg_scope.schema) {
                         Ty::Chart
                     } else {
                         Ty::of_arrow(&self.type_of(&planned, arg_scope)?)?
@@ -3300,8 +3391,35 @@ impl super::Pass<'_> {
                 columns.push((param.name.clone(), planned));
                 continue;
             }
+            if let Some(bound) = &param.open_bound {
+                let input = self.call_input(&planned, Some(value), arg_scope)?;
+                if input.cost(bound).is_none() {
+                    self.error(
+                        value.syntax().text_range(),
+                        format!(
+                            "The row parameter `{}` of {} {} is {bound}, and the call gives {}",
+                            param.name,
+                            definition.noun(),
+                            definition.name,
+                            input.ty
+                        ),
+                    );
+                    return None;
+                }
+                row_bounds.push((param.name.clone(), bound.clone()));
+                let planned = if input.ty == Ty::Null {
+                    datafusion::logical_expr::cast(planned, bound.open_null_arrow())
+                } else {
+                    planned
+                };
+                columns.push((param.name.clone(), planned));
+                continue;
+            }
             // A row argument of ANY TYPE keeps its own type.
             let Some(ty) = &param.ty else {
+                if let Some(bound) = self.expr_open_bound(value, arg_scope) {
+                    row_bounds.push((param.name.clone(), bound));
+                }
                 columns.push((param.name.clone(), planned));
                 continue;
             };
@@ -3342,20 +3460,27 @@ impl super::Pass<'_> {
                 };
                 let Some(pattern) = &p.pattern else { continue };
                 let target = generic::concrete(self, pattern, &types, range)?;
-                if p.column
-                    && !generic::same_type(
-                        &if super::expr::is_chart_expr(value, arg_scope.schema) {
-                            Ty::Chart
-                        } else {
-                            Ty::of_arrow(&self.type_of(value, arg_scope)?)?
-                        },
-                        &target,
-                    )
-                {
-                    self.error(range, format!("Column {} must have type {target}", p.name));
-                    return None;
-                }
-                if !p.column {
+                if p.column {
+                    let actual = if let Some(bound) = arg
+                        .as_ref()
+                        .and_then(|(s, _)| self.expr_open_bound(s, arg_scope))
+                    {
+                        bound
+                    } else if super::expr::is_chart_expr(value, arg_scope.schema) {
+                        Ty::Chart
+                    } else {
+                        Ty::of_arrow(&self.type_of(value, arg_scope)?)?
+                    };
+                    let ok = if target.contains_open_struct() {
+                        crate::library::form::coercion(&actual, false, &target).is_some()
+                    } else {
+                        generic::same_type(&actual, &target)
+                    };
+                    if !ok {
+                        self.error(range, format!("Column {} must have type {target}", p.name));
+                        return None;
+                    }
+                } else {
                     *value = self.generic_value(
                         value.clone(),
                         &target,
@@ -3363,6 +3488,9 @@ impl super::Pass<'_> {
                         arg_scope,
                         arg.as_ref().map(|(s, _)| s),
                     )?;
+                }
+                if target.contains_open_struct() {
+                    row_bounds.push((p.name.clone(), target));
                 }
             }
             let mut specialized = definition.clone();
@@ -3377,6 +3505,18 @@ impl super::Pass<'_> {
         let definition = current.as_ref().unwrap_or(definition);
         let binding = self.bindings[instance].as_mut()?;
         binding.fields = fields;
+        for (name, bound) in row_bounds {
+            if let Some(existing) = binding
+                .param_bounds
+                .iter_mut()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            {
+                existing.1 = bound;
+            } else {
+                binding.param_bounds.push((name, bound));
+            }
+        }
+        let all_bounds = binding.param_bounds.clone();
         if !definition.generics.is_empty() {
             binding.params.clone_from(&bound);
         }
@@ -3419,6 +3559,7 @@ impl super::Pass<'_> {
         let saved_instance = self.instance.replace(instance);
         let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -3459,6 +3600,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.param_records = saved_records;
+        self.param_bounds = saved_bounds;
         self.params = saved_params;
         self.static_args = saved_origins;
         self.instance = saved_instance;

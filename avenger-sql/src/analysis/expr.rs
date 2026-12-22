@@ -445,6 +445,9 @@ impl Pass<'_> {
         syntax: Option<&ast::Expr>,
         scope: Scope,
     ) -> Option<library::inference::Input> {
+        if let Some(bound) = syntax.and_then(|s| self.expr_open_bound(s, scope)) {
+            return Some(library::inference::Input::new(bound, None));
+        }
         let ty = self.observed_ty(value, scope)?;
         let mut input = library::inference::Input::new(ty, Some(value));
         fn annotate(input: &mut library::inference::Input, s: &ast::Expr) {
@@ -635,7 +638,7 @@ impl Pass<'_> {
             ast::Expr::FieldExpr(field) => {
                 let open_bound = field
                     .expr()
-                    .and_then(|inner| self.selector_open_bound(&inner));
+                    .and_then(|inner| self.expr_open_bound(&inner, scope));
                 let base = self.child(field.expr(), scope);
                 // The type before the `.`, whose fields an editor offers after it.
                 if let (Some(planned), Some(syntax)) = (&base, field.expr()) {
@@ -1822,33 +1825,28 @@ impl Pass<'_> {
                     })?;
                 }
             }
-            for (name, name_ref) in names.iter().zip(&refs).skip(1) {
-                expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
-            }
-            return Some(expr);
+            let bound = self.param_bound(&first);
+            return self.field_path(
+                expr,
+                bound,
+                &names[1..],
+                &refs[1..],
+                path.syntax().text_range(),
+                scope,
+            );
         }
         // A table-function column selector with dotted field access, such as `pos.x`.
         if names.len() >= 2 && self.table_columns.lookup(&first).is_some() {
-            let (mut expr, mut bound) =
+            let (expr, bound) =
                 self.selected_column_by_name(&first, refs[0].syntax().text_range(), scope)?;
-            for (name, name_ref) in names.iter().zip(&refs).skip(1) {
-                let at = name_ref.syntax().text_range();
-                if let Some(ty) = self.type_of(&expr, scope) {
-                    self.model.field_bases.push(FieldBase {
-                        range: TextRange::new(path.syntax().text_range().start(), at.start()),
-                        ty,
-                    });
-                }
-                let next_bound = self.check_open_bound_field(bound.as_ref(), name, at)?;
-                expr = self.field(expr, name, at, scope)?;
-                if let Some(want) = &next_bound {
-                    if !want.contains_open_struct() {
-                        expr = self.value_of(expr, want, at, scope)?;
-                    }
-                }
-                bound = next_bound;
-            }
-            return Some(expr);
+            return self.field_path(
+                expr,
+                bound,
+                &names[1..],
+                &refs[1..],
+                path.syntax().text_range(),
+                scope,
+            );
         }
         // A pattern variable of a `MATCH_RECOGNIZE`.
         if let Some(handled) =
@@ -1867,7 +1865,7 @@ impl Pass<'_> {
         let (mut found, mut depth, mut correlated) = (Lookup::Missing, 0, None);
         for (level_depth, level) in levels.enumerate() {
             found = match self.lookup(&names, &refs, level) {
-                Lookup::Found(expr, rest) if level_depth > 0 => {
+                Lookup::Found(expr, rest, bound) if level_depth > 0 => {
                     let outer = &outers[outers.len() - level_depth];
                     // A subquery over `GROUP ROWS` runs for each group, apart from the queries
                     // around its aggregate, and reads the keys of the group.
@@ -1879,7 +1877,7 @@ impl Pass<'_> {
                     } else if let Some(read) = &outer.group_rows {
                         let at = path.syntax().text_range();
                         match self.group_key(expr, read, &names[..rest], at, scope.clause) {
-                            Some(expr) => Lookup::Found(expr, rest),
+                            Some(expr) => Lookup::Found(expr, rest, bound),
                             None => Lookup::Failed,
                         }
                     } else if level_depth > 1 && outer.match_recognize.is_none() {
@@ -1891,7 +1889,7 @@ impl Pass<'_> {
                         Lookup::Failed
                     } else {
                         match outer_reference(expr, level.schema) {
-                            Some(expr) => Lookup::Found(expr, rest),
+                            Some(expr) => Lookup::Found(expr, rest, bound),
                             None => Lookup::Failed,
                         }
                     }
@@ -1908,7 +1906,7 @@ impl Pass<'_> {
         }
         self.outers = outers;
         let mut found = match found {
-            Lookup::Found(expr, rest) => {
+            Lookup::Found(expr, rest, bound) => {
                 // A column of `MATCH_RECOGNIZE`'s input in `MEASURES` is grouped or aggregated,
                 // and a subquery of its clauses reads none of its columns.
                 if depth == 0 {
@@ -1928,7 +1926,7 @@ impl Pass<'_> {
                     );
                     return None;
                 }
-                Some((expr, rest))
+                Some((expr, rest, bound))
             }
             Lookup::Failed => return None,
             Lookup::Missing => None,
@@ -1957,17 +1955,18 @@ impl Pass<'_> {
                 self.error(at, message);
                 return None;
             };
-            found = Some((value, 3));
+            found = Some((value, 3, None));
         }
         // A script variable or a selection, which a column hides, then a constant of a module.
         if found.is_none() {
             let at = refs[0].syntax().text_range();
             if let Some(variable) = self.variable(&first, at) {
-                found = Some((variable, 1));
+                found = Some((variable, 1, None));
             } else if let Some(selection) = self.use_selection(&first, at) {
                 found = Some((
                     self.read_selection(&selection, at, scope, None, Vec::new(), Vec::new())?,
                     1,
+                    None,
                 ));
             }
         }
@@ -1986,12 +1985,12 @@ impl Pass<'_> {
                 if let Some(constant) = constant {
                     let definition = self.constant_definition(&constant, &names[..count]);
                     self.use_name(at, definition);
-                    found = Some((constant.expr, count));
+                    found = Some((constant.expr, count, None));
                     break;
                 }
             }
         }
-        let Some((mut expr, rest)) = found else {
+        let Some((expr, rest, bound)) = found else {
             if self.ended_var(&first, &scope) {
                 let at = refs[0].syntax().text_range();
                 self.report(at, super::pipe_case::ENDED)
@@ -2048,10 +2047,48 @@ impl Pass<'_> {
             );
             return None;
         };
-        for (name, name_ref) in names.iter().zip(&refs).skip(rest) {
-            expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
-        }
+        let expr = self.field_path(
+            expr,
+            bound,
+            &names[rest..],
+            &refs[rest..],
+            path.syntax().text_range(),
+            scope,
+        )?;
         scope.schema?;
+        Some(expr)
+    }
+
+    /// Walk dotted field accesses from `expr`, enforcing any open-struct bound and coercing
+    /// leaf fields to their declared bound types.
+    fn field_path(
+        &mut self,
+        mut expr: Expr,
+        mut bound: Option<Ty>,
+        names: &[String],
+        refs: &[ast::NameRef],
+        path_range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
+        for (name, name_ref) in names.iter().zip(refs) {
+            let at = name_ref.syntax().text_range();
+            if bound.is_some() {
+                if let Some(ty) = self.type_of(&expr, scope) {
+                    self.model.field_bases.push(FieldBase {
+                        range: TextRange::new(path_range.start(), at.start()),
+                        ty,
+                    });
+                }
+            }
+            let next_bound = self.check_open_bound_field(bound.as_ref(), name, at)?;
+            expr = self.field(expr, name, at, scope)?;
+            if let Some(want) = &next_bound {
+                if !want.contains_open_struct() {
+                    expr = self.value_of(expr, want, at, scope)?;
+                }
+            }
+            bound = next_bound;
+        }
         Some(expr)
     }
 
@@ -2134,7 +2171,7 @@ impl Pass<'_> {
                     return Lookup::Failed;
                 }
                 if let Some(value) = &var.value {
-                    return Lookup::Found(Expr::Column(value.clone()), 1);
+                    return Lookup::Found(Expr::Column(value.clone()), 1, None);
                 }
                 let args = (var.columns.iter())
                     .flat_map(|col| {
@@ -2144,14 +2181,14 @@ impl Pass<'_> {
                         ]
                     })
                     .collect();
-                return Lookup::Found(core::named_struct(args), 1);
+                return Lookup::Found(core::named_struct(args), 1, None);
             };
             let found: Vec<&Col> = (var.columns.iter()).filter(|col| col.named(name)).collect();
             return match found.as_slice() {
                 [col] => {
                     let info = Self::column_info(col, scope.vars, scope.schema);
                     self.use_name(range(1), Definition::Column(info));
-                    Lookup::Found(Expr::Column(col.column.clone()), 2)
+                    Lookup::Found(Expr::Column(col.column.clone()), 2, col.open_bound.clone())
                 }
                 [] => {
                     if var.columns.iter().any(Col::selector_only) {
@@ -2188,7 +2225,7 @@ impl Pass<'_> {
             [col] => {
                 let info = Self::column_info(col, scope.vars, scope.schema);
                 self.use_name(range(0), Definition::Column(info));
-                Lookup::Found(Expr::Column(col.column.clone()), 1)
+                Lookup::Found(Expr::Column(col.column.clone()), 1, col.open_bound.clone())
             }
             [] => Lookup::Missing,
             _ => {
@@ -6402,8 +6439,8 @@ fn cast_subquery(subquery: Subquery, ty: &Ty) -> Option<Subquery> {
 
 /// The outcome of a lookup of a name in one scope.
 enum Lookup {
-    /// The expression of the names, and the number of names that it reads.
-    Found(Expr, usize),
+    /// The expression of the names, the number of names that it reads, and any open-struct bound.
+    Found(Expr, usize, Option<Ty>),
     /// The scope has no such name.
     Missing,
     /// An error, which the lookup reported.

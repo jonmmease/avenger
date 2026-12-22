@@ -497,15 +497,11 @@ impl Generics {
         Some(ty)
     }
 
-    pub(super) fn selector_pattern(
-        &mut self,
-        pass: &mut Pass<'_>,
-        syntax: &ast::Type,
-    ) -> Option<Ty> {
+    pub(super) fn open_pattern(&mut self, pass: &mut Pass<'_>, syntax: &ast::Type) -> Option<Ty> {
         let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
         let (ty, checks) = pass
             .aliases
-            .selector_pattern(syntax, &names)
+            .open_pattern(syntax, &names)
             .map_err(|e| pass.error(e.range, e.message))
             .ok()?;
         self.checks.extend(checks);

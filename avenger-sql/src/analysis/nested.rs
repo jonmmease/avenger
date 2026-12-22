@@ -199,6 +199,7 @@ impl Pass<'_> {
             definition: None,
             description: None,
             record: None,
+            open_bound: None,
         });
         let numbered = Rows {
             plan: Some(numbered),
@@ -504,6 +505,7 @@ impl Pass<'_> {
                 definition: *definition,
                 description: None,
                 record: None,
+                open_bound: None,
             }));
         if base.plan.is_none()
             || arrays.iter().any(|(expr, _, _)| expr.is_none())

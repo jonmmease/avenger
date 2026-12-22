@@ -1347,6 +1347,7 @@ impl Pass<'_> {
                     definition: col.definition,
                     description: col.description.clone(),
                     record: col.record,
+                    open_bound: col.open_bound.clone(),
                 });
             }
             copies.push(RangeVar {

@@ -341,7 +341,7 @@ impl Compiler<'_, '_> {
                     if !allow_open {
                         return Err(TypeError::new(
                             rest.range(),
-                            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
                         ));
                     }
                     let mut seen = std::collections::HashSet::new();
@@ -478,11 +478,7 @@ impl Resolver<'_> {
         self.pattern_with_open(ty, names, false)
     }
 
-    pub(crate) fn selector_pattern(
-        &self,
-        ty: &ast::Type,
-        names: &[&String],
-    ) -> Result<(Ty, Vec<Ty>)> {
+    pub(crate) fn open_pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
         self.pattern_with_open(ty, names, true)
     }
 

@@ -674,6 +674,13 @@ impl Pass<'_> {
         if let Some(syntax) = syntax {
             self.contextual_literal(syntax.clone(), found, want, &mut expr, at)?;
         }
+        if want.contains_open_struct() {
+            return Some(if *found == Ty::Null {
+                cast(expr, want.open_null_arrow())
+            } else {
+                expr
+            });
+        }
         self.coerce_to(expr, want, scope)
     }
 
@@ -703,6 +710,13 @@ impl Pass<'_> {
                 .unwrap_or_else(|| format!("Expected type {want}; found {found}"));
             self.error(range, message);
             return None;
+        }
+        if want.contains_open_struct() {
+            return Some(if found == Ty::Null {
+                cast(expr, want.open_null_arrow())
+            } else {
+                expr
+            });
         }
         self.coerce_to(expr, want, scope)
     }
@@ -2132,6 +2146,7 @@ impl Pass<'_> {
                     definition: Some(column.range),
                     description: column.description.as_deref().map(Arc::from),
                     record: self.column_record(Some(&options), column.range),
+                    open_bound: None,
                 }
             })
             .collect();
@@ -2416,7 +2431,16 @@ impl Pass<'_> {
                         None => None,
                     })
                 }
-                Some(ast::ParamType::Type(ty)) => ParamTy::Value(generics.pattern(self, &ty)?),
+                Some(ast::ParamType::Type(ty)) => {
+                    let external =
+                        create.js_language().is_some() || create.wasm_language().is_some();
+                    let resolved = if external {
+                        generics.pattern(self, &ty)?
+                    } else {
+                        generics.open_pattern(self, &ty)?
+                    };
+                    ParamTy::Value(resolved)
+                }
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
                 Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
                 None => return None,
@@ -2434,7 +2458,9 @@ impl Pass<'_> {
             if let Some((_, at)) = options.excludes.first() {
                 self.error(*at, "`excludes` applies only to components and tools");
             }
-            if options.values.is_some() && matches!(&ty,ParamTy::Value(t) if generic::symbolic(t)) {
+            if options.values.is_some()
+                && matches!(&ty, ParamTy::Value(t) if generic::symbolic(t) || t.contains_open_struct())
+            {
                 self.error(
                     parameter.range(),
                     "OPTIONS(values) requires a concrete parameter type",
@@ -2950,7 +2976,9 @@ impl Pass<'_> {
             .zip(&function.params)
             .filter_map(|(parameter, param)| {
                 let ty = match &param.ty {
-                    ParamTy::Value(ty) => (!generic::symbolic(ty)).then(|| ty.arrow()),
+                    ParamTy::Value(ty) => {
+                        (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.arrow())
+                    }
                     ParamTy::Any => None,
                     ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
                 };
@@ -2998,10 +3026,14 @@ impl Pass<'_> {
         }
         let typed: Option<Vec<(String, Field)>> = (function.params.iter())
             .map(|param| match &param.ty {
-                ParamTy::Value(ty) => Some((param.name.clone(), ty.field(""))),
-                ParamTy::Any | ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
-                    None
+                ParamTy::Value(ty) if !ty.contains_open_struct() => {
+                    Some((param.name.clone(), ty.field("")))
                 }
+                ParamTy::Value(_)
+                | ParamTy::Any
+                | ParamTy::Table
+                | ParamTy::Selector(_)
+                | ParamTy::OutputName(_) => None,
             })
             .collect();
         if let Some(typed) = typed {
@@ -3073,6 +3105,7 @@ impl Pass<'_> {
                         &query,
                         bindings,
                         Vec::new(),
+                        Vec::new(),
                         Columns::default(),
                     );
                     if self.diagnostics.len() > errors {
@@ -3096,7 +3129,7 @@ impl Pass<'_> {
                         })
                         .collect();
                     let saved = std::mem::replace(&mut self.defining, true);
-                    let planned = self.body(function, args, Vec::new(), scope);
+                    let planned = self.body(function, args, Vec::new(), Vec::new(), scope);
                     self.defining = saved;
                     let Some(planned) = planned else {
                         return false;
@@ -3142,7 +3175,7 @@ impl Pass<'_> {
                     };
                     let saved = self.caller_window.replace(caller);
                     let defining = std::mem::replace(&mut self.defining, true);
-                    let planned = self.body(function, args, Vec::new(), scope);
+                    let planned = self.body(function, args, Vec::new(), Vec::new(), scope);
                     self.defining = defining;
                     self.caller_window = saved;
                     let Some(planned) = planned else {
@@ -3573,7 +3606,7 @@ impl Pass<'_> {
                 .iter()
                 .map(|p| (p.name.clone(), Expr::Literal(ScalarValue::Null, None)))
                 .collect();
-            pass.in_body(function, bindings, Vec::new(), |pass| {
+            pass.in_body(function, bindings, Vec::new(), Vec::new(), |pass| {
                 pass.selected(body, &node)
             })
         })
@@ -3587,6 +3620,7 @@ impl Pass<'_> {
         function: &TempFunction,
         args: Vec<Expr>,
         records: Vec<(String, usize)>,
+        bounds: Vec<(String, Ty)>,
         scope: Scope,
     ) -> Option<Expr> {
         let expr = function.body.expr()?;
@@ -3616,7 +3650,7 @@ impl Pass<'_> {
             _ => None,
         };
         let planned = self.with_body_rows(rows, |pass| {
-            pass.in_body(function, bindings, records, |pass| {
+            pass.in_body(function, bindings, records, bounds, |pass| {
                 pass.expr(&expr, body_scope)
             })
         })?;
@@ -3643,6 +3677,7 @@ impl Pass<'_> {
         function: &TempFunction,
         bindings: Vec<(String, Expr)>,
         records: Vec<(String, usize)>,
+        bounds: Vec<(String, Ty)>,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let old_types = std::mem::replace(
@@ -3651,6 +3686,7 @@ impl Pass<'_> {
         );
         let saved_columns = std::mem::take(&mut self.table_columns);
         let saved_params = std::mem::replace(&mut self.params, bindings);
+        let saved_bounds = std::mem::replace(&mut self.param_bounds, bounds);
         let saved_with = std::mem::take(&mut self.with_names);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -3667,6 +3703,7 @@ impl Pass<'_> {
         self.bodies -= 1;
         self.outers = saved_outers;
         self.params = saved_params;
+        self.param_bounds = saved_bounds;
         self.table_columns = saved_columns;
         self.type_args = old_types;
         self.with_names = saved_with;
@@ -3709,6 +3746,13 @@ impl Pass<'_> {
             .map(|(_, arg)| arg.clone())
     }
 
+    /// The open-struct bound of the parameter `name` of the body being inlined, if any.
+    pub(super) fn param_bound(&self, name: &str) -> Option<Ty> {
+        (self.param_bounds.iter())
+            .find(|(param, _)| param.eq_ignore_ascii_case(name))
+            .map(|(_, bound)| bound.clone())
+    }
+
     /// The default of a parameter of the type `ty`: a literal, as GoogleSQL takes one, an array or
     /// a struct of literals, or a cast of one, in the parameter's type, or `None` with an error.
     pub(super) fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
@@ -3735,6 +3779,17 @@ impl Pass<'_> {
             return None;
         }
         match ty {
+            ParamTy::Value(want) if want.contains_open_struct() => {
+                if matches!(value, Expr::Literal(ScalarValue::Null, None)) {
+                    Some(value)
+                } else {
+                    self.error(
+                        range,
+                        "Open STRUCT<..., ...> parameters only accept DEFAULT NULL",
+                    );
+                    None
+                }
+            }
             ParamTy::Value(want) if generic::symbolic(want) => Some(value),
             ParamTy::Value(want) => {
                 let found = self
@@ -4172,6 +4227,7 @@ impl Pass<'_> {
         // Each argument in the type of its parameter.
         let mut origins = Vec::new();
         let mut values = Vec::new();
+        let mut param_bounds = Vec::new();
         let mut types = Vec::new();
         // The one-value arguments that the call's result checks against their parameters' values.
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
@@ -4217,8 +4273,14 @@ impl Pass<'_> {
                         );
                         return None;
                     }
-                    // Preserve source units and scale until the JS codec checks precision.
-                    if function.external.is_some()
+                    if want.contains_open_struct() {
+                        param_bounds.push((param.name.clone(), want.clone()));
+                        if found == Ty::Null {
+                            cast(value, want.open_null_arrow())
+                        } else {
+                            value
+                        }
+                    } else if function.external.is_some()
                         && found == *want
                         && matches!(
                             want,
@@ -4240,7 +4302,12 @@ impl Pass<'_> {
                         self.coerce_to(value, want, arg_scope)?
                     }
                 }
-                ParamTy::Any => value,
+                ParamTy::Any => {
+                    if let Some(bound) = syntax.and_then(|s| self.expr_open_bound(s, arg_scope)) {
+                        param_bounds.push((param.name.clone(), bound));
+                    }
+                    value
+                }
                 ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
                     self.error(at, format!("{} takes no table", function.name));
                     return None;
@@ -4400,7 +4467,7 @@ impl Pass<'_> {
         self.resolving.extend(member);
         let body = self.inlined(&prefix, range, |pass| {
             let saved = std::mem::replace(&mut pass.static_args, origins);
-            let result = pass.body(&function, values, records, body_scope);
+            let result = pass.body(&function, values, records, param_bounds, body_scope);
             pass.static_args = saved;
             result
         });
@@ -4690,6 +4757,7 @@ impl Pass<'_> {
             args.into_iter().map(|(_, value, _)| Some(value)).collect();
         let mut origins = Vec::new();
         let mut bindings = Vec::new();
+        let mut param_bounds = Vec::new();
         let mut tables = Vec::new();
         // The arguments that the call checks once against their parameters' values.
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
@@ -4852,7 +4920,12 @@ impl Pass<'_> {
                         ));
                         continue;
                     }
-                    let Some(value) = self.value_of_type(expr, &want.arrow(), at, scope) else {
+                    let Some(value) = (if want.contains_open_struct() {
+                        param_bounds.push((param.name.clone(), want.clone()));
+                        self.generic_value(expr, want, at, scope, syntax.as_ref())
+                    } else {
+                        self.value_of_type(expr, &want.arrow(), at, scope)
+                    }) else {
                         return failed;
                     };
                     if let (Some(allowed), true) = (&param.values, given) {
@@ -4870,6 +4943,11 @@ impl Pass<'_> {
                     actual_types[slot] = self
                         .call_input(&expr, syntax.as_ref(), scope)
                         .map(|i| i.ty.to_string());
+                    if let Some(bound) =
+                        syntax.as_ref().and_then(|s| self.expr_open_bound(s, scope))
+                    {
+                        param_bounds.push((param.name.clone(), bound));
+                    }
                     bindings.push((param.name.clone(), expr));
                 }
                 _ => {
@@ -4914,6 +4992,9 @@ impl Pass<'_> {
                 else {
                     return failed;
                 };
+                if target.contains_open_struct() {
+                    param_bounds.push((param.name.clone(), target));
+                }
                 bindings.push((param.name.clone(), value));
             }
             local.types = types;
@@ -4937,7 +5018,8 @@ impl Pass<'_> {
             self.resolving.extend(member);
             let rows = self.inlined(&prefix, range, |pass| {
                 let saved = std::mem::replace(&mut pass.static_args, origins);
-                let result = pass.plan_table_body(function, &query, bindings, tables, columns);
+                let result =
+                    pass.plan_table_body(function, &query, bindings, param_bounds, tables, columns);
                 pass.static_args = saved;
                 result
             });
@@ -5046,6 +5128,7 @@ impl Pass<'_> {
         function: &TempFunction,
         query: &ast::Query,
         bindings: Vec<(String, Expr)>,
+        param_bounds: Vec<(String, Ty)>,
         tables: Vec<WithName>,
         columns: Columns,
     ) -> Rows {
@@ -5059,7 +5142,7 @@ impl Pass<'_> {
         } else {
             None
         };
-        self.in_body(function, bindings, Vec::new(), |pass| {
+        self.in_body(function, bindings, Vec::new(), param_bounds, |pass| {
             pass.table_columns = columns;
             let saved_tables = pass.temp_tables.len();
             let mut arguments = avenger_datafusion_shared::TableArguments::default();
@@ -5089,6 +5172,7 @@ impl Pass<'_> {
                 .chain(rows.vars.iter_mut().flat_map(|v| &mut v.columns))
             {
                 col.origins.retain(|origin| origin.id.0 != pass.bodies);
+                col.open_bound = None;
             }
 
             let Some(fields) = &fields else {
@@ -5999,6 +6083,7 @@ impl Pass<'_> {
     fn apart<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let types = std::mem::take(&mut self.type_args);
         let params = std::mem::take(&mut self.params);
+        let param_bounds = std::mem::take(&mut self.param_bounds);
         let origins = std::mem::take(&mut self.static_args);
         let deferred = self.deferred.take();
         let param_records = std::mem::take(&mut self.param_records);
@@ -6010,6 +6095,7 @@ impl Pass<'_> {
         let categories = self.categories.take();
         let result = plan(self);
         self.params = params;
+        self.param_bounds = param_bounds;
         self.static_args = origins;
         self.type_args = types;
         self.deferred = deferred;

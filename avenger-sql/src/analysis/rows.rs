@@ -112,6 +112,9 @@ pub(crate) struct Col {
     /// The record of the channel function of an argument of a SQL function that the column
     /// carries, by its index among the records of the analysis, as [`super::records`] describes.
     pub record: Option<usize>,
+    /// Open-struct bound restricting field reads and updates on this column (for example from a
+    /// component or aggregate `GROUP ROWS` input parameter).
+    pub open_bound: Option<crate::library::Ty>,
 }
 
 /// A range variable, and the columns of its row.
@@ -181,6 +184,7 @@ impl Item {
                 definition: *definition,
                 description: None,
                 record: None,
+                open_bound: None,
             },
         }
     }
@@ -352,9 +356,9 @@ pub(crate) fn project(
             } => {
                 let description = carried_description(&rows.columns, &rows.vars, &expr);
                 let record = carried_record(&rows.columns, &rows.vars, &expr);
-                let origins = carried(&rows.columns, &rows.vars, &expr)
-                    .map(|c| c.origins.clone())
-                    .unwrap_or_default();
+                let source = carried(&rows.columns, &rows.vars, &expr);
+                let origins = source.map(|c| c.origins.clone()).unwrap_or_default();
+                let open_bound = source.and_then(|c| c.open_bound.clone());
                 let field = plan_name(&name, index);
                 let mut q = qualifier
                     .get_or_insert_with(|| qualifiers.fresh("_"))
@@ -372,6 +376,7 @@ pub(crate) fn project(
                     definition,
                     description,
                     record,
+                    open_bound,
                 });
             }
         }

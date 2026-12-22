@@ -137,7 +137,9 @@ impl Pass<'_> {
             );
             return None;
         }
-        let root = self.expr(&input.expr()?, scope)?;
+        let root_syntax = input.expr()?;
+        let open_bound = self.expr_open_bound(&root_syntax, scope);
+        let root = self.expr(&root_syntax, scope)?;
         let ty = self.type_of(&root, scope)?;
         if !matches!(ty, DataType::Struct(_)) {
             self.error(
@@ -172,7 +174,7 @@ impl Pass<'_> {
                 path.syntax().text_range(),
                 &parts,
                 &paths,
-                None,
+                open_bound.as_ref(),
                 &format!("REPLACE_FIELDS {}", path.syntax()),
             )?;
             let value = arg.expr()?;

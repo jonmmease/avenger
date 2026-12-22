@@ -2542,6 +2542,8 @@ pub(crate) struct Pass<'a> {
     resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Open-struct bounds of inlined SQL function and component value parameters.
+    param_bounds: Vec<(String, crate::library::Ty)>,
     /// Lexical bindings introduced by scalar WITH, in declaration order.
     locals: Vec<locals::Local>,
     /// The record of each parameter of the body of the function that the pass inlines, by its
@@ -2727,6 +2729,7 @@ impl<'a> Pass<'a> {
             resolving: Vec::new(),
             resolved: script::Resolved::default(),
             params: Vec::new(),
+            param_bounds: Vec::new(),
             locals: Vec::new(),
             param_records: Vec::new(),
             captures: Vec::new(),
@@ -2884,10 +2887,15 @@ impl Pass<'_> {
                         let params = (pass.bindings[parent].as_ref())
                             .map(|bindings| bindings.params.clone())
                             .unwrap_or_default();
+                        let bounds = (pass.bindings[parent].as_ref())
+                            .map(|bindings| bindings.param_bounds.clone())
+                            .unwrap_or_default();
                         let saved = std::mem::replace(&mut pass.params, params);
+                        let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
                         let planned = pass.in_component_scope(parent, |pass| {
                             pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
                         });
+                        pass.param_bounds = saved_bounds;
                         pass.params = saved;
                         planned
                     }
@@ -2928,11 +2936,16 @@ impl Pass<'_> {
                 let params = (pass.bindings[*instance].as_ref())
                     .map(|bindings| bindings.params.clone())
                     .unwrap_or_default();
+                let bounds = (pass.bindings[*instance].as_ref())
+                    .map(|bindings| bindings.param_bounds.clone())
+                    .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
+                let saved_bounds = std::mem::replace(&mut pass.param_bounds, bounds);
 
                 let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
+                pass.param_bounds = saved_bounds;
                 pass.params = saved;
                 pass.check_input_read(*instance, stmt, &planned);
                 (stmt.syntax().text_range(), planned)

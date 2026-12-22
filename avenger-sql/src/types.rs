@@ -138,7 +138,7 @@ pub(crate) fn resolve(
             if let Some(rest) = structure.struct_rest() {
                 return Err(TypeError::new(
                     rest.range(),
-                    "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                    "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
                 ));
             }
             let fields = structure

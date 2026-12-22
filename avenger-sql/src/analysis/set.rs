@@ -264,6 +264,7 @@ impl Pass<'_> {
                 definition: *definition,
                 description: None,
                 record: None,
+                open_bound: None,
             })
             .collect();
         let failed = || Rows::failed(columns.clone(), Vec::new());
@@ -324,6 +325,7 @@ impl Pass<'_> {
                     definition: None,
                     description,
                     record: self.agreed_record(&records),
+                    open_bound: None,
                 };
                 for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
                     if let Some(index) = columns[position] {

@@ -302,6 +302,25 @@ impl Ty {
         }
     }
 
+    /// Concrete Arrow struct type for a typed `NULL` matching an open struct bound.
+    pub(crate) fn open_null_arrow(&self) -> DataType {
+        match self {
+            Ty::OpenStruct(fields) | Ty::Struct(fields) => DataType::Struct(Fields::from(
+                fields
+                    .iter()
+                    .map(|(name, ty)| {
+                        if ty.contains_open_struct() {
+                            Field::new(name, ty.open_null_arrow(), true)
+                        } else {
+                            ty.field(name)
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            other => other.arrow(),
+        }
+    }
+
     /// The first variable of the type that `vars` doesn't declare.
     fn undeclared(&self, vars: &[(String, Vec<Ty>)]) -> Option<&str> {
         match self {

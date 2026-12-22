@@ -162,6 +162,10 @@ impl Pass<'_> {
             return None;
         }
         let definition = self.instances[instance].definition.as_ref()?;
+        let param_bounds = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.param_bounds.as_slice())
+            .unwrap_or(&[]);
         let cols = records
             .iter()
             .zip(plan.schema().columns())
@@ -176,6 +180,10 @@ impl Pass<'_> {
                 description: None,
                 record: Some(*record),
                 origins: Default::default(),
+                open_bound: param_bounds
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, b)| b.clone()),
             })
             .collect();
         self.inputs
@@ -196,6 +204,7 @@ impl Pass<'_> {
             std::mem::take(&mut self.group_rows),
             std::mem::take(&mut self.subqueries),
             std::mem::take(&mut self.param_records),
+            std::mem::take(&mut self.param_bounds),
             std::mem::take(&mut self.static_args),
             std::mem::take(&mut self.named),
             std::mem::take(&mut self.missing),
@@ -223,6 +232,7 @@ impl Pass<'_> {
             self.group_rows,
             self.subqueries,
             self.param_records,
+            self.param_bounds,
             self.static_args,
             self.named,
             self.missing,

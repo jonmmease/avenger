@@ -4773,3 +4773,139 @@ async fn popup_and_listbox_reject_invalid_children_and_options() {
         assert!(errors.contains(reason), "{errors}");
     }
 }
+
+#[tokio::test]
+async fn components_support_open_struct_in_parameters() {
+    let sql = "
+        CREATE TYPE CircleBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+        CREATE TYPE RockBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, angle FLOAT64>;
+
+        CREATE COMPONENT body_plot<T: INT64 | FLOAT64>(
+            body STRUCT<x T, y T, ...>,
+            cfg STRUCT<label STRING, ...> DEFAULT NULL NOT AGGREGATE,
+        )
+        BEGIN
+            FROM GROUP ROWS AS g
+            |> SET body.x = body.x + 1
+            |> AGGREGATE mark_symbol(
+                x => g.body.x,
+                y => body.y,
+                title => IF(cfg IS NULL, 'default', cfg.label),
+            ) AS chart;
+        END;
+
+        FROM UNNEST([
+            NEW CircleBody { x: 1.0, y: 2.0, r: 4.0 },
+            NEW CircleBody { x: 3.0, y: 4.0, r: 5.0 },
+        ]) AS c
+        |> SELECT c AS body
+        |> AGGREGATE body_plot(
+            body,
+            cfg => STRUCT('circles' AS label, 42 AS extra),
+            id => 'c',
+        ) AS chart;
+    ";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let _ = chart(sql).await;
+
+    // Also works with a COLUMN row parameter and omitted DEFAULT NULL NOT AGGREGATE param.
+    let col_sql = "
+        CREATE TYPE RockBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, angle FLOAT64>;
+
+        CREATE COMPONENT rock_plot(
+            body STRUCT<x FLOAT64, y FLOAT64, ...> COLUMN,
+            cfg STRUCT<label STRING, ...> DEFAULT NULL NOT AGGREGATE,
+        )
+        BEGIN
+            FROM GROUP ROWS
+            |> AGGREGATE mark_symbol(
+                x => body.x,
+                y => body.y,
+                title => IF(cfg IS NULL, 'rocks', cfg.label),
+            ) AS chart;
+        END;
+
+        FROM UNNEST([NEW RockBody { x: 1.0, y: 2.0, r: 5.0, angle: 0.5 }]) AS r
+        |> SELECT r AS body
+        |> AGGREGATE rock_plot(body, id => 'r') AS chart;
+    ";
+    let analysis = pass::analysis(col_sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let _ = chart(col_sql).await;
+}
+
+#[test]
+fn component_open_struct_parameter_errors() {
+    for (sql, expected) in [
+        (
+            "CREATE COMPONENT bad_read(body STRUCT<x FLOAT64, ...>)
+            BEGIN
+                FROM GROUP ROWS |> AGGREGATE mark_symbol(x => body.x, y => body.r) AS chart;
+            END;
+            FROM one_row |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS b |> AGGREGATE bad_read(b) AS chart",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE COMPONENT bad_qualified(body STRUCT<x FLOAT64, ...>)
+            BEGIN
+                FROM GROUP ROWS AS g |> AGGREGATE mark_symbol(x => g.body.x, y => g.body.r) AS chart;
+            END;
+            FROM one_row |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS b |> AGGREGATE bad_qualified(b) AS chart",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE COMPONENT bad_set(body STRUCT<x FLOAT64, ...>)
+            BEGIN
+                FROM GROUP ROWS |> SET body.r = 0.0 |> AGGREGATE mark_symbol(x => body.x, y => body.x) AS chart;
+            END;
+            FROM one_row |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS b |> AGGREGATE bad_set(b) AS chart",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE COMPONENT bad_scalar(cfg STRUCT<label STRING, ...> NOT AGGREGATE)
+            BEGIN
+                FROM one_row |> AGGREGATE mark_text(x => value(0), y => value(0), text => cfg.secret) AS chart;
+            END;
+            FROM one_row |> SELECT bad_scalar(STRUCT('hi' AS label, 'no' AS secret)) AS chart",
+            "Field secret is not declared in open struct bound",
+        ),
+        (
+            "CREATE COMPONENT bad_out(OUT s STRUCT<x FLOAT64, ...>)
+            BEGIN
+                FROM one_row |> AGGREGATE mark_point(x => value(0), y => value(0)) AS chart;
+            END;",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+        ),
+        (
+            "CREATE COMPONENT bad_inout(INOUT s STRUCT<x FLOAT64, ...>)
+            BEGIN
+                FROM one_row |> AGGREGATE mark_point(x => value(0), y => value(0)) AS chart;
+            END;",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+        ),
+        (
+            "CREATE COMPONENT bad_default(
+                cfg STRUCT<label STRING, ...> DEFAULT STRUCT('hi' AS label) NOT AGGREGATE
+            )
+            BEGIN
+                FROM one_row |> AGGREGATE mark_point(x => value(0), y => value(0)) AS chart;
+            END;",
+            "Open STRUCT<..., ...> parameters only accept DEFAULT NULL",
+        ),
+    ] {
+        let errors = pass::errors(sql);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{sql}"
+        );
+    }
+}

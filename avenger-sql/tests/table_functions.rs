@@ -943,6 +943,25 @@ async fn columns_default_list_any_struct_and_generic_open_struct() {
     ";
     let text = pass::table_text(nested_forwarding).await;
     assert!(text.contains("| 11.0 | 3.0 | 9.0 | 8.0 | keep |"), "{text}");
+
+    // Table-function SQL value parameter with an open struct bound (including generic and DEFAULT NULL).
+    let table_fn_value_param = "
+        CREATE TABLE FUNCTION shift_by<T: INT64 | FLOAT64>(
+            src ANY TABLE,
+            delta STRUCT<dx T, ...> DEFAULT NULL,
+            pos COLUMN<STRUCT<x T, ...>> OF src DEFAULT pos
+        ) AS (
+            FROM src
+            |> SET COLUMN(pos).x = pos.x + IF(delta IS NULL, 0, delta.dx)
+        );
+        FROM one
+        |> SELECT STRUCT(10 AS x, 'keep' AS tag) AS pos
+        |> CALL shift_by(STRUCT(5 AS dx, 'ignored' AS extra))
+        |> CALL shift_by()
+        |> SELECT pos.x AS x, pos.tag AS tag
+    ";
+    let text = pass::table_text(table_fn_value_param).await;
+    assert!(text.contains("| 15 | keep |"), "{text}");
 }
 
 #[test]
@@ -1062,18 +1081,18 @@ fn struct_column_selector_and_dotted_set_errors() {
         ),
         (
             "DECLARE p STRUCT<x FLOAT64, ...>;",
-            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
         ),
         (
             "CREATE TYPE Bad AS STRUCT<x FLOAT64, ...>;",
-            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
         ),
         (
             "CREATE TABLE FUNCTION f(
                 src ANY TABLE,
                 arr COLUMN<ARRAY<STRUCT<x FLOAT64, ...>>> OF src
             ) AS (FROM src);",
-            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
         ),
         (
             "CREATE TABLE FUNCTION f(src ANY TABLE, pos COLUMN<STRUCT<FLOAT64, ...>> OF src) AS (FROM src);
