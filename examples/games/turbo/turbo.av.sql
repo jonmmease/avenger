@@ -1030,10 +1030,10 @@ BEGIN
                 )
             END AS geom,
             CASE part
-                WHEN 0 THEN if(r.stripe_a, r.grass_a, r.grass_b)
+                WHEN 0 THEN r.grass_a
                 WHEN 1 THEN if(r.stripe_a, r.curb_a, r.curb_b)
                 WHEN 2 THEN if(r.stripe_a, r.curb_a, r.curb_b)
-                WHEN 3 THEN if(r.stripe_a, r.road_a, r.road_b)
+                WHEN 3 THEN r.road_a
                 ELSE r.lane
             END AS fill,
         |> ORDER BY part, r.idx
@@ -1076,6 +1076,30 @@ BEGIN
                 c.hi AS hi,
                 1.0 AS op,
                 z_ord,
+            |> UNION ALL (
+                -- Smoothly scrolling roadside guideposts (left & right shoulders, depth-sorted).
+                FROM UNNEST([0, 1, 2, 3, 4]) AS i
+                |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
+                |> EXTEND
+                    (CAST(i AS FLOAT64) / 5.0 + road.dist / 260.0)
+                        - floor(CAST(i AS FLOAT64) / 5.0 + road.dist / 260.0) AS e,
+                |> EXTEND
+                    240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+                    24.0 + e * 188.0 AS rhw,
+                    3.0 + e * 14.0 AS rcw,
+                    horizon_y + e * (field_height - horizon_y) AS sy,
+                    3.0 + e * 7.5 AS pw,
+                    8.0 + e * 26.0 AS ph,
+                |> SELECT
+                    rcx + side * (rhw + rcw + 10.0 + e * 22.0) - pw / 2.0 AS x,
+                    sy - ph AS y,
+                    pw AS w,
+                    ph AS h,
+                    '#e2e8f0' AS fill,
+                    '#fb923c' AS hi,
+                    0.92 AS op,
+                    1.0 - e AS z_ord,
+               )
             |> UNION ALL (
                 -- Player sports car (rear tires, wide body, tinted cabin, twin taillights)
                 FROM one_row
