@@ -232,10 +232,9 @@ impl ScalarUDFImpl for Component {
 }
 
 fn projected(chart: avenger_chart::Chart) -> Result<avenger_chart::Chart> {
-    use avenger_chart::proto::node::Node;
     use datafusion::common::exec_datafusion_err;
     let root = chart.root();
-    if root.guide.is_some() || matches!(root.node, Some(Node::Widget(_))) {
+    if root.guide.is_some() {
         return Ok(chart);
     }
     Err(exec_datafusion_err!(

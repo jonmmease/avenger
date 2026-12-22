@@ -541,7 +541,6 @@ impl State {
             selections: (app.evaluator().selections().iter())
                 .map(|(name, state)| (name.clone(), state.clauses.clone()))
                 .collect(),
-            variables: app.evaluator().variables().clone(),
             layout: Layout {
                 size: app.content_size(),
                 min_width: app.min_width(),
@@ -807,12 +806,6 @@ impl ChartView {
                     .collect(),
                 false => Vec::new(),
             },
-            variables: match parts.variables {
-                true => (state.variables.iter())
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-                false => Vec::new(),
-            },
             modes: state.modes.clone().filter(|_| parts.modes),
             domains: match parts.views {
                 true => state.views.clone(),
@@ -852,11 +845,6 @@ impl ChartView {
         for (name, clauses) in change.selections {
             if parts.selections.takes(&name) {
                 self.view.updates.set_clauses(&name, clauses);
-            }
-        }
-        for (name, value) in change.variables {
-            if parts.variables.takes(&name) {
-                self.view.updates.set_variable(&name, value);
             }
         }
         if let (Some(on), true) = (change.modes, parts.modes) {
@@ -1289,10 +1277,7 @@ fn report(view: &Rc<View>) {
             .map(|(name, _)| JsValue::from_str(name))
             .collect();
         set("selections", names.into());
-        let names: Array = (change.variables.iter())
-            .map(|(name, _)| JsValue::from_str(name))
-            .collect();
-        set("variables", names.into());
+        set("variables", Array::new().into());
         let modes = (change.modes.as_ref()).map_or(JsValue::NULL, |modes| {
             modes
                 .iter()

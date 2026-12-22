@@ -36,7 +36,6 @@ mod argument;
 mod call;
 mod compose;
 mod error;
-mod widget;
 
 use std::fmt::Write;
 
@@ -44,9 +43,6 @@ pub use argument::{Arg, Class};
 pub use call::{ChannelArg, Conditional, MarkCall, MarkTemplate};
 pub use compose::{composition, compositions, Child, ChildOrder, Composition, CompositionKind};
 pub use error::{ArgError, Expected, Reason};
-pub use widget::{
-    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetOutput, WidgetTemplate,
-};
 
 use crate::{
     proto,
@@ -249,13 +245,12 @@ pub struct Name {
 pub(crate) mod generated {
     use super::{
         Accept, Arg, ArgError, Class, Composition, CompositionKind, Constructor, Expected, Name,
-        Param, Shape, WidgetFunction, WidgetKind,
+        Param, Shape,
     };
     include!(concat!(env!("OUT_DIR"), "/parameters.rs"));
     include!(concat!(env!("OUT_DIR"), "/constructors.rs"));
     include!(concat!(env!("OUT_DIR"), "/compositions.rs"));
     include!(concat!(env!("OUT_DIR"), "/mark_options.rs"));
-    include!(concat!(env!("OUT_DIR"), "/widget_functions.rs"));
 }
 
 /// The constructors, in the order of the option tree.
@@ -390,12 +385,6 @@ pub fn surface() -> String {
             false => &["chart"],
         };
         function(composition.name, leading, composition.params);
-    }
-    for widget in widgets() {
-        let leading = std::iter::once("target")
-            .chain(widget.outputs().iter().map(|output| output.name))
-            .collect::<Vec<_>>();
-        function(widget.name, &leading, widget.params);
     }
     writeln!(text, "lifts").unwrap();
     for lift in lifts() {

@@ -779,8 +779,8 @@ impl Pass<'_> {
                 // The physical plan of a subquery drops the extension name of a chart or of a
                 // geometry, which the subquery of one declares again.
                 let field = subquery.subquery.schema().field(0).clone();
-                let nullable = field.is_nullable()
-                    && crate::functions::widget::placeholders(&subquery.subquery).is_empty();
+                let nullable =
+                    field.is_nullable() && super::placeholders(&subquery.subquery).is_empty();
                 let value = Expr::ScalarSubquery(subquery);
                 let value = match (crate::functions::composition::is_chart(&field), nullable) {
                     (true, _) => return Some(crate::library::subquery::chart(value)),
@@ -4208,13 +4208,7 @@ impl Pass<'_> {
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
-        let widget = if builtin_used.is_some_and(|b| b.is_widget()) {
-            avenger_chart::functions::widget(fname)
-        } else {
-            None
-        };
-        let mut widget_call = super::selection_checks::WidgetCall::default();
-        let mut editor_scope = None;
+        let editor_scope: Option<(avenger_chart::proto::Scope, Option<String>)> = None;
         // Tools and controls attached to a mark or a layer.
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
         let is_plot_host = function.family == library::Family::Mark || is_layer;
@@ -4727,24 +4721,6 @@ impl Pass<'_> {
                 }
                 continue;
             }
-            // The target of a widget, by its name.
-            let primary = param_is(crate::functions::widget::TARGET);
-            let output = widget.is_some_and(|spec| spec.outputs().iter().any(|o| param_is(o.name)));
-            if widget.is_some() && (primary || output) {
-                self.target_marker(marker.as_ref(), &value, fname);
-                if primary {
-                    widget_call.target = super::selection::single_name(&value);
-                }
-                match self.widget_target(&value, fname) {
-                    Some(target) => {
-                        args.push((named, Arg::Value(target)));
-                        ranges.push(arg_range);
-                        strings.push(None);
-                    }
-                    None => ok = false,
-                }
-                continue;
-            }
             let mark = function.family == library::Family::Mark;
             let channel = match (&named, mark) {
                 (_, false) => String::new(),
@@ -4773,7 +4749,7 @@ impl Pass<'_> {
                 (planned, _) => planned,
             };
             match planned {
-                Some(expr) => {
+                Some(mut expr) => {
                     if marked {
                         let channel = channel.clone();
                         written.push(lifting::Written {
@@ -4792,42 +4768,6 @@ impl Pass<'_> {
                     }
                     if formatted {
                         text_type = self.type_of(&expr, arg_scope);
-                    }
-                    let mut expr = expr;
-                    if widget.is_some() && (param_is("id") || param_is("initial_text")) {
-                        use datafusion::optimizer::simplify_expressions::{
-                            ExprSimplifier, SimplifyContext,
-                        };
-                        if !expr.any_column_refs() {
-                            // An invalid ordinary cast is a run-time argument error.
-                            // GoogleSQL skips it on an empty partition.
-                            if let Ok(folded @ Expr::Literal(..)) =
-                                ExprSimplifier::new(SimplifyContext::default())
-                                    .simplify(expr.clone())
-                            {
-                                expr = folded;
-                            }
-                        }
-                        if param_is("id") {
-                            if let Expr::Literal(value, _) = &expr {
-                                widget_call.id = value.try_as_str().flatten().map(str::to_owned);
-                            }
-                            if widget_call.id.as_deref() == Some(".") {
-                                self.error(value.syntax().text_range(), "the id `.` names the enclosing component and cannot name a widget");
-                            }
-                        } else if let Expr::Literal(lit, _) = &expr {
-                            if lit.is_null()
-                                || lit
-                                    .try_as_str()
-                                    .flatten()
-                                    .is_some_and(|text| text.contains(['\r', '\n']))
-                            {
-                                self.error(
-                                    value.syntax().text_range(),
-                                    "initial_text must be a non-null single-line STRING",
-                                );
-                            }
-                        }
                     }
                     if position == 0 && (bit_aggregate || fname == "BIT_COUNT") {
                         if let Some(ast::Expr::Literal(lit)) = unparen(value.clone()) {
@@ -4870,45 +4810,6 @@ impl Pass<'_> {
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
             let id = generated.as_deref();
             self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);
-            if let Some(id) = generated {
-                args.push((
-                    Some("id".to_string()),
-                    Arg::Value(Expr::Literal(ScalarValue::from(id), None)),
-                ));
-                ranges.push(range);
-                strings.push(None);
-            }
-        }
-        // Bind the variable and supply a stable widget id when the call omits it.
-        if let Some(spec) = widget {
-            let explicit = widget_call.id.clone();
-            let generated = self.widget_writes(list.as_ref(), spec, widget_call, range);
-            if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
-                if super::selection::named(list.as_ref(), "value").is_some() {
-                    self.event_mark(
-                        spec.name,
-                        list.as_ref(),
-                        generated.as_deref(),
-                        &[],
-                        arg_scope,
-                        range,
-                    );
-                }
-                let options = self.bind_options(None, call)?;
-                let hosted =
-                    super::component::in_host_array(call, library::avenger::CONTROLS, self.library);
-                editor_scope = Some((
-                    avenger_chart::proto::Scope {
-                        id: explicit.or_else(|| generated.clone())?,
-                        focus: avenger_chart::proto::Focus::Delegated as i32,
-                        type_name: spec.name.into(),
-                        module: Some("avenger.controls".into()),
-                        classes: options.classes,
-                        ..Default::default()
-                    },
-                    hosted.then(|| options.orient.unwrap_or_else(|| "auto".into())),
-                ));
-            }
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),

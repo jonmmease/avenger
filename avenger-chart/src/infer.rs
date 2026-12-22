@@ -60,7 +60,7 @@ fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
                 self::node(child, tables, values);
             }
         }
-        Some(Node::Empty(_) | Node::Widget(_) | Node::Text(_)) | None => {}
+        Some(Node::Empty(_) | Node::Text(_)) | None => {}
     }
 }
 

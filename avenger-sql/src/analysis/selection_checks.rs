@@ -3,11 +3,9 @@
 
 use super::{
     lifting::{self, Written},
-    script::VariableWidget,
     selection::{named, single_name},
     Diagnostic, Pass,
 };
-use avenger_chart::functions::WidgetFunction;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
@@ -17,13 +15,6 @@ use datafusion::{
     common::DFSchema,
     logical_expr::{Expr, ExprSchemable},
 };
-
-/// The folded ID and primary target of a widget call.
-#[derive(Default)]
-pub(super) struct WidgetCall {
-    pub id: Option<String>,
-    pub target: Option<(String, TextRange)>,
-}
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
@@ -413,72 +404,6 @@ impl Pass<'_> {
                 writer: Writer::Tool,
             });
         }
-    }
-
-    /// Record the variable binding once per call and return any generated id.
-    pub(super) fn widget_writes(
-        &mut self,
-        list: Option<&ast::ArgList>,
-        spec: &'static WidgetFunction,
-        call: WidgetCall,
-        range: TextRange,
-    ) -> Option<String> {
-        // The writer and its owner must use the same folded id as the chart.
-        let generated = named(list, "id")
-            .is_none()
-            .then(|| self.next_id(spec.name, range));
-        let id = call.id.or_else(|| generated.clone());
-        self.owner_id(list, id.as_deref(), Owner::Component, range);
-        let kind = spec.kind;
-        let Some((name, at)) = call.target else {
-            return generated;
-        };
-        // A widget of a variable, once for its range in each instance, as a lifted call plans
-        // its arguments again. The id of a widget of an instance is qualified by it, as the
-        // chart of the instance's view qualifies it.
-        let known = (self.variable_widgets.iter())
-            .any(|widget| widget.call == range && widget.instance == self.instance);
-        let id = id.map(|id| self.instance_qualified(&id));
-        if let (false, Some(variable), Some(id)) = (known, self.declared_variable(&name), id) {
-            let outputs: Vec<_> = spec
-                .outputs()
-                .iter()
-                .map(|output| {
-                    let (name, at) = single_name(&named(list, output.name)?)?;
-                    Some((self.declared_variable(&name)?, at, output))
-                })
-                .collect();
-            let primary = VariableWidget {
-                statement: self.statement,
-                variable,
-                id,
-                kind,
-                call: range,
-                target: at,
-                instance: self.instance,
-                output: None,
-            };
-            self.variable_widgets.push(primary.clone());
-            for (name, at, output) in outputs.into_iter().flatten() {
-                if name == primary.variable {
-                    self.error(
-                        at,
-                        format!(
-                            "each output of `{}` requires a separate variable",
-                            primary.id
-                        ),
-                    );
-                    continue;
-                }
-                self.variable_widgets.push(VariableWidget {
-                    variable: name,
-                    target: at,
-                    output: Some(output),
-                    ..primary.clone()
-                });
-            }
-        }
-        generated
     }
 
     /// Records the id of the call at `range`, whose arguments are `list`, as the id of `owner`:

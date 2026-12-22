@@ -1,4 +1,3 @@
-IMPORT MODULE avenger.controls.text_input;
 DECLARE draft STRING DEFAULT 'Orders';
 
 CREATE EVENT STREAM edits AS (
@@ -14,7 +13,11 @@ SET draft = COALESCE((
 
 FROM one_row
 |> SELECT layout(
-     text_input(value => draft, title => 'Chart title', id => 'caption'),
+     layout(
+       text_box('Chart title', syntax => 'plain'),
+       text_field(draft, id => 'caption'),
+       flex_direction => 'column', gap => 4
+     ),
      button(text_box('Reset'), id => 'reset'),
      text_box(draft, syntax => 'plain'),
      flex_direction => 'column', align_items => 'start', gap => 8

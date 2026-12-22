@@ -1242,44 +1242,6 @@ fn a_geo_plot_draws_its_sphere_and_its_box_from_their_nodes() {
     assert_eq!(sphere(&hidden), None);
 }
 
-/// The title of a widget takes the font of its node, inline fonts over stylesheets.
-#[test]
-fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
-    use avenger_common::types::{FontStyle, FontWeight};
-    let field = Widget::text_input(TextInputWidget::builder().variable("search"))
-        .id("search")
-        .title(Title::builder().text("Search").font_weight(700.0));
-    let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
-    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([field]))
-        .variables([Variable::new("search", "Adelie")])
-        .build()
-        .unwrap();
-    {
-        let evaluator = evaluator(chart.clone(), cascade(""));
-        let tree = evaluator.style_tree();
-        let widgets = nodes_of(tree, Element::Widget);
-        assert_eq!(elements(tree, widgets[0]), [Element::Title]);
-    }
-
-    let plain = evaluated(&chart, "");
-    assert!(plain.warnings.is_empty(), "{:#?}", plain.warnings);
-    let [field] = &plain.widgets[..] else {
-        panic!("one widget: {:#?}", plain.widgets);
-    };
-    assert_eq!(field.style.title.font_weight, FontWeight::BOLD);
-
-    let styled = evaluated(
-        &chart,
-        "widget[type=text_input] > title { color: blue; font-style: italic; }",
-    );
-    let [field] = &styled.widgets[..] else {
-        panic!("one widget: {:#?}", styled.widgets);
-    };
-    assert_eq!(field.style.title.font_style, FontStyle::Italic);
-    assert_eq!(field.style.title.color, [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(field.style.title.font_weight, FontWeight::BOLD);
-}
-
 /// The scene marks of the layer at `layer` of the first plot of a scene, whose names are the
 /// plot's name and the layer's position, with a series after them.
 fn layer_marks(evaluated: &EvaluatedChart, layer: usize) -> Vec<&SceneMark> {

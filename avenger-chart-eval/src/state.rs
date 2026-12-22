@@ -405,8 +405,6 @@ pub(crate) enum StripKey {
     },
     /// The labels of a graticule on one side of a geo plot, by the name of the plot.
     Graticule { plot: String, side: GuideSide },
-    /// A widget on a side or in a leaf, by its id.
-    Widget(String),
 }
 
 /// The floor of a strip: the largest answers that it gave the layout since the layout last
@@ -456,8 +454,6 @@ pub(crate) struct Floors {
 pub(crate) struct EvaluationState {
     /// The state of each selection by name, with its clauses.
     pub(crate) selections: BTreeMap<String, SelectionState>,
-    /// The value of each variable of the chart by name, a scalar of the type of the variable.
-    pub(crate) variables: BTreeMap<String, ArrayRef>,
     /// The view of each position group that has one, by its position in `Resolved::scales`.
     pub(crate) views: BTreeMap<usize, ScaleView>,
     /// The fitted domains that an update carried from the old chart, by scale group.

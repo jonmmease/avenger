@@ -69,17 +69,13 @@ impl AppBuild<ChartAppState> for ChartBuild {
             match applied {
                 Applied::Chart(update, editors) => {
                     state.install(*update).map_err(app_error)?;
-                    // A widget-only build can install the chart before its next layout.
-                    state.controls.pending = Some(editors);
+                    state.edit_revision = editors.revision();
                     crate::surface::acknowledge(state, scenes.time());
                 }
                 Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
                 Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
                 Applied::Selection(name, selection) => state.set_selection(&name, selection),
                 Applied::Clauses(name, clauses) => state.set_clauses(&name, clauses),
-                Applied::Variable(name, value) => {
-                    state.evaluator.set_variable(&name, value);
-                }
                 Applied::ModesOn(names) => state.set_modes_on(&names),
                 Applied::Views(views) => {
                     for (identity, domain) in views {
@@ -125,7 +121,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.popup = Default::default();
                 state.form = Default::default();
                 state.text_inputs = Default::default();
-                state.reconcile_controls(Vec::new(), scenes.time());
+                crate::focus::reconcile(state, scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
                 selections::refocus(state);
                 crate::listbox::reconcile(state, scenes.size(), scenes.time());
@@ -150,7 +146,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.boxes = evaluated.boxes;
         // Deliver blur to the previous recipients before retiring a hidden tool.
         state.form.frame = evaluated.panel;
-        state.reconcile_controls(evaluated.widgets, scenes.time());
+        crate::focus::reconcile(state, scenes.time());
         crate::surface::reconcile(state, scenes.time());
         state
             .capture

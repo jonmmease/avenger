@@ -150,11 +150,6 @@ impl Chart {
         &self.message.selections
     }
 
-    /// The variables of the chart, in the order of their names.
-    pub fn variables(&self) -> &[proto::Variable] {
-        &self.message.variables
-    }
-
     /// The tables that the layers refer to by `TableRef`.
     pub fn tables(&self) -> &[RecordBatch] {
         &self.tables
@@ -238,13 +233,9 @@ impl Chart {
 
     /// Apply occurrence options before the layer builder collects the control.
     pub fn with_control_item(mut self, item: proto::LayoutItem) -> Result<Self, ChartError> {
-        use proto::node::Node;
         item.check_hosted()
             .map_err(|e| ChartError::invalid("root", e))?;
         let root = self.message.root.as_mut().expect("valid chart");
-        if matches!(root.node, Some(Node::Widget(_))) {
-            root.guide.get_or_insert_default();
-        }
         let placement = root
             .guide
             .as_mut()
@@ -393,7 +384,6 @@ impl Chart {
                     }
                 }
                 Some(Node::Text(_)) => {}
-                Some(Node::Widget(_)) => {}
                 Some(Node::Empty(_)) | None => {}
             }
         }
@@ -474,7 +464,6 @@ fn node_is_interactive(node: &proto::Node) -> bool {
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(child),
         Some(Node::Layout(p)) => p.interactive() || p.children.iter().any(child),
         Some(Node::Text(_)) => false,
-        Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,
     }
 }

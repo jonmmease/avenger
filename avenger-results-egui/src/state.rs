@@ -8,7 +8,7 @@ use avenger_chart::proto::Channel;
 use avenger_chart::resolve::{Id, Identity};
 use avenger_chart::FitKind;
 use avenger_chart_app::{ChartAppState, ChartChange};
-use avenger_chart_eval::{ScaleIdentity, WidgetValue};
+use avenger_chart_eval::ScaleIdentity;
 use avenger_selection::{Clause, Condition};
 
 /// The state of a live chart, as text.
@@ -46,14 +46,7 @@ pub(crate) fn chart_state(state: &ChartAppState) -> ChartState {
     let selections = (evaluator.selections().iter())
         .map(|(name, selection)| (name.clone(), selection.clauses.iter().map(clause).collect()))
         .collect();
-    let widgets = (state.widgets().iter())
-        .map(|widget| {
-            (
-                widget.id.clone(),
-                widget_value(&evaluator.widget_value(widget)),
-            )
-        })
-        .collect();
+    let widgets = Vec::new();
     let scales = (evaluator.scales().into_iter())
         .map(|scale| ScaleState {
             name: scale_name(&scale.identity, &scale.plots, &plots),
@@ -85,10 +78,6 @@ pub fn describe_change(change: &ChartChange, state: &ChartState) -> Option<Strin
             false => clauses.iter().map(clause).collect::<Vec<_>>().join("; "),
         };
         parts.push(format!("{name}: {value}"));
-    }
-    // The value of a variable is one value, which can be a struct or a list.
-    for (name, value) in &change.variables {
-        parts.push(format!("{name}: {}", values(value, ", ")));
     }
     for (identity, domain) in &change.domains {
         let name = (state.scales.iter())
@@ -221,11 +210,4 @@ fn texts(array: &ArrayRef, count: usize) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// A widget's value as text.
-fn widget_value(value: &WidgetValue) -> String {
-    match value {
-        WidgetValue::Text(text) | WidgetValue::Submit(text) => text.clone(),
-    }
 }

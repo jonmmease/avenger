@@ -145,56 +145,56 @@ fn interaction_rules_are_limited_to_paint() {
 }
 
 #[test]
-fn focus_visible_sets_the_outline_of_widgets_components_and_tools_only() {
+fn focus_visible_sets_the_outline_of_layouts_components_and_tools_only() {
     for css in [
-        "widget:focus-visible { outline: 3 solid red; outline-offset: 1; }",
+        "layout:focus-visible { outline: 3 solid red; outline-offset: 1; }",
         "component:focus-visible { outline: 1 solid blue; }",
         "component#annotator:focus-visible { outline-style: none; }",
         "tool:focus-visible { outline: 2 solid green; outline-offset: 1; }",
         "tool#annotator:focus-visible { outline-style: none; }",
         ":focus-visible { outline-color: red; }",
-        "widget[type=slider]:focus-visible { outline-style: none; }",
-        ":is(widget):focus-visible { outline-width: 1; }",
-        "widget { &:focus-visible { outline-color: red; } }",
+        "layout.text-input:focus-visible { outline-style: none; }",
+        ":is(layout):focus-visible { outline-width: 1; }",
+        "layout { &:focus-visible { outline-color: red; } }",
     ] {
         let (_, diagnostics) = parse(css);
         assert!(diagnostics.is_empty(), "{css}: {diagnostics:#?}");
     }
     // The shorthand sets its three longhands.
-    let (sheet, _) = parse("widget:focus-visible { outline: 3 solid red; outline-offset: 1; }");
+    let (sheet, _) = parse("layout:focus-visible { outline: 3 solid red; outline-offset: 1; }");
     assert_eq!(sheet.rules[0].declarations.len(), 4);
     for (css, message) in [
         (
             "axis:focus-visible { outline-color: red; }",
-            "`axis` cannot have focus; :focus-visible is valid on widget, component, and tool",
+            "`axis` cannot have focus; :focus-visible is valid on layout, component, and tool",
         ),
         (
             "title { &:focus-visible { outline-color: red; } }",
             "`title` cannot have focus",
         ),
         (
-            "widget { outline-color: red; }",
+            "layout { outline-color: red; }",
             "outline properties apply only through :focus-visible",
         ),
         (
-            "widget:focus-visible { opacity: 1; }",
+            "layout:focus-visible { opacity: 1; }",
             "only outline properties apply through :focus-visible",
         ),
         (
-            "chart:has(widget:focus-visible) { color: red; }",
+            "chart:has(layout:focus-visible) { color: red; }",
             ":focus-visible is valid only in the last compound selector",
         ),
         (
-            "widget:not(:focus-visible) { color: red; }",
+            "layout:not(:focus-visible) { color: red; }",
             ":focus-visible is valid only in the last compound selector",
         ),
         (
-            "widget:focus-visible, axis { outline-color: red; }",
+            "layout:focus-visible, axis { outline-color: red; }",
             "the selectors of a rule all end with :focus-visible, or none does",
         ),
         // A focus ring is solid.
         (
-            "widget:focus-visible { outline: 2 dashed red; }",
+            "layout:focus-visible { outline: 2 dashed red; }",
             "is not a valid value of `outline`",
         ),
     ] {
@@ -746,23 +746,6 @@ fn container_units_are_errors_that_point_to_container_conditions() {
             "{css}"
         );
     }
-}
-
-#[test]
-fn widgets_and_their_parts_take_their_styles() {
-    let (_, diagnostics) = parse(
-        "widget[type=text_input]#search { accent-color: #2a52cc; }\n\
-         widget > title { font-weight: bold; }",
-    );
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
-    error("widget[channel=x] { color: red; }", "attribute");
-    // The id of a widget selects it, and a widget has no attribute `key`.
-    error("widget[key=magnitude] { color: red; }", "attribute");
-    error("widget { accent-color: 3px; }", "accent-color");
-    error(
-        "widget track { fill: gray; }",
-        "`track` is not an element of the style tree",
-    );
 }
 
 #[test]

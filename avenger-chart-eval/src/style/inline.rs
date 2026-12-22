@@ -871,35 +871,6 @@ pub(crate) fn sphere(tree: &mut Styled, node: NodeId, geo: &proto::Geo) {
     px(tree, node, Property::StrokeWidth, geo.sphere_stroke_width);
 }
 
-/// The nodes of a widget and its title.
-#[derive(Clone, Debug)]
-pub(crate) struct WidgetNodes {
-    pub(crate) widget: NodeId,
-    /// The title, which names the widget.
-    pub(crate) title: NodeId,
-}
-
-/// A `Widget` on its nodes: its width and whether its title shows and its font.
-pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Widget) {
-    keyword(tree, nodes.widget, Property::Orient, side(widget.orient));
-    // A leaf shares its style node with its outer item, which wins.
-    if !tree
-        .tree
-        .node(nodes.widget)
-        .inline
-        .iter()
-        .any(|(p, _)| *p == Property::Width)
-    {
-        px(
-            tree,
-            nodes.widget,
-            Property::Width,
-            widget.width.map(|width| width as f32),
-        );
-    }
-    guide_title(tree, nodes.title, widget.title.as_ref());
-}
-
 /// The nodes of the parts of a graticule.
 #[derive(Clone, Debug)]
 pub(crate) struct GraticuleNodes {

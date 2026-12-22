@@ -222,30 +222,3 @@ pub fn selecting() -> Node {
     }];
     node
 }
-
-/// The target of a widget's kind, to change.
-pub fn target_mut(widget: &mut proto::Widget) -> &mut String {
-    use proto::widget::Kind;
-    match widget.kind.as_mut().expect("a widget has a kind") {
-        Kind::TextInput(input) => &mut input.variable,
-    }
-}
-
-/// A variable `name` whose initial value is value `index`.
-pub fn variable(name: &str, index: u32) -> proto::Variable {
-    proto::Variable {
-        name: name.to_string(),
-        initial: Some(ValueRef { index }),
-    }
-}
-
-/// A widget leaf of `widget`.
-pub fn leaf(widget: proto::Widget) -> Node {
-    Node {
-        guide: None,
-        item: None,
-        node: Some(node::Node::Widget(proto::WidgetNode {
-            widget: Some(widget),
-        })),
-    }
-}

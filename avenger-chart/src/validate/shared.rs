@@ -21,8 +21,7 @@ impl Checker<'_> {
         self.joined_modes()?;
         let resolved = resolve::resolve_tree(self.chart, tree)?;
         self.inherited_scales(&resolved)?;
-        self.variable_ids(&resolved.tree)?;
-        self.clauses(&resolved.tree, &resolved.widgets)?;
+        self.clauses(&resolved.tree)?;
         Ok(())
     }
 
@@ -59,7 +58,6 @@ impl Checker<'_> {
                 Some(Node::Component(_)) => format!("{child_path}.component"),
                 Some(Node::Layout(_)) => format!("{child_path}.layout"),
                 Some(Node::Text(_)) => format!("{child_path}.text"),
-                Some(Node::Widget(_)) => format!("{child_path}.widget"),
                 _ => format!("{child_path}.empty"),
             };
             let value = tree
@@ -120,32 +118,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks that the widgets that target one variable have one id, so they are one widget.
-    fn variable_ids(&self, tree: &Tree) -> Result<()> {
-        let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
-        for declaration in &tree.widgets {
-            for variable in declaration.widget.variable_names() {
-                let id = declaration.writer.as_str();
-                match ids.get(variable) {
-                    Some((known, first)) if *known != id => {
-                        return Err(fail(
-                            format!("{}.id", declaration.path),
-                            format!(
-                                "the widgets `{known}` at `{first}` and `{id}` here set the variable \
-                                 `{variable}`, and one widget sets a variable"
-                            ),
-                        ));
-                    }
-                    Some(_) => {}
-                    None => {
-                        ids.insert(variable, (id, &declaration.path));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Checks that the modes with one name, which join, are equal.
     fn joined_modes(&self) -> Result<()> {
         let modes = &self.chart.message.modes;
@@ -184,7 +156,7 @@ impl Checker<'_> {
     }
 
     /// Each initial clause belongs to a declared tool or an external owner.
-    fn clauses(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
+    fn clauses(&self, tree: &Tree) -> Result<()> {
         // The selections that each plot and each layer write, with their identities.
         let mut writers: Vec<(&Identity, Vec<&str>, &str)> = Vec::new();
         for plot in &tree.plots {
@@ -227,13 +199,10 @@ impl Checker<'_> {
                 if writers
                     .iter()
                     .any(|(identity, _, _)| identity.given_id() == Some(id.as_str()))
-                    || widgets.iter().any(|widget| widget.id == *id)
                 {
                     return Err(fail(
                         path,
-                        format!(
-                            "external owner '{id}' conflicts with a local plot, layer or widget"
-                        ),
+                        format!("external owner '{id}' conflicts with a local plot or layer"),
                     ));
                 }
                 ids.insert(id);

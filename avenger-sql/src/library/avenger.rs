@@ -32,9 +32,8 @@ use std::sync::Arc;
 use avenger_chart::{
     functions::{
         channel_function, channel_functions, compositions, constructor as chart_constructor,
-        constructors as constructors_of_chart, marks, widgets, Accept as ChartAccept,
-        ChannelFunction, Class, Composition, Kind, Param as ChartParam, Shape, WidgetFunction,
-        WidgetKind, COORD,
+        constructors as constructors_of_chart, marks, Accept as ChartAccept, ChannelFunction,
+        Class, Composition, Kind, Param as ChartParam, Shape, COORD,
     },
     CoordKind,
 };
@@ -63,7 +62,6 @@ use crate::functions::{
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
-    widget::{target_of, TARGET},
 };
 
 /// The doc of the argument of the charts of a composition aggregate.
@@ -174,15 +172,8 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
-/// The chart crate also exposes controls implemented in SQL.
-pub(super) fn widget_specs() -> impl Iterator<Item = &'static WidgetFunction> {
-    widgets()
-        .iter()
-        .filter(|spec| super::standard::builtin_module(spec.name).is_some())
-}
-
 pub(super) fn widget_functions() -> Vec<Function> {
-    widget_specs().map(widget).collect()
+    Vec::new()
 }
 
 /// The constructors of avenger-chart, by their unique names, which the arguments of the chart
@@ -588,196 +579,6 @@ fn positional(values: Vec<Option<Expr>>) -> Vec<Expr> {
         .take(given)
         .map(|value| value.unwrap_or_else(null))
         .collect()
-}
-
-/// Native control binding (`text_input`). Bind `&target` by position or pass `value => ...`,
-/// plus options by name.
-fn widget(spec: &'static WidgetFunction) -> Function {
-    let name = spec.name;
-    let WidgetKind::TextInput = spec.kind;
-    let mut function = Function::scalar(name, summary(spec.doc))
-        .family(Family::Component)
-        .note(
-            "Use &target for direct binding or value for a SQL-owned draft. Size the editor with CSS or item().",
-        )
-        .description(
-            "Use FROM one_row |> SELECT for a standalone field, or pass it in controls on a mark or layer. Publish on each edit by default or choose update => 'submit' to publish on Enter. Escape restores the draft to its initial or last submitted value.",
-        )
-        .param(
-            TARGET,
-            "An INOUT STRING variable with a non-null single-line DEFAULT.",
-        );
-    function.clauses.over = super::Over::Forbidden;
-    function = function.without_where();
-    function.clauses.having = false;
-    let target = FormArg {
-        writes: true,
-        ..arg(TARGET, Accept::Value(Ty::String), false)
-    };
-    let mut args = vec![target];
-    for output in spec.outputs() {
-        function = function.param(output.name, output.doc);
-        args.push(FormArg {
-            writes: true,
-            named_only: true,
-            ..arg(output.name, Accept::Value(Ty::Int64), false)
-        });
-    }
-    let params: Vec<_> = spec.params.iter().filter(|p| p.name != "width").collect();
-    for param in &params {
-        let accept = if param.name == "title" {
-            function = function.param(
-                "title",
-                "Plain caption above the field. Defaults to the variable name. Use '' to omit it.",
-            );
-            Accept::Value(Ty::String)
-        } else {
-            let doc = match param.name {
-                "id" => "A literal ID for this component. Use it to select the field in CSS and identify its focus events.",
-                "classes" => "An array of class names on this component.",
-                "orient" => "The side of the host plot for a field in controls.",
-                _ => param.doc,
-            };
-            function = function.chart_param(param.name, doc, takes(param));
-            ty_of(param.accepts)
-        };
-        args.push(FormArg {
-            named_only: true,
-            ..arg(param.name, accept, false)
-        });
-    }
-    let value_index = args.len();
-    function = function.param("value", "Single-line STRING displayed instead of a variable binding. Listen for input and submit with keys.<id>.text.");
-    args.push(FormArg {
-        named_only: true,
-        ..arg("value", Accept::Value(Ty::String), false)
-    });
-    let signature = Signature {
-        args,
-        result: Ty::Chart,
-        vars: Vec::new(),
-    };
-    let function = function.with_signature(signature, move |call| {
-        let option = |param: &str| {
-            params
-                .iter()
-                .position(|p| p.name == param)
-                .map(|i| i + spec.options_start())
-        };
-        // An option is a constant, which the rows don't give.
-        for (index, param) in params.iter().enumerate() {
-            let reads = (call.value(index + spec.options_start()))
-                .is_some_and(|value| value.any_column_refs());
-            if reads {
-                return Err(call.error_at(
-                    index + spec.options_start(),
-                    format!(
-                        "`{}` of {name} takes a constant and cannot read the rows",
-                        param.name
-                    ),
-                ));
-            }
-        }
-        let given = |param: &str| option(param).and_then(|index| call.value(index));
-        let at = |param: &str| option(param).expect("an option that the call gives");
-        for (index, output) in spec.outputs().iter().enumerate() {
-            if let Some(expr) = call.value(index + 1) {
-                if target_of(expr).is_none() {
-                    return Err(call.error_at(
-                        index + 1,
-                        format!(
-                            "`{}` requires a variable, as `{} => &attempts`",
-                            output.name, output.name
-                        ),
-                    ));
-                }
-            }
-        }
-        let controlled = call.value(value_index);
-        if call.value(0).is_some() == controlled.is_some() {
-            return Err(call.error_at(0, "text_input requires exactly one of &target or value"));
-        }
-        if let Some(text) = controlled {
-            if text.any_column_refs() {
-                return Err(call.error_at(value_index, "value of text_input cannot read the rows"));
-            }
-            if call.value(1).is_some()
-                || given("initial_text").is_some()
-                || given("clear_on_submit").is_some()
-            {
-                return Err(call.error_at(
-                    value_index,
-                    "value cannot be combined with submissions, initial_text or clear_on_submit",
-                ));
-            }
-        } else {
-            let Some(target) = call.value(0).and_then(target_of) else {
-                return Err(call.error_at(0, "text_input requires a variable target"));
-            };
-            if spec
-                .kind
-                .domain_type(&call.type_of(&target.value)?)
-                .is_none()
-            {
-                return Err(
-                    call.error_at(0, "text_input requires a STRING variable with a DEFAULT")
-                );
-            }
-        }
-        let mode = match given("update") {
-            None => Some("input"),
-            Some(Expr::Literal(value, _)) => Some(value.try_as_str().flatten().unwrap_or_default()),
-            Some(_) => None,
-        };
-        if controlled.is_some() && mode == Some("submit") {
-            return Err(call.error_at(
-                at("update"),
-                "value cannot be combined with update => 'submit'",
-            ));
-        }
-        if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
-            return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
-        }
-        if given("initial_text").is_some() && mode == Some("input") {
-            return Err(call.error_at(
-                at("initial_text"),
-                "initial_text requires update => 'submit'",
-            ));
-        }
-        if mode == Some("input")
-            && matches!(
-                given("clear_on_submit"),
-                Some(Expr::Literal(ScalarValue::Boolean(Some(true)), _))
-            )
-        {
-            return Err(call.error_at(
-                at("clear_on_submit"),
-                "clear_on_submit requires update => 'submit'",
-            ));
-        }
-        // Placement, classes and the public id live on the enclosing component.
-        let mut args = vec![
-            call.value(0).cloned().unwrap_or_else(null),
-            call.value(1).cloned().unwrap_or_else(null),
-            controlled.cloned().unwrap_or_else(null),
-        ];
-        args.extend(spec.params.iter().map(|p| match p.name {
-            "classes" | "id" | "orient" | "width" => null(),
-            _ => given(p.name).cloned().unwrap_or_else(null),
-        }));
-        Ok(Planned::Scalar(
-            crate::functions::text_input::udf().call(args),
-        ))
-    });
-    function
-        .example(
-            "DECLARE search STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&search, placeholder => 'Find a movie') AS controls",
-            "Each edit updates `search`.",
-        )
-        .example(
-            "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS controls",
-            "Enter publishes the guess, increments `attempts` and clears the field.",
-        )
 }
 
 /// Omission defers to CSS. Only child values can be NULL.

@@ -40,7 +40,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "width",
             "height",
             "modes",
-            "variables",
             "edit_revision",
         ],
     ),
@@ -53,7 +52,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "concat",
             "wrap",
             "empty",
-            "widget",
             "layout",
             "item",
             "text",
@@ -62,21 +60,17 @@ const CONTENT: &[(&str, &[&str])] = &[
         ],
     ),
     ("Component", &["scope", "children", "partition"]),
-    ("WidgetNode", &["widget"]),
     (
-        "TextInputWidget",
+        "TextInput",
         &[
-            "variable",
-            "submissions",
-            "placeholder",
-            "update",
-            "clear_on_submit",
-            "initial_text",
-            "autofocus",
             "value",
+            "placeholder",
+            "autofocus",
+            "disabled",
+            "submit",
+            "clear_on_submit",
         ],
     ),
-    ("Variable", &["name", "initial"]),
     (
         "Plot",
         &[
@@ -147,6 +141,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "partition",
             "action",
             "listbox",
+            "text_input",
         ],
     ),
     (
@@ -911,9 +906,8 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("Clause", &["owner", "conditions", "partition"]),
     (
         "ChartChange",
-        &["domains", "selections", "modes", "settled", "variables"],
+        &["domains", "selections", "modes", "settled"],
     ),
-    ("VariableValue", &["name", "value"]),
     ("ScaleDomain", &["scale", "domain"]),
     ("ScaleKey", &["channel", "family", "plot", "position"]),
     ("PlotKey", &["given", "path", "partition"]),
@@ -992,10 +986,7 @@ const CONTENT: &[(&str, &[&str])] = &[
 /// The fields of messages that the evaluator maps, which only a later evaluator PR draws.
 const DEFERRED_FIELDS: &[(&str, &[&str])] = &[];
 
-/// The messages that the test does not classify field by field: the widgets, whose style fields are
-/// their `width`, which the evaluator maps to the `width` of the `widget`, and their `Title` and
-/// `Labels`, which it maps as those messages.
-const DEFERRED: &[(&str, &[&str])] = &[("PR 7, widgets", &["Widget"])];
+const DEFERRED: &[(&str, &[&str])] = &[];
 
 #[test]
 fn every_field_is_mapped_content_or_deferred() {

@@ -16,7 +16,7 @@ use avenger_scenegraph::{
     scene_graph::SceneGraph,
 };
 
-use crate::{focus::KeyboardFocus, state::ChartAppState, CHART_SCENE, RING_SCENE};
+use crate::{state::ChartAppState, CHART_SCENE, RING_SCENE};
 
 /// The tool of the focus rings, on a scene above the widgets, so it hears the presses and the
 /// keys that the widgets take.
@@ -106,10 +106,7 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     let Some(id) = state
         .keyboard
         .as_ref()
-        .filter(|f| match f {
-            KeyboardFocus::Instance(_) => state.visible,
-            KeyboardFocus::Widget(f) => f.visible,
-        })
+        .filter(|_| state.visible)
         .and_then(|f| f.owner(state))
     else {
         return Vec::new();

@@ -493,53 +493,6 @@
     {
       "arguments": [
         {
-          "language": "avenger-format",
-          "name": "readout"
-        },
-        {
-          "language": "avenger-typst",
-          "name": "title"
-        }
-      ],
-      "function": "range_slider"
-    },
-    {
-      "arguments": [
-        {
-          "language": "avenger-format",
-          "position": 0
-        },
-        {
-          "language": "avenger-format",
-          "name": "value"
-        },
-        {
-          "language": "avenger-format",
-          "name": "format"
-        },
-        {
-          "language": "avenger-typst",
-          "name": "markup"
-        }
-      ],
-      "function": "readout"
-    },
-    {
-      "arguments": [
-        {
-          "language": "avenger-format",
-          "name": "readout"
-        },
-        {
-          "language": "avenger-typst",
-          "name": "title"
-        }
-      ],
-      "function": "slider"
-    },
-    {
-      "arguments": [
-        {
           "language": "avenger-typst",
           "position": 0
         },
@@ -725,14 +678,6 @@
         {
           "argument": "title",
           "function": "mark_trail"
-        },
-        {
-          "argument": "title",
-          "function": "range_slider"
-        },
-        {
-          "argument": "title",
-          "function": "slider"
         },
         {
           "argument": "subtitle",
@@ -1030,20 +975,12 @@
           "function": "radius"
         },
         {
-          "argument": "title",
-          "function": "range_slider"
-        },
-        {
           "argument": "legend",
           "function": "shape"
         },
         {
           "argument": "legend",
           "function": "size"
-        },
-        {
-          "argument": "title",
-          "function": "slider"
         },
         {
           "argument": "legend",

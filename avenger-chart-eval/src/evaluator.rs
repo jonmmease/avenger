@@ -36,6 +36,7 @@ use avenger_typst_label::LabelEngine;
 
 use crate::convert::domain::FitDefaults;
 use crate::{
+    boxes::{focus_ring, FocusRing},
     convert::{scale::fit_kind, selection},
     encode::{self, at, LayerRows},
     fit::{self, FitInputs, MemberValues, Position},
@@ -51,10 +52,6 @@ use crate::{
     },
     style::tree::{self, StyleNodes},
     style::{color as style_color, number as style_number},
-    widgets::{
-        self, focus_ring, own_widget_style, EvaluatedWidget, FocusRing, PreparedWidget,
-        WidgetInputs, WidgetSpec, WidgetTarget, WidgetValue,
-    },
     EvalError, EvalWarning, Registry,
 };
 
@@ -112,8 +109,6 @@ pub struct EvaluatedChart {
     /// The rows of each mark's table that draw its instances, by the mark's name.
     pub data: SceneData,
     pub plots: Vec<EvaluatedPlot>,
-    /// The widgets that draw, with the rectangles of their drawings.
-    pub widgets: Vec<EvaluatedWidget>,
     pub boxes: Vec<crate::boxes::EvaluatedBox>,
     pub warnings: Vec<EvalWarning>,
 }
@@ -233,7 +228,6 @@ struct Prepared {
     geo_plots: GeoPlots,
     /// The natural width and height of each plot, which a lowering after a view takes again.
     natural: Vec<[Option<f32>; 2]>,
-    widgets: Vec<PreparedWidget>,
     labels: crate::boxes::Labels,
     lowered: Lowered,
     warnings: Vec<EvalWarning>,
@@ -305,8 +299,6 @@ pub struct ChartEvaluator {
     /// The width that [`ChartEvaluator::min_size`] answered since the last evaluation. A host
     /// that then gives the chart that width follows the chart, so the layout holds.
     asked_width: Option<f32>,
-    /// Whether the scene holds the drawings of the widgets.
-    draws_widgets: bool,
     draws_text_inputs: bool,
     /// The image resolver of the host, which loads the tiles of geo plots.
     #[cfg(feature = "geo")]
@@ -324,8 +316,6 @@ pub struct PreparedChart {
     drawn: Vec<RecordBatch>,
     kinds: Vec<FitKind>,
     states: BTreeMap<String, SelectionState>,
-    /// The initial value of each variable of the chart, by name.
-    variables: BTreeMap<String, ArrayRef>,
     warnings: Vec<EvalWarning>,
     identities: Vec<Option<ScaleIdentity>>,
     projection_identities: Vec<Option<ProjectionIdentity>>,
@@ -342,12 +332,6 @@ impl PreparedChart {
         }
         crate::convert::format::check(&chart, engine)?;
         let states = selection::states(&chart)?;
-        let variables = (chart.variables().iter())
-            .filter_map(|variable| {
-                let initial = chart.value(variable.initial.as_ref()?).clone();
-                Some((variable.name.clone(), initial))
-            })
-            .collect();
         let (tree, nodes, drawn, kinds, warnings, identities, projection_identities, plot_groups) = {
             let resolved = chart.resolve();
             for plot in &resolved.tree.plots {
@@ -432,7 +416,6 @@ impl PreparedChart {
             drawn,
             kinds,
             states,
-            variables,
             warnings,
             identities,
             projection_identities,
@@ -464,7 +447,6 @@ impl ChartEvaluator {
             drawn,
             kinds,
             states,
-            variables,
             warnings,
             identities,
             projection_identities,
@@ -488,7 +470,6 @@ impl ChartEvaluator {
             plot_groups,
             state: EvaluationState {
                 selections: states,
-                variables,
                 ..EvaluationState::default()
             },
             revision: 0,
@@ -498,7 +479,6 @@ impl ChartEvaluator {
             asks_again: false,
             given: None,
             asked_width: None,
-            draws_widgets: true,
             draws_text_inputs: true,
             #[cfg(feature = "geo")]
             resolver: None,
@@ -528,13 +508,6 @@ impl ChartEvaluator {
             self.measured = None;
             self.refit_layout();
         }
-    }
-
-    /// Sets whether the scene holds the drawings of the widgets, as it does by default. An app that
-    /// draws the widgets in a scene of its own leaves them out and places its own at the
-    /// rectangles of [`EvaluatedChart::widgets`].
-    pub fn set_draws_widgets(&mut self, draws: bool) {
-        self.draws_widgets = draws;
     }
 
     pub fn set_draws_text_inputs(&mut self, draws: bool) {
@@ -636,7 +609,6 @@ impl ChartEvaluator {
         let chart = &self.chart;
         let resolved = resolve(chart);
         let inputs = &Inputs {
-            tree: &self.tree,
             chart,
             resolved: &resolved,
             nodes: &self.nodes,
@@ -687,8 +659,6 @@ impl ChartEvaluator {
                 error: None,
                 guides: &prepared.guides,
                 geo_plots: &prepared.geo_plots,
-                widgets: &prepared.widgets,
-                engine: &self.engine,
                 floors: &floors,
                 raised: false,
             };
@@ -1140,7 +1110,7 @@ impl ChartEvaluator {
                 }
                 let node = *tool.chain.last().expect("a tool has a style node");
                 let ring = (tool.focus == avenger_chart::proto::Focus::Ring)
-                    .then(|| focus_ring(&styles[node], &own_widget_style(styles)))
+                    .then(|| focus_ring(&styles[node]))
                     .filter(|r| r.width > 0.);
                 focus_tools.push(FocusTool {
                     definition: tool.definition.clone(),
@@ -1211,92 +1181,20 @@ impl ChartEvaluator {
             styles,
             &mut parts,
         );
-        // Each widget that draws, in its slab or in the box of its leaf, at the value of its
-        // clause or of its variable.
-        let mut slots = layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution);
-        slots.sort_by_key(|(widget, _)| *widget);
-        let mut widgets: Vec<EvaluatedWidget> = Vec::new();
-        for (widget, slot) in slots {
-            let prepared_widget = &prepared.widgets[widget];
-            let evaluated = &prepared_widget.evaluated;
-            let value = self.widget_value(evaluated);
-            let in_box = prepared.lowered.order.contains_key(&SlabId::Leaf(widget));
-            // The frame takes hits across its border and padding. Both renderers
-            // shape and scroll the text within the solved child slot.
-            let mut slot = slot;
-            let mut editor = None;
-            let mut bounds = None;
-            if let Some(path) = evaluated.leaf.as_deref().filter(|_| evaluated.delegated) {
-                let owner = crate::style::tree::owner_path(&self.nodes.nodes, path);
-                let node = self.nodes.nodes[owner].plot;
-                if let Some(frame) = prepared
-                    .lowered
-                    .nodes
-                    .get(owner)
-                    .and_then(|id| solution.region(id))
-                {
-                    let r = frame.boxed;
-                    bounds = Some([r.x, r.y, r.width, r.height]);
-                    let height = prepared_widget.preferred[1].min(slot[3]);
-                    slot[1] += (slot[3] - height) / 2.;
-                    slot[3] = height;
-                    editor = Some(crate::EditorLine::new(
-                        avenger_layout::Rect::new(slot[0], slot[1], slot[2], slot[3]),
-                        node,
-                        styles,
-                    ));
-                }
-            }
-            let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot, in_box, editor)?;
-            let id = if in_box {
-                SlabId::Leaf(widget)
-            } else {
-                SlabId::Widget(widget)
-            };
-            // While the form owns input, paint covered controls with the
-            // base chart so the floating surface can obscure them. The live
-            // widget tool still owns focus traversal and edits in the form.
-            let in_panel = solution.panel.is_some_and(|p| {
-                prepared.lowered.order.get(&id).copied().unwrap_or_default() >= p.layer
-            });
-            if self.draws_widgets || (solution.panel.is_some() && !in_panel) {
-                parts.push((
-                    id,
-                    SceneGroup {
-                        name: format!("widget {}", evaluated.id),
-                        marks: drawn,
-                        ..Default::default()
-                    }
-                    .into(),
-                ));
-            }
-            widgets.push(EvaluatedWidget {
-                in_panel,
-                editor,
-                rect: bounds.unwrap_or(rect),
-                clip: prepared.lowered.clip(id, &resolved, &solution),
-                ..evaluated.clone()
-            });
-        }
         // Each positioned subtree gets the same local range (-2 through +1)
-        // for backgrounds, marks and axes. Native controls paint above them.
+        // for backgrounds, marks and axes.
         let lowered = &prepared.lowered;
         if lowered.layers == 0 {
             marks.extend(parts.into_iter().map(|(_, mark)| mark));
         } else {
             for (id, mark) in parts {
-                let order = match id {
-                    SlabId::Widget(_) | SlabId::Leaf(_) => {
-                        solution.panel.map_or(lowered.layers + 1, |p| p.layer - 1)
-                    }
-                    _ => lowered.order.get(&id).copied().unwrap_or_default(),
-                };
+                let order = lowered.order.get(&id).copied().unwrap_or_default();
                 let clip = lowered.clip(id, &resolved, &solution);
                 marks.push(avenger_geometry::place_mark(mark, order as i32 * 4, clip));
             }
         }
         // Interact flattens scenes for export. Keep the complete chart below
-        // the live widget and focus-ring scenes even after layer sorting.
+        // the live focus-ring scenes even after layer sorting.
         if solution.panel.is_some() {
             let offset = -((lowered.layers + 1) as i32) * 4;
             marks = marks
@@ -1323,7 +1221,6 @@ impl ChartEvaluator {
             data,
             plots,
             boxes,
-            widgets,
             warnings,
         })
     }
@@ -1351,21 +1248,11 @@ impl ChartEvaluator {
             drawn,
             kinds,
             states,
-            variables,
             warnings,
             identities,
             projection_identities,
             plot_groups,
         } = prepared;
-        // A variable keeps its value while the new chart declares it with the type of the value.
-        let variables: BTreeMap<String, ArrayRef> = (variables.into_iter())
-            .map(|(name, initial)| {
-                let kept = (self.state.variables.get(&name))
-                    .filter(|value| value.data_type() == initial.data_type());
-                let value = kept.cloned().unwrap_or(initial);
-                (name, value)
-            })
-            .collect();
         // Refitting a chart with no moved views or selections needs neither
         // tree. Resolve each at most once if a carried value needs it.
         let new_resolved = std::cell::LazyCell::new(|| chart.resolve());
@@ -1441,7 +1328,6 @@ impl ChartEvaluator {
         self.plot_groups = plot_groups;
         self.state = EvaluationState {
             selections: states,
-            variables,
             views,
             carried,
             projections,
@@ -1536,35 +1422,8 @@ impl ChartEvaluator {
     /// widgets need at that width, whatever the height of the host. `None` for a chart with a
     /// plot, which takes the size that its host gives it. A host that gives the chart the height
     /// of its content, such as an element of a page, reads the size after each evaluation.
-    pub fn content_size(&mut self, host: &HostInputs) -> Result<Option<[f32; 2]>> {
-        if !avenger_chart::table::widgets_alone([self.chart.root()]) {
-            return Ok(None);
-        }
-        // An evaluation prepares the widgets and their layout at the styles of the host.
-        self.restyle(host);
-        if self.prepared.is_none() {
-            self.evaluate(host)?;
-        }
-        let prepared = self.prepared.as_ref().expect("the chart is prepared");
-        let styles = self.styles.as_ref().expect("the styles are computed");
-        let width = host.width.or(self.chart.message().width);
-        let options = layout::solve_options([width, None], &styles[self.nodes.chart]);
-        let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
-        let mut measurer = Measurer {
-            controls: &prepared.lowered.controls,
-            control_measurements: Default::default(),
-            error: None,
-            guides: &prepared.guides,
-            geo_plots: &prepared.geo_plots,
-            widgets: &prepared.widgets,
-            engine: &self.engine,
-            floors: &floors,
-            raised: false,
-        };
-        let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
-        measurer.check_controls()?;
-        let size = measured.solution().size();
-        Ok(Some([size.width, size.height]))
+    pub fn content_size(&mut self, _host: &HostInputs) -> Result<Option<[f32; 2]>> {
+        Ok(None)
     }
 
     /// Whether the layout of the last evaluation reaches past the right edge of its canvas: a
@@ -1659,78 +1518,6 @@ impl ChartEvaluator {
     /// names none, as in a chart without modes.
     pub fn is_active(&self, modes: &[String]) -> bool {
         modes.is_empty() || modes.iter().any(|name| self.is_on(name))
-    }
-
-    /// The value of each variable of the chart, by name: a scalar of the type of the variable,
-    /// which starts from the variable's initial value.
-    pub fn variables(&self) -> &BTreeMap<String, ArrayRef> {
-        &self.state.variables
-    }
-
-    /// Sets the variable `name` to `value`, a scalar of the type of the variable, as a host does
-    /// to restore a saved value. The widgets of the variable draw the value at the next
-    /// evaluation, and the extent of a slider holds a value outside its domain. Returns whether
-    /// the chart declares the variable with the type of `value`, and sets nothing otherwise.
-    pub fn set_variable(&mut self, name: &str, value: ArrayRef) -> bool {
-        let Some(own) = self.state.variables.get_mut(name) else {
-            return false;
-        };
-        if value.len() != 1 || value.data_type() != own.data_type() {
-            return false;
-        }
-        *own = value;
-        self.prepared = None;
-        self.measured = None;
-        true
-    }
-
-    /// Read the displayed value from the current variable or mode.
-    pub fn widget_value(&self, widget: &EvaluatedWidget) -> WidgetValue {
-        let variable = (widget.variable()).and_then(|name| self.state.variables.get(name));
-        widget.value(variable)
-    }
-
-    /// Apply a widget edit and return the names of the variables written, if any.
-    pub fn write_widget(
-        &mut self,
-        widget: &EvaluatedWidget,
-        value: &WidgetValue,
-    ) -> Option<Vec<String>> {
-        match (&widget.target, &widget.spec) {
-            (
-                WidgetTarget::Variable { variable, .. },
-                WidgetSpec::TextInput { submissions, .. },
-            ) => {
-                use arrow::array::Int64Array;
-                let scalar = widget.scalar_for(value)?;
-                let variables = &mut self.state.variables;
-                let changed = variables.get(variable)?.as_ref() != scalar.as_ref();
-                let count = submissions
-                    .as_ref()
-                    .filter(|_| matches!(value, WidgetValue::Submit(_)));
-                // Validate both writes before publishing either one.
-                let mut names = Vec::new();
-                if let Some(name) = count {
-                    let current = variables.get_mut(name)?;
-                    if current.len() != 1 || current.is_null(0) {
-                        return None;
-                    }
-                    let count = current.as_any().downcast_ref::<Int64Array>()?.value(0);
-                    if count < 0 {
-                        return None;
-                    }
-                    let next = count.checked_add(1)?;
-                    *current = Arc::new(Int64Array::from(vec![next]));
-                    names.push(name.clone());
-                }
-                if changed {
-                    variables.insert(variable.clone(), scalar);
-                    names.push(variable.clone());
-                }
-                Some(names)
-            }
-            (WidgetTarget::Controlled, _) => None,
-        }
     }
 
     /// The first scale group of `channel` of the plot at index `plot`.
@@ -2246,7 +2033,6 @@ fn carry_states(
 
 /// What preparing a chart's scales, guides, and layout reads.
 struct Inputs<'a> {
-    tree: &'a StyleTree,
     chart: &'a Chart,
     resolved: &'a Resolved<'a>,
     nodes: &'a StyleNodes,
@@ -2267,7 +2053,6 @@ struct Inputs<'a> {
 /// them, and the position scales fit their domains to the values with the reach of their marks.
 fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     let Inputs {
-        tree,
         chart,
         resolved,
         nodes,
@@ -2510,28 +2295,15 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             *plot = Some(plot.map_or(length, |known: f32| known.max(length)));
         }
     }
-    let widgets = widgets::widgets(
-        &WidgetInputs {
-            chart,
-            resolved,
-            styles,
-            nodes: &nodes.widgets,
-            engine,
-        },
-        &mut warnings,
-    );
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
-        tree,
         floors: &state.floors,
         grids: &grids,
         labels: &labels,
-        engine,
         chart,
         resolved,
         guides: &guides,
         geo_plots: &geo_plots,
-        widgets: &widgets,
         nodes,
         styles,
         natural: &natural,
@@ -2546,7 +2318,6 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         polars,
         geo_plots,
         natural,
-        widgets,
         labels,
         lowered,
         warnings,

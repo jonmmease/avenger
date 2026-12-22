@@ -37,12 +37,10 @@ mod surface;
 mod text_input;
 mod tools;
 mod updates;
-mod widgets;
 
 pub use app::ChartApp;
 pub use avenger_chart_eval::{
-    Carry, EvaluatedWidget, Fit, Fitted, Layout, ProjectionIdentity, ProjectionView, ScaleIdentity,
-    Views, WidgetSpec, WidgetTarget, WidgetValue,
+    Carry, Fit, Fitted, Layout, ProjectionIdentity, ProjectionView, ScaleIdentity, Views,
 };
 pub use focus::KeptKeys;
 pub use state::{ChartAppState, ChartChange, FocusDimension, Reports, SelectionFocus};
@@ -57,8 +55,5 @@ pub const BRUSH_SCENE: &str = "brushes";
 /// The scene of the tooltips, above the brushes.
 pub const TOOLTIP_SCENE: &str = "tooltips";
 
-/// The scene of the widgets, above the tooltips.
-pub const WIDGET_SCENE: &str = "widgets";
-
-/// The scene of the focus rings of the instances of components, above the widgets.
+/// The scene of the focus rings of the instances of components, above the text inputs.
 pub const RING_SCENE: &str = "focus_rings";

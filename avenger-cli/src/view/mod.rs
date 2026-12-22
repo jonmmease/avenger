@@ -276,7 +276,7 @@ impl Window {
         {
             let ctx = cc.egui_ctx.clone();
             let on_change = move |id: egui::Id, change: &ChartChange| {
-                if !change.selections.is_empty() || !change.variables.is_empty() {
+                if !change.selections.is_empty() {
                     let _ = written.send((id.value(), change.clone()));
                 }
                 if change.settled {

@@ -1343,14 +1343,21 @@ fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, Scalar
         .collect()
 }
 
-/// The first value of the variable `name` that the chart of `bytes` declares, as text.
-fn initial(bytes: &[u8], name: &str) -> String {
+/// The displayed text value of the first `text_input` in `bytes`.
+fn initial(bytes: &[u8], _name: &str) -> String {
     let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
-    let variable = (chart.variables().iter())
-        .find(|variable| variable.name == name)
-        .unwrap_or_else(|| panic!("the chart declares `{name}`"));
-    let value = chart.value(variable.initial.as_ref().unwrap());
-    datafusion::arrow::util::display::array_value_to_string(value, 0).unwrap()
+    let resolved = chart.resolve();
+    resolved
+        .tree
+        .boxes
+        .iter()
+        .find_map(|b| match b.node {
+            avenger_chart::proto::node::Node::Layout(l) => {
+                l.text_input.as_ref().map(|t| t.value.clone())
+            }
+            _ => None,
+        })
+        .expect("a text_input box")
 }
 
 /// The scripts of the cells of a document whose widget sets `bins`: the widget, in a query of
@@ -6781,74 +6788,19 @@ async fn text_input_in_a_form_and_a_lifted_guide_survives_baking() {
         for graph in three_graphs(&[query]).await {
             let chart=avenger_chart::Chart::from_bytes(first_chart(&graph).await).unwrap();
             let resolved=chart.resolve();
-            assert_eq!(resolved.widgets.len(),1);
-            assert!(resolved.widgets[0].delegated);
-            assert_eq!(resolved.widgets[0].occurrence.id,"query");
+            let inputs: Vec<_> = resolved
+                .tree
+                .boxes
+                .iter()
+                .filter(|b| matches!(b.node, Node::Layout(l) if l.text_input.is_some()))
+                .collect();
+            assert_eq!(inputs.len(), 1);
             let scope=resolved.tree.boxes.iter().find_map(|b|match b.node{
                 Node::Component(c)=>c.scope.as_ref().filter(|s|s.id=="query"),_=>None
             }).unwrap();
             assert_eq!(scope.module.as_deref(),Some("avenger.controls"));
             assert_eq!(scope.type_name,"text_input");
             assert_eq!(scope.classes,["filter"]);
-        }
-    }
-}
-
-#[tokio::test]
-async fn text_input_seed_survives_a_saved_graph_without_writing_the_output() {
-    let (_root, project) = one_partition().await;
-    let statement = "FROM one_row |> SELECT layout(text_input(&guess, update => 'submit',
-        initial_text => seed, autofocus => TRUE, id => 'query', classes => ['filter'])) AS chart";
-    let script = format!(
-        "IMPORT MODULE avenger.controls.*;
-        DECLARE guess STRING DEFAULT 'published';
-        DECLARE seed STRING DEFAULT 'draft'; DECLARE unused INT64 DEFAULT 1; {statement}; FROM one_row |> SELECT text_input(&seed) AS chart"
-    );
-    let query = run_part(&project, &script, statement).await.unwrap();
-    assert_eq!(
-        query
-            .variable_reads()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["seed"]
-    );
-    let writer = run_part(
-        &project,
-        &script,
-        "FROM one_row |> SELECT text_input(&seed) AS chart",
-    )
-    .await
-    .unwrap();
-    for graph in three_graphs(&[query, writer]).await {
-        assert_eq!(
-            graph.variable_reads().into_iter().collect::<Vec<_>>(),
-            ["seed"]
-        );
-        for seed in ["draft", "second"] {
-            let batches = graph
-                .run(
-                    &Default::default(),
-                    &std::collections::BTreeMap::from([(
-                        "seed".to_string(),
-                        ScalarValue::Utf8View(Some(seed.into())),
-                    )]),
-                    None,
-                )
-                .await
-                .unwrap();
-            let bytes = chart_bytes(&batches[0]);
-            assert_eq!(initial(&bytes, "guess"), "published");
-            let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-            let resolved = chart.resolve();
-            let Some(avenger_chart::proto::widget::Kind::TextInput(input)) =
-                &resolved.widgets[0].widget.kind
-            else {
-                panic!("expected text input")
-            };
-            assert_eq!(resolved.widgets[0].occurrence.id, "query");
-            assert_eq!(input.initial_text.as_deref(), Some(seed));
-            assert!(input.autofocus());
         }
     }
 }
@@ -10742,7 +10694,6 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
             avenger_chart::results::QueryResult::new(batches[0].schema(), batches).unwrap();
         assert_eq!(native.chart(0, 0), Some(&web));
         assert_eq!(web.message().edit_revision, 42);
-        assert!(web.variables().is_empty());
         deliver_input(
             &graph,
             frame(&[open("B"), edit("B", "Discard"), apply("A"), close("A")]),

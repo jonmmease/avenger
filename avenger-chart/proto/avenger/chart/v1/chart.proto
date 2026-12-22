@@ -20,7 +20,6 @@ import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/style.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
-import "avenger/chart/v1/widget.proto";
 
 // A chart: a tree of nodes over data tables, the selections that its tools and external owners write
 // and its plots read, and the variables that its widgets set.
@@ -167,9 +166,8 @@ message Chart {
   // they join into one mode at the place of the first, as the modes of two charts that combine
   // join, and they must be equal. Empty, the chart has no modes, and every tool is active.
   repeated Mode modes = 14;
-  // The variables of the chart, keyed by name, which its widgets set and its host reads, as
-  // `Variable` describes. Empty, the chart has no variables.
-  repeated Variable variables = 15;
+  reserved 15;
+  reserved "variables";
   // Latest controlled edit processed by the graph that delivered this view.
   uint64 edit_revision = 16;
 }
@@ -227,7 +225,6 @@ message Node {
     Concat concat = 2;
     Wrap wrap = 3;
     Empty empty = 4;
-    WidgetNode widget = 5;
     Layout layout = 6;
     TextBox text = 8;
     Component component = 11;
@@ -236,6 +233,8 @@ message Node {
   LayoutItem item = 9;
   // Placement on the host, when this occurrence is a control.
   Guide guide = 10;
+  reserved 5;
+  reserved "widget";
 }
 
 // A child of a row, a column, or a wrap that keeps its position in the tracks and draws nothing.
@@ -244,19 +243,6 @@ message Empty {
   // The partition of a child of a facet has the facet's column, so the facet labels the empty
   // cell.
   repeated PartitionValue partition = 1;
-}
-
-// A leaf of the tree whose content is one widget, which draws in a cell of its own: the root of a
-// chart of one widget, or a child of a row, a column, or a wrap, where it takes a track as a plot
-// does. A concat of widget leaves alone, with or without empty cells, is a panel: it takes one
-// cell of the table of the concat around it, as a plot does, and is a table of its own for its
-// children, as `Concat.tracks` describes. A leaf has no coordinate system, no scales, no guides,
-// and no partition of its own. The id of its widget identifies the leaf, which holds its widget
-// alone, as `Widget` describes. A leaf is not a child of a facet, whose children each hold a
-// value of the facet's column.
-message WidgetNode {
-  // The widget of the leaf.
-  Widget widget = 1 [(avenger.chart.v1.required) = true];
 }
 
 // One plot: layers of marks that draw into one coordinate system. A plot is the only node with a

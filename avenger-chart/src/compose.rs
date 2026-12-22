@@ -59,7 +59,6 @@ impl ChartBuilder {
         }
         message.selections.extend(parts.selections);
         message.modes.extend(parts.modes);
-        message.variables.extend(parts.variables);
         message.version = FORMAT_VERSION;
         let (tables, streams): (Vec<RecordBatch>, Vec<_>) = parts.tables.into_iter().unzip();
         Chart::read_parts(message, tables, streams, parts.values)
@@ -105,7 +104,6 @@ impl From<Chart> for NodeBuilder {
             values,
             selections: std::mem::take(&mut message.selections),
             modes: std::mem::take(&mut message.modes),
-            variables: std::mem::take(&mut message.variables),
             syntaxes: vec![Syntaxes {
                 path: String::new(),
                 number: message.number_format_syntax,
@@ -142,13 +140,6 @@ impl NodeBuilder {
                 Some(Node::Layout(n)) => ("layout", &mut n.partition),
                 Some(Node::Text(n)) => ("text", &mut n.partition),
                 Some(Node::Empty(empty)) => ("empty", &mut empty.partition),
-                Some(Node::Widget(_)) => {
-                    parts.errors.push((
-                        "widget".to_string(),
-                        "a widget leaf takes no partition value".to_string(),
-                    ));
-                    continue;
-                }
                 None => {
                     parts.errors.push((
                         String::new(),
@@ -234,18 +225,6 @@ impl Plot {
 }
 
 impl PlotBuilder {
-    /// Add widget controls in declaration order.
-    pub fn widgets(
-        self,
-        widgets: impl IntoIterator<Item = impl Into<proto::WidgetBuilder>>,
-    ) -> Self {
-        self.controls(
-            widgets
-                .into_iter()
-                .map(|w| proto::Node::widget(proto::WidgetNode::new(w))),
-        )
-    }
-
     /// Adds plots whose layers join this plot, finished charts or builders whose roots are plots of
     /// the plot's coordinate system. The plot's own fields win whenever they are set, and
     /// otherwise:
@@ -291,30 +270,16 @@ impl Finish for proto::Plot {
             let node = parts.embed(&path, overlay);
             match node.node {
                 _ if node.guide.is_some() => message.controls.push(node),
-                Some(Node::Widget(_)) => message.controls.push(node),
                 Some(Node::Plot(mut plot)) => {
                     message.controls.append(&mut plot.controls);
                     plots.push((path, plot));
                 }
-                _ => parts.errors.push((
-                    path,
-                    "an overlaid node is a plot or a widget leaf".to_string(),
-                )),
+                _ => parts
+                    .errors
+                    .push((path, "an overlaid node is a plot or a guide".to_string())),
             }
         }
-        if plots.is_empty()
-            && message
-                .controls
-                .iter()
-                .any(|n| matches!(n.node, Some(Node::Widget(_))))
-            && message.coord.is_none()
-        {
-            parts.errors.push((
-                "overlay".to_string(),
-                "an overlay of widget leaves alone has no plot that holds their widgets"
-                    .to_string(),
-            ));
-        } else if plots.is_empty() && !message.controls.is_empty() && message.coord.is_none() {
+        if plots.is_empty() && !message.controls.is_empty() && message.coord.is_none() {
             parts.errors.push((
                 "overlay".to_string(),
                 "an overlay of guides alone has no plot that holds the guides".to_string(),

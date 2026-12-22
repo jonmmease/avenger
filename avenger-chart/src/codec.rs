@@ -107,7 +107,6 @@ impl Chart {
             padding_bottom: message.padding_bottom,
             padding_left: message.padding_left,
             modes: message.modes.clone(),
-            variables: message.variables.clone(),
             edit_revision: message.edit_revision,
             ..Default::default()
         };

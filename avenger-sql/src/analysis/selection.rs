@@ -485,29 +485,6 @@ impl Pass<'_> {
         selection.map(|selection| selection.name)
     }
 
-    /// Resolve the variable that the widget edits.
-    pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<Expr> {
-        use crate::functions::widget::variable_target;
-        if let Some((name, at)) = single_name(value) {
-            if self.use_selection(&name, at).is_some() {
-                self.report(at, format!("{fname} edits a variable, but `{name}` is a selection"))
-                    .help(format!("Pass a variable with `&` and use SET {name} = IF(enabled, field = value, NULL) to filter rows"));
-                return None;
-            }
-            if let Some(variable) = self.declared_variable(&name) {
-                let placeholder = self.variable(&name, at)?;
-                return Some(variable_target(&variable, placeholder));
-            }
-        }
-        self.error(
-            value.syntax().text_range(),
-            format!(
-                "a widget takes a variable as its target, as `{fname}(&v, ...)` after declaring `v`"
-            ),
-        );
-        None
-    }
-
     /// The id of the mark call `fname` at `range`, whose arguments are `list`, when it has a select
     /// tool and no `id`: the mark's name and the call's number among the calls of the script
     /// that take a generated id, the marks with select tools and the widgets, so it stays while

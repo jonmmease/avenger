@@ -81,7 +81,7 @@ pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
     is_variable_placeholder, previous_placeholder, statement_placeholder, variable_placeholder,
-    Every, WidgetVariable,
+    Every,
 };
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
@@ -187,10 +187,6 @@ pub struct Analysis {
     pub file_tables: Vec<crate::data::Definition>,
     /// The script's selections, by their `DECLARE`s, in the order of the text.
     pub selections: Vec<Selection>,
-    /// The variables that the script's widgets set, in the order of the text of the widgets. A
-    /// host that follows a widget runs the graph of the script's charts with the widget's
-    /// value, which takes the place of the `DEFAULT` of the variable.
-    pub widget_variables: Vec<WidgetVariable>,
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
@@ -221,6 +217,8 @@ pub struct Analysis {
     instance_reads: Vec<(TextRange, TextRange)>,
     /// Expanded statement positions in declaration order for each SQL-written selection.
     writer_positions: std::collections::BTreeMap<String, Vec<usize>>,
+    /// Statement indices expanded from component/tool bodies (whose ranges are not in the script).
+    instance_statements: std::collections::BTreeSet<usize>,
 }
 
 /// A use of a name that the parts of a script share: the name, what the use does with it, and
@@ -827,7 +825,6 @@ impl Analysis {
                     writers,
                     later,
                     schedules,
-                    widget_variables: self.widget_variables.clone(),
                 })
             })
             .collect()
@@ -1071,22 +1068,27 @@ impl Analysis {
                     }
                 }
             }
-            let reads = (self.instance_reads.iter())
-                .filter(|(read, _)| statement.range.contains_range(*read))
-                .map(|(_, definition)| *definition);
-            let definitions = (self.model.names.iter())
-                .filter(|name| statement.range.contains_range(name.range))
-                .filter_map(|name| name.definition.range())
-                .chain(reads);
-            for definition in definitions {
-                for (index, before) in self.statements.iter().enumerate() {
-                    // A SET defines no name. Its module offsets can coincide
-                    // with a declaration in the importing script.
-                    let defines = !matches!(before.plan, StatementPlan::Clause(_))
-                        && before.range != statement.range
-                        && before.range.contains_range(definition);
-                    if defines && part.statements.insert(index) {
-                        queue.push(index);
+            if !self.instance_statements.contains(&statement.index) {
+                let reads = (self.instance_reads.iter())
+                    .filter(|(read, _)| statement.range.contains_range(*read))
+                    .map(|(_, definition)| *definition);
+                let definitions = (self.model.names.iter())
+                    .filter(|name| statement.range.contains_range(name.range))
+                    .filter_map(|name| name.definition.range())
+                    .chain(reads);
+                for definition in definitions {
+                    for (index, before) in self.statements.iter().enumerate() {
+                        if self.instance_statements.contains(&before.index) {
+                            continue;
+                        }
+                        // A SET defines no name. Its module offsets can coincide
+                        // with a declaration in the importing script.
+                        let defines = !matches!(before.plan, StatementPlan::Clause(_))
+                            && before.range != statement.range
+                            && before.range.contains_range(definition);
+                        if defines && part.statements.insert(index) {
+                            queue.push(index);
+                        }
                     }
                 }
             }
@@ -1526,9 +1528,6 @@ pub struct PlannedQuery {
     /// All timers plus the tables that this query or a timer needs.
     /// Linked queries share producers at the same statement position.
     pub schedules: Vec<PlannedSchedule>,
-    /// The variables that the widgets of the script set, as [`Analysis::widget_variables`]
-    /// holds them.
-    pub widget_variables: Vec<WidgetVariable>,
 }
 
 /// The value that a `DECLARE` or a `SET` before a query gives a variable.
@@ -1964,7 +1963,6 @@ fn variable_reads(
     statements: &[Statement],
     plan: &LogicalPlan,
 ) -> std::collections::BTreeSet<String> {
-    use crate::functions::widget::placeholders;
     // The variables that the value of each placeholder depends on, with its own.
     let mut depends: std::collections::HashMap<&str, std::collections::BTreeSet<String>> =
         Default::default();
@@ -2006,9 +2004,8 @@ struct Part {
     statements: std::collections::BTreeSet<usize>,
 }
 
-/// The ids of the placeholders of `plan`, in its subqueries too: those that its rows read, and
-/// those of the targets of its widgets, whose charts hold the values of their variables.
-fn placeholders(plan: &LogicalPlan) -> std::collections::HashSet<String> {
+/// The ids of the placeholders of `plan`, in its subqueries too.
+pub(super) fn placeholders(plan: &LogicalPlan) -> std::collections::HashSet<String> {
     use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
     let mut ids = std::collections::HashSet::new();
     plan.apply_with_subqueries(|plan| {
@@ -2168,15 +2165,20 @@ pub fn analyze(
             None,
         );
     }
-    for w in &pass.variable_widgets {
-        record(
-            w.instance,
-            w.statement,
-            w.call,
-            &w.variable,
-            SharedUseKind::SetsVariable,
-            None,
-        );
+    for t in &pass.component_targets {
+        let inst = &pass.instances[t.instance];
+        if inst.parent.is_none() {
+            if let Some(statement) = inst.statement {
+                record(
+                    Some(t.instance),
+                    statement,
+                    inst.range(),
+                    &t.variable,
+                    SharedUseKind::SetsVariable,
+                    None,
+                );
+            }
+        }
     }
     pass.check_selections(root, &mut statements);
     let mut writer_positions = std::collections::BTreeMap::<String, Vec<usize>>::new();
@@ -2213,15 +2215,21 @@ pub fn analyze(
     pass.check_ids();
     let instance_reads = pass.instance_reads();
     pass.expose_input_names();
-    let widget_variables = pass.check_variables(&mut statements);
-    let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
+    pass.check_variables();
+    let input_statements = pass.input_statements(&statements, &instances);
     generic::record_names(&mut pass.model, root);
     pass.finish_aliases(root);
     let event_variables = pass.row_variables();
+    let instance_statements = instances
+        .iter()
+        .enumerate()
+        .filter_map(|(i, inst)| inst.is_some().then_some(i))
+        .collect();
     Analysis {
         input_statements,
         panels: pass.panels,
         writer_positions,
+        instance_statements,
         stylesheets: stylesheet_imports(root),
         statements,
         plan,
@@ -2231,7 +2239,6 @@ pub fn analyze(
         lifted: pass.lifted,
         file_tables: data.definitions,
         selections: pass.selections,
-        widget_variables,
         warnings: pass.warnings,
         shared,
         event_descriptions: pass.streams.descriptions,
@@ -2468,10 +2475,8 @@ pub(crate) struct Pass<'a> {
     /// which `check_selections` checks after the pass.
     selection_writes: Vec<selection_checks::Write>,
     selection_reads: Vec<selection_checks::Read>,
-    /// The widgets of the script whose targets are variables, and the names that the script's
-    /// `SET`s assign, each with its range and the instance whose body holds the `SET`, which
-    /// `check_variables` checks after the pass.
-    variable_widgets: Vec<script::VariableWidget>,
+    /// The names that the script's `SET`s assign, each with its range and the instance whose
+    /// body holds the `SET`, which `check_variables` checks after the pass.
     variable_sets: Vec<(String, TextRange, Option<usize>)>,
     /// The names that the statements and the views of the bodies of instances read, by their
     /// instances, which the model leaves out, and which `check_variables` checks after the pass.
@@ -2694,7 +2699,6 @@ impl<'a> Pass<'a> {
             generated_ids: Vec::new(),
             selection_writes: Vec::new(),
             selection_reads: Vec::new(),
-            variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
             instance_names: Vec::new(),
             scheduled_sets: Vec::new(),
@@ -2762,7 +2766,6 @@ impl Pass<'_> {
         &self,
         statements: &[Statement],
         instances: &[Option<usize>],
-        widgets: &[WidgetVariable],
     ) -> Vec<InputStatement> {
         use std::collections::HashSet;
         let mut result = Vec::new();
@@ -2801,7 +2804,6 @@ impl Pass<'_> {
                             timed_previous.insert(previous_placeholder(name));
                             changing = true;
                         }
-                        changing |= widgets.iter().any(|w| w.name == *name);
                         outputs.push(id.trim_start_matches('$'));
                     }
                     StatementPlan::Table { name, every, .. } => {

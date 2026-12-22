@@ -4,9 +4,8 @@ use crate::{
     guides::text_color,
     layout::{Lowered, SlabId},
     marks::{font_family, font_weight, label_values},
-    style::tree::StyleNodes,
-    widgets::{focus_ring, own_widget_style},
-    EvalError, FocusRing,
+    style::{number as style_number, tree::StyleNodes},
+    EvalError,
 };
 use arrow::array::ArrayRef;
 use avenger_chart::{
@@ -17,9 +16,37 @@ use avenger_chart::{
 use avenger_common::types::{TextAlign, TextBaseline};
 use avenger_layout::Size;
 use avenger_scenegraph::marks::{mark::SceneMark, rect::SceneRectMark, text::SceneTextMark};
-use avenger_style::{ComputedStyles, Property};
+use avenger_style::{ComputedStyle, ComputedStyles, Property};
 use avenger_typst_label::LabelEngine;
 use std::collections::HashMap;
+
+/// The focus ring drawn around a focusable component or layout instance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusRing {
+    pub color: [f32; 4],
+    pub width: f32,
+    pub offset: f32,
+    pub radius: f32,
+}
+
+pub(crate) fn focus_ring(style: &ComputedStyle) -> FocusRing {
+    let color = style
+        .color(Property::OutlineColor)
+        .unwrap_or([0.298, 0.471, 0.659, 1.0]);
+    let width = if style.keyword(Property::OutlineStyle) == Some("none") {
+        0.0
+    } else {
+        style_number(style, Property::OutlineWidth)
+    };
+    let offset = style_number(style, Property::OutlineOffset);
+    let radius = style_number(style, Property::BorderRadius);
+    FocusRing {
+        color,
+        width,
+        offset,
+        radius,
+    }
+}
 
 pub(crate) struct Label {
     pub size: Size,
@@ -185,8 +212,23 @@ pub(crate) fn draw(
         let action = target
             .and_then(|p| p.action.clone())
             .filter(|a| !a.select_mode);
-        let component = component.or_else(|| item.action_owner(&resolved.tree));
-        let show_ring = component.is_some() && scope.is_none()
+        let delegated_owner = target
+            .filter(|p| p.text_input.is_some())
+            .and_then(|_| {
+                item.components
+                    .iter()
+                    .rposition(|s| s.focus() == avenger_chart::proto::Focus::Delegated)
+            })
+            .map(|i| {
+                avenger_chart::resolve::Occurrence::of(
+                    item.components[..=i].iter().copied(),
+                    partition,
+                )
+            });
+        let component = component
+            .or_else(|| delegated_owner.clone())
+            .or_else(|| item.action_owner(&resolved.tree));
+        let show_ring = (component.is_some() && scope.is_none() && delegated_owner.is_none())
             || scope.is_some_and(|s| {
                 matches!(
                     s.focus(),
@@ -194,7 +236,7 @@ pub(crate) fn draw(
                 )
             });
         let ring = show_ring
-            .then(|| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
+            .then(|| focus_ring(&styles[nodes.nodes[path].plot]))
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
         // slot. Padding belongs to the target.

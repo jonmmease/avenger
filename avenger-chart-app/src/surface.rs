@@ -104,9 +104,7 @@ fn hit(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
         .max_by_key(|b| (b.order, b.traversal))
 }
 fn focused(state: &ChartAppState) -> Option<&Instance> {
-    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()? else {
-        return None;
-    };
+    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()?;
     action(state, id).map(|_| id)
 }
 fn claims(state: &ChartAppState, event: &E) -> bool {
@@ -259,7 +257,6 @@ fn inside(state: &ChartAppState, stop: &KeyboardFocus, frame: PanelFrame) -> boo
                     .iter()
                     .any(|p| p.order >= frame.layer && p.focus_tools.iter().any(|t| &t.owner == id))
         }
-        KeyboardFocus::Widget(w) => state.widgets()[w.widget].in_panel,
     }
 }
 
@@ -283,21 +280,19 @@ pub(crate) fn after_inputs(state: &mut ChartAppState, time: i64, tab: bool) {
         // A keyboard move reveals an offscreen stop. Scrolling with the wheel
         // must not pull the previous stop back into view.
         if tab {
-            let rect = match focus {
-                KeyboardFocus::Widget(w) => Some(state.widgets()[w.widget].rect),
-                KeyboardFocus::Instance(id) => state
-                    .boxes
-                    .iter()
-                    .find(|b| b.component.as_ref() == Some(id))
-                    .map(|b| b.rect)
-                    .or_else(|| {
-                        state
-                            .plots
-                            .iter()
-                            .find(|p| p.focus_tools.iter().any(|t| &t.owner == id))
-                            .map(|p| p.rect)
-                    }),
-            };
+            let KeyboardFocus::Instance(id) = focus;
+            let rect = state
+                .boxes
+                .iter()
+                .find(|b| b.component.as_ref() == Some(id))
+                .map(|b| b.rect)
+                .or_else(|| {
+                    state
+                        .plots
+                        .iter()
+                        .find(|p| p.focus_tools.iter().any(|t| &t.owner == id))
+                        .map(|p| p.rect)
+                });
             if let (Some([_, y, _, h]), Some(o)) = (rect, &mut state.form.open) {
                 let delta = if y < frame.rect.y {
                     y - frame.rect.y

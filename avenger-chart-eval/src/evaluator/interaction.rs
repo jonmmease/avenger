@@ -370,12 +370,6 @@ impl InteractionScene {
             .any(|o| o.id == *id && o.keys.iter().any(|k| k == name))
     }
 
-    pub fn editor(&self, line: crate::EditorLine) -> crate::EditorLine {
-        self.current
-            .as_ref()
-            .map_or(line, |v| line.styled(&v.common))
-    }
-
     pub fn outline(&self, owner: &Occurrence) -> Option<[f32; 4]> {
         let node = self.owners.iter().find(|o| &o.id == owner)?.node;
         self.current.as_ref()?.common[node].color(Property::OutlineColor)

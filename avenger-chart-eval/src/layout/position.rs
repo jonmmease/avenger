@@ -188,7 +188,7 @@ impl Lowering<'_> {
         &self,
         path: &str,
         style: &ComputedStyle,
-        widget: Option<usize>,
+        _widget: Option<usize>,
         ids: &mut Ids,
     ) -> Option<(SlabId, Frame)> {
         if !absolute(style) {
@@ -215,25 +215,6 @@ impl Lowering<'_> {
             scope.name(self.plot_style(path), host, outer);
             if let SlabId::Plot(i) = host {
                 scope.name(self.plot_area_style(i), host, Frame::Content);
-            } else if let Some(widget) = widget {
-                for m in &self.resolved.widgets[widget].members {
-                    let avenger_chart::resolve::WidgetSite::Plot(i) = m.site else {
-                        continue;
-                    };
-                    let plot = &self.resolved.tree.plots[i];
-                    let style = self.plot_style(&plot.path);
-                    let node = self.nodes.nodes[&plot.path].plot;
-                    let owner = self.nodes.nodes[path].plot;
-                    if !ids.nodes.contains_key(&plot.path)
-                        || std::iter::successors(Some(node), |&n| self.tree.parent(n))
-                            .take_while(|&n| n != owner)
-                            .any(|n| self.styles[n].is_hidden() || absolute(&self.styles[n]))
-                    {
-                        continue;
-                    }
-                    scope.name(style, SlabId::Plot(i), Frame::Outer);
-                    scope.name(self.plot_area_style(i), SlabId::Plot(i), Frame::Content);
-                }
             }
             if let Some(&Some(found)) = scope.anchors.get(name) {
                 return Some(found);

@@ -53,7 +53,6 @@ const ADJUSTABLE: &[Element] = with_views!(
     Grid,
     Swatch,
     Ramp,
-    Widget,
     Empty,
     PlotArea,
 );
@@ -80,7 +79,6 @@ const COLORED: &[Element] = with_views!(
     Tick,
     Rule,
     Grid,
-    Widget,
 );
 /// The nodes that draw text, and the nodes above them, which pass a font to them.
 const FONTED: &[Element] = with_views!(
@@ -95,10 +93,9 @@ const FONTED: &[Element] = with_views!(
     Attribution,
     Graticule,
     Label,
-    Widget,
 );
 /// The nodes that draw text in a style of their own, and the nodes above them.
-const STYLED_TEXTS: &[Element] = with_views!(Chart, Tool, Title, Subtitle, Mark, Label, Widget);
+const STYLED_TEXTS: &[Element] = with_views!(Chart, Tool, Title, Subtitle, Mark, Label);
 /// The nodes that lay out text in a box of their own: text marks, and the labels and titles of
 /// guides.
 const TEXT_BOXES: &[Element] = &[Mark, Title, Subtitle, Label];
@@ -109,11 +106,11 @@ const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
-const PADDED: &[Element] = with_views!(Chart, Legend, Attribution, Widget);
-const BOXES: &[Element] = with_views!(Chart, PlotArea, Legend, Attribution, Widget, Empty);
+const PADDED: &[Element] = with_views!(Chart, Legend, Attribution);
+const BOXES: &[Element] = with_views!(Chart, PlotArea, Legend, Attribution, Empty);
 const ITEMS: &[Element] = Element::LAYOUT_ITEMS;
 /// The nodes that can have keyboard focus, which draw a focus ring.
-const FOCUS: &[Element] = &[Widget, Component, Tool];
+const FOCUS: &[Element] = &[Component, Tool, Layout];
 const MARK: &[Element] = &[Mark];
 const GAPPED: &[Element] = &[
     Layout,
@@ -215,14 +212,14 @@ macro_rules! properties {
 
 properties! {
     // Size and composition.
-    Width = "width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Widget, Empty);
-    Height = "height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Widget, Empty);
+    Width = "width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Empty);
+    Height = "height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Mark, Empty);
     Position = "position", false, Syntax::Keywords(&["static", "relative", "absolute"]), "static", ITEMS;
     Top = "top", false, EDGE, "auto", ITEMS;
     Right = "right", false, EDGE, "auto", ITEMS;
     Bottom = "bottom", false, EDGE, "auto", ITEMS;
     Left = "left", false, EDGE, "auto", ITEMS;
-    AnchorName = "anchor-name", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["none"])]), "none", with_views!(PlotArea, Widget);
+    AnchorName = "anchor-name", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["none"])]), "none", with_views!(PlotArea);
     PositionAnchor = "position-anchor", false, Syntax::Any(&[Syntax::DashedIdent, Syntax::Keywords(&["auto"])]), "auto", ITEMS;
     PositionArea = "position-area", false, Syntax::Keywords(&["none", "center"]), "none", ITEMS;
     ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT_AREA;
@@ -253,14 +250,13 @@ properties! {
     FlexGrow = "flex-grow", false, NON_NEGATIVE, "0", ITEMS;
     FlexShrink = "flex-shrink", false, NON_NEGATIVE, "1", ITEMS;
     FlexBasis = "flex-basis", false, SIZE_OR_AUTO, "auto", ITEMS;
-    MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Widget, Empty);
-    MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Widget, Empty);
+    MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Empty);
+    MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Empty);
     RowGap = "row-gap", false, SIZE, "0", GAPPED;
     ColumnGap = "column-gap", false, SIZE, "0", GAPPED;
 
     // Paint and marks.
     Color = "color", true, Syntax::Color, "black", COLORED;
-    AccentColor = "accent-color", true, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", &[Widget];
     Fill = "fill", true, PAINT, "auto", FILLED;
     Stroke = "stroke", true, PAINT, "auto", STROKED;
     Opacity = "opacity", false, UNIT, "1", MARK;
@@ -296,14 +292,14 @@ properties! {
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
     LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", with_views!(Chart, Tool, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label);
-    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Mark, Title, Subtitle, Label, Widget, Empty);
-    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Widget, Empty);
+    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Mark, Title, Subtitle, Label, Empty);
+    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Empty);
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
     TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution, TextBox];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
 
     // Guides.
-    Orient = "orient", false, Syntax::Keywords(&["top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]), "bottom", &[Axis, Legend, Facet, Title, Attribution, Widget, Component, Layout, TextBox, Plot];
+    Orient = "orient", false, Syntax::Keywords(&["top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]), "bottom", &[Axis, Legend, Facet, Title, Attribution, Component, Layout, TextBox, Plot];
     Wrap = "wrap", false, Syntax::Keywords(&["flow", "grid"]), "flow", &[Legend];
     ValueCount = "value-count", false, Syntax::Any(&[Syntax::Number { min: Some(0.0), max: None }, Syntax::Keywords(&["auto"])]), "auto", &[Axis, Legend];
     ValueSpacing = "value-spacing", false, SIZE_OR_AUTO, "auto", &[Axis];
@@ -311,7 +307,7 @@ properties! {
     MaxEntries = "max-entries", false, Syntax::Any(&[Syntax::Integer { min: 2 }, Syntax::Keywords(&["none"])]), "none", &[Legend];
     Length = "length", false, SIZE, "5", &[Tick];
     Margin = "margin", false, LENGTH, "0", &[Label, Title, Ramp];
-    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget, Component, Layout, TextBox, Plot];
+    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Component, Layout, TextBox, Plot];
     Thickness = "thickness", false, SIZE, "16", &[Ramp];
     MaxLength = "max-length", false, SIZE_OR_NONE, "none", &[Ramp];
     Overlap = "overlap", false, Syntax::Keywords(&["none", "parity", "greedy"]), "none", &[Label];

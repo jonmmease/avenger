@@ -1410,39 +1410,38 @@ fn the_strokes_of_shape_marks_are_round_and_only_marks_take_a_band_position() {
 }
 
 #[test]
-fn a_widget_takes_the_outline_of_its_focus_rule_and_nothing_else() {
+fn a_layout_takes_the_outline_of_its_focus_rule_and_nothing_else() {
     let (mut tree, nodes) = chart();
-    let widget = tree.add(nodes.plot, Element::Widget);
-    tree.set_attribute(widget, "type", "slider");
+    let control = tree.add(nodes.plot, Element::Layout);
     let host = HostInputs::default();
-    // Without a focus rule, the outline is `auto`: the widget's own ring.
+    // Without a focus rule, the outline is `auto`: the control's own ring.
     let plain = styles(&with(""), &tree, &host);
-    assert_eq!(plain[widget].keyword(Property::OutlineStyle), Some("auto"));
-    assert_eq!(plain[widget].keyword(Property::OutlineColor), Some("auto"));
-    assert_eq!(plain[widget].number(Property::OutlineWidth), Some(2.0));
+    assert_eq!(plain[control].keyword(Property::OutlineStyle), Some("auto"));
+    assert_eq!(plain[control].keyword(Property::OutlineColor), Some("auto"));
+    assert_eq!(plain[control].number(Property::OutlineWidth), Some(2.0));
     let focused = styles(
-        &with("widget:focus-visible { outline: 3 solid red; outline-offset: 1; }"),
+        &with("layout:focus-visible { outline: 3 solid red; outline-offset: 1; }"),
         &tree,
         &host,
     );
     assert_eq!(
-        focused[widget].keyword(Property::OutlineStyle),
+        focused[control].keyword(Property::OutlineStyle),
         Some("solid")
     );
     assert_eq!(
-        hex(focused[widget].color(Property::OutlineColor)),
+        hex(focused[control].color(Property::OutlineColor)),
         "#ff0000"
     );
-    assert_eq!(focused[widget].number(Property::OutlineWidth), Some(3.0));
-    assert_eq!(focused[widget].number(Property::OutlineOffset), Some(1.0));
+    assert_eq!(focused[control].number(Property::OutlineWidth), Some(3.0));
+    assert_eq!(focused[control].number(Property::OutlineOffset), Some(1.0));
     // A focus rule changes the outline alone, so nothing restyles when focus moves.
     for property in Property::ALL
         .iter()
         .filter(|property| !property.is_outline())
     {
         assert_eq!(
-            plain[widget].get(*property),
-            focused[widget].get(*property),
+            plain[control].get(*property),
+            focused[control].get(*property),
             "{property:?}"
         );
     }
@@ -1455,7 +1454,7 @@ fn a_widget_takes_the_outline_of_its_focus_rule_and_nothing_else() {
         ..Default::default()
     };
     let computed = styles(&with(""), &tree, &forced);
-    assert!(computed[widget].color(Property::OutlineColor).is_some());
+    assert!(computed[control].color(Property::OutlineColor).is_some());
 }
 
 #[test]
@@ -1521,7 +1520,7 @@ fn layout_defaults_and_item_shorthands_use_the_cascade() {
         id
     });
     let blank = tree.add(row, Element::Empty);
-    let widget = tree.add(row, Element::Widget);
+    let inner = tree.add(row, Element::Layout);
     let host = HostInputs::default();
     for table in [
         StyleTable::new(),
@@ -1535,12 +1534,12 @@ fn layout_defaults_and_item_shorthands_use_the_cascade() {
         assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
     }
     let s = styles(
-        &with("empty {flex: /* fixed */ none} widget {flex:auto} layout > plot {flex:3 0 0px}"),
+        &with("empty {flex: /* fixed */ none} layout > layout {flex:auto} layout > plot {flex:3 0 0px}"),
         &tree,
         &host,
     );
     assert_eq!(s[blank].number(Property::FlexShrink), Some(0.));
-    assert_eq!(s[widget].number(Property::FlexGrow), Some(1.));
+    assert_eq!(s[inner].number(Property::FlexGrow), Some(1.));
     assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
     assert_eq!(s[b].number(Property::FlexBasis), Some(0.));
 }

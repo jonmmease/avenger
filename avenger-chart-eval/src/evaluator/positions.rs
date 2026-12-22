@@ -181,16 +181,13 @@ pub(super) fn update_axes(
     }
     if changed {
         prepared.lowered = layout::lower(&Lowering {
-            tree: inputs.tree,
             floors: &inputs.state.floors,
             grids: &prepared.grids,
             labels: &prepared.labels,
-            engine: inputs.engine,
             chart: inputs.chart,
             resolved,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
-            widgets: &prepared.widgets,
             nodes: inputs.nodes,
             styles: inputs.styles,
             natural: &prepared.natural,

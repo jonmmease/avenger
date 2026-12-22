@@ -51,7 +51,6 @@ fn children(node: &proto::Node) -> (&'static str, &[proto::Node]) {
         Some(proto::node::Node::Text(_)) => ("text", &[]),
         Some(proto::node::Node::Plot(_)) => ("plot", &[]),
         Some(proto::node::Node::Empty(_)) => ("empty", &[]),
-        Some(proto::node::Node::Widget(_)) => ("widget", &[]),
         None => ("none", &[]),
     }
 }

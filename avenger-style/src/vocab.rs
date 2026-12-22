@@ -63,7 +63,6 @@ elements! {
     Grid = "grid",
     Swatch = "swatch",
     Ramp = "ramp",
-    Widget = "widget",
     Other = "other",
     Null = "null",
 }
@@ -83,7 +82,7 @@ impl Element {
     /// Direct children of a layout that can take flex sizing or grid placement.
     pub const LAYOUT_ITEMS: &'static [Element] = {
         use Element::*;
-        with_views!(Widget, Empty)
+        with_views!(Empty)
     };
 
     pub(crate) fn is_view(self) -> bool {
@@ -105,7 +104,7 @@ impl Element {
     pub fn parts(self) -> &'static [Element] {
         use Element::*;
         match self {
-            Chart => with_views!(Title, Widget),
+            Chart => with_views!(Title),
             Title => &[Subtitle],
             Plot => &[
                 Title,
@@ -118,18 +117,15 @@ impl Element {
                 Attribution,
                 Sphere,
                 Graticule,
-                Widget,
                 Layout,
                 TextBox,
                 Plot,
                 PlotArea,
             ],
-            Layout | Component => with_views!(Widget, Empty, Axis, Legend, Scale),
+            Layout | Component => with_views!(Empty, Axis, Legend, Scale),
             TextBox => &[],
-            HConcat | VConcat | Wrap => &[Title, Chart, Widget, Axis, Legend, Scale],
-            FacetRow | FacetColumn | FacetWrap => {
-                &[Title, Chart, Widget, Axis, Legend, Scale, Facet]
-            }
+            HConcat | VConcat | Wrap => &[Title, Chart, Axis, Legend, Scale],
+            FacetRow | FacetColumn | FacetWrap => &[Title, Chart, Axis, Legend, Scale, Facet],
             Tool => &[Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
@@ -137,17 +133,14 @@ impl Element {
             Legend => &[Title, Swatch, Label, Ramp, Tick, Rule],
             Facet => &[Title, Label, Tick, Rule],
             Graticule => &[Grid, Label],
-            Widget => &[Title],
             Empty | PlotArea | Subtitle | Scale | Attribution | Sphere | Tick | Rule | Grid
             | Swatch | Ramp | Other | Null => &[],
         }
     }
 
-    /// Whether a node of the element can have keyboard focus, so `:focus-visible` is valid on it:
-    /// a widget, which draws a ring around its control while it has focus, and a component or a
-    /// tool, whose focusable instance has a ring around each plot of its view while it has focus.
+    /// Whether a node of the element can have keyboard focus, so `:focus-visible` is valid on it.
     pub fn can_focus(self) -> bool {
-        matches!(self, Element::Widget | Element::Component | Element::Tool)
+        matches!(self, Element::Component | Element::Tool | Element::Layout)
     }
 
     /// The names of the attributes that nodes of the element have.
@@ -174,7 +167,6 @@ impl Element {
             Element::Legend => &["type", "channel", "scale", "kind"],
             Element::Scale => &["type", "channel", "kind", "marks"],
             Element::Facet => &["type"],
-            Element::Widget => &["type", "guide"],
             Element::Component => &["type", "module", "guide"],
             Element::Tool => &["type", "module"],
             _ => &[],

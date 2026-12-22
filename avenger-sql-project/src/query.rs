@@ -266,13 +266,6 @@ impl ChartQuery {
         &self.query.variable_reads
     }
 
-    /// The names of the variables that the widgets of the query's script set, so a host of
-    /// several queries, such as the cells of a document, knows the variables that its charts
-    /// follow from the widgets of all of them.
-    pub fn widget_variables(&self) -> impl Iterator<Item = &str> {
-        (self.query.widget_variables.iter()).map(|variable| variable.name.as_str())
-    }
-
     /// What the query does with the names that the queries of its file share, which tells a host
     /// that shows several queries of one file, as the cells of a document or the queries of a
     /// chart script, the queries that change each other: see [`connected_queries`].
@@ -495,7 +488,7 @@ impl ChartQuery {
         use avenger_sql::{
             analysis::{
                 previous_placeholder, reads_new_events, replace_held, scheduled_reads,
-                statement_placeholder, variable_placeholder, Every, Held, PlannedVariable, Tick,
+                statement_placeholder, Every, Held, PlannedVariable, Tick,
             },
             bake::{bake_plan, variable_placeholders, Bound},
         };
@@ -541,11 +534,6 @@ impl ChartQuery {
                 }
             }
         }
-        // The variables that the widgets of the document set, with their types.
-        let set: HashMap<&str, &datafusion::arrow::datatypes::DataType> = (queries.iter())
-            .flat_map(|query| &query.query.widget_variables)
-            .map(|variable| (variable.name.as_str(), &variable.data_type))
-            .collect();
         let state = first.ctx.state();
         let mut inspection = state
             .config()
@@ -668,8 +656,8 @@ impl ChartQuery {
         // that the run bound. A `SET` that reads a variable of the graph, the events, or the rows
         // of a table with a schedule changes with them, and every other value is a constant.
         let mut walk = |planned: &[PlannedVariable],
-                        reads: &dyn Fn(&str) -> bool,
-                        variables: &mut Vec<ChartVariable>|
+                        _reads: &dyn Fn(&str) -> bool,
+                        _variables: &mut Vec<ChartVariable>|
          -> Result<(HashMap<String, Bound>, Computed)> {
             let mut bound: HashMap<String, Bound> = HashMap::new();
             let mut statements: HashMap<&str, usize> = HashMap::new();
@@ -679,33 +667,6 @@ impl ChartQuery {
                 let count = statements.entry(name).or_default();
                 let statement = *count;
                 *count += 1;
-                if let Some(declared) = set.get(name.as_str()) {
-                    // The analysis of the script reports a `SET` of the variable, so the
-                    // statement is its `DECLARE`. Each query's run evaluated the `DEFAULT`, and
-                    // a `DEFAULT` whose value changes between runs, such as one that reads the
-                    // time, can give two values.
-                    let value = variable.value.cast_to(declared)?;
-                    match variables.iter().find(|known| known.name == *name) {
-                        Some(known) if known.value != value => {
-                            return plan_err!(
-                                "the variable `{name}` starts from another value in another \
-                                 chart of the document, which one graph cannot hold"
-                            )
-                        }
-                        Some(_) => {}
-                        None => variables.push(ChartVariable {
-                            name: name.clone(),
-                            placeholder: variable_placeholder(name),
-                            value: value.clone(),
-                        }),
-                    }
-                    let held = match reads(name) {
-                        true => Bound::Placeholder(variable_placeholder(name)),
-                        false => Bound::Value(value),
-                    };
-                    bound.insert(variable.id.clone(), held);
-                    continue;
-                }
                 if variable.default {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
@@ -904,7 +865,7 @@ impl ChartQuery {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
             let reads = |name: &str| query.query.output_reads.contains(name);
-            let (mut bound, computed) = walk(
+            let (bound, computed) = walk(
                 &query.query.variables,
                 &|name| inspection.is_some() || reads(name),
                 &mut variables,
@@ -923,10 +884,6 @@ impl ChartQuery {
                         }
                     };
                     bindings.insert(variable.name.clone(), binding);
-                    // Keep a widget-only target fixed in the chart itself.
-                    if set.contains_key(variable.name.as_str()) && !reads(&variable.name) {
-                        bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
-                    }
                 }
             }
             let plan = bake_plan(query.query.plan.clone(), &bound, &state)?;

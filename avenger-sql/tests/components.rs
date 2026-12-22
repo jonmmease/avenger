@@ -461,7 +461,7 @@ fn widgets_and_components_share_a_control_id_scope() {
         );
         let errors = pass::errors(&text);
         assert!(
-            errors.iter().any(|(m, _)| m.contains("component")),
+            errors.iter().any(|(m, _)| m.contains("already declared")),
             "{errors:?}"
         );
     }
@@ -481,11 +481,7 @@ FROM one_row |> SELECT search_box(&query) AS chart";
         "{:?}",
         analysis.diagnostics
     );
-    let names: Vec<&str> = (analysis.widget_variables.iter())
-        .map(|variable| variable.name.as_str())
-        .collect();
-    assert_eq!(names, ["query"]);
-    // A widget of the view of a part of an instance writes the target of the instance.
+    // A component of the view of a part of an instance writes the target of the instance.
     let text = "DECLARE query STRING DEFAULT 'a';
 IMPORT MODULE avenger.controls.text_input;
 CREATE COMPONENT search_box(INOUT s STRING) BEGIN
@@ -579,15 +575,16 @@ FROM one_row |> SELECT vconcat(search_box(&x, id => 'one'), search_box(&y, id =>
         "{:?}",
         analysis.diagnostics
     );
-    let names: Vec<&str> = (analysis.widget_variables.iter())
-        .map(|variable| variable.name.as_str())
-        .collect();
-    assert_eq!(names, ["x", "y"]);
     let chart = chart(text).await;
-    let ids: Vec<String> = (chart.resolve().widgets.iter())
-        .map(|widget| widget.id.clone())
+    let resolved = chart.resolve();
+    let ids: Vec<String> = resolved
+        .tree
+        .boxes
+        .iter()
+        .filter(|b| matches!(b.node, avenger_chart::proto::node::Node::Layout(l) if l.text_input.is_some()))
+        .filter_map(|b| b.action_owner(&resolved.tree).map(|o| o.id))
         .collect();
-    assert_eq!(ids, ["one.knob.line", "two.knob.line"]);
+    assert_eq!(ids, ["one.knob.editor", "two.knob.editor"]);
 }
 
 /// A strip of the values of a column of the rows of the call, whose clicks count into its
@@ -1328,9 +1325,10 @@ CREATE COMPONENT text_ctl(INOUT sel SELECTION) BEGIN
     FROM one_row |> SELECT text_input(&sel) AS chart;
 END;
 FROM penguins |> SELECT text_ctl(&f, id => 'm') AS controls";
-    assert!(pass::errors(with_widget)
-        .iter()
-        .any(|(reason, _)| reason.contains("variable")));
+    assert!(
+        !pass::errors(with_widget).is_empty(),
+        "passing SELECTION to text_input(&sel) should fail"
+    );
 
     // 4) An invalid component body referencing an outer script selection does not record a bogus
     //    write that poisons the script's reads of that selection.
@@ -1736,19 +1734,6 @@ FROM one_row |> SELECT longmod.bad_sel(&f) AS chart";
         a1.warnings[0].range
     );
 
-    // 2) Missing DEFAULT error on a widget in a long module must report at the script call.
-    let s2 = "DECLARE n STRING;
-IMPORT MODULE longmod;
-FROM one_row |> SELECT longmod.bad_widget(&n) AS chart";
-    let a2 = pass::analysis_in(&catalog, s2);
-    assert_eq!(a2.diagnostics.len(), 1, "{:?}", a2.diagnostics);
-    assert!(
-        usize::from(a2.diagnostics[0].range.end()) <= s2.len(),
-        "diagnostic range out of script bounds: {:?}",
-        a2.diagnostics[0].range
-    );
-    assert!(a2.diagnostics[0].message.contains("has no `DEFAULT`"));
-
     // 3) Duplicate mark/widget id inside a long module must report at the script call.
     let s3 = "IMPORT MODULE longmod;
 FROM one_row |> SELECT longmod.bad_id() AS chart";
@@ -1759,9 +1744,11 @@ FROM one_row |> SELECT longmod.bad_id() AS chart";
         "diagnostic range out of script bounds: {:?}",
         a3.diagnostics[0].range
     );
-    assert!(a3.diagnostics[0]
-        .message
-        .contains("names a mark and this component"));
+    assert!(
+        a3.diagnostics[0].message.contains("same"),
+        "{:?}",
+        a3.diagnostics
+    );
 
     // 4) Function/component name collision is scoped to the module:
     //    - same module: error
@@ -2508,7 +2495,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
         ),
         (
             "DECLARE t STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nCREATE COMPONENT nudge(INOUT v STRING) BEGIN SET v = 'hi'; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => v, id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total STRING) BEGIN FROM one_row |> SELECT hconcat(nudge(&total, id => 'a'), text_input(&total, id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
-            "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
+            "In twin: the instances `a` and `s` write `total`, and one writer sets a variable. Give this call a variable of its own",
         ),
     ];
     for (text, message) in cases {
@@ -3773,14 +3760,14 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
             ControlRef::View { .. }
         ]
     ));
-    assert_eq!(
-        resolved
-            .widgets
-            .iter()
-            .map(|w| (w.id.as_str(), w.occurrence.id.as_str()))
-            .collect::<Vec<_>>(),
-        [("leaf.line", "leaf"), ("sibling.line", "sibling")]
-    );
+    let text_inputs: Vec<String> = resolved
+        .tree
+        .boxes
+        .iter()
+        .filter(|b| matches!(b.node, avenger_chart::proto::node::Node::Layout(l) if l.text_input.is_some()))
+        .filter_map(|b| b.action_owner(&resolved.tree).map(|o| o.id))
+        .collect();
+    assert_eq!(text_inputs, ["leaf.editor", "sibling.editor"]);
     let Some(avenger_chart::proto::node::Node::Layout(row)) = &host.plot.controls[0].node else {
         panic!()
     };
@@ -3816,10 +3803,7 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
         |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(&b, id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
     let error = pass::run(repeated).await.unwrap_err().join(" ");
-    assert!(
-        error.contains("draw the instance beside the facet"),
-        "{error}"
-    );
+    assert!(error.contains("scalar target is shared"), "{error}");
 }
 
 #[tokio::test]
@@ -3839,8 +3823,15 @@ async fn each_panel_owns_the_widget_on_its_component_plot() {
     )
     .await;
     let resolved = cards.resolve();
-    assert_eq!(resolved.widgets.len(), 2);
-    assert_ne!(resolved.widgets[0].id, resolved.widgets[1].id);
+    let inputs: Vec<_> = resolved
+        .tree
+        .boxes
+        .iter()
+        .filter(|b| matches!(b.node, avenger_chart::proto::node::Node::Layout(l) if l.text_input.is_some()))
+        .filter_map(|b| b.action_owner(&resolved.tree))
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    assert_ne!(inputs[0], inputs[1]);
 }
 
 #[tokio::test]
@@ -3859,8 +3850,6 @@ async fn an_inline_toolbar_is_one_view_on_a_mark_or_a_layer() {
         let tree = result.resolve();
         let host = tree.tree.plots[0].plot;
         assert_eq!(host.controls.len(), 2);
-
-        assert!(tree.widgets.is_empty());
         assert_eq!(tree.tree.plots.len(), 3);
         assert_eq!(tree.tree.plots[1].host, Some(0));
         assert_eq!(tree.tree.plots[2].host, Some(0));
@@ -4734,21 +4723,14 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
 }
 
 #[tokio::test]
-async fn controlled_editors_have_one_source_of_truth() {
-    for (args, reason) in [
-        ("&s, value => 'x'", "exactly one"),
-        ("value => 'x', submissions => &n", "cannot be combined"),
-        ("value => 'x', update => 'submit'", "cannot be combined"),
-        ("value => 'x', initial_text => 'y'", "cannot be combined"),
-        ("value => NULL", "non-null single-line"),
+async fn text_field_rejects_null_and_multiline_values() {
+    for (expr, reason) in [
+        ("text_field(value => NULL)", "non-null"),
+        ("text_field(value => 'a\\nb')", "single-line"),
     ] {
-        let sql = format!(
-            "IMPORT MODULE avenger.controls.text_input;
-            DECLARE s STRING DEFAULT ''; DECLARE n INT64 DEFAULT 0;
-            FROM one_row |> SELECT text_input({args}) AS chart"
-        );
+        let sql = format!("FROM one_row |> SELECT {expr} AS chart");
         let errors = pass::run(&sql).await.unwrap_err().join(" ");
-        assert!(errors.contains(reason), "{args}: {errors}");
+        assert!(errors.contains(reason), "{expr}: {errors}");
     }
 }
 

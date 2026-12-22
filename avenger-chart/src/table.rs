@@ -43,32 +43,8 @@ fn tracks_name(direction: usize) -> &'static str {
 /// Whether `nodes` hold a widget leaf and no plot, below concats and wraps too: widget leaves
 /// alone, with or without empty cells. A concat of such children is a panel, which takes one cell
 /// of the table around it and is a table of its own for its children.
-pub fn widgets_alone<'a>(nodes: impl IntoIterator<Item = &'a proto::Node>) -> bool {
-    // The count of the widget leaves, and whether a plot stands among them.
-    fn count(node: &proto::Node, leaves: &mut usize, plot: &mut bool) {
-        match &node.node {
-            Some(Node::Widget(_)) => *leaves += 1,
-            Some(Node::Component(component)) => {
-                component
-                    .children
-                    .iter()
-                    .for_each(|child| count(child, leaves, plot));
-            }
-            Some(Node::Plot(_) | Node::Layout(_) | Node::Text(_)) => *plot = true,
-            Some(Node::Concat(concat)) => {
-                (concat.children.iter()).for_each(|child| count(child, leaves, plot));
-            }
-            Some(Node::Wrap(wrap)) => {
-                (wrap.children.iter()).for_each(|child| count(child, leaves, plot));
-            }
-            Some(Node::Empty(_)) | None => {}
-        }
-    }
-    let (mut leaves, mut plot) = (0, false);
-    for node in nodes {
-        count(node, &mut leaves, &mut plot);
-    }
-    leaves > 0 && !plot
+pub fn widgets_alone<'a>(_nodes: impl IntoIterator<Item = &'a proto::Node>) -> bool {
+    false
 }
 
 /// The count of column tracks and of row tracks that the children of `concat` stand in.

@@ -49,7 +49,6 @@ use avenger_layout::{Flex, FlexItem, FlexWrap, Grid, GridSlot};
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
 use avenger_style::{Computed, ComputedStyle, ComputedStyles, Property};
-use avenger_typst_label::LabelEngine;
 
 use crate::{
     geo::GeoPlots,
@@ -60,7 +59,6 @@ use crate::{
         number as style_number,
         tree::{owner_path, StyleNodes},
     },
-    widgets::{PreparedWidget, WidgetPlace},
 };
 
 /// The floating child is solved separately, after the trigger has a position.
@@ -126,11 +124,6 @@ pub(crate) enum SlabId {
     /// The labels of the graticule of a geo plot on one side: the plot, and the position of the
     /// side among the labeled sides of its `GeoGuide`.
     Graticule { plot: usize, side: usize },
-    /// The drawing of a widget of plots, on the node that holds them: a concat, a wrap, or the one
-    /// plot of the widget, by the widget's position among the prepared widgets.
-    Widget(usize),
-    /// A widget leaf, by the position of its widget among the prepared widgets.
-    Leaf(usize),
 }
 
 /// What hosts the slabs of an axis: a plot that shows it, by its position in `Tree::plots`, or an
@@ -268,15 +261,12 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
 
 /// What the lowering reads.
 pub(crate) struct Lowering<'a> {
-    pub(crate) tree: &'a avenger_style::StyleTree,
     pub(crate) floors: &'a Floors,
     pub(crate) grids: &'a Grids,
     pub(crate) chart: &'a Chart,
     pub(crate) resolved: &'a Resolved<'a>,
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
-    pub(crate) widgets: &'a [PreparedWidget],
-    pub(crate) engine: &'a LabelEngine,
     pub(crate) labels: &'a crate::boxes::Labels,
     pub(crate) nodes: &'a StyleNodes,
     pub(crate) styles: &'a ComputedStyles,
@@ -929,22 +919,6 @@ impl Lowering<'_> {
         owner_path(&self.nodes.nodes, &alignment.owner)
     }
 
-    /// The path of the node that holds the plots of the group of the widget `widget`, or `None`
-    /// for a widget of a leaf, which draws in no guide area.
-    fn widget_owner(&self, widget: usize) -> Option<&str> {
-        let owner = self.widgets[widget].owner()?;
-        Some(owner_path(&self.nodes.nodes, owner))
-    }
-
-    /// Records the strip `id` of the widget `widget`, by the id of the widget, and gives the
-    /// content key of the strip.
-    fn widget_strip(&self, widget: usize, id: SlabId, ids: &mut Ids) -> String {
-        let content = format!("widget {widget}");
-        let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
-        ids.strip(id, Some(key), Some(&content));
-        content
-    }
-
     fn plot_area_style(&self, plot: usize) -> &ComputedStyle {
         &self.styles[self.nodes.plot_areas[plot]]
     }
@@ -1087,7 +1061,6 @@ impl Lowering<'_> {
                     let (inner, key) = self.sizing_view(node, path.clone(), |_, _| {});
                     match inner {
                         Some(Node::Text(_)) => &[Direction::Horizontal, Direction::Vertical],
-                        Some(Node::Widget(_)) => &[Direction::Vertical],
                         Some(Node::Layout(_)) if !self.grids.contains_key(&key) => {
                             if self.plot_style(&key).keyword(Property::FlexDirection)
                                 == Some("column")
@@ -1256,36 +1229,6 @@ impl Lowering<'_> {
                     .position(|plot| plot.path == path)
                     .expect("the tree has every plot");
                 self.plot(plot, ids)
-            }
-            Node::Widget(_) => {
-                let leaf = (self.resolved.tree.leaves.iter())
-                    .position(|leaf| leaf.path == path)
-                    .expect("the tree has every leaf");
-                let widget = (self.widgets.iter()).position(
-                    |widget| matches!(widget.place, WidgetPlace::Leaf(own) if own == leaf),
-                );
-                // A leaf whose widget does not draw keeps its place, as an empty cell does.
-                let Some(widget) = widget else {
-                    return Leaf::new().id(ids.node(&path)).into();
-                };
-                let id = ids.slab(SlabId::Leaf(widget));
-                let content = self.widget_strip(widget, id, ids);
-                let in_layout = self.nodes.items.contains_key(&path);
-                ids.nodes.insert(path, id);
-                // The leaf fills the width of its cell, from the top of the cell, at the height
-                // that its widget needs at that width. An empty slab on each of its sides keeps
-                // the guides of the plots beside it from merging past it.
-                let mut leaf = Leaf::new()
-                    .id(id)
-                    .content_key(content)
-                    .place(Direction::Vertical, Placement::fit(Position::Start));
-                if let Some(width) = self.widgets[widget].width.filter(|_| !in_layout) {
-                    leaf = leaf.min_width(width).max_width(width);
-                }
-                for side in Side::ALL {
-                    leaf = leaf.slab(side, Slab::new());
-                }
-                leaf.into()
             }
             Node::Empty(_) => {
                 let id = ids.node(&path);
@@ -1958,10 +1901,7 @@ impl Lowering<'_> {
             let outer = &self.resolved.tree.plots[host];
             let index = plot_ref.control_index.expect("a hosted plot has a control");
             let avenger_chart::resolve::ControlRef::View { node, slot, .. } =
-                &outer.controls[index]
-            else {
-                unreachable!("a plot belongs to a hosted view");
-            };
+                &outer.controls[index];
             let control = node_path(node, slot);
             let across = usize::from(!crate::guides::side(self.plot_style(&control)).is_vertical());
             intrinsic[across].get_or_insert(GUIDE_THICKNESS);
@@ -2073,12 +2013,9 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
             (attribution.side, attribution.offset)
         }
         SlabId::Facet { facet, .. } => (guides.facets[*facet].side, 0.0),
-        SlabId::Plot(_)
-        | SlabId::Control(_)
-        | SlabId::Node(_)
-        | SlabId::Graticule { .. }
-        | SlabId::Widget(_)
-        | SlabId::Leaf(_) => return None,
+        SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
+            return None
+        }
     })
 }
 
@@ -2089,9 +2026,6 @@ pub(crate) struct Measurer<'a> {
     pub(crate) error: Option<avenger_layout::LayoutError>,
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
-    pub(crate) widgets: &'a [PreparedWidget],
-    /// The label engine, which measures the widgets of leaves at the widths of their cells.
-    pub(crate) engine: &'a LabelEngine,
     /// The floor of each strip that has one, from [`strip_floors`], which holds during the
     /// solve, so an answer depends only on its id and its length.
     pub(crate) floors: &'a HashMap<SlabId, Floor>,
@@ -2208,15 +2142,6 @@ impl Measurer<'_> {
         if let SlabId::Graticule { plot, side } = id {
             return Some(self.geo_plots.guide(*plot)?.labels[*side].1.clone());
         }
-        // A widget takes its thickness at any length, with its offset.
-        if let SlabId::Widget(widget) = id {
-            let widget = &self.widgets[*widget];
-            return Some(PartExtent {
-                thickness: widget.extent()[1] + widget.offset,
-                overhang: [0.0, 0.0],
-                holds: 0.0..=f32::INFINITY,
-            });
-        }
         let extent = match id {
             SlabId::Axis { axis, part, .. } => {
                 guides.axes[*axis].axis.extent(AXIS_PARTS[*part], length)
@@ -2232,12 +2157,9 @@ impl Measurer<'_> {
             SlabId::Facet { facet, part } => guides.facets[*facet]
                 .guide
                 .extent(FACET_PARTS[*part], length),
-            SlabId::Plot(_)
-            | SlabId::Control(_)
-            | SlabId::Node(_)
-            | SlabId::Graticule { .. }
-            | SlabId::Widget(_)
-            | SlabId::Leaf(_) => return None,
+            SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
+                return None
+            }
         };
         let (_, offset) = placement(guides, id)?;
         Some(PartExtent {
@@ -2278,24 +2200,15 @@ impl Measure<SlabId> for Measurer<'_> {
     fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
         let measured = match id {
             SlabId::Control(index) => self.control_measure(*index, width),
-            SlabId::Leaf(widget) => Some(self.widgets[*widget].height(self.engine, width)),
             _ => self.extent(id, width).map(answer),
         };
         measured.map(|measurement| self.held(id, measurement, |floor| floor.height))
     }
 
-    /// The least width of the widget of a leaf without a `width`, and the thickness of a slab at
-    /// its length.
+    /// The thickness of a slab at its length.
     fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
         let measured = match id {
             SlabId::Control(index) => self.control_measure(*index, height),
-            SlabId::Leaf(widget) => {
-                let widget = &self.widgets[*widget];
-                match widget.width {
-                    Some(_) => None,
-                    None => Some(widget.min_width(self.engine, height)),
-                }
-            }
             _ => self.extent(id, height).map(answer),
         };
         measured.map(|measurement| self.held(id, measurement, |floor| floor.width))
@@ -2305,18 +2218,6 @@ impl Measure<SlabId> for Measurer<'_> {
     /// along its side, and the preferred width of the widget of a leaf. A leaf has no preferred
     /// height, so it keeps the height that it needs at its width.
     fn max_content(&mut self, id: &SlabId, direction: Direction) -> Option<f32> {
-        if let SlabId::Leaf(widget) = id {
-            let [width, _] = self.widgets[*widget].preferred;
-            return (direction == Direction::Horizontal).then_some(width);
-        }
-        if let SlabId::Widget(widget) = id {
-            let widget = &self.widgets[*widget];
-            let along = match widget.side.is_vertical() {
-                true => Direction::Vertical,
-                false => Direction::Horizontal,
-            };
-            return (direction == along).then_some(widget.extent()[0]);
-        }
         let (SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend)) = id else {
             return None;
         };
@@ -2449,37 +2350,11 @@ pub(crate) fn draw(
                     ..group
                 })
             }
-            SlabId::Plot(_)
-            | SlabId::Control(_)
-            | SlabId::Node(_)
-            | SlabId::Graticule { .. }
-            | SlabId::Widget(_)
-            | SlabId::Leaf(_) => None,
+            SlabId::Plot(_) | SlabId::Control(_) | SlabId::Node(_) | SlabId::Graticule { .. } => {
+                None
+            }
         };
         marks.extend(group.map(|g| (*id, SceneMark::from(g))));
     }
     marks
-}
-
-/// Each widget that draws, with the rectangle of its drawing, in tree order: the slab of a widget
-/// of a guide area, past the widget's offset, and the box of a leaf.
-pub(crate) fn widget_slots(
-    widgets: &[PreparedWidget],
-    lowered: &Lowered,
-    solution: &Placed<'_>,
-) -> Vec<(usize, [f32; 4])> {
-    (lowered.slabs.iter())
-        .filter_map(|id| {
-            let rect = solution.region(id)?.content;
-            let slot = [rect.x, rect.y, rect.width, rect.height];
-            match id {
-                SlabId::Widget(widget) => {
-                    let side = widgets[*widget].side;
-                    Some((*widget, past_offset(slot, side, widgets[*widget].offset)))
-                }
-                SlabId::Leaf(widget) => Some((*widget, slot)),
-                _ => None,
-            }
-        })
-        .collect()
 }

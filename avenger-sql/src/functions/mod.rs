@@ -51,8 +51,6 @@ pub(crate) mod kind;
 pub(crate) mod listbox;
 pub(crate) mod text_box;
 pub(crate) mod text_field;
-pub(crate) mod text_input;
-pub(crate) mod widget;
 
 use avenger_chart::functions::Arg;
 use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};

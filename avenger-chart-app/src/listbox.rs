@@ -48,9 +48,7 @@ pub(crate) fn field(state: &ChartAppState, id: &Instance) -> Option<Arc<Select>>
         .cloned()
 }
 fn focused(state: &ChartAppState) -> Option<Arc<Select>> {
-    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()? else {
-        return None;
-    };
+    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()?;
     field(state, id)
 }
 fn trigger(state: &ChartAppState, p: [f32; 2]) -> Option<Arc<Select>> {

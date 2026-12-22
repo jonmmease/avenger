@@ -718,7 +718,6 @@ dependencies = [
  "avenger-selection",
  "avenger-style",
  "avenger-typst-label",
- "avenger-widgets",
  "tokio",
  "unicode-segmentation",
 ]
@@ -775,7 +774,6 @@ dependencies = [
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
- "avenger-widgets",
  "geo-traits",
  "geo-types",
  "geoarrow-array",

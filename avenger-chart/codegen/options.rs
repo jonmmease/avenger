@@ -51,7 +51,14 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
     ("Wrap", &["children", "partition"]),
     (
         "Layout",
-        &["children", "partition", "key_values", "listbox", "action"],
+        &[
+            "children",
+            "partition",
+            "key_values",
+            "listbox",
+            "action",
+            "text_input",
+        ],
     ),
     ("TextBox", &["value", "measure_over", "partition"]),
 ];

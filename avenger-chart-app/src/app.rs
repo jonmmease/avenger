@@ -16,7 +16,6 @@ use crate::{
     state::{ChartAppState, ChartChange, OnChange, OnFocus, Reports, SelectionFocus},
     tools,
     updates::ChartUpdates,
-    widgets,
 };
 
 /// The app of a chart: the chart, the cascade of its style table, the label engine and the custom
@@ -145,8 +144,7 @@ impl ChartApp {
         )
         .map_err(app_error)?;
         state.free_height = self.free_height;
-        // The widgets and text inputs draw in the scenes of their tools, which handle their input.
-        state.evaluator.set_draws_widgets(false);
+        // Text inputs draw in the scene of their tool, which handles their input.
         state.evaluator.set_draws_text_inputs(false);
         // The geo plots of every chart that the app installs load their tiles through the cache.
         #[cfg(feature = "geo")]
@@ -163,7 +161,6 @@ impl ChartApp {
             .tool(selections::brushes())
             .tool(tools::tooltips())
             .tool(selections::Focus)
-            .tool(widgets::widgets())
             .tool(crate::text_input::TextInputTool)
             .tool(rings::Rings)
             .tool(crate::surface::PopupTool)

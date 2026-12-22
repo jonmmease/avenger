@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use arrow::datatypes::DataType;
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
-    proto::{self, encoding, layer_tool, node::Node, plot::Coord, select, tool, widget},
-    resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
+    proto::{self, encoding, layer_tool, node::Node, plot::Coord, select, tool},
+    resolve::{PlotRef, Resolved, ScaleGroup},
     Chart, FitKind,
 };
 use avenger_style::{Element, NodeId, StyleTree};
@@ -21,9 +21,7 @@ use crate::{
 
 use super::{
     guide_kind, inline,
-    inline::{
-        AxisNodes, ColorbarNodes, FacetNodes, GraticuleNodes, LegendNodes, Styled, WidgetNodes,
-    },
+    inline::{AxisNodes, ColorbarNodes, FacetNodes, GraticuleNodes, LegendNodes, Styled},
     scale_type, GuideKind,
 };
 
@@ -94,9 +92,6 @@ pub(crate) struct StyleNodes {
     /// The `facet` of each concat or wrap with a facet that shows, by the path of the concat or
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
-    /// The nodes of each widget, in the order of `Resolved::widgets`: its `widget` and the parts
-    /// that its kind draws. A widget belongs to its plot, its composition or the root chart.
-    pub(crate) widgets: Vec<WidgetNodes>,
 }
 
 impl StyleNodes {
@@ -279,51 +274,6 @@ pub(crate) fn build(
         store_marks(&mut tree, plot_node, resolved, plot_ref);
     }
 
-    // Add each widget and its parts under the element that owns the control.
-    let mut widgets = Vec::with_capacity(resolved.widgets.len());
-    for group in &resolved.widgets {
-        let parent = match group.members[0].site {
-            WidgetSite::Plot(_) => nodes[owner_path(&nodes, &group.owner)].plot,
-            // The leaf of a chart whose root is a leaf has no node above it but the root
-            // `chart`.
-            WidgetSite::Leaf(leaf) => match resolved.tree.leaves[leaf].path.as_str() {
-                "root.widget" => chart_node,
-                path => nodes[owner_path(&nodes, path)].plot,
-            },
-        };
-        let existing = match group.members[0].site {
-            WidgetSite::Leaf(i) => {
-                let path = &resolved.tree.leaves[i].path;
-                let id = items.get(path).copied();
-                // Only a layout item delegates its constraints to the parent.
-                if !matches!(
-                    tree.node(parent).element,
-                    Element::Layout | Element::Component
-                ) {
-                    items.remove(path);
-                }
-                id
-            }
-            site @ WidgetSite::Plot(_) => {
-                items.remove(&resolved.tree.widget_path(site, group.members[0].index))
-            }
-        };
-        let node = existing.unwrap_or_else(|| tree.add(parent, Element::Widget));
-        if let Some(kind) = &group.widget.kind {
-            tree.set_attribute(node, "type", kind.field_name());
-        }
-        identify(&mut tree, node, &group.widget.id, &group.widget.classes);
-        if matches!(group.members[0].site, WidgetSite::Plot(_)) {
-            tree.set_attribute(node, "guide", "true");
-        }
-        let widget = widget_nodes(&mut tree, node, group.widget.kind.as_ref());
-        if let Some(item) = &group.item {
-            inline::item(&mut tree, node, item);
-        }
-        inline::widget(&mut tree, &widget, &group.widget);
-        widgets.push(widget);
-    }
-
     // Append the area after the other parts to preserve their sibling positions.
     // Tree::plots includes guide plots and excludes composition containers.
     let plot_areas = resolved
@@ -350,7 +300,6 @@ pub(crate) fn build(
         scales,
         guides,
         facets,
-        widgets,
     };
     (tree.tree, nodes, tree.warnings)
 }
@@ -490,8 +439,7 @@ fn composition(
             &[][..],
             None,
         ),
-        // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
-        Node::Empty(_) | Node::Widget(_) => return,
+        Node::Empty(_) => return,
     };
     // A direct item owns its title. Elsewhere the chart owns both title and plot.
     let direct = matches!(
@@ -550,8 +498,8 @@ fn composition(
             role(tree, plot_node, &p.role);
             inline::text_box(tree, plot_node, p);
         }
-        Node::Empty(_) | Node::Widget(_) => {
-            unreachable!("an empty node and a widget leaf have no nodes here")
+        Node::Empty(_) => {
+            unreachable!("an empty node has no nodes here")
         }
     }
     if let Some(facet) = facet.filter(|facet| facet.display != Some(false)) {
@@ -601,19 +549,9 @@ fn composition(
     if let Node::Plot(plot) = kind {
         for (index, view) in plot.controls.iter().enumerate() {
             let slot = format!("{path}.controls[{index}]");
-            if let Some(Node::Widget(_)) = &view.node {
-                if resolved
-                    .widgets
-                    .iter()
-                    .any(|g| g.owner == path && g.members.iter().any(|m| m.index == index))
-                {
-                    items.insert(slot, tree.add(plot_node, Element::Widget));
-                }
-            } else {
-                composition(
-                    tree, plot_node, view, &slot, resolved, kinds, nodes, facets, items,
-                );
-            }
+            composition(
+                tree, plot_node, view, &slot, resolved, kinds, nodes, facets, items,
+            );
         }
     }
     for (index, child) in children.iter().enumerate() {
@@ -622,7 +560,6 @@ fn composition(
             let child_path = crate::guides::node_path(child, &slot);
             let id = match child.node {
                 Some(Node::Empty(_)) => tree.add(plot_node, Element::Empty),
-                Some(Node::Widget(_)) => tree.add(plot_node, Element::Widget),
                 _ => {
                     composition(
                         tree, plot_node, child, &slot, resolved, kinds, nodes, facets, items,
@@ -644,25 +581,12 @@ fn composition(
                 inline::item(tree, id, item);
             }
             items.insert(child_path, id);
-        } else if matches!(child.node, Some(Node::Widget(_))) {
-            items.insert(
-                crate::guides::node_path(child, &slot),
-                tree.add(plot_node, Element::Widget),
-            );
         } else if !matches!(child.node, Some(Node::Empty(_))) {
             let chart = tree.add(plot_node, Element::Chart);
             composition(
                 tree, chart, child, &slot, resolved, kinds, nodes, facets, items,
             );
         }
-    }
-}
-
-/// The nodes of the parts that a widget draws under its `widget`: its title.
-fn widget_nodes(tree: &mut Styled, widget: NodeId, _kind: Option<&widget::Kind>) -> WidgetNodes {
-    WidgetNodes {
-        widget,
-        title: tree.add(widget, Element::Title),
     }
 }
 
