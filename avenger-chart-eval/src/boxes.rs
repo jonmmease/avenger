@@ -100,6 +100,7 @@ pub struct EvaluatedBox {
     pub keys: Vec<ArrayRef>,
     pub definition: Option<crate::FocusDefinition>,
     pub component: Option<avenger_chart::resolve::Occurrence>,
+    pub delegated: bool,
     pub ring: Option<FocusRing>,
 }
 
@@ -168,7 +169,12 @@ pub(crate) fn draw(
             )
         });
         let ring = scope
-            .filter(|s| s.focus() == avenger_chart::proto::Focus::Ring)
+            .filter(|s| {
+                matches!(
+                    s.focus(),
+                    avenger_chart::proto::Focus::Ring | avenger_chart::proto::Focus::Delegated
+                )
+            })
             .map(|_| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
@@ -217,6 +223,7 @@ pub(crate) fn draw(
             definition: scope
                 .map(|s| crate::FocusDefinition::Component(s.module.clone(), s.type_name.clone())),
             component,
+            delegated: scope.is_some_and(|s| s.focus() == avenger_chart::proto::Focus::Delegated),
             ring,
         });
     }

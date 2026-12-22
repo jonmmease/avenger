@@ -1633,7 +1633,7 @@ fn text_input_keeps_a_draft_and_counts_repeated_submissions() {
     let dir = project();
     fs::write(dir.path().join("guess.av.sql"),"IMPORT MODULE avenger.controls.text_input;
         DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
-        FROM one_row |> AGGREGATE text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS chart").unwrap();
+        FROM one_row |> SELECT text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS chart").unwrap();
     fs::write(
         dir.path().join("keys.txt"),
         "key Tab

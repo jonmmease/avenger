@@ -1701,7 +1701,7 @@ fn module_component_post_pass_checks_do_not_panic_and_report_at_script_call() {
     // `check_ids`, `check_variables`) on ranges whose byte offsets exceed the script's length.
     let padding = "-- ".to_string() + &"x".repeat(400) + "\n";
     let long_mod = format!(
-        "MODULE longmod;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\n{padding}\
+        "MODULE longmod;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.native.slider;\n{padding}\
 CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
     FROM penguins
     |> WHERE sel
@@ -1711,13 +1711,13 @@ CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
         id => 'bars') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
-    FROM one_row |> AGGREGATE text_input(&n, id => 'dup') AS chart;
+    FROM one_row |> SELECT text_input(&n, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
-    DECLARE flag STRING DEFAULT 'off';
+    DECLARE flag FLOAT64;
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [text_input(&flag, id => 'same')],
+        controls => [slider(&flag, domain => [0, 1], id => 'same')],
     ) AS chart;
 END;
 "
@@ -3770,15 +3770,17 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
         host.controls.as_slice(),
         [
             ControlRef::View { .. },
-            ControlRef::Widget(_),
+            ControlRef::View { .. },
             ControlRef::View { .. }
         ]
     ));
-    assert!(matches!(host.controls[1],ControlRef::Widget(w) if w.id=="sibling"));
-    assert_eq!(resolved.tree.leaves.len(), 1);
     assert_eq!(
-        resolved.tree.leaves[0].leaf.widget.as_ref().unwrap().id,
-        "leaf"
+        resolved
+            .widgets
+            .iter()
+            .map(|w| (w.id.as_str(), w.occurrence.id.as_str()))
+            .collect::<Vec<_>>(),
+        [("leaf.line", "leaf"), ("sibling.line", "sibling")]
     );
     let Some(avenger_chart::proto::node::Node::Layout(row)) = &host.plot.controls[0].node else {
         panic!()
@@ -3815,7 +3817,10 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
         |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(&b, id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
     let error = pass::run(repeated).await.unwrap_err().join(" ");
-    assert!(error.contains("would draw twice"), "{error}");
+    assert!(
+        error.contains("draw the instance beside the facet"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

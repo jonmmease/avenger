@@ -139,6 +139,8 @@ impl ChartAppState {
     /// Remap surviving bindings before considering a new editor for autofocus.
     pub(crate) fn reconcile_controls(&mut self, widgets: Vec<EvaluatedWidget>, time: i64) {
         let had_widget = matches!(self.keyboard, Some(KeyboardFocus::Widget(_)));
+        // Resolve the old index before replacing the list.
+        let previous = self.keyboard.as_ref().and_then(|f| f.owner(self)).cloned();
         let old_editors = self.controls.set(widgets, &mut self.keyboard);
         let stops = crate::focus::stops(self);
         let next = self.keyboard.clone().filter(|focus| {
@@ -154,6 +156,18 @@ impl ChartAppState {
         });
         self.stops = stops;
         if had_widget && next.is_none() {
+            if self.keyboard.is_none() {
+                if let Some(owner) = previous {
+                    self.interaction.blur();
+                    crate::events::focus_row(
+                        self,
+                        avenger_chart::events::types::BLUR,
+                        owner,
+                        None,
+                        time,
+                    );
+                }
+            }
             // A retired widget no longer has a binding to notify on the next input.
             self.capture.disarm();
             if let Some(name) = self.controls.unsettled.take() {

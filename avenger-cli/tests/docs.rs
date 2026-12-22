@@ -352,6 +352,12 @@ fn search_ranks_the_entries_and_names_an_alias() {
         !results.is_empty() && results.iter().all(|r| r["kind"] == "mark"),
         "{value}"
     );
+    let (_, value) = json(&here, &["docs", "--family", "component"]);
+    assert!(value["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["name"] == "avenger.controls.text_input" && r["kind"] == "component"));
     let (_, value) = json(&here, &["docs", "--family", "widget"]);
     let widgets: Vec<&str> = (value["results"].as_array().unwrap().iter())
         .inspect(|r| assert_eq!(r["kind"], "widget", "{value}"))
@@ -359,11 +365,7 @@ fn search_ranks_the_entries_and_names_an_alias() {
         .collect();
     assert_eq!(
         widgets,
-        [
-            "avenger.controls.text_input",
-            "avenger.native.slider",
-            "avenger.native.range_slider",
-        ]
+        ["avenger.native.slider", "avenger.native.range_slider",]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
     let names: Vec<&str> = (value["results"].as_array().unwrap().iter())

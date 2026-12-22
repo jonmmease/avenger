@@ -1,3 +1,3 @@
 facet { display: none; }
 plot-area { border-color: transparent; }
-mark, widget { font-size: 14px; }
+mark, component[type=text_input] { font-size: 14px; }

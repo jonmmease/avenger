@@ -311,6 +311,10 @@ async fn text_input_reports_survive_batching_in_a_saved_page() {
         change.to_message().unwrap().to_bytes().unwrap().to_vec()
     };
     let initial = session.inputs().run().await.unwrap().charts;
+    let field = avenger_chart::Chart::from_bytes(initial[0].clone().unwrap()).unwrap();
+    let resolved = field.resolve();
+    assert!(resolved.widgets[0].delegated);
+    assert_eq!(resolved.widgets[0].occurrence.id, "text_input_1");
     assert!(session.change(report(Some("apple"), 1)).unwrap());
     let first = session.inputs().run().await.unwrap().charts;
     assert_ne!(initial[1], first[1]);

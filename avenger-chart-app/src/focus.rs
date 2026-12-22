@@ -56,7 +56,7 @@ pub(crate) struct Stop {
 /// The first appearance of an owner fixes its position, even across inner facets.
 pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
     let mut ordered = Vec::new();
-    for b in &state.boxes {
+    for b in state.boxes.iter().filter(|b| !b.delegated) {
         if let Some(owner) = component(b) {
             ordered.push((
                 b.traversal,
@@ -138,6 +138,17 @@ pub(crate) fn instance_at(plot: &EvaluatedPlot, name: Option<&str>) -> Option<In
 }
 
 impl KeyboardFocus {
+    pub(crate) fn owner<'a>(&'a self, state: &'a ChartAppState) -> Option<&'a Instance> {
+        match self {
+            Self::Instance(id) => Some(id),
+            Self::Widget(f) => state
+                .widgets()
+                .get(f.widget)
+                .filter(|w| w.delegated)
+                .map(|w| &w.occurrence),
+        }
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Widget(a), Self::Widget(b)) => a.widget == b.widget,

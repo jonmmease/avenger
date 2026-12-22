@@ -595,32 +595,47 @@ const COLUMN_DOC: &str =
 const WIDGET_ID_NOTE: &str =
     "Give each widget a unique ID. Several charts can read the same variable.";
 
-/// The aggregate of a widget, which builds the chart of the widget over the rows of a group: its
-/// target and its column by position, then its options by name. The form reports the errors of
+/// Native control bindings. A slider summarizes the group and a text editor is scalar. Bind the
+/// target and optional column by position, then options by name. The form reports the errors of
 /// a call that the text of its arguments shows, each at its argument, and the bound call checks
 /// the rest when the plan folds its constants.
 fn widget(spec: &'static WidgetFunction) -> Function {
     let udaf = Arc::new(AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)));
     let name = spec.name;
-    let mut function = Function::aggregate(name, summary(spec.doc))
-        .description(spec.doc)
-        .note(WIDGET_ID_NOTE)
-        .family(Family::Widget)
-        .param(
-            TARGET,
-            if spec.kind == WidgetKind::TextInput {
-                "An INOUT STRING variable with a non-null single-line DEFAULT."
-            } else {
-                TARGET_DOC
-            },
-        );
+    let editor = spec.kind == WidgetKind::TextInput;
+    let mut function = if editor {
+        Function::scalar(name, summary(spec.doc))
+            .family(Family::Component)
+            .note(
+                "The native editor handles keyboard input. Size its component with CSS or item().",
+            )
+    } else {
+        Function::aggregate(name, summary(spec.doc))
+            .family(Family::Widget)
+            .note(WIDGET_ID_NOTE)
+    }
+    .description(if editor {
+        "Use FROM one_row |> SELECT for a standalone field, or pass it in controls on a mark or layer. Publish on each edit by default or choose update => 'submit' to publish on Enter. Escape restores the draft to its initial or last submitted value."
+    }else{spec.doc})
+    .param(
+        TARGET,
+        if spec.kind == WidgetKind::TextInput {
+            "An INOUT STRING variable with a non-null single-line DEFAULT."
+        } else {
+            TARGET_DOC
+        },
+    );
     function.clauses.over = super::Over::Forbidden;
     // A widget reads every row of its group, which gives its items and its extent.
     function = function.without_where();
     function.clauses.having = false;
     let target = FormArg {
         writes: true,
-        ..any(TARGET, true)
+        ..arg(
+            TARGET,
+            Accept::Value(if editor { Ty::String } else { Ty::Any }),
+            true,
+        )
     };
     let mut args = vec![target];
     for output in spec.outputs() {
@@ -628,18 +643,38 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         args.push(FormArg {
             writes: true,
             named_only: true,
-            ..any(output.name, false)
+            ..arg(output.name, Accept::Value(Ty::Int64), false)
         });
     }
     if spec.has_column() {
         function = function.param(COLUMN, COLUMN_DOC);
         args.push(any(COLUMN, false));
     }
-    for param in spec.params {
-        function = function.chart_param(param.name, param.doc, takes(param));
+    let params: Vec<_> = spec
+        .params
+        .iter()
+        .filter(|p| !editor || p.name != "width")
+        .collect();
+    for param in &params {
+        let accept = if editor && param.name == "title" {
+            function = function.param(
+                "title",
+                "Plain caption above the field. Defaults to the variable name. Use '' to omit it.",
+            );
+            Accept::Value(Ty::String)
+        } else {
+            let doc = match (editor,param.name) {
+                (true,"id") => "A literal ID for this component. Use it to select the field in CSS and identify its focus events.",
+                (true,"classes") => "An array of class names on this component.",
+                (true,"orient") => "The side of the host plot for a field in controls.",
+                _ => param.doc,
+            };
+            function = function.chart_param(param.name, doc, takes(param));
+            ty_of(param.accepts)
+        };
         args.push(FormArg {
             named_only: true,
-            ..arg(param.name, ty_of(param.accepts), false)
+            ..arg(param.name, accept, false)
         });
     }
     let signature = Signature {
@@ -647,12 +682,8 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         result: Ty::Chart,
         vars: Vec::new(),
     };
-    let option = move |param: &str| {
-        (spec.params.iter())
-            .position(|known| known.name == param)
-            .map(|index| index + spec.options_start())
-    };
     let function = function.with_signature(signature, move |call| {
+        let option = |param: &str| params.iter().position(|p| p.name == param).map(|i| i + spec.options_start());
         let column = spec
             .has_column()
             .then(|| call.value(1 + spec.outputs().len()))
@@ -663,7 +694,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         };
         let declared = &call.type_of(&value)?;
         // An option is a constant, which the rows don't give.
-        for (index, param) in spec.params.iter().enumerate() {
+        for (index, param) in params.iter().enumerate() {
             let reads = (call.value(index + spec.options_start()))
                 .is_some_and(|value| value.any_column_refs());
             if reads {
@@ -736,13 +767,16 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                     "clear_on_submit requires update => 'submit'",
                 ));
             }
-            return Ok(Planned::Aggregate {
-                having: None,
-                func: udaf.clone(),
-                args: positional(call.values()),
-                filter: None,
-                result: None,
-            });
+            // Placement, classes and the public id live on the enclosing component.
+            let mut args = vec![
+                call.arg(0),
+                call.value(1).cloned().unwrap_or_else(null),
+            ];
+            args.extend(spec.params.iter().map(|p| match p.name {
+                "classes" | "id" | "orient" | "width" => null(),
+                _ => given(p.name).cloned().unwrap_or_else(null),
+            }));
+            return Ok(Planned::Scalar(crate::functions::text_input::udf().call(args)));
         }
         let listed = given("domain")
             .and_then(|domain| call.type_of(domain).ok())
@@ -900,7 +934,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
     });
     let (query, result) = match spec.kind {
         WidgetKind::TextInput => (
-            "DECLARE search STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> AGGREGATE text_input(&search, placeholder => 'Find a movie') AS controls",
+            "DECLARE search STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&search, placeholder => 'Find a movie') AS controls",
             "Each edit updates `search`.",
         ),
         WidgetKind::Slider => (
@@ -915,7 +949,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
     };
     let (variable_query, variable_result) = match spec.kind {
         WidgetKind::TextInput => (
-            "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.text_input; FROM one_row |> AGGREGATE text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS controls",
+            "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS controls",
             "Enter publishes the guess, increments `attempts` and clears the field.",
         ),
         WidgetKind::Slider => (

@@ -759,7 +759,9 @@ FROM penguins
 
 ### Text input
 
-`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. The usual `title`, `width`, `orient`, `id` and `classes` options apply. If you supply an `id`, use a string the checker can evaluate, such as `id => 'search'`.
+`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to the variable name. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. The component ID identifies the field in focus events.
+
+Use `FROM one_row |> SELECT` for a single field independent of the rows being filtered. A scalar call follows the query's row count. A field in the `controls` of a mark stays available when a filter removes every row from the aggregate.
 
 `update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. By default Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
 
@@ -767,7 +769,7 @@ In submit mode, `initial_text => edit_title` loads a private draft when the fiel
 
 `autofocus => TRUE` asks to focus a newly mounted field and select its contents. When a chart update adds the field, the chart must have keyboard focus in its host and no component, tool or widget may still hold focus. The first eligible field in Tab order wins. Any chart update can add a field, including a scheduled query or a variable change. The initial load, a redraw of an existing field, and returning focus to the chart do not trigger autofocus. Wait for the field to appear before typing. Input received while a query is still preparing goes to the current view.
 
-`submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The widget supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
+`submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The editor supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
 
 ```sql
 IMPORT MODULE avenger.controls.*;
@@ -776,10 +778,10 @@ DECLARE guess STRING DEFAULT '';
 DECLARE attempts INT64;
 
 FROM one_row
-|> AGGREGATE vconcat(
+|> SELECT vconcat(
     text_input(&search, placeholder => 'Search movies…'),
     text_input(&guess, submissions => &attempts, update => 'submit',
-               clear_on_submit => TRUE, title => 'Guess', width => 240)
+               clear_on_submit => TRUE, title => 'Guess')
 ) AS controls;
 
 FROM one_row |> SELECT search, guess, attempts

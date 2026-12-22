@@ -297,6 +297,8 @@ pub struct WidgetRef<'a> {
     pub id: String,
     /// Panels of one writer share its name, even when each draws a separate leaf.
     pub(crate) writer: String,
+    /// Component that exposes this editor to focus events.
+    delegate: Option<String>,
 }
 
 /// A logical control. Only the columns of repeated calls identify an occurrence.
@@ -601,6 +603,7 @@ impl<'a> Walk<'a> {
                 let panel = scope_panel(self.components(), &partition);
                 self.tree.widgets.push(WidgetRef {
                     site: WidgetSite::Plot(index),
+                    delegate: None,
                     index: position,
                     path: slot,
                     widget,
@@ -662,7 +665,13 @@ impl<'a> Walk<'a> {
                 if let Some(widget) = &leaf.widget {
                     let writer = self.qualify(&widget.id);
                     let panel = scope_panel(self.components(), &partition);
+                    let delegate = self
+                        .components()
+                        .last()
+                        .filter(|s| s.focus() == proto::Focus::Delegated)
+                        .map(|_| self.qualify(""));
                     self.tree.widgets.push(WidgetRef {
+                        delegate,
                         site: WidgetSite::Leaf(self.tree.leaves.len()),
                         index: 0,
                         path: format!("{path}.widget"),
@@ -1667,6 +1676,7 @@ fn check_alignment(tree: &Tree, group: &ScaleGroup, alignment: &Alignment) -> Re
 /// One widget: the declarations of one id, as `Widget` describes, and the declaration that
 /// merges theirs.
 pub struct WidgetGroup {
+    pub delegated: bool,
     pub occurrence: Occurrence,
     pub traversal: usize,
     /// The id of the widget.
@@ -1802,8 +1812,12 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                 group_of.insert(declaration.id.as_str(), groups.len());
                 groups.push(WidgetGroup {
                     traversal: declaration.traversal,
+                    delegated: declaration.delegate.is_some(),
                     occurrence: Occurrence {
-                        id: declaration.writer.clone(),
+                        id: declaration
+                            .delegate
+                            .clone()
+                            .unwrap_or_else(|| declaration.writer.clone()),
                         panel: declaration.panel.clone(),
                     },
                     id: declaration.id.clone(),

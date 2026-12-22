@@ -1,4 +1,4 @@
-//! Widgets: `slider`, `range_slider` and `text_input` are aggregates that
+//! Widgets: `slider` and `range_slider` are aggregates that
 //! build the chart of a widget that edits a variable.
 
 use pass::common::mounted;
@@ -272,9 +272,9 @@ CREATE TABLE b AS (
 CREATE TABLE c AS (
   FROM penguins |> AGGREGATE slider(&depth, bill_depth_mm, id => 'depth') AS chart
 );
-FROM penguins |> AGGREGATE text_input(&place) AS chart";
+FROM one_row |> SELECT text_input(&place) AS chart";
     let input = chart(text).await;
-    assert_eq!(leaf(&input).id, "text_input_3");
+    assert_eq!(input.resolve().widgets[0].occurrence.id, "text_input_3");
     let slider = chart(&format!("{text};\nFROM b")).await;
     assert_eq!(leaf(&slider).id, "range_slider_2");
     let symbols = chart(&format!("{text};\nFROM a")).await;
@@ -825,18 +825,14 @@ async fn a_variable_widget_composes_with_a_plot() {
     };
     assert_eq!(concat.children.len(), 2);
     assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
-    // A layer moves the widget into the plot of its mark, whose chart declares the variable.
+    // A hosted component contributes its editor binding to the plot.
     let chart = self::chart(&format!(
         "DECLARE trend STRING DEFAULT 'flat';
 {CARS}
 |> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [text_input(&trend)]) AS chart"
     ))
     .await;
-    let widgets = plot_widgets(&chart);
-    let [widget] = widgets.as_slice() else {
-        panic!("one widget of the plot")
-    };
-    assert_eq!(widget.variable(), Some("trend"));
+    assert_eq!(chart.tree().widgets[0].widget.variable(), Some("trend"));
     assert_eq!(
         variables(&chart),
         [("trend".to_string(), "flat".to_string())]
@@ -1303,12 +1299,12 @@ FROM penguins
         // An id that a call writes can be the id that the pass generates for another call.
         (
             format!(
-                "DECLARE f STRING DEFAULT ''; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE text_input(&f) AS \
+                "DECLARE f FLOAT64; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE slider(&f, bill_depth_mm) AS \
                  chart;\n{}",
-                mark("'text_input_1'")
+                mark("'slider_1'")
             ),
-            "the id `text_input_1` names a widget and this mark",
-            "'text_input_1'",
+            "the id `slider_1` names a widget and this mark",
+            "'slider_1'",
             0,
         ),
     ];
@@ -1424,37 +1420,45 @@ fn a_call_marks_the_target_that_it_writes() {
 }
 
 #[tokio::test]
+async fn text_input_is_a_scalar_and_requires_an_import() {
+    let body = "DECLARE q STRING DEFAULT ''; FROM UNNEST([1,2,3]) AS n |> SELECT IF(n > 1, c.text_input(&q), NULL) AS chart";
+    assert!(!pass::errors(body).is_empty());
+    let sql = format!("IMPORT MODULE avenger.controls AS c; {body}");
+    let batches = pass::run(&sql).await.unwrap();
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|i| b.column(0).is_valid(i)))
+        .collect();
+    assert_eq!(values, [false, true, true]);
+    assert!(
+        pass::charts(&sql.replace("|> SELECT", "|> WHERE FALSE |> SELECT"))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn text_input_binds_only_supplied_outputs_in_role_order() {
-    let live=chart("DECLARE q STRING DEFAULT 'hi'; FROM penguins |> WHERE FALSE |> AGGREGATE text_input(&q, placeholder => 'Find') AS chart").await;
-    assert_eq!(leaf(&live).variable_names().collect::<Vec<_>>(), ["q"]);
-    assert_eq!(live.variables().len(), 1);
-    let submit=chart("DECLARE q STRING DEFAULT ''; DECLARE n INT64; FROM penguins |> AGGREGATE text_input(&q, update => 'submit', clear_on_submit => TRUE, submissions => &n) AS chart").await;
+    let live=chart("DECLARE q STRING DEFAULT 'hi'; FROM one_row |> SELECT text_input(&q, placeholder => 'Find') AS chart").await;
     assert_eq!(
-        leaf(&submit).variable_names().collect::<Vec<_>>(),
+        live.tree().widgets[0]
+            .widget
+            .variable_names()
+            .collect::<Vec<_>>(),
+        ["q"]
+    );
+    let submit=chart("DECLARE q STRING DEFAULT ''; DECLARE n INT64; FROM one_row |> SELECT text_input(&q, update => 'submit', clear_on_submit => TRUE, submissions => &n) AS chart").await;
+    assert_eq!(
+        submit.tree().widgets[0]
+            .widget
+            .variable_names()
+            .collect::<Vec<_>>(),
         ["q", "n"]
     );
     let count = submit.variables().iter().find(|v| v.name == "n").unwrap();
     assert_eq!(
         array_value_to_string(submit.value(count.initial.as_ref().unwrap()), 0).unwrap(),
         "0"
-    );
-}
-
-#[tokio::test]
-async fn text_input_tracks_writes_by_the_folded_widget_id() {
-    let sql = "DECLARE q STRING DEFAULT ''; DECLARE n INT64;
-        FROM one_row |> AGGREGATE text_input(&q, id => 'fi' || 'eld', submissions => &n) AS chart";
-    let result = chart(sql).await;
-    let count = result.variables().iter().find(|v| v.name == "n").unwrap();
-    assert_eq!(
-        array_value_to_string(result.value(count.initial.as_ref().unwrap()), 0).unwrap(),
-        "0"
-    );
-    let copy = "FROM one_row |> AGGREGATE text_input(&q, id => ('field')) AS chart";
-    let errors = pass::errors(&with_imports(&format!("{sql}; {copy}")));
-    assert!(
-        errors.iter().any(|(m, _)| m.contains("already declared")),
-        "{errors:?}"
     );
 }
 
@@ -1477,14 +1481,15 @@ fn text_input_rejects_invalid_output_bindings_and_modes() {
             "update => 'submit', initial_text => 'two\\nlines'",
             "single-line",
         ),
-        ("", "id => q", "constant string id"),
+        ("", "id => 'fi' || 'eld'", "string literal"),
+        ("", "width => 44", "width"),
         ("", "update => 'blur'", "submit"),
         ("", "update => NULL", "submit"),
         ("", "submissions => &q", "separate"),
         ("DECLARE n INT64;", "&n", "argument"),
         ("", "domain => ['x']", "domain"),
     ] {
-        let sql=with_imports(&format!("DECLARE q STRING DEFAULT ''; {declaration} FROM one_row |> AGGREGATE text_input(&q, {option}) AS chart"));
+        let sql=with_imports(&format!("DECLARE q STRING DEFAULT ''; {declaration} FROM one_row |> SELECT text_input(&q, {option}) AS chart"));
         let errors = pass::errors(&sql);
         assert!(
             errors.iter().any(|(message, _)| message.contains(reason)),
@@ -1498,7 +1503,7 @@ async fn text_input_forwards_a_component_output_even_when_the_caller_omits_it() 
     let sql = "DECLARE q STRING DEFAULT ''; DECLARE n INT64;
 IMPORT MODULE avenger.controls.*;
 CREATE COMPONENT entry(INOUT phrase STRING, OUT count_out INT64) BEGIN
-FROM one_row |> AGGREGATE text_input(&phrase,submissions => &count_out) AS chart;
+FROM one_row |> SELECT text_input(&phrase,submissions => &count_out) AS chart;
 END;
 FROM one_row |> SELECT entry(&q, &n) AS chart";
     for query in [sql.to_string(), sql.replace("entry(&q, &n)", "entry(&q)")] {
@@ -1521,7 +1526,7 @@ async fn text_input_initializes_the_count_before_dependent_defaults() {
         DECLARE seen INT64 DEFAULT attempts + 1;
         IMPORT MODULE avenger.controls.*;
         FROM one_row |> SELECT seen;
-        FROM one_row |> AGGREGATE text_input(&q, submissions => &attempts) AS chart";
+        FROM one_row |> SELECT text_input(&q, submissions => &attempts) AS chart";
     let analysis = pass::analysis(text);
     assert_eq!(pass::errors(text), []);
     let values = analysis
@@ -1536,13 +1541,13 @@ fn text_input_rejects_duplicate_ids_and_multiple_writers() {
     let script = |tail: &str| {
         with_imports(&format!(
             "DECLARE q STRING DEFAULT ''; DECLARE n INT64; DECLARE m INT64;
-         FROM one_row |> AGGREGATE text_input(&q, id => 'field', submissions => &n,
+         FROM one_row |> SELECT text_input(&q, id => 'field', submissions => &n,
              update => 'submit', clear_on_submit => TRUE) AS chart; {tail}"
         ))
     };
     let copy = |opts: &str| {
         script(&format!(
-            "FROM one_row |> AGGREGATE text_input(&q, id => 'field', {opts}) AS chart"
+            "FROM one_row |> SELECT text_input(&q, id => 'field', {opts}) AS chart"
         ))
     };
     for opts in [
@@ -1564,9 +1569,12 @@ fn text_input_rejects_duplicate_ids_and_multiple_writers() {
 
 #[tokio::test]
 async fn text_input_rejects_a_null_seed_after_binding() {
-    let error = planning_error("DECLARE q STRING DEFAULT 'old';
+    let error = planning_error(
+        "DECLARE q STRING DEFAULT 'old';
         DECLARE seed STRING DEFAULT CAST(NULL AS STRING);
-        FROM one_row |> AGGREGATE text_input(&q, update => 'submit', initial_text => seed) AS chart").await;
+        FROM one_row |> SELECT text_input(&q, update => 'submit', initial_text => seed) AS chart",
+    )
+    .await;
     assert!(error.contains("initial_text must be a non-null"), "{error}");
 }
 
@@ -1591,7 +1599,7 @@ async fn interval_widget_domains_and_steps_must_be_exact() {
 #[tokio::test]
 async fn a_widget_cannot_take_the_self_name() {
     let sql = "DECLARE enabled STRING;
-        FROM one_row |> AGGREGATE text_input(&enabled, id => '.') AS chart";
+        FROM one_row |> SELECT text_input(&enabled, id => '.') AS chart";
     let error = pass::run(&with_imports(sql)).await.unwrap_err().join(" ");
     assert!(error.contains("cannot name a widget"), "{error}");
 }

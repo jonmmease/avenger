@@ -502,9 +502,9 @@ fn call_id(call: &ast::CallExpr) -> Option<String> {
 }
 
 #[derive(Clone, Debug, Default)]
-struct CallOptions {
-    classes: Vec<String>,
-    orient: Option<String>,
+pub(super) struct CallOptions {
+    pub classes: Vec<String>,
+    pub orient: Option<String>,
 }
 
 fn class_names(expr: &datafusion::logical_expr::Expr) -> Option<Vec<String>> {
@@ -1929,7 +1929,11 @@ impl super::Pass<'_> {
     }
 
     /// Validate built-ins before binding positional arguments or targets.
-    fn bind_options(&mut self, component: &Component, call: &ast::CallExpr) -> Option<CallOptions> {
+    pub(super) fn bind_options(
+        &mut self,
+        tool: Option<&str>,
+        call: &ast::CallExpr,
+    ) -> Option<CallOptions> {
         let mut options = CallOptions::default();
         let mut seen = Vec::new();
         let mut complete = true;
@@ -1940,12 +1944,12 @@ impl super::Pass<'_> {
                 continue;
             }
             seen.push(name);
-            if name == "orient" && component.is_tool {
+            if let Some(tool) = tool.filter(|_| name == "orient") {
                 self.report(
                     arg.range(),
                     format!(
                         "Tool {} draws over the plot, so its call takes no `orient`",
-                        component.name
+                        tool
                     ),
                 )
                 .help("remove the `orient`");
@@ -1965,7 +1969,7 @@ impl super::Pass<'_> {
                     }
                 }
                 "id" => {
-                    let noun = component.noun();
+                    let noun = if tool.is_some() { "tool" } else { "component" };
                     let reason = match super::expr::literal_string(&expr) {
                         None => "is a string literal",
                         Some(id) if avenger_chart::valid_scope_id(&id) => continue,
@@ -2233,7 +2237,7 @@ impl super::Pass<'_> {
             self.child_errors(instance, parent, &component);
         }
         let (Some(options), Some(args)) = (
-            self.bind_options(&component, &call),
+            self.bind_options(component.is_tool.then_some(component.name.as_str()), &call),
             self.component_args(&component, &call),
         ) else {
             return Vec::new();

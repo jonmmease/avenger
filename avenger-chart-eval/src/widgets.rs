@@ -163,6 +163,7 @@ pub enum WidgetTarget {
 /// widget of a leaf draws in the leaf's cell.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
+    pub delegated: bool,
     pub occurrence: avenger_chart::resolve::Occurrence,
     pub traversal: usize,
     /// The id of the widget.
@@ -1334,14 +1335,19 @@ pub(crate) fn widgets(
             (None, WidgetTarget::Modes, _) => Text::plain(""),
         };
         let side = crate::guides::side(style);
+        let mut appearance = widget_style(inputs.styles, nodes);
+        if group.delegated {
+            appearance.focus_width = 0.;
+        }
         let evaluated = EvaluatedWidget {
+            delegated: group.delegated,
             occurrence: group.occurrence.clone(),
             traversal: group.traversal,
             id: group.id.clone(),
             target: target.clone(),
             title,
             spec: spec.clone(),
-            style: widget_style(inputs.styles, nodes),
+            style: appearance,
             side,
             leaf: match &place {
                 WidgetPlace::Leaf(leaf) => Some(tree.leaves[*leaf].path.clone()),
