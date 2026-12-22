@@ -28,6 +28,10 @@ impl WidgetControls {
         }
     }
 
+    pub(crate) fn editors_revision(&self) -> u64 {
+        self.editors.revision()
+    }
+
     /// Keep the controls across layout and value changes. On a new definition, keep
     /// interaction state only for the same widget writing to the same target.
     pub(crate) fn set(

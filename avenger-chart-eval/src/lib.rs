@@ -9,8 +9,10 @@
 mod bins;
 mod boxes;
 mod listbox;
+mod text_input;
 pub use boxes::EvaluatedBox;
 pub use listbox::Select;
+pub use text_input::{ShownLine, TextField, TextFieldPaint};
 pub mod change;
 mod convert;
 mod encode;

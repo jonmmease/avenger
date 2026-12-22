@@ -124,10 +124,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.boxes.clear();
                 state.popup = Default::default();
                 state.form = Default::default();
+                state.text_inputs = Default::default();
                 state.reconcile_controls(Vec::new(), scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
                 selections::refocus(state);
                 crate::listbox::reconcile(state, scenes.size(), scenes.time());
+                crate::text_input::reconcile(state, scenes.size(), scenes.time());
                 state.content_size = None;
                 state.min_width = None;
                 state.warnings = vec![avenger_chart_eval::EvalWarning::NotDrawn {
@@ -156,6 +158,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.warnings = evaluated.warnings;
         selections::refocus(state);
         crate::listbox::reconcile(state, scenes.size(), scenes.time());
+        crate::text_input::reconcile(state, scenes.size(), scenes.time());
         scenes.set(
             CHART_SCENE,
             BuiltScene {

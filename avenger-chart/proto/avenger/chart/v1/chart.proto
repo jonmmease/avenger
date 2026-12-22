@@ -645,6 +645,8 @@ message Layout {
   ListBox listbox = 40;
   // A button wraps its visual child. A popup has a second, out-of-flow child.
   Action action = 41;
+  // A controlled single-line text editor.
+  TextInput text_input = 42;
 }
 
 message Action {
@@ -669,6 +671,22 @@ message ListBox {
   string name = 4;
   bool disabled = 5;
   string no_options_label = 6;
+}
+
+// A controlled single-line text editor attached to a Layout box.
+message TextInput {
+  // Single-line text owned by SQL or the host.
+  string value = 1;
+  // Plain text shown when the field is empty.
+  string placeholder = 2;
+  // Publish edits only on Enter when true; otherwise publish each edit.
+  bool submit = 3;
+  // Clear the local draft after Enter when submit is true.
+  bool clear_on_submit = 4;
+  // Focus and select all when added to a focused chart with no focused control.
+  bool autofocus = 5;
+  // Disable editing and keyboard focus.
+  bool disabled = 6;
 }
 
 // A scalar label with an intrinsic size and optional measurement candidates.

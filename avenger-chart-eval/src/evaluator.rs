@@ -307,6 +307,7 @@ pub struct ChartEvaluator {
     asked_width: Option<f32>,
     /// Whether the scene holds the drawings of the widgets.
     draws_widgets: bool,
+    draws_text_inputs: bool,
     /// The image resolver of the host, which loads the tiles of geo plots.
     #[cfg(feature = "geo")]
     resolver: Option<Arc<dyn avenger_image::ImageResolver>>,
@@ -498,6 +499,7 @@ impl ChartEvaluator {
             given: None,
             asked_width: None,
             draws_widgets: true,
+            draws_text_inputs: true,
             #[cfg(feature = "geo")]
             resolver: None,
         })
@@ -533,6 +535,14 @@ impl ChartEvaluator {
     /// rectangles of [`EvaluatedChart::widgets`].
     pub fn set_draws_widgets(&mut self, draws: bool) {
         self.draws_widgets = draws;
+    }
+
+    pub fn set_draws_text_inputs(&mut self, draws: bool) {
+        self.draws_text_inputs = draws;
+    }
+
+    pub fn engine(&self) -> &LabelEngine {
+        &self.engine
     }
 
     /// The style tree of the chart, whose nodes stand for its parts.
@@ -1190,6 +1200,8 @@ impl ChartEvaluator {
         let popup = crate::listbox::open_styles(&self.nodes, &self.tree, &self.cascade, host);
         let boxes = crate::boxes::draw(
             popup.as_ref(),
+            &self.engine,
+            self.draws_text_inputs,
             chart,
             &resolved,
             &prepared.labels,

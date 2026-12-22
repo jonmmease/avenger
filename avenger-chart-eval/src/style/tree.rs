@@ -578,6 +578,9 @@ fn composition(
     if let Some(guide) = &node.guide {
         guide_attribute(tree, plot_node, guide);
     }
+    if matches!(kind, Node::Layout(l) if l.text_input.as_ref().is_some_and(|t| t.disabled)) {
+        tree.set_attribute(plot_node, "disabled", "");
+    }
     nodes.insert(
         path.clone(),
         NodeNodes {

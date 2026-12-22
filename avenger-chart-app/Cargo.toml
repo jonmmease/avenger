@@ -30,6 +30,7 @@ avenger-style = { path = "../avenger-style" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-typst-label = { path = "../avenger-typst-label" }
 avenger-widgets = { path = "../avenger-widgets" }
+unicode-segmentation = "1.12"
 
 [dev-dependencies]
 avenger-format-datetime-d3 = { path = "../avenger-format-datetime-d3" }

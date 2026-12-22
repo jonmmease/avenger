@@ -90,6 +90,7 @@ pub(crate) fn labels(
 pub struct EvaluatedBox {
     pub action: Option<avenger_chart::proto::Action>,
     pub listbox: Option<std::sync::Arc<crate::Select>>,
+    pub text_input: Option<std::sync::Arc<crate::TextField>>,
     pub path: String,
     pub traversal: usize,
     pub order: usize,
@@ -121,6 +122,8 @@ impl EvaluatedBox {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     popup: Option<&crate::listbox::OpenStyles>,
+    engine: &avenger_typst_label::LabelEngine,
+    draws_text_inputs: bool,
     chart: &Chart,
     resolved: &Resolved,
     labels: &Labels,
@@ -273,10 +276,41 @@ pub(crate) fn draw(
             }
             Some(std::sync::Arc::new(select))
         });
-        let component = component.filter(|_| !listbox.as_ref().is_some_and(|l| l.disabled));
+        let text_input = target.and_then(|p| {
+            let input = p.text_input.as_ref()?;
+            let tree = &resolved.tree;
+            let owner = avenger_chart::resolve::Occurrence {
+                id: tree.nodes[item.target?].identity.given_id()?.to_owned(),
+                panel: avenger_chart::resolve::scope_panel(
+                    item.components.iter().copied(),
+                    partition,
+                ),
+            };
+            let inner = [r.x, r.y, r.width, r.height];
+            let in_panel = solution.panel.is_some_and(|panel| order >= panel.layer);
+            let field = crate::TextField::new(
+                owner,
+                input.clone(),
+                rect,
+                inner,
+                &styles[nodes.nodes[path].plot],
+                in_panel,
+            );
+            if draws_text_inputs || (solution.panel.is_some() && !in_panel) {
+                if let Ok(drawn) = field.paint_static(engine) {
+                    marks.extend(drawn.into_iter().map(|mark| (*id, mark)));
+                }
+            }
+            Some(std::sync::Arc::new(field))
+        });
+        let component = component.filter(|_| {
+            !listbox.as_ref().is_some_and(|l| l.disabled)
+                && !text_input.as_ref().is_some_and(|t| t.disabled)
+        });
         boxes.push(EvaluatedBox {
             action,
             listbox,
+            text_input,
             path: path.clone(),
             traversal: item.traversal,
             order,

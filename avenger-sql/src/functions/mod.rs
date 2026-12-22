@@ -50,6 +50,7 @@ pub(crate) mod declaration;
 pub(crate) mod kind;
 pub(crate) mod listbox;
 pub(crate) mod text_box;
+pub(crate) mod text_field;
 pub(crate) mod text_input;
 pub(crate) mod widget;
 

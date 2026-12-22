@@ -433,6 +433,7 @@ pub struct ChartAppState {
     pub(crate) visible: bool,
     pub(crate) popup: crate::listbox::Popup,
     pub(crate) form: crate::surface::Form,
+    pub(crate) text_inputs: crate::text_input::TextInputs,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
     pub(crate) stops: Arc<[crate::focus::Stop]>,
 }
@@ -480,6 +481,7 @@ impl ChartAppState {
             visible: false,
             popup: Default::default(),
             form: Default::default(),
+            text_inputs: Default::default(),
             stops: Arc::default(),
         })
     }

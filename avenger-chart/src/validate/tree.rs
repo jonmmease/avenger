@@ -196,6 +196,33 @@ impl Checker<'_> {
                         ));
                     }
                 }
+                if let Some(input) = &p.text_input {
+                    if !p.interactive()
+                        || p.id.is_empty()
+                        || p.listbox.is_some()
+                        || p.action.is_some()
+                        || !p.children.is_empty()
+                    {
+                        return Err(fail(
+                            path,
+                            "text_input requires an interactive layout with an id and no children, listbox, or action",
+                        ));
+                    }
+                    if input.value.contains(['\r', '\n'])
+                        || input.placeholder.contains(['\r', '\n'])
+                    {
+                        return Err(fail(
+                            path,
+                            "text_input value and placeholder must be single-line strings",
+                        ));
+                    }
+                    if input.clear_on_submit && !input.submit {
+                        return Err(fail(
+                            path,
+                            "text_input clear_on_submit requires submit mode",
+                        ));
+                    }
+                }
                 self.values.partition(&p.partition, path)?;
                 self.values.partition(&p.key_values, path)?;
                 if p.keys.len() != p.key_values.len()
