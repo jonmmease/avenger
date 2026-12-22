@@ -3056,15 +3056,10 @@ impl Pass<'_> {
     /// The [`Definition`] of a Rust-implemented standard-module built-in, carrying its defining
     /// module path so hover and navigation identify it cleanly.
     pub(super) fn builtin_definition(&self, builtin: &standard::StandardBuiltin) -> Definition {
-        let role = if builtin.is_widget() {
-            self.library
-                .widget(builtin.name)
-                .map_or(FunctionRole::Aggregate, |f| f.role())
-        } else {
-            self.library
-                .constructor(builtin.name)
-                .map_or(FunctionRole::Scalar, |f| f.role())
-        };
+        let role = self
+            .library
+            .constructor(builtin.name)
+            .map_or(FunctionRole::Scalar, |f| f.role());
         Definition::Function {
             name: builtin.name.to_string(),
             role,

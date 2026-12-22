@@ -859,7 +859,6 @@ impl Pass<'_> {
         let delivery = actions.is_null().or(own);
         let rows_of = [
             Some(delivery),
-            self.instance_set_rows(&qualifier),
             self.instance_key_rows(&qualifier),
             Some(self.tool_input_rows(&qualifier)),
         ]
@@ -910,56 +909,6 @@ impl Pass<'_> {
             |mut case, (local, bound)| case.when(of(bound), lit(local)),
         );
         case.end().unwrap_or(logged)
-    }
-
-    /// The filter of the rows of the type `set` of a read of the events, when a body of an
-    /// instance writes such rows or reads the events beside such rows of the script: a body
-    /// reads the rows of the variables that its instance binds, and the script reads no row of a
-    /// variable of an instance's own.
-    fn instance_set_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
-        use avenger_chart::events;
-        let writes_rows = |instance: &super::component::Instance| {
-            (instance.definition.as_ref())
-                .map(|c| &c.body)
-                .or(instance.body.as_ref())
-                .is_some_and(|body| {
-                    !super::events::row_variables(&super::component::body_statements(body))
-                        .is_empty()
-                })
-        };
-        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
-        let set = log(events::TYPE).eq(lit(events::types::SET));
-        let list = |names: Vec<String>| {
-            let names = names.into_iter().map(|n| self.event_variable(n)).collect();
-            log(events::VARIABLE).in_list(names, false)
-        };
-        match self.instance {
-            Some(instance) => {
-                let bound: Vec<String> = (self.bindings[instance].iter())
-                    .flat_map(|bindings| bindings.names.iter().map(|(_, bound)| bound.clone()))
-                    .collect();
-                if self.row_variables.is_empty() && !self.instances.iter().any(writes_rows) {
-                    return None;
-                }
-                let own = match bound.is_empty() {
-                    true => lit(false),
-                    false => list(bound),
-                };
-                Some(set.is_not_true().or(own))
-            }
-            // The name of an instance's own variable starts with the instance's id and a dot,
-            // which the name of a variable of the script holds nowhere.
-            None => {
-                use datafusion::functions::string::expr_fn::starts_with;
-                let own = (self.instances.iter())
-                    .filter(|instance| writes_rows(instance))
-                    .map(|instance| {
-                        starts_with(log(events::VARIABLE), lit(format!("{}.", instance.id)))
-                    })
-                    .reduce(Expr::or)?;
-                Some(set.and(own).is_not_true())
-            }
-        }
     }
 
     /// Recipients travel with the input. An event log can cross several

@@ -360,12 +360,6 @@ fn search_ranks_the_entries_and_names_an_alias() {
         .unwrap()
         .iter()
         .any(|r| r["name"] == "avenger.controls.text_input" && r["kind"] == "component"));
-    let (_, value) = json(&here, &["docs", "--family", "widget"]);
-    let widgets: Vec<&str> = (value["results"].as_array().unwrap().iter())
-        .inspect(|r| assert_eq!(r["kind"], "widget", "{value}"))
-        .map(|r| r["name"].as_str().unwrap())
-        .collect();
-    assert!(widgets.is_empty(), "{widgets:?}");
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
     let names: Vec<&str> = (value["results"].as_array().unwrap().iter())
         .map(|r| r["name"].as_str().unwrap())

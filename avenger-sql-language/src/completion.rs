@@ -556,13 +556,7 @@ impl Document {
         let place = before
             .as_ref()
             .and_then(|token| self.model().place_at(token.text_range().start()));
-        let binding = before.as_ref().and_then(|token| {
-            let (_list, function) = self.argument_list(token)?;
-            if function.family == Family::Widget {
-                return Some("ANY");
-            }
-            None
-        });
+        let binding: Option<&str> = None;
         let mut expression = false;
         let mut names = false;
         let mut tables = false;
@@ -1304,12 +1298,6 @@ impl Document {
         if column.eq_ignore_ascii_case("facet") {
             for facet in &analysis.event_facets {
                 field(&facet.id, Some(facet.field_type()));
-            }
-        }
-        // The variables whose `SET`s ask for their rows, after `value`.
-        if column.eq_ignore_ascii_case("value") {
-            for (name, ty) in &analysis.event_variables {
-                field(name, Some(ty.clone()));
             }
         }
         (!marks.is_empty()).then_some(marks)

@@ -60,7 +60,6 @@ impl Kind {
 pub enum FamilyName {
     Googlesql,
     Mark,
-    Widget,
     Component,
     Tool,
     Constructor,
@@ -73,7 +72,6 @@ impl FamilyName {
         match self {
             FamilyName::Googlesql => Family::GoogleSql,
             FamilyName::Mark => Family::Mark,
-            FamilyName::Widget => Family::Widget,
             FamilyName::Component => Family::Component,
             FamilyName::Tool => Family::Tool,
             FamilyName::Constructor => Family::Constructor,
@@ -240,7 +238,7 @@ fn module_page(library: &Library, module: &ModuleReference) -> Page {
     if !module.names.is_empty() {
         let heading = match module.functions.first().map(|f| f.family) {
             Some(Family::Tool) => "Its public tools",
-            Some(Family::Component | Family::Widget) => "Its public components",
+            Some(Family::Component) => "Its public components",
             _ => "Its public functions",
         };
         markdown.push_str(&format!("\n{heading}:\n\n"));
@@ -360,18 +358,15 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
     let (start, rest) = if let Some((function, rest)) = qualified {
         ((function, function.name.clone()), rest)
     } else {
-        let function = library
-            .get(first)
-            .or_else(|| {
-                let controls = library.module("avenger.controls")?;
-                controls.functions.iter().find(|f| {
-                    f.name
-                        .rsplit('.')
-                        .next()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(first))
-                })
+        let function = library.get(first).or_else(|| {
+            let controls = library.module("avenger.controls")?;
+            controls.functions.iter().find(|f| {
+                f.name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(first))
             })
-            .or_else(|| library.widget(first));
+        });
         let root = function
             .map(|f| (f, f.name.clone()))
             .or_else(|| {
@@ -615,7 +610,6 @@ fn entry_kind(entry: &Entry<'_>) -> &'static str {
     let function = entry.function();
     match function.family {
         Family::Mark => "mark",
-        Family::Widget => "widget",
         Family::Component => "component",
         Family::Tool => "tool",
         Family::Composition => "composition",

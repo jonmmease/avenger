@@ -17,18 +17,14 @@ use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_query_graph::chart_graph::{ChartGraph, ChartRun, NextTick};
 use avenger_selection::{Clause, Condition, Focus};
-use datafusion_common::ScalarValue;
 
-/// A document's graph with what its runs read: the clauses and the values that the changes of
+/// A document's graph with what its runs read: the clauses that the changes of
 /// its views wrote, and the latest focus of its views.
 pub struct GraphSession {
     graph: ChartGraph,
     revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
-    /// The values that the widgets set, by the names of their variables.
-    variables: BTreeMap<String, ScalarValue>,
     reads: BTreeSet<String>,
-    variable_reads: BTreeSet<String>,
     /// The latest focus that a view reported, the selection that is about to move there, with
     /// the number of the view.
     focus: Option<(u32, Focus)>,
@@ -40,7 +36,6 @@ pub struct RunInputs {
     graph: ChartGraph,
     revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
-    variables: BTreeMap<String, ScalarValue>,
     focus: Option<Focus>,
 }
 
@@ -52,7 +47,6 @@ pub struct Tick {
     at: Option<Duration>,
     input: bool,
     clauses: BTreeMap<String, Vec<Clause>>,
-    variables: BTreeMap<String, ScalarValue>,
 }
 
 impl GraphSession {
@@ -68,11 +62,9 @@ impl GraphSession {
     pub(crate) fn from_graph(graph: ChartGraph) -> Result<Self, String> {
         Ok(Self {
             reads: graph.reads(),
-            variable_reads: graph.variable_reads(),
             graph,
             revision: 0,
             clauses: BTreeMap::new(),
-            variables: BTreeMap::new(),
             focus: None,
         })
     }
@@ -80,12 +72,6 @@ impl GraphSession {
     /// The names of the selections that the graph's queries read.
     pub fn reads(&self) -> &BTreeSet<String> {
         &self.reads
-    }
-
-    /// The names of the variables that the graph's queries read, directly or through a value
-    /// that the document computes from them.
-    pub fn variable_reads(&self) -> &BTreeSet<String> {
-        &self.variable_reads
     }
 
     /// Whether a query of the graph reads the events of the document, so a page gives the
@@ -151,7 +137,6 @@ impl GraphSession {
             }),
             input,
             clauses: self.clauses.clone(),
-            variables: self.variables.clone(),
         }
     }
 
@@ -244,7 +229,6 @@ impl GraphSession {
             revision: self.revision,
             graph: self.graph.clone(),
             clauses: self.clauses.clone(),
-            variables: self.variables.clone(),
             focus: self.focus().cloned(),
         }
     }
@@ -329,7 +313,7 @@ impl Tick {
                 self.at,
                 self.input,
                 &self.clauses,
-                &self.variables,
+                &BTreeMap::new(),
             )
             .await
             .map_err(RunError::from)
@@ -345,7 +329,7 @@ impl RunInputs {
         let outputs = if self.graph.has_writers() {
             let mut run = self
                 .graph
-                .run_candidate(&self.clauses, &self.variables, self.focus.as_ref())
+                .run_candidate(&self.clauses, &BTreeMap::new(), self.focus.as_ref())
                 .await?;
             let change = ChartChange {
                 selections: run
@@ -362,7 +346,7 @@ impl RunInputs {
             outputs
         } else {
             self.graph
-                .run(&self.clauses, &self.variables, self.focus.as_ref())
+                .run(&self.clauses, &BTreeMap::new(), self.focus.as_ref())
                 .await?
         };
         let charts = outputs
@@ -394,7 +378,7 @@ impl RunInputs {
                 self.graph.warm_focus(focus).await?;
             } else {
                 self.graph
-                    .run(&self.clauses, &self.variables, Some(focus))
+                    .run(&self.clauses, &BTreeMap::new(), Some(focus))
                     .await?;
             }
         }
