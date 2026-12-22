@@ -25,7 +25,7 @@ integrity = "sha512-${digest.toString("base64")}"
   const documentPath = join(project, "apis.av.qmd");
   await writeFile(documentPath, [
     "```{avenger-sql}",
-    "DECLARE enabled INT64 DEFAULT 1;",
+    "DECLARE enabled INT64 DEFAULT 1 WITH STREAM;",
     "DECLARE active BOOL;",
     "SET active = enabled = 1;",
     "IMPORT MODULE avenger.controls.slider;",
@@ -76,7 +76,7 @@ integrity = "sha512-${digest.toString("base64")}"
     "|> AGGREGATE keep_js(encoded(copied(checked(x))), DATE '1970-01-01', b'a', BIGNUMERIC '9007199254740993') AS x",
     "|> EXTEND pair_js(x, active) OVER (ORDER BY x) AS pair",
     "|> EXTEND unpack(pair, active) AS v",
-    "|> AGGREGATE hconcat(slider(&enabled, domain => [0, 1]), mark_symbol(x => x, y => v, size => v * 20.0)) AS chart",
+    "|> AGGREGATE hconcat(slider(enabled, &enabled, domain => [0, 1]), mark_symbol(x => x, y => v, size => v * 20.0)) AS chart",
     "```", "",
   ].join("\n"));
   // ChangeMessage::new(ChartChange::builder().variables([VariableValue::new("enabled", 0_i64)]))
