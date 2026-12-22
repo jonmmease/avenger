@@ -238,7 +238,7 @@ fn a_channel_function_shows_the_options_of_its_channel() {
 fn a_widget_shows_its_target_its_column_and_its_options() {
     let at = |call: &str| {
         let text = format!(
-            "DECLARE f FLOAT64;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {call} AS chart"
+            "DECLARE f FLOAT64;\nIMPORT MODULE avenger.native.slider;\nFROM penguins |> AGGREGATE {call} AS chart"
         );
         let help = help(&text).unwrap();
         let signature = &help.signatures[help.active_signature];

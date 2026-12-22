@@ -9,10 +9,11 @@ At 6 no score qualifies. At 0 the slider clears its filter.
 IMPORT MODULE avenger.controls.slider;
 DECLARE minimum INT64 DEFAULT 3;
 DECLARE picked SELECTION;
-SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
 
 FROM one_row
-|> AGGREGATE slider(&minimum, domain => [0, 6], step => 1, title => 'Minimum score') AS control
+|> AGGREGATE slider(&minimum, domain => [0, 6], step => 1, title => 'Minimum score') AS control;
+
+SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
 ```
 
 ```{avenger-sql}

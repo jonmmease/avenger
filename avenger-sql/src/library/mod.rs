@@ -1836,7 +1836,7 @@ pub struct Library {
     /// The operators, by their names in GoogleSQL's resolved tree, such as `$add`.
     operators: HashMap<String, Function>,
     /// The Rust-implemented widget functions (`slider`, `range_slider`,
-    /// `text_input`), exported by `avenger.controls` and reached only through an import, in
+    /// `text_input`), reached only through an import, in
     /// declaration order.
     widgets: Vec<Function>,
     widget_index: HashMap<String, usize>,
@@ -2011,8 +2011,7 @@ impl Library {
         std::ptr::eq(function, &self.outside)
     }
 
-    /// The Rust-implemented widget named `name`, without regard to case, exported by
-    /// `avenger.controls`.
+    /// The Rust-implemented widget named `name`, without regard to case.
     pub fn widget(&self, name: &str) -> Option<&Function> {
         self.widget_index
             .get(&name.to_ascii_lowercase())
@@ -2026,7 +2025,7 @@ impl Library {
     }
 
     /// The Rust-implemented built-in exported by the standard module `module` under `name`: a
-    /// widget of `avenger.controls` or a tool constructor of `avenger.tools`.
+    /// native widget or a tool constructor of `avenger.tools`.
     pub fn standard_builtin(&self, module: &[String], name: &str) -> Option<&Function> {
         let builtin = standard::builtin_in_module(module, name)?;
         self.widget(builtin.name)
@@ -2096,6 +2095,10 @@ impl Library {
         name: &str,
     ) -> Option<(&str, &str)> {
         let mut matches = self.module_functions().filter_map(|(module, function)| {
+            // A bare name selects the SQL control. Native alternatives require an explicit import.
+            if qualifier.is_none() && module.path == "avenger.native" {
+                return None;
+            }
             let alias = module.path.rsplit('.').next()?;
             let item = function.name.rsplit('.').next()?;
             (qualifier.is_none_or(|q| alias.eq_ignore_ascii_case(q))

@@ -349,9 +349,9 @@ fn search_ranks_the_entries_and_names_an_alias() {
     assert_eq!(
         widgets,
         [
-            "avenger.controls.slider",
             "avenger.controls.range_slider",
             "avenger.controls.text_input",
+            "avenger.native.slider",
         ]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);

@@ -99,7 +99,7 @@ async fn counting() -> (LoadedProject, Arc<Counted>) {
 fn chart_of(y: &str) -> String {
     format!(
         r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE avenger.native.slider;
     {SCALAR}
     CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
     FROM UNNEST([1,2,3]) AS x
@@ -145,7 +145,7 @@ async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
 async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_value() {
     use std::collections::BTreeMap;
     let sql = r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE avenger.native.slider;
     CREATE FUNCTION ahead(xs INT64, step INT64 NOT AGGREGATE) OVER w
         RETURNS INT64 LANGUAGE js AS r"""
           return xs.toArray().map((_, i) => i + Number(step) < xs.length ? xs.get(i + Number(step)) : null);
@@ -172,7 +172,7 @@ async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_v
 async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
     use std::{collections::BTreeMap, sync::atomic::Ordering};
     let sql = r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE avenger.native.slider;
     CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
         'if (x > 8) throw new Error("too large"); return x';
     CREATE TABLE scaled AS (
@@ -282,7 +282,7 @@ async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
     use std::collections::BTreeMap;
     let sql = format!(
         r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE avenger.native.slider;
     IMPORT MODULE host;
     {SCALAR}
     CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
@@ -414,7 +414,7 @@ async fn mixed_graph_requires_two_exact_grants() {
     let p = project(true, true).await;
     let sql = format!(
         r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.controls.slider;
+    IMPORT MODULE avenger.native.slider;
     {SCALAR}
     CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
     FROM UNNEST([1,2,3]) AS x

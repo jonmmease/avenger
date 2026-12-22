@@ -11,7 +11,6 @@ DECLARE metres INT64 DEFAULT 350;
 DECLARE east_west BOOL DEFAULT TRUE;
 DECLARE north_south BOOL DEFAULT TRUE;
 DECLARE radius_cm INT64;
-SET radius_cm = metres * 100;
 
 CREATE AGGREGATE FUNCTION stop_coverage(x INT64, y INT64, radius INT64 NOT AGGREGATE)
 RETURNS ARRAY<STRUCT<points ARRAY<STRUCT<x INT64, y INT64>>>>
@@ -27,10 +26,12 @@ AS FILE 'functions/geometry.wasm';
 
 FROM one_row
 |> AGGREGATE hconcat(
-    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)', width => 250),
+    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)'),
     checkbox(&east_west, label => 'East–west'),
     checkbox(&north_south, label => 'North–south')
-) AS controls
+) AS controls;
+
+SET radius_cm = metres * 100;
 ```
 
 ```{avenger-sql}

@@ -356,7 +356,7 @@ async fn a_widget_can_reach_an_earlier_output_only_through_a_guard() {
     let (_root, project) = project().await;
     let text = "DECLARE picked SELECTION;
         DECLARE least INT64 DEFAULT 1;
-        IMPORT MODULE avenger.controls.slider;
+        IMPORT MODULE avenger.native.slider;
         FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;
         CREATE VIEW v AS (FROM UNNEST([1,2]) AS x |> WHERE picked);
         FROM v;
@@ -468,7 +468,7 @@ async fn writer_graphs_keep_operands_lazy_and_merge_consecutive_contributions() 
 #[tokio::test]
 async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.controls.slider;
+    let text = "IMPORT MODULE avenger.native.slider;
         DECLARE b SELECTION OPTIONS (resolution='global');
         DECLARE least INT64 DEFAULT 1;
         FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS control;
@@ -588,7 +588,7 @@ async fn an_operand_only_table_tracks_an_independent_selection() {
 #[tokio::test]
 async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.controls.slider;
+    let text="IMPORT MODULE avenger.native.slider;
         DECLARE picked SELECTION;
         DECLARE n INT64 DEFAULT 0;
         DECLARE divisor INT64 DEFAULT 1;
@@ -622,7 +622,7 @@ async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
 #[tokio::test]
 async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.controls.slider;
+    let text="IMPORT MODULE avenger.native.slider;
         DECLARE b SELECTION;
         DECLARE n INT64 DEFAULT 1;
         FROM one_row |> AGGREGATE slider(&n,domain => [1,3]) AS widget;
@@ -657,7 +657,7 @@ async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
 #[tokio::test]
 async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.controls.slider;
+    let text = "IMPORT MODULE avenger.native.slider;
         DECLARE b SELECTION;
         DECLARE delta INT64 DEFAULT 1;
         DECLARE sample FLOAT64 DEFAULT 0.0;
@@ -706,7 +706,7 @@ async fn a_volatile_operand_runs_again_on_identical_inputs() {
 #[tokio::test]
 async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
     let (_root, p) = project().await;
-    let text = "IMPORT MODULE avenger.controls.slider;
+    let text = "IMPORT MODULE avenger.native.slider;
         DECLARE b SELECTION OPTIONS (resolution='union');
         DECLARE n INT64 DEFAULT 1;
         FROM one_row |> AGGREGATE slider(&n, domain => [0, 5]) AS control;
@@ -732,7 +732,7 @@ async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
 async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
     let (_root, p) = project().await;
     // A through D in row order. Inspect the input to each histogram.
-    let head = "IMPORT MODULE avenger.controls.slider;
+    let head = "IMPORT MODULE avenger.native.slider;
         DECLARE picked SELECTION OPTIONS (resolution='intersect');
         DECLARE step_no INT64 DEFAULT 0;
         DECLARE upper_mass INT64;
@@ -1662,7 +1662,7 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
 #[tokio::test]
 async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
     let (_root, p) = project().await;
-    let text="IMPORT MODULE avenger.controls.*;
+    let text="IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.checkbox;
     DECLARE minimum INT64 DEFAULT 500;
     DECLARE enabled BOOL DEFAULT TRUE;
     DECLARE unrelated INT64 DEFAULT 1;

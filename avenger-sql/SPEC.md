@@ -397,7 +397,7 @@ FROM penguins
 
 - `avenger.tools`: `tooltip`, `navigate`, `select`, and `crosshair`.
   - `crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
-- `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `playback`.
+- `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, `text_input`, `fps` and `playback`.
   - `playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback] > plot-area` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
 
 ```sql
@@ -655,7 +655,24 @@ A `NULL` array stays `NULL` until the first toggle. Each toggle writes the check
 
 Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
 
-The native widgets `slider` and `range_slider` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
+Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a column, as in `slider(&minimum, score)`, or set `domain` to two finite bounds in ascending order. Equal bounds give a single stop.
+
+```sql
+IMPORT MODULE avenger.controls.slider;
+DECLARE minimum INT64 DEFAULT 3;
+FROM one_row
+|> AGGREGATE slider(&minimum, domain => [0, 6], title => 'Minimum score') AS control
+```
+
+Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.
+
+Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
+
+The title defaults to the variable name. Use `title => ''` to hide it and `readout => FALSE` to hide the number. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]`.
+
+For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)`. The two modules can share a script.
+
+Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -684,7 +701,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 | Control | Variable | Display when the value is NULL |
 |---|---|---|
-| `slider` | Domain type | Thumb at the low end |
+| `slider` | Numeric domain type | Thumb at the low end |
 | `range_slider` | `STRUCT<low T, high T>` for domain type `T` | Thumbs at both ends |
 | `radio` | Item type | No item or the clear item if supplied |
 | `checkboxes` | `ARRAY<T>` of checked items in domain order | No checks |
@@ -693,9 +710,9 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration and specifying `DEFAULT NULL` have the same effect. A refit can move a thumb without assigning a value. Escape during a drag restores the original value, including `NULL`. Text input has separate initialization rules below.
 
 - Give sliders, radio groups and checkbox lists either a column expression to summarize or a `domain`. Checkboxes for a single Boolean and text inputs take neither.
-- Without `domain`, sliders fit the minimum and maximum non-null values of their column. The options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
-- Fit controls over stable input rows. A choice component rejects input that depends on its own target. For sliders, analysis warns about direct filters and filters through a selection written from the target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
-- Native widgets accept `title`, `width`, `orient` and `classes`. Sliders also take `step` and `readout`. A title and a readout take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
+- Without `domain`, the SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
+- Fit controls over stable input rows. The SQL slider and choice components reject input that depends on their own target. For native sliders, analysis warns about direct filters and filters through a selection written from the target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
+- Native widgets accept `title`, `width`, `orient` and `classes`. Native sliders also take `step` and `readout`. A title and a readout take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - Use `id` to style a widget, for example `#mass_control`. An omitted ID is generated in script order, as for a mark.
 - Declare each widget ID once across the script, including its Quarto cells. To control two charts, put one slider in a sidebar or beside the plots in a `vconcat`. Both queries can read the variable it sets.
 - Use `IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)` for a checkbox list. After a user unchecks the last item, the empty array matches no rows. Selecting every known item still excludes unknown items. A radio clear item sets its variable to `NULL`.
@@ -707,14 +724,14 @@ An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration 
 ```sql
 IMPORT MODULE fixture.*;
 DECLARE minimum FLOAT64;
-IMPORT MODULE avenger.controls.slider;
+IMPORT MODULE avenger.native;
 
 FROM penguins
 |> WHERE minimum IS NULL OR body_mass_g >= minimum
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
     y => bill_depth_mm,
-    controls => [slider(&minimum, domain => [2000, 7000])],
+    controls => [native.slider(&minimum, domain => [2000, 7000])],
    ) AS chart
 ```
 
@@ -1037,7 +1054,10 @@ FROM one_row
      coord => canvas(view_box => [100, 24]),
      controls => [
        layout(
-         item(slider(&frame, domain => [0, 100], step => 1), flex_grow => 1),
+         item(
+           slider(&frame, domain => [0, 100], step => 1, title => '', readout => FALSE),
+           flex_grow => 1
+         ),
          text_box(frame, measure_over => [100]),
          gap => 8, align_items => 'center'
        )

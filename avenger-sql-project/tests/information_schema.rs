@@ -130,7 +130,8 @@ async fn the_tables_hold_public_relations_in_their_module() {
             "avenger.stack",
             "avenger.distribution",
             "avenger.tools",
-            "avenger.controls"
+            "avenger.controls",
+            "avenger.native"
         ]
     );
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
@@ -313,6 +314,7 @@ async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
             "avenger.distribution | -",
             "avenger.tools | -",
             "avenger.controls | -",
+            "avenger.native | -",
         ]
     );
     // A routine has its rows in the module that defines it, and not in the prelude that imports it.

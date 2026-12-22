@@ -515,7 +515,7 @@ fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
         dir.path().join("slider.av.sql"),
         "DECLARE bins INT64 DEFAULT 20;
 DECLARE doubled INT64;
-IMPORT MODULE avenger.controls.*;
+IMPORT MODULE avenger.native.slider;
 SET doubled = 2 * bins;
 FROM UNNEST([1]) |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;",
     )
@@ -2667,6 +2667,43 @@ show variables",
     assert_eq!(
         states,
         [(Some(8), None), (Some(4), None), (Some(4), Some(20))]
+    );
+}
+
+#[test]
+fn sql_slider_snaps_from_the_low_end_and_escape_restores_null() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.slider;
+         DECLARE n INT64;
+         FROM one_row |> AGGREGATE slider(&n, domain => [1, 23], step => 3) AS chart",
+        "move 21 28
+down
+move 150 28
+show variable n
+key Escape
+up
+show variable n
+key End
+show variable n
+key ArrowLeft
+show variable n
+key PageDown
+show variable n",
+    );
+    let values = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| v.get("n").expect("slider variable").clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            Value::from(16),
+            Value::Null,
+            Value::from(23),
+            Value::from(22),
+            Value::from(1)
+        ]
     );
 }
 

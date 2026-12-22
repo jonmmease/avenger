@@ -784,7 +784,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("widgets.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.native.slider;\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -901,7 +901,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("beside.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(slider(&bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(slider(&bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -938,7 +938,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
     let document = root.join("sizes.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE slider(&narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE slider(&narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -1128,10 +1128,10 @@ fn widgets_document(defaults: [&str; 5]) -> String {
          DECLARE cyl INT64 DEFAULT {cyl};\n\
          DECLARE by_origin BOOL DEFAULT {by_origin};\n\
          DECLARE widest INT64;\n\
-         IMPORT MODULE avenger.controls.*;\n\
+         IMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n\
          SET widest = power.high - power.low;\n\
          IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
-           slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
+           native.slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
            range_slider(&power, Horsepower, id => 'power'),\n\
            checkboxes(&origins, Origin, id => 'origins'),\n\
            radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
@@ -1422,7 +1422,7 @@ fn a_cell_fails_only_for_the_errors_of_its_part() {
 fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
     let (_directory, root) = project();
     let cells = [
-        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart",
+        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.native.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart",
         "SET least = 150;\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> WHERE Horsepower >= least |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",

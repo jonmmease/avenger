@@ -139,7 +139,7 @@ fn avengers_functions_and_their_enum_values() {
 #[test]
 fn a_widget_and_its_target() {
     let text = "DECLARE picks FLOAT64;\n\
-                IMPORT MODULE avenger.controls.*;\n\
+                IMPORT MODULE avenger.native.slider;\n\
                 FROM penguins |> AGGREGATE slider(&picks, body_mass_g, \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);

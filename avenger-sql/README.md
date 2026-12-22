@@ -231,7 +231,24 @@ A `NULL` array stays `NULL` until the first toggle. Each toggle writes the check
 
 Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
 
-The native widgets `slider` and `range_slider` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
+Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a column, as in `slider(&minimum, score)`, or set `domain` to two finite bounds in ascending order. Equal bounds give a single stop.
+
+```sql
+IMPORT MODULE avenger.controls.slider;
+DECLARE minimum INT64 DEFAULT 3;
+FROM one_row
+|> AGGREGATE slider(&minimum, domain => [0, 6], title => 'Minimum score') AS control
+```
+
+Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.
+
+Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
+
+The title defaults to the variable name. Use `title => ''` to hide it and `readout => FALSE` to hide the number. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]`.
+
+For dates, timestamps, scale fitting options or a formatted readout, use `IMPORT MODULE avenger.native;` and call `native.slider(...)`. The two modules can share a script.
+
+Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -258,7 +275,7 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 
 [Two independent filters in a Quarto report](../examples/selection-set/reports/filters.av.qmd) shows how to combine a range with a category list.
 
-- Without `domain`, sliders fit the minimum and maximum non-null values of their column. The options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A list specifies an explicit domain. Use `domain(summary => ...)` to fit a slider to constants.
+- Without `domain`, the SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. For `native.slider` and `range_slider`, the options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A list specifies an explicit domain. Use `domain(summary => ...)` to fit a slider to constants.
 - Each variable has a single writer. A typed variable used by a slider, range slider, radio group, checkbox list or checkbox can start at `NULL`. A widget displays its initial state without assigning a value. For checkbox lists `NULL` and the empty list look alike, but a filter using `IN UNNEST` can distinguish them.
 - [Widget options and types](SPEC.md#widgets) covers domains, clearing filters and combining selection writers.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.
