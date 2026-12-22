@@ -668,7 +668,7 @@ message ListBox {
   string value_label = 3;
   string name = 4;
   bool disabled = 5;
-  string empty_label = 6;
+  string no_options_label = 6;
 }
 
 // A scalar label with an intrinsic size and optional measurement candidates.

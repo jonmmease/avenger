@@ -16,7 +16,10 @@ fn is_avenger(name: &str) -> bool {
     // The geometry functions are avenger's: GoogleSQL's functions of their names take GEOGRAPHY.
     name.chars().any(|c| c.is_ascii_lowercase())
         || name.starts_with("ST_")
-        || name == "ARGUMENT_TITLE"
+        || matches!(
+            name,
+            "ARGUMENT_TITLE" | "COLOR_HEX" | "COLOR_TO_HSV" | "COLOR_FROM_HSV"
+        )
 }
 
 #[test]

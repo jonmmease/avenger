@@ -37,11 +37,13 @@ pub fn combine(
         .collect::<Result<Vec<_>>>()?;
     for value in values {
         let array: ArrayRef = value.into_array(rows)?;
-        charts.push(super::item::children(spec, &array, None)?);
+        charts.push(super::item::children(spec, &array, None)?.into_iter());
     }
     let mut builder = BinaryViewBuilder::with_capacity(rows);
     for row in 0..rows {
-        let children: Vec<Child> = (charts.iter()).map(|column| column[row].clone()).collect();
+        let children: Vec<Child> = (charts.iter_mut())
+            .map(|column| column.next().expect("one child per row"))
+            .collect();
         let chart = spec
             .compose_row(
                 children,
@@ -50,8 +52,7 @@ pub fn combine(
                 keys.iter().map(|k| k.slice(row, 1)).collect(),
             )
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
-        let bytes = chart
-            .to_bytes()
+        let bytes = super::intermediate::encode(chart)
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
         builder.append_value(bytes);
     }

@@ -86,7 +86,9 @@ use crate::{
 };
 
 mod blocked;
+mod empty;
 mod streams;
+mod tuples;
 mod writers;
 pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
@@ -752,6 +754,19 @@ enum Auxiliary {
 }
 
 impl Value {
+    /// A tuple assignment occupies adjacent slots. Both optimizations must
+    /// agree on its boundaries so no one output can be cached on its own.
+    fn statements(values: &[Self]) -> impl Iterator<Item = (usize, &[Self])> {
+        let mut start = 0;
+        values
+            .chunk_by(|a, b| a.schedule.is_some() && a.schedule == b.schedule)
+            .map(move |group| {
+                let position = start;
+                start += group.len();
+                (position, group)
+            })
+    }
+
     /// The value in a message: the value of its variable, or the option of its statement.
     fn label(&self) -> String {
         match self.auxiliary {
@@ -1024,6 +1039,9 @@ pub struct ChartGraph {
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
     variables: Vec<ChartVariable>,
+    /// One execution plan per eligible multi-target SET, keyed by its first value.
+    tuples: Arc<BTreeMap<usize, tuples::Tuple>>,
+    empty: Arc<BTreeMap<usize, empty::Empty>>,
     values: Vec<Value>,
     /// The temporary tables with a schedule, in the order of their statements.
     tables: Vec<Table>,
@@ -1163,6 +1181,8 @@ impl ChartGraph {
             charts,
             selections,
             variables: Vec::new(),
+            tuples: Arc::default(),
+            empty: Arc::default(),
             values: Vec::new(),
             tables: Vec::new(),
             params,
@@ -1292,6 +1312,8 @@ impl ChartGraph {
             });
             plans.push(plan);
         }
+        self.empty = Arc::new(empty::compile(&self.values));
+        self.tuples = Arc::new(tuples::compile(&self.values, store, state)?);
         self.variables = variables;
         self.bind_streams();
         Ok(self)
@@ -2135,6 +2157,8 @@ impl ChartGraph {
             charts,
             selections,
             variables,
+            empty: Arc::new(empty::compile(&values)),
+            tuples: Arc::new(tuples::compile(&values, &store, state)?),
             values,
             tables: scheduled,
             params: ParamValues::Map(HashMap::new()),
@@ -3177,19 +3201,40 @@ impl ChartGraph {
                 };
                 // All output graphs of one SET see the same CURRENT_TIMESTAMP().
                 let statement_time = (group.len() > 1).then(Utc::now);
-                let mut next = Vec::with_capacity(end - position);
-                for position in position..end {
-                    let seeded = handoff
-                        .as_ref()
-                        .and_then(|d| d.values.get(&self.values[position].placeholder));
-                    next.push(match seeded {
-                        Some(v) => v.clone(),
-                        None => {
-                            self.computed(position, &params, &selections, statement_time)
-                                .await?
-                        }
-                    });
-                }
+                let tuple = self.tuples.get(&position).filter(|_| {
+                    !handoff.as_ref().is_some_and(|d| {
+                        group.iter().any(|v| d.values.contains_key(&v.placeholder))
+                    })
+                });
+                let empty = read
+                    .as_ref()
+                    .and_then(|binding| self.empty.get(&position)?.result(binding));
+                let next = if let Some(tuple) = tuple {
+                    let inputs = Self::statement_inputs(&tuple.graph, &params, &selections);
+                    let run = crate::run::run(&tuple.graph, &inputs, statement_time).await?;
+                    tuple.values(&run.batches[0])?
+                } else {
+                    let mut next = Vec::with_capacity(end - position);
+                    for position in position..end {
+                        let seeded = handoff
+                            .as_ref()
+                            .and_then(|d| d.values.get(&self.values[position].placeholder));
+                        let cached = seeded.or_else(|| empty.and_then(|entry| entry.get()));
+                        let result = if let Some(value) = cached {
+                            value.clone()
+                        } else {
+                            let value = self
+                                .computed(position, &params, &selections, statement_time)
+                                .await?;
+                            if let Some(entry) = empty.filter(|_| value.size() <= 64 * 1024) {
+                                let _ = entry.set(value.clone());
+                            }
+                            value
+                        };
+                        next.push(result);
+                    }
+                    next
+                };
                 let mut assigned = Vec::with_capacity(next.len());
                 for (value, next) in group.iter().zip(next) {
                     let was = params.insert(value.placeholder.clone(), next.clone().into());
@@ -4506,6 +4551,7 @@ impl ChartGraph {
     /// The query graphs of charts, computed values and held tables.
     fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
         (self.graph.iter())
+            .chain(self.tuples.values().map(|tuple| &tuple.graph))
             .chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
             .chain(self.tables.iter().filter_map(|t| t.graph.as_ref()))
     }

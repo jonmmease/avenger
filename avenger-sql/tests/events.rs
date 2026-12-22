@@ -54,6 +54,7 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "instance Int64",
             "focused Utf8",
             "variable Utf8",
+            "popup_session Utf8",
         ]
     );
     // The path is the table's whatever the case of its names, and behind a range variable.

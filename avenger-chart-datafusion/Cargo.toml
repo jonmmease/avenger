@@ -7,6 +7,7 @@ description = "The DataFusion functions that build avenger charts, the aggregate
 readme = "README.md"
 
 [dependencies]
+tokio = { workspace = true, features = ["rt"] }
 avenger-style = { path = "../avenger-style" }
 arrow = { workspace = true }
 avenger-chart = { path = "../avenger-chart", features = ["functions"] }

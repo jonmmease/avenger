@@ -206,8 +206,7 @@ impl Accumulator for WidgetAccumulator {
         };
         let chart = (template.chart(values, super::FORMAT_SYNTAXES))
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
-        let bytes = chart
-            .to_bytes()
+        let bytes = super::intermediate::encode(chart)
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
         Ok(ScalarValue::BinaryView(Some(bytes.to_vec())))
     }

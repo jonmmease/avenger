@@ -161,7 +161,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "value_label",
             "name",
             "disabled",
-            "empty_label",
+            "no_options_label",
         ],
     ),
     ("ListOption", &["token", "label", "group", "disabled"]),

@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use avenger_chart_datafusion::functions::simple_filter;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::bind_selections;
 use datafusion::{
@@ -72,10 +73,27 @@ impl Binding {
         let mut early = BTreeSet::new();
         let mut prepares = true;
         plan.apply_with_subqueries(|op| {
+            let schema = std::cell::LazyCell::new(|| {
+                datafusion::logical_expr::utils::merge_schema(&op.inputs())
+            });
             op.apply_expressions(|expr| {
                 expr.apply(|expr| {
                     if rewrites(expr) {
                         placeholders(expr, &mut early);
+                    } else if let Expr::BinaryExpr(binary) = expr {
+                        use datafusion::logical_expr::Operator;
+                        if matches!(binary.op, Operator::And | Operator::Or)
+                            && !expr.column_refs().is_empty()
+                            && !simple_filter(expr, &schema)
+                        {
+                            let mut terms = Vec::new();
+                            flatten_chain(expr, binary.op, &mut terms);
+                            for term in terms {
+                                if term.column_refs().is_empty() {
+                                    placeholders(term, &mut early);
+                                }
+                            }
+                        }
                     }
                     for constant in (avenger_sql_wasm_functions::constant_arguments(expr).iter())
                         .chain(&avenger_sql_js_functions::constant_arguments(expr))
@@ -94,6 +112,21 @@ impl Binding {
         })?;
         early.retain(|id| params.contains(id));
         Ok(Self { early, prepares })
+    }
+}
+
+/// Flattens a nested chain of `op` (`And` or `Or`) into its operands.
+fn flatten_chain<'a>(
+    expr: &'a Expr,
+    op: datafusion::logical_expr::Operator,
+    out: &mut Vec<&'a Expr>,
+) {
+    match expr {
+        Expr::BinaryExpr(binary) if binary.op == op => {
+            flatten_chain(&binary.left, op, out);
+            flatten_chain(&binary.right, op, out);
+        }
+        other => out.push(other),
     }
 }
 

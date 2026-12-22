@@ -1151,6 +1151,115 @@ async fn baked_variable(text: &str) -> (datafusion::prelude::SessionContext, Log
     (runner, decoded)
 }
 
+/// A run may supply a mark's row filter, but must still configure the
+/// template and order. Guarded, fallible filters wait for their guard.
+#[tokio::test]
+async fn only_simple_mark_filters_can_bind_before_the_variable() {
+    use avenger_chart_datafusion::functions::MarkInstance;
+    use datafusion::{
+        arrow::datatypes::Int64Type,
+        common::{tree_node::TreeNode, ParamValues, ScalarValue},
+        logical_expr::Expr,
+    };
+
+    fn assert_bound(plan: &LogicalPlan, binds: bool) {
+        let mut marks = Vec::new();
+        plan.apply_with_subqueries(|node| {
+            node.apply_expressions(|expr| {
+                expr.apply(|expr| {
+                    if let Expr::AggregateFunction(call) = expr {
+                        if call.func.name() == "mark_symbol" {
+                            marks.push(call.func.inner().is::<MarkInstance>());
+                        }
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })
+            })
+        })
+        .unwrap();
+        assert_eq!(marks, [binds], "{}", plan.display_indent());
+    }
+
+    // The analyzer inserts casts for these two column/variable pairs.
+    for (sql, value) in [
+        (
+            "DECLARE k FLOAT64 DEFAULT 1.5;
+          FROM UNNEST([1, 2]) AS i |> AGGREGATE mark_symbol(x => i WHERE i <= k) AS chart",
+            ScalarValue::from(1.5),
+        ),
+        (
+            "DECLARE k STRING DEFAULT 'Adelie';
+          FROM penguins |> AGGREGATE mark_symbol(x => species WHERE species = k) AS chart",
+            ScalarValue::Utf8View(Some("Adelie".into())),
+        ),
+    ] {
+        let (runner, plan) = baked_variable(sql).await;
+        assert_bound(&plan, true);
+        for (key, empty) in [
+            (ScalarValue::try_from(&value.data_type()).unwrap(), true),
+            (value, false),
+        ] {
+            let params = ParamValues::from(vec![("__var_k", key)]);
+            let bound = plan.clone().with_param_values(params).unwrap();
+            let rendered = chart(DataFrame::new(runner.state(), bound)).await;
+            assert_eq!(rendered.tables()[0].num_rows() == 0, empty, "{sql}");
+        }
+    }
+
+    // Expected x values for k = 0, 1 and 2. None denotes a cast error.
+    let one = Some(&[0_i64][..]);
+    let asc = Some(&[0_i64, 1][..]);
+    let desc = Some(&[1_i64, 0][..]);
+    for (tail, binds, expected) in [
+        (
+            "WHERE i <= k AND k IS NOT NULL ORDER BY i DESC",
+            true,
+            [one, desc, desc],
+        ),
+        (
+            "WHERE i IS DISTINCT FROM k ORDER BY i",
+            true,
+            [Some(&[1][..]), one, asc],
+        ),
+        (
+            ", fill => IF(k > 1, 'red', 'blue') WHERE i <= k ORDER BY i",
+            false,
+            [one, asc, asc],
+        ),
+        (
+            "WHERE i <= k ORDER BY IF(k > 1, i, -i)",
+            false,
+            [one, desc, asc],
+        ),
+        (
+            "WHERE k > 0 AND CAST(s AS INT64) > 0",
+            false,
+            [Some(&[][..]), None, None],
+        ),
+    ] {
+        let sql = format!(
+            "DECLARE k INT64 DEFAULT 0;
+            FROM UNNEST(['1', 'bad']) AS s WITH OFFSET AS i
+            |> AGGREGATE mark_symbol(x => i, y => i {tail}) AS chart"
+        );
+        let (runner, plan) = baked_variable(&sql).await;
+        assert_bound(&plan, binds);
+        for (k, want) in (0_i64..).zip(expected) {
+            let params = ParamValues::from(vec![("__var_k", ScalarValue::from(k))]);
+            let bound = plan.clone().with_param_values(params).unwrap();
+            let frame = DataFrame::new(runner.state(), bound);
+            let Some(ids) = want else {
+                let err = frame.collect().await.unwrap_err().to_string();
+                assert!(err.contains("bad"), "{err}");
+                continue;
+            };
+            let rendered = chart(frame).await;
+            let xs = rendered.tables()[0].column(0).as_primitive::<Int64Type>();
+            assert_eq!(xs.values().as_ref(), ids, "{tail} at {k}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn statistics_rebind_the_position() {
     use datafusion::common::{ParamValues, ScalarValue};

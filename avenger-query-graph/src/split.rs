@@ -35,6 +35,15 @@ pub(crate) fn split_filters(plan: LogicalPlan) -> Result<LogicalPlan> {
             let mut conjuncts = (conjuncts.into_iter())
                 .map(|expr| Ok((Reads::of_expr(&expr, &schema)?, expr)))
                 .collect::<Result<Vec<_>>>()?;
+            // Keep a parameter guard with a fallible expression until the
+            // optimizer can fold the guard, even across a potential cut.
+            if conjuncts
+                .iter()
+                .any(|(reads, e)| !reads.params.is_empty() && e.column_refs().is_empty())
+                && !avenger_chart_datafusion::functions::simple_filter(&filter.predicate, &schema)
+            {
+                return Ok(Transformed::no(LogicalPlan::Filter(filter)));
+            }
             conjuncts.sort_by_key(|(reads, _)| (reads.volatile, reads.count()));
             let mut groups: Vec<(Reads, Vec<_>)> = Vec::new();
             for (reads, expr) in conjuncts {

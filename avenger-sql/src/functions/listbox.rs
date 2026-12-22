@@ -106,7 +106,7 @@ fn build(args: &[ArrayRef], i: usize) -> Result<avenger_chart::proto::ListBoxBui
     }
     Ok(menu
         .value_label(text(fallback, i)?)
-        .empty_label(if empty.is_null(i) {
+        .no_options_label(if empty.is_null(i) {
             "No options".into()
         } else {
             text(empty, i)?
@@ -145,7 +145,7 @@ impl ScalarUDFImpl for ListView {
                 .listbox(menu);
             let bytes = Chart::builder(trigger)
                 .build()
-                .and_then(|chart| chart.to_bytes())
+                .and_then(avenger_chart_datafusion::functions::intermediate::encode)
                 .map_err(|e| plan_datafusion_err!("listbox: {e}"))?;
             out.append_value(bytes);
         }

@@ -24,7 +24,7 @@ use datafusion::{
 
 use avenger_chart::chart_field;
 use avenger_chart::functions::{Arg, ArgError, ChannelArg, Conditional, Kind, Mark, Reason, COORD};
-use avenger_chart_datafusion::functions::MarkInstance;
+use avenger_chart_datafusion::functions::{simple_filter, MarkInstance};
 use prost::Message;
 
 /// The documentation section of the mark functions.
@@ -154,11 +154,15 @@ impl AggregateUDFImpl for MarkDeclaration {
     }
 }
 
-/// The call `call` of the mark `spec`, bound to an instance that takes only its columns, or the
-/// call as it is while it holds a variable that no run bound.
+/// Bind the template as soon as its configuration is known. Simple row
+/// filters can still read variables when the bound aggregate runs.
 fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext) -> Result<Expr> {
     let name = spec.name;
-    if super::unbound(&call.params) {
+    if super::unbound_arguments(&call.params)
+        || call.params.filter.as_deref().is_some_and(|filter| {
+            super::holds_variable(filter) && !simple_filter(filter, context.schema())
+        })
+    {
         return Ok(Expr::AggregateFunction(call));
     }
     let params = call.params;

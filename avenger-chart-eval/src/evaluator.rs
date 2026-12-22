@@ -1355,8 +1355,10 @@ impl ChartEvaluator {
                 (name, value)
             })
             .collect();
-        let new_resolved = chart.resolve();
-        let old_resolved = self.chart.resolve();
+        // Refitting a chart with no moved views or selections needs neither
+        // tree. Resolve each at most once if a carried value needs it.
+        let new_resolved = std::cell::LazyCell::new(|| chart.resolve());
+        let old_resolved = std::cell::LazyCell::new(|| self.chart.resolve());
         let mut views = BTreeMap::new();
         let mut carried = BTreeMap::new();
         for (index, identity) in identities.iter().enumerate() {
@@ -1371,25 +1373,22 @@ impl ChartEvaluator {
             if self.kinds[old_index] != kinds[index] {
                 continue;
             }
-            let group = &new_resolved.scales[index];
-            // A view stands for the new scale when the new scale scales the same values: a plot
-            // of the same structure that scales other fields starts at its fit.
-            let viewable = Self::viewable(group, kinds[index])
-                && state::same_values(&old_resolved, old_index, &new_resolved, index);
-            if let (true, true, Some(view)) = (
-                options.keeps_views(),
-                viewable,
-                self.state.views.get(&old_index),
-            ) {
-                if view.moved() {
+            if let Some(view) = self.state.views.get(&old_index) {
+                // Only carry a moved view across compatible fields.
+                if options.keeps_views()
+                    && view.moved()
+                    && Self::viewable(&new_resolved.scales[index], kinds[index])
+                    && state::same_values(&old_resolved, old_index, &new_resolved, index)
+                {
                     views.insert(index, view.clone());
                 }
             }
             let fit = options.scale_fit(identity);
-            if fit == Fit::Refit
-                || state::selection_domain(&group.spec)
-                || state::explicit_domain(&group.spec)
-            {
+            if fit == Fit::Refit {
+                continue;
+            }
+            let group = &new_resolved.scales[index];
+            if state::selection_domain(&group.spec) || state::explicit_domain(&group.spec) {
                 continue;
             }
             // The fit carries the scale of the old chart as it was last prepared, or the scale
@@ -1411,10 +1410,10 @@ impl ChartEvaluator {
         let states = carry_states(
             &self.state.selections,
             states,
-            &old_resolved,
-            &new_resolved,
+            || (clause_owners(&old_resolved), clause_owners(&new_resolved)),
             options,
         );
+        drop(old_resolved);
         drop(new_resolved);
         // An equal style tree keeps the computed styles, which the same cascade computed.
         if tree != self.tree {
@@ -2223,39 +2222,31 @@ fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
         .collect()
 }
 
-/// The states of the selections of a new chart, whose models are `new`, by `options`, from the
-/// states `states` of the old chart, whose models are `old`, and the initial states `initial` of
-/// the new chart. A clause of a selection that is not global carries unless its owner was a plot,
+/// Carry selection states across chart updates. Resolve owner IDs only for retained local
+/// clauses. A clause of a selection that is not global carries unless its owner was a plot,
 /// a layer, a node, or a widget of the old chart and is none of the new chart, which could not
 /// draw or clear it. So the clause of an owner outside both charts carries, such as the clause of
 /// another chart of a document, which a host set.
 fn carry_states(
     states: &BTreeMap<String, SelectionState>,
     initial: BTreeMap<String, SelectionState>,
-    old: &Resolved,
-    new: &Resolved,
+    owners: impl FnOnce() -> (BTreeSet<String>, BTreeSet<String>),
     options: &UpdateOptions,
 ) -> BTreeMap<String, SelectionState> {
-    let (old, new) = (clause_owners(old), clause_owners(new));
-    let names: BTreeSet<String> = states.keys().chain(initial.keys()).cloned().collect();
-    let mut carried = BTreeMap::new();
-    for name in names {
-        let state = match (options.carry_for(&name), states.get(&name)) {
-            (Carry::Keep, Some(kept)) => {
-                let global = kept.resolution == avenger_selection::Resolution::Global;
-                let mut kept = kept.clone();
-                if !global {
-                    (kept.clauses).retain(|clause| {
-                        !old.contains(&clause.owner) || new.contains(&clause.owner)
-                    });
-                }
-                Some(kept)
-            }
-            (Carry::Keep, None) | (Carry::Reset, _) => initial.get(&name).cloned(),
-        };
-        if let Some(state) = state {
-            carried.insert(name, state);
+    let owners = std::cell::LazyCell::new(owners);
+    let mut carried = initial;
+    for (name, state) in states {
+        if matches!(options.carry_for(name), Carry::Reset) {
+            continue;
         }
+        let mut kept = state.clone();
+        if kept.resolution != avenger_selection::Resolution::Global {
+            kept.clauses.retain(|clause| {
+                let (old, new) = &*owners;
+                !old.contains(&clause.owner) || new.contains(&clause.owner)
+            });
+        }
+        carried.insert(name.clone(), kept);
     }
     carried
 }
