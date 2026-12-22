@@ -4734,10 +4734,13 @@ impl Pass<'_> {
                         };
                         let Some(binding) = self.select_fields(
                             selector,
+                            &param.name,
+                            &table.name,
                             &table.rows,
                             &mut evidence,
                             &function.generics,
                             expr,
+                            range,
                         ) else {
                             invalid_selector = true;
                             continue;

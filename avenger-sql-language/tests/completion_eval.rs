@@ -231,7 +231,7 @@ fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
         Ty::Calendar => "INTERVAL 1 MONTH".to_string(),
         Ty::Fixed | Ty::Interval => "INTERVAL 1 DAY".to_string(),
         Ty::Array(element) => format!("[{}]", literal(element, vars)),
-        Ty::Struct(fields) => {
+        Ty::Struct(fields) | Ty::OpenStruct(fields) => {
             let fields: Vec<String> = (fields.iter())
                 .map(|(name, ty)| format!("{} AS {name}", literal(ty, vars)))
                 .collect();

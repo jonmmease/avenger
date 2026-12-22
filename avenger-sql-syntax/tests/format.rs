@@ -419,3 +419,25 @@ FROM src
     assert!(parsed.ok(), "{:?}", parsed.diagnostics());
     assert_eq!(format(sql, Role::Script), sql);
 }
+
+#[test]
+fn dotted_pipe_set_and_open_struct_bounds_format_unchanged() {
+    let sql = "\
+CREATE TABLE FUNCTION integrate_pos(
+    src ANY TABLE,
+    step FLOAT64,
+    pos COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT pos,
+    vel COLUMN<STRUCT<...>> OF src DEFAULT vel,
+    keys COLUMNS OF src DEFAULT [a, b],
+) AS (
+    FROM src
+    |> SET
+        COLUMN(pos).x = pos.x + vel.x * step,
+        COLUMN(pos).y = pos.y + vel.y * step,
+        ship.pos.x = ship.pos.x + 1,
+);
+";
+    let parsed = avenger_sql_syntax::parse(sql);
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics());
+    assert_eq!(format(sql, Role::Script), sql);
+}

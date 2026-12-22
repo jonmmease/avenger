@@ -360,9 +360,13 @@ TypeParams =
 ArrayType =
   'array' '<' Type '>'
 
-/// `STRUCT<[name] type, ...>`
+/// `STRUCT<[name] type, ...>` or open bound `STRUCT<name type, ...>`
 StructType =
-  'struct' '<' (StructField (',' StructField)* ','?)? '>'
+  'struct' '<' ((StructField (',' StructField)* (',' StructRest)? ','?) | StructRest)? '>'
+
+/// Trailing `...` of an open struct bound.
+StructRest =
+  '.' '.' '.'
 
 /// `[name] type`
 StructField =
@@ -789,9 +793,13 @@ WindowClause =
 NamedWindow =
   Name 'as' (NameRef | WindowSpec)
 
-/// `column = value`
+/// `column[.field ...] = value`
 Assignment =
-  (NameRef | ColumnAlias) '=' Expr
+  (NameRef | ColumnAlias) FieldPath? '=' Expr
+
+/// `.field[.subfield ...]`
+FieldPath =
+  ('.' NameRef)*
 
 /// `column [AS] name`
 RenameItem =

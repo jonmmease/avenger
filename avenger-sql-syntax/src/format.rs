@@ -239,6 +239,9 @@ fn parent_kind_of(token: &SyntaxToken, level: usize) -> Option<SyntaxKind> {
 fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     let (p, n) = (prev.kind(), next.kind());
     let (pp, np) = (parent_kind(prev), parent_kind(next));
+    if p == K::COMMA && np == Some(K::STRUCT_REST) {
+        return true;
+    }
     if matches!(
         n,
         K::COMMA | K::SEMICOLON | K::R_PAREN | K::R_BRACK | K::DOT

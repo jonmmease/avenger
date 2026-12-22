@@ -1594,9 +1594,9 @@ FROM sales |> CALL summarize(units, [region, month]);
 FROM summarize(keys => [region], measure => units, src => TABLE sales);
 ```
 
-A pipe binds the first table parameter. In either call, positional arguments precede named arguments. A selector takes an unqualified identifier from the named relation. `COLUMNS` also accepts a list of identifiers, in order, with no repetitions. The optional type applies to each read. It leaves the source columns unchanged.
+A pipe binds the first table parameter. In either call, positional arguments precede named arguments. A selector takes an unqualified identifier from the named relation. `COLUMNS` also accepts a list of identifiers, in order, with no repetitions. A `COLUMN` selector accepts `DEFAULT <column>` to bind an omitted argument to a column of that name on the source table, and `COLUMNS` accepts `DEFAULT []` or `DEFAULT [col1, col2, ...]`. The optional type applies to each read. It leaves the source columns unchanged. A selector type may also use an open struct bound `STRUCT<field TYPE, ...>` (or `STRUCT<...>` for any struct) matching any `STRUCT` column (including a `CREATE TYPE` structural alias) that contains at least those named fields; reads and dotted `SET` assignments in the body are restricted to the declared bound fields while extra fields on the caller's struct are preserved.
 
-Use `measure` or `COLUMN(measure)` to read the selected field. Caller column names are unavailable in the body, even when qualified as `src.measure`. Use `src.*` to forward the whole row. A name the body introduces, as in `SELECT measure AS amount`, is available by name in later operators. Selector parameters take precedence over local names. Use a distinct alias for a local column. `keys` or `COLUMNS(keys)` expands in `SELECT`, `GROUP BY`, `PARTITION BY` and `ORDER BY`. An empty list contributes no keys. Use the explicit spelling in `USING`, `SELECT * EXCEPT`, `SELECT * REPLACE`, pipe `SET`, pipe `DROP`, pipe `RENAME` and the `IN` list of an `UNPIVOT`: bare names in those positions refer only to columns the body introduced. `DROP` and `UNPIVOT` take both `COLUMN(k)` and `COLUMNS(ks)`; `SET`, `RENAME` and `REPLACE` take `COLUMN(k)` only. The right side of `RENAME` takes a name or `COLUMN(out)`. In `UNPIVOT`, an unlabeled selector column takes the caller's column name as its label, and a label after `COLUMNS(ks)` is an error. Assigning or replacing through a typed selector coerces the value to that type. Join two different table arguments with `ON` and a selector for each side. A selector follows a direct read through a rename, and a column changed through its selector in `SET`, `REPLACE` or `RENAME` stays the column of that selector for later operators. Dropping it and creating a new field with the same name makes the selector invalid.
+Use `measure` or `COLUMN(measure)` to read the selected field, and `measure.x` or `COLUMN(measure).x` to read fields of a struct selector. Caller column names are unavailable in the body, even when qualified as `src.measure`. Use `src.*` to forward the whole row. A name the body introduces, as in `SELECT measure AS amount`, is available by name in later operators. Selector parameters take precedence over local names. Use a distinct alias for a local column. `keys` or `COLUMNS(keys)` expands in `SELECT`, `GROUP BY`, `PARTITION BY` and `ORDER BY`. An empty list contributes no keys. Use the explicit spelling in `USING`, `SELECT * EXCEPT`, `SELECT * REPLACE`, pipe `SET`, pipe `DROP`, pipe `RENAME` and the `IN` list of an `UNPIVOT`: bare names in those positions refer only to columns the body introduced. `DROP` and `UNPIVOT` take both `COLUMN(k)` and `COLUMNS(ks)`; `SET`, `RENAME` and `REPLACE` take `COLUMN(k)` only. Pipe `SET` also supports dotted field assignments on struct columns and struct selectors, as in `|> SET pos.x = pos.x + 1, pos.y = pos.y + 1` or `|> SET COLUMN(pos).x = pos.x + vel.x * step` (including nested paths such as `COLUMN(ship).pos.x`), grouping updates to the same column into a single `REPLACE_FIELDS` call. The right side of `RENAME` takes a name or `COLUMN(out)`. In `UNPIVOT`, an unlabeled selector column takes the caller's column name as its label, and a label after `COLUMNS(ks)` is an error. Assigning or replacing through a typed selector coerces the value to that type. Join two different table arguments with `ON` and a selector for each side. A selector follows a direct read through a rename, and a column changed through its selector in `SET`, `REPLACE` or `RENAME` stays the column of that selector for later operators. Dropping it and creating a new field with the same name makes the selector invalid.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -1607,6 +1607,32 @@ CREATE TABLE FUNCTION scale(src ANY TABLE, measure COLUMN<FLOAT64> OF src, facto
 );
 
 FROM sales |> CALL scale(units, 2.0);
+```
+
+```sql
+CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+
+CREATE TABLE FUNCTION step_pos(
+    src ANY TABLE,
+    dt FLOAT64,
+    pos COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT pos,
+    vel COLUMN<Vec2> OF src DEFAULT vel
+) AS (
+    FROM src
+    |> SET
+        COLUMN(pos).x = pos.x + vel.x * dt,
+        COLUMN(pos).y = pos.y + vel.y * dt
+);
+
+FROM UNNEST([
+    STRUCT(
+        NEW Body { x: 1.0, y: 2.0, r: 5.0 } AS body,
+        NEW Vec2 { x: 10.0, y: -4.0 } AS vel
+    )
+]) AS row
+|> SELECT row.*
+|> CALL step_pos(0.5, pos => body);
 ```
 
 ```sql

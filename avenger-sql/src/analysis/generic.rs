@@ -121,6 +121,12 @@ fn instantiate<'a>(
                 .map(|(n, t)| Ok((n.clone(), child(t)?)))
                 .collect::<Result<_, TypeError>>()?,
         ),
+        Ty::OpenStruct(fields) => Ty::OpenStruct(
+            fields
+                .iter()
+                .map(|(n, t)| Ok((n.clone(), child(t)?)))
+                .collect::<Result<_, TypeError>>()?,
+        ),
         _ => pattern.clone(),
     })
 }
@@ -182,7 +188,9 @@ pub(super) fn has_unbound(pattern: &Ty, bindings: &Types) -> bool {
     match pattern {
         Ty::Var(name) => !bindings.contains_key(name),
         Ty::Array(t) => has_unbound(t, bindings),
-        Ty::Struct(fields) => fields.iter().any(|(_, t)| has_unbound(t, bindings)),
+        Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+            fields.iter().any(|(_, t)| has_unbound(t, bindings))
+        }
         _ => false,
     }
 }
@@ -191,7 +199,7 @@ pub(super) fn has_chart(ty: &Ty) -> bool {
     match ty {
         Ty::Chart => true,
         Ty::Array(t) => has_chart(t),
-        Ty::Struct(fields) => fields.iter().any(|(_, t)| has_chart(t)),
+        Ty::Struct(fields) | Ty::OpenStruct(fields) => fields.iter().any(|(_, t)| has_chart(t)),
         _ => false,
     }
 }
@@ -236,7 +244,7 @@ pub(crate) fn symbolic(ty: &Ty) -> bool {
     match ty {
         Ty::Var(_) => true,
         Ty::Array(element) => symbolic(element),
-        Ty::Struct(fields) => fields.iter().any(|(_, t)| symbolic(t)),
+        Ty::Struct(fields) | Ty::OpenStruct(fields) => fields.iter().any(|(_, t)| symbolic(t)),
         _ => false,
     }
 }
@@ -245,7 +253,9 @@ fn contains(ty: &Ty, name: &str) -> bool {
     match ty {
         Ty::Var(v) => v == name,
         Ty::Array(element) => contains(element, name),
-        Ty::Struct(fields) => fields.iter().any(|(_, t)| contains(t, name)),
+        Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+            fields.iter().any(|(_, t)| contains(t, name))
+        }
         _ => false,
     }
 }
@@ -487,6 +497,21 @@ impl Generics {
         Some(ty)
     }
 
+    pub(super) fn selector_pattern(
+        &mut self,
+        pass: &mut Pass<'_>,
+        syntax: &ast::Type,
+    ) -> Option<Ty> {
+        let names = self.names.iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let (ty, checks) = pass
+            .aliases
+            .selector_pattern(syntax, &names)
+            .map_err(|e| pass.error(e.range, e.message))
+            .ok()?;
+        self.checks.extend(checks);
+        Some(ty)
+    }
+
     pub(super) fn resolve(
         &self,
         pass: &mut Pass<'_>,
@@ -503,7 +528,7 @@ impl Generics {
                 return None;
             };
             let ty = match infer(values) {
-                Some(t) if known(&t) => t,
+                Some(t) if known(&t) && !t.contains_open_struct() => t,
                 _ => {
                     let actual = values
                         .iter()
@@ -541,7 +566,7 @@ impl Generics {
 fn known(t: &Ty) -> bool {
     match t {
         Ty::Array(t) => !matches!(**t, Ty::Array(_)) && known(t),
-        Ty::Struct(f) => f.iter().all(|(_, t)| known(t)),
+        Ty::Struct(f) | Ty::OpenStruct(f) => f.iter().all(|(_, t)| known(t)),
         Ty::Null | Ty::Var(_) | Ty::Any | Ty::Table => false,
         _ => true,
     }

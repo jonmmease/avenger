@@ -1029,7 +1029,14 @@ impl Parser<'_> {
                         if p.at_column_selector() {
                             p.column_alias();
                         } else {
-                            p.column_name("SET");
+                            p.name_ref(NameRole::Column);
+                        }
+                        if p.current() == DOT {
+                            let path = p.start();
+                            while p.eat(DOT) {
+                                p.name_ref(NameRole::Field);
+                            }
+                            path.complete(p, FIELD_PATH);
                         }
                         p.expect(EQ, "`=`");
                         p.expr();

@@ -1509,12 +1509,26 @@ impl Parser<'_> {
     }
 
     /// The fields of `STRUCT<...>`, after `<` and through `>`. A field is a type, or a name
-    /// and a type.
+    /// and a type. A trailing `...` marks an open struct bound.
     pub(super) fn struct_fields(&mut self) {
         if self.eat(GT) {
             return;
         }
         loop {
+            if self.current() == DOT
+                && self.nth(1) == DOT
+                && self.nth(2) == DOT
+                && self.adjacent(0)
+                && self.adjacent(1)
+            {
+                let rest = self.start();
+                self.bump();
+                self.bump();
+                self.bump();
+                rest.complete(self, STRUCT_REST);
+                let _ = self.eat(COMMA);
+                break;
+            }
             let named = self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT);
             let marker = self.start();
             if named {

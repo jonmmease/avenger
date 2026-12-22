@@ -633,6 +633,9 @@ impl Pass<'_> {
             ast::Expr::ParamExpr(param) => self.param(param),
             ast::Expr::PathExpr(path) => self.path(&path.path()?, scope),
             ast::Expr::FieldExpr(field) => {
+                let open_bound = field
+                    .expr()
+                    .and_then(|inner| self.selector_open_bound(&inner));
                 let base = self.child(field.expr(), scope);
                 // The type before the `.`, whose fields an editor offers after it.
                 if let (Some(planned), Some(syntax)) = (&base, field.expr()) {
@@ -645,7 +648,22 @@ impl Pass<'_> {
                 }
                 let name = field.name_ref()?;
                 let text = name.text()?;
-                let value = self.field(base?, &text, name.syntax().text_range(), scope);
+                let declared_ty = if open_bound.is_some() {
+                    self.check_open_bound_field(
+                        open_bound.as_ref(),
+                        &text,
+                        name.syntax().text_range(),
+                    )?
+                } else {
+                    None
+                };
+                let mut value = self.field(base?, &text, name.syntax().text_range(), scope);
+                if let (Some(expr), Some(want)) = (value.as_ref(), declared_ty.as_ref()) {
+                    if !want.contains_open_struct() {
+                        value =
+                            self.value_of(expr.clone(), want, name.syntax().text_range(), scope);
+                    }
+                }
                 // In (x).SAFE.f(), SAFE may be a legitimate field. Offer the
                 // other spelling only after field lookup actually failed.
                 if value.is_none() && text.eq_ignore_ascii_case("safe") {
@@ -1806,6 +1824,29 @@ impl Pass<'_> {
             }
             for (name, name_ref) in names.iter().zip(&refs).skip(1) {
                 expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
+            }
+            return Some(expr);
+        }
+        // A table-function column selector with dotted field access, such as `pos.x`.
+        if names.len() >= 2 && self.table_columns.lookup(&first).is_some() {
+            let (mut expr, mut bound) =
+                self.selected_column_by_name(&first, refs[0].syntax().text_range(), scope)?;
+            for (name, name_ref) in names.iter().zip(&refs).skip(1) {
+                let at = name_ref.syntax().text_range();
+                if let Some(ty) = self.type_of(&expr, scope) {
+                    self.model.field_bases.push(FieldBase {
+                        range: TextRange::new(path.syntax().text_range().start(), at.start()),
+                        ty,
+                    });
+                }
+                let next_bound = self.check_open_bound_field(bound.as_ref(), name, at)?;
+                expr = self.field(expr, name, at, scope)?;
+                if let Some(want) = &next_bound {
+                    if !want.contains_open_struct() {
+                        expr = self.value_of(expr, want, at, scope)?;
+                    }
+                }
+                bound = next_bound;
             }
             return Some(expr);
         }
