@@ -779,6 +779,8 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
             "*",
             "checkbox",
             "checkboxes",
+            "color_picker",
+            "dropdown",
             "fps",
             "playback",
             "radio",
@@ -824,6 +826,8 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
         [
             "checkbox",
             "checkboxes",
+            "color_picker",
+            "dropdown",
             "fps",
             "playback",
             "radio",
@@ -1130,4 +1134,37 @@ fn imported_checkbox_completes_component_options_and_plain_label() {
         assert!(options.iter().any(|s| s == name), "{options:?}");
     }
     assert!(!options.iter().any(|s| s == "title" || s == "width"));
+}
+
+#[test]
+fn imported_color_picker_completes_editor_options_and_shows_the_target_type() {
+    let mut project = project();
+    let text = "IMPORT MODULE avenger.controls.color_picker;
+        DECLARE ink STRING;
+        FROM one_row |> SELECT color_picker(&ink, ) AS chart";
+    project.add(TYPING, FileRole::Chart, text);
+    let call = "color_picker(&ink, ";
+    let cursor = at(&project, TYPING, call, 0, call.len());
+    let options = project.completions(TYPING, cursor).items;
+    for name in [
+        "palette",
+        "title",
+        "allow_custom",
+        "alpha",
+        "clear_label",
+        "disabled",
+    ] {
+        assert!(
+            options
+                .iter()
+                .any(|item| item.kind == CompletionKind::Parameter && item.label == name),
+            "{name}"
+        );
+    }
+    let help = project.signature_help(TYPING, cursor).unwrap();
+    let signature = &help.signatures[help.active_signature].label;
+    assert!(
+        signature.contains("STRING") && signature.contains("target"),
+        "{signature}"
+    );
 }

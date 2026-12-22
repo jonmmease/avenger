@@ -1074,3 +1074,336 @@ BEGIN
        role => 'fps', text_align => 'end', measure_over => ['888 FPS']
      ) AS chart;
 END;
+
+-- Each focus stop reports the current batch. The editor merges the batches
+-- by event sequence before updating the draft or acknowledging a session.
+CREATE PRIVATE COMPONENT color_presets<D>(
+  OUT presses ARRAY<STRUCT<n INT64, ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64>>,
+  colors ARRAY<STRING> NOT AGGREGATE, draft D NOT AGGREGATE,
+  custom BOOL NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+  SET presses = ARRAY(
+    FROM NEW_EVENTS(avenger.events)
+    |> WHERE popup_session IS NOT NULL AND (
+      (type = 'click' AND button = 'left' AND mark_id = 'chip') OR
+      (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Space')))
+    |> SELECT seq, popup_session, IFNULL(key, 'click') AS action, keys.chip.pos AS idx
+    |> SELECT STRUCT(seq AS n, popup_session AS ticket, 'palette' AS part, action, CAST(idx AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y)
+  );
+
+  FROM UNNEST(colors) AS ink WITH OFFSET AS pos
+  |> EXTEND COLOR_TO_HSV(ink) AS tone, MOD(pos, 8) * 30 AS left_x, DIV(pos, 8) * 30 AS top_y
+  |> AGGREGATE layer(
+    mark_canvas_rect(x => left_x + 3, y => top_y + 3, width => 24, height => 24, corner_radius => 4,
+      fill => 'white', interactive => FALSE,
+      coord => canvas(view_box => [240.0, 30.0 * GREATEST(1.0, CEIL(ARRAY_LENGTH(colors) / 8.0))])),
+    mark_canvas_rect(x => left_x + 4, y => top_y + 4, width => 11, height => 11,
+      fill => '#cbd5e1', interactive => FALSE WHERE tone.a < 1),
+    mark_canvas_rect(x => left_x + 15, y => top_y + 15, width => 11, height => 11,
+      fill => '#cbd5e1', interactive => FALSE WHERE tone.a < 1),
+    mark_canvas_rect(x => left_x + 3, y => top_y + 3, width => 24, height => 24, corner_radius => 4,
+      fill => value(ink), stroke => '#64748b55', interactive => TRUE, id => 'chip',
+      keys => ['pos']),
+    mark_canvas_rect(x => left_x + 1, y => top_y + 1, width => 28, height => 28, corner_radius => 5,
+      fill => 'transparent', role => 'color-cursor', interactive => FALSE WHERE IF(custom, ink = draft.paint, pos = draft.idx)),
+    mark_canvas_path(path => FORMAT('M%d %d l4 4 l8 -8', left_x + 9, top_y + 15),
+      fill => 'transparent', stroke_width => 2, interactive => FALSE,
+      stroke => value(IF(tone.a < 0.5 OR (tone.v > 0.8 AND (tone.s < 0.4 OR tone.h BETWEEN 40 AND 180)),
+        '#0f172a', 'white')) WHERE ink = draft.paint)
+  ) AS chart;
+END;
+
+CREATE PRIVATE COMPONENT color_surface<D>(
+  OUT moves ARRAY<STRUCT<n INT64, ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64>>,
+  channel STRING NOT AGGREGATE, draft D NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+  SET moves = ARRAY(
+    FROM NEW_EVENTS(avenger.events)
+    |> WHERE popup_session IS NOT NULL AND (
+      (type = 'mouse_down' AND mark_id = 'surface' AND button = 'left') OR
+      (type = 'cursor_moved' AND inverted.surface.x IS NOT NULL) OR
+      (type = 'mouse_up' AND button = 'left') OR
+      type IN ('mouse_cancel', 'blur', 'reload') OR
+      (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+        'Home', 'End', 'PageUp', 'PageDown', 'Enter')))
+    |> SELECT seq, popup_session, IF(type = 'key_press', key, type) AS action, inverted.surface.x AS px, inverted.surface.y AS py
+    |> SELECT STRUCT(seq AS n, popup_session AS ticket, channel AS part, action, px AS x, py AS y)
+  );
+
+  -- One strip per column. The field adds a translucent black row at each
+  -- brightness level, keeping the number of marks linear in width + height.
+  FROM UNNEST(GENERATE_ARRAY(0, IF(channel = 'field', 239, 191))) AS i
+  |> EXTEND IFNULL(draft.hsv, COLOR_TO_HSV('#356ad4')) AS tone
+  |> EXTEND channel = 'field' AS plane, channel = 'hue' AS rainbow
+  |> EXTEND IF(plane, 120, 20) AS tall, IF(plane, 0, 4) AS top_y, IF(plane, 120, 12) AS bar,
+            CASE WHEN plane OR channel = 'sat' THEN tone.s
+                 WHEN rainbow THEN tone.h / 360
+                 WHEN channel = 'brightness' THEN tone.v
+                 ELSE tone.a END AS fraction
+  |> EXTEND IF(plane, 240, 192) AS span_x
+  |> EXTEND GREATEST(7, LEAST(span_x - 7, span_x * fraction)) AS cursor_x,
+            IF(plane, GREATEST(7, LEAST(113, (1 - tone.v) * 120)), 10) AS cursor_y
+  |> AGGREGATE layout(
+    layer(
+      mark_canvas_rect(x => MOD(i, 32) * 6, y => 4 + DIV(i, 32) * 6, width => 6, height => 6,
+        fill => value(IF(MOD(i + DIV(i, 32), 2) = 0, 'white', '#cbd5e1')), interactive => FALSE,
+        coord => canvas(view_box => IF(channel = 'field', [240.0, 120.0], [192.0, 20.0])) WHERE channel = 'alpha' AND i < 64),
+      mark_canvas_rect(x => i, y => top_y, width => IF(channel = 'alpha', 1.0, 1.5), height => bar,
+        fill => value(CASE WHEN plane THEN COLOR_FROM_HSV(tone.h, i / 239.0, 1)
+                           WHEN rainbow THEN COLOR_FROM_HSV(i * 360.0 / 191, 1, 1)
+                           WHEN channel = 'sat' THEN COLOR_FROM_HSV(tone.h, i / 191.0, tone.v)
+                           WHEN channel = 'brightness' THEN COLOR_FROM_HSV(tone.h, tone.s, i / 191.0)
+                           ELSE COLOR_FROM_HSV(tone.h, tone.s, tone.v, LEAST(1.0, i / 191.0)) END),
+        interactive => FALSE),
+      mark_canvas_rect(x => 0, y => i, width => 240, height => 1,
+        fill => value(COLOR_FROM_HSV(0, 0, 0, LEAST(1.0, i / 119.0))), interactive => FALSE WHERE plane AND i < 120),
+      mark_canvas_rect(x => 0, y => 0, width => span_x, height => tall, fill => 'transparent',
+        id => 'surface', interactive => TRUE WHERE i = 0),
+      mark_canvas_symbol(x => cursor_x, y => cursor_y, size => 140,
+        fill => value(IF(plane, 'transparent', 'white')), stroke => '#0f172a', stroke_width => 1,
+        interactive => FALSE WHERE i = 0),
+      mark_canvas_symbol(x => cursor_x, y => cursor_y, size => 90,
+        fill => 'transparent', stroke => 'white', stroke_width => 2, interactive => FALSE WHERE i = 0 AND plane)
+    ),
+    IF(channel = 'field', NULL, text_box(IF(channel = 'hue',
+       FORMAT('%.0f°', draft.hsv.h), CASE channel
+         WHEN 'sat' THEN FORMAT('S %.0f%%', draft.hsv.s * 100)
+         WHEN 'brightness' THEN FORMAT('V %.0f%%', draft.hsv.v * 100)
+         ELSE FORMAT('%.0f%%', draft.hsv.a * 100) END), min_width => 42, text_align => 'end')),
+    gap => 6, align_items => 'center'
+  ) AS chart;
+END;
+
+CREATE PRIVATE FUNCTION picker_hsv(ink STRING, prior_hue FLOAT64) AS (
+  WITH(t AS COLOR_TO_HSV(ink), REPLACE_FIELDS(t, IF(t.s = 0, prior_hue, t.h) AS h))
+);
+
+CREATE PRIVATE FUNCTION picker_step(v FLOAT64, limit_at FLOAT64, action STRING, point FLOAT64) AS (
+  GREATEST(0.0, LEAST(limit_at, CASE action
+    WHEN 'Home' THEN 0.0 WHEN 'End' THEN limit_at
+    WHEN 'PageUp' THEN v + 10 WHEN 'PageDown' THEN v - 10
+    WHEN 'ArrowUp' THEN v + 1 WHEN 'ArrowRight' THEN v + 1
+    WHEN 'ArrowDown' THEN v - 1 WHEN 'ArrowLeft' THEN v - 1
+    ELSE IFNULL(point * limit_at, v) END))
+);
+
+-- Keep floating point channels throughout the gesture. Converting the last
+-- sample back to HSV would lose the hue on gray and saturation on black.
+CREATE PRIVATE FUNCTION picker_move<T, E>(d T, e E) AS (
+  WITH(t AS d.hsv, p AS e.x / IF(e.part = 'field', 240.0, 192.0),
+    changed AS CASE e.part
+      WHEN 'field' THEN REPLACE_FIELDS(t,
+        IF(e.action IN ('ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'), t.s,
+          picker_step(t.s * 100, 100, e.action, p) / 100) AS s,
+        IF(e.action IN ('ArrowLeft', 'ArrowRight', 'Home', 'End'), t.v,
+          picker_step(t.v * 100, 100, e.action, 1 - e.y / 120.0) / 100) AS v)
+      WHEN 'sat' THEN REPLACE_FIELDS(t, picker_step(t.s * 100, 100, e.action, p) / 100 AS s)
+      WHEN 'brightness' THEN REPLACE_FIELDS(t, picker_step(t.v * 100, 100, e.action, p) / 100 AS v)
+      WHEN 'hue' THEN REPLACE_FIELDS(t, picker_step(t.h, 360, e.action, p) AS h)
+      ELSE REPLACE_FIELDS(t, picker_step(t.a * 100, 100, e.action, p) / 100 AS a) END,
+    ink AS COLOR_FROM_HSV(changed.h, changed.s, changed.v, changed.a),
+    REPLACE_FIELDS(d, changed AS hsv, ink AS paint, ink AS line, TRUE AS valid,
+      IF(e.action IN ('mouse_down', 'cursor_moved'), e.part, NULL) AS drag))
+);
+
+CREATE PRIVATE FUNCTION picker_edit<T, E>(d T, e E, colors ARRAY<STRING>, custom BOOL, opacity BOOL) AS (
+  CASE
+    WHEN e.part = 'clear' THEN REPLACE_FIELDS(d, NULL AS paint, '' AS line, TRUE AS valid)
+    WHEN e.part = 'input' THEN WITH(
+      digits AS IF(STARTS_WITH(e.action, '#'), SUBSTR(e.action, 2), e.action),
+      ink AS IF(REGEXP_CONTAINS(digits, r'^[0-9a-fA-F]+$')
+        AND (LENGTH(digits) IN (3, 6) OR (opacity AND LENGTH(digits) IN (4, 8))),
+                COLOR_HEX(CONCAT('#', digits)), NULL),
+      IF(ink IS NULL, REPLACE_FIELDS(d, e.action AS line, FALSE AS valid),
+        REPLACE_FIELDS(d, ink AS paint, e.action AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv)))
+    WHEN e.part = 'palette' THEN WITH(
+      -- A hex or field edit can select a different swatch. Resume there
+      -- when the user returns to the palette with the keyboard.
+      current_idx AS IF(custom, IFNULL(ARRAY_OFFSET(colors, d.paint), d.idx), d.idx),
+      last_idx AS ARRAY_LENGTH(colors) - 1,
+      pos AS GREATEST(0, LEAST(last_idx, CASE e.action
+        WHEN 'click' THEN CAST(e.x AS INT64)
+        WHEN 'Home' THEN 0 WHEN 'End' THEN last_idx
+        WHEN 'ArrowLeft' THEN current_idx - 1 WHEN 'ArrowRight' THEN current_idx + 1
+        WHEN 'ArrowUp' THEN current_idx - 8 WHEN 'ArrowDown' THEN current_idx + 8 ELSE current_idx END)),
+      ink AS colors[SAFE_OFFSET(pos)],
+      IF(custom OR e.action IN ('click', 'Enter', 'Space'),
+        REPLACE_FIELDS(d, pos AS idx, ink AS paint, ink AS line, TRUE AS valid, picker_hsv(ink, d.hsv.h) AS hsv),
+        REPLACE_FIELDS(d, pos AS idx)))
+    WHEN e.part NOT IN ('field', 'sat', 'brightness', 'hue', 'alpha') OR e.action = 'Enter' THEN d
+    WHEN e.action IN ('mouse_up', 'mouse_cancel', 'blur', 'reload') THEN REPLACE_FIELDS(d, NULL AS drag)
+    WHEN e.action = 'cursor_moved' AND (d.drag IS DISTINCT FROM e.part OR e.x IS NULL) THEN d
+    ELSE picker_move(d, e)
+  END
+);
+
+CREATE PRIVATE COMPONENT color_actions<A, D>(
+  INOUT saved STRING, INOUT draft D,
+  OUT finished STRING,
+  sessions ARRAY<A> NOT AGGREGATE,
+  presets ARRAY<A> NOT AGGREGATE,
+  field_moves ARRAY<A> NOT AGGREGATE,
+  sat_moves ARRAY<A> NOT AGGREGATE,
+  value_moves ARRAY<A> NOT AGGREGATE,
+  hue_moves ARRAY<A> NOT AGGREGATE,
+  alpha_moves ARRAY<A> NOT AGGREGATE,
+  colors ARRAY<STRING> NOT AGGREGATE, custom BOOL NOT AGGREGATE, opacity BOOL NOT AGGREGATE,
+  clear_name STRING NOT AGGREGATE, settings STRING NOT AGGREGATE
+)
+BEGIN
+  -- This last part sees the other parts' outputs in the current frame.
+  -- Read the original event numbers so a submit sees all preceding edits.
+  SET (saved, draft, finished) = ARRAY(
+    FROM UNNEST(ARRAY_CONCAT(sessions, presets, field_moves, sat_moves, value_moves, hue_moves, alpha_moves)) AS msg
+    |> SELECT msg.n, msg.ticket, msg.part, msg.action, msg.x, msg.y
+    |> UNION ALL (
+      FROM NEW_EVENTS(avenger.events)
+      |> WHERE popup_session IS NOT NULL AND type IN ('activate', 'input', 'submit')
+      |> SELECT seq, popup_session, IF(type = 'activate', mark_id, type), keys.hex.text,
+                CAST(NULL AS FLOAT64), CAST(NULL AS FLOAT64))
+    |> ORDER BY n
+    |> SELECT STRUCT(ticket, part, action, x, y)
+  ).ARRAY_REDUCE(
+    STRUCT(saved AS raw, draft AS d, finished AS receipt),
+    (s, e) -> CASE
+      WHEN e.part = 'popup_open' THEN WITH(
+        ink AS COLOR_HEX(s.raw),
+        seed AS COALESCE(ink, colors[SAFE_OFFSET(0)], '#356ad4'),
+        REPLACE_FIELDS(s, STRUCT(e.ticket, s.raw AS original, settings AS configuration, ink AS paint,
+          COALESCE(ink, s.raw, '') AS line, ink IS NOT NULL AS valid,
+          picker_hsv(seed, 210) AS hsv, IFNULL(ARRAY_OFFSET(colors, ink), 0) AS idx, CAST(NULL AS STRING) AS drag) AS d, NULL AS receipt))
+      WHEN s.d.ticket IS NULL OR s.d.ticket != e.ticket THEN s
+      WHEN e.part IN ('popup_close', 'cancel') OR s.raw IS DISTINCT FROM s.d.original OR s.d.configuration != settings
+        THEN REPLACE_FIELDS(s, NULL AS d, e.ticket AS receipt)
+      ELSE WITH(
+        next_d AS picker_edit(s.d, e, colors, custom, opacity),
+        accept AS e.part IN ('apply', 'submit') OR (e.part != 'input' AND e.action = 'Enter')
+          OR (NOT custom AND (e.part = 'clear' OR e.action IN ('click', 'Space'))),
+        IF(accept AND next_d.valid,
+          REPLACE_FIELDS(s, IF(next_d.paint IS NOT NULL AND next_d.paint = COLOR_HEX(s.raw), s.raw, next_d.paint) AS raw,
+            NULL AS d, e.ticket AS receipt),
+          REPLACE_FIELDS(s, next_d AS d)))
+    END
+  );
+
+  FROM one_row
+  |> EXTEND IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line) AS shown
+  |> SELECT layout(
+    IF(custom, layout(
+      text_box(IF(IFNULL(draft.valid, COLOR_HEX(saved) IS NOT NULL OR saved IS NULL) OR (shown = '' AND saved IS NULL), 'Hex', 'Invalid'), id => 'hex_label'),
+      item(text_input(value => IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
+                      id => 'hex', title => ''), flex_grow => 1, min_width => 0),
+      align_items => 'center', gap => 6
+    ), NULL),
+    layout(
+      IF(clear_name IS NOT NULL, button(text_box(clear_name, syntax => 'plain'), id => 'clear'), NULL),
+      IF(custom, button(text_box('Cancel'), id => 'cancel'), NULL),
+      IF(custom, button(text_box('Apply'), id => 'apply',
+         disabled => NOT IFNULL(draft.valid, FALSE) OR (draft.paint IS NOT DISTINCT FROM COLOR_HEX(saved)
+            AND (draft.paint IS NOT NULL OR saved IS NULL))), NULL),
+      flex_wrap => 'wrap', justify_content => 'end', align_items => 'center', gap => 6
+    ),
+    flex_direction => 'column', gap => 10
+  ) AS chart;
+END;
+
+CREATE PUBLIC COMPONENT color_picker(
+  INOUT target STRING OPTIONS (description = 'The CSS color to edit. NULL means unset.'),
+  palette ARRAY<STRING> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Swatches in display order. NULL uses the standard palette. [] hides it.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Caption above the color. Defaults to the variable name. An empty string hides it.'),
+  allow_custom BOOL DEFAULT TRUE NOT AGGREGATE
+    OPTIONS (description = 'Show the editor. FALSE commits a swatch immediately.'),
+  alpha BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Offer opacity editing even when all colors are opaque.'),
+  clear_label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Label for an optional action that clears the color to NULL.'),
+  disabled BOOL DEFAULT FALSE NOT AGGREGATE OPTIONS (description = 'Prevent interaction with the picker.')
+)
+OPTIONS (description = 'Choose a color from swatches or edit it with a color field and hex input.')
+BEGIN
+  DECLARE colors ARRAY<STRING>;
+  DECLARE settings STRING;
+  DECLARE opacity BOOL;
+  DECLARE draft STRUCT<ticket STRING, original STRING, configuration STRING, paint STRING, line STRING, valid BOOL,
+    hsv STRUCT<h FLOAT64, s FLOAT64, v FLOAT64, a FLOAT64>, idx INT64, drag STRING>;
+  DECLARE finished STRING;
+  DECLARE sessions, presets, field_moves, sat_moves, value_moves, hue_moves, alpha_moves
+    ARRAY<STRUCT<n INT64, ticket STRING, part STRING, action STRING, x FLOAT64, y FLOAT64>>;
+
+  SET colors = CASE
+    WHEN TRIM(clear_label) = '' THEN ERROR('color_picker needs a nonempty clear_label')
+    WHEN NOT allow_custom AND ARRAY_LENGTH(palette) = 0 THEN ERROR('color_picker needs a palette when allow_custom is FALSE')
+    ELSE ARRAY(
+      FROM UNNEST(IFNULL(palette, [
+        '#1e293b', '#475569', '#94a3b8', '#e2e8f0', '#f43f5e', '#ea580c', '#f59e0b', '#eab308',
+        '#15803d', '#0d9488', '#0891b2', '#0284c7', '#356ad4', '#4f46e5', '#9333ea', '#db2777'
+      ])) AS swatch WITH OFFSET AS pos
+      |> EXTEND IFNULL(COLOR_HEX(swatch), ERROR(FORMAT('Invalid color at palette offset %d', pos))) AS ink
+      |> AGGREGATE MIN(pos) AS first_at GROUP BY ink
+      |> ORDER BY first_at
+      |> SELECT ink)
+    END;
+  -- A receipt closes only the opening it belongs to. A changed binding or
+  -- configuration also invalidates any pending confirmation.
+  SET settings = FORMAT('%T', STRUCT(colors, allow_custom, alpha, clear_label, disabled, title));
+  SET opacity = alpha OR IFNULL(LENGTH(COLOR_HEX(target)) = 9, FALSE)
+    OR ARRAY_LENGTH(ARRAY_FILTER(colors, c -> LENGTH(c) = 9)) > 0;
+  SET sessions = ARRAY(
+    FROM NEW_EVENTS(avenger.events)
+    |> WHERE type IN ('popup_open', 'popup_close')
+    |> SELECT STRUCT(seq AS n, popup_session AS ticket, type AS part, CAST(NULL AS STRING) AS action,
+                     CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y)
+  );
+
+  FROM UNNEST(GENERATE_ARRAY(0, 15)) AS cell
+  |> EXTEND COLOR_HEX(target) AS ink
+  |> EXTEND IF(draft.ticket IS NULL, ink, draft.paint) AS sample
+  |> AGGREGATE layout(
+    IF(IFNULL(title, ARGUMENT_TITLE(target)) != '',
+       text_box(IFNULL(title, ARGUMENT_TITLE(target)), syntax => 'plain', id => 'caption'), NULL),
+    popup(
+      layout(
+        layer(
+          mark_canvas_rect(x => MOD(cell, 4) * 6, y => DIV(cell, 4) * 5.5, width => 6, height => 5.5,
+            fill => value(IF(MOD(cell + DIV(cell, 4), 2) = 0, 'white', '#cbd5e1')), interactive => FALSE,
+            coord => canvas(view_box => [24, 22]) WHERE LENGTH(ink) = 9 OR LENGTH(sample) = 9),
+          mark_canvas_rect(x => cell * 12, y => 0, width => 12, height => 22,
+            fill => value(IFNULL(IF(cell = 0, ink, sample), 'transparent')), interactive => FALSE WHERE cell < 2),
+          mark_canvas_rect(x => 0, y => 0, width => 24, height => 22, corner_radius => 2,
+            fill => 'transparent', stroke => '#64748b88', interactive => FALSE WHERE cell = 0),
+          mark_canvas_path(path => 'M2 20 L22 2', stroke => '#64748b', stroke_width => 2,
+            interactive => FALSE WHERE cell = 0 AND target IS NULL),
+          mark_canvas_path(path => 'M12 4V14 M12 16V18', stroke => '#dc2626', stroke_width => 2,
+            interactive => FALSE WHERE cell = 0 AND ink IS NULL AND target IS NOT NULL)
+        ),
+        item(text_box(COALESCE(IF(draft.ticket IS NULL, COLOR_HEX(target), draft.paint),
+             IF(target IS NOT NULL AND COLOR_HEX(target) IS NULL AND NOT IFNULL(draft.valid, FALSE),
+                'Invalid color',
+             IFNULL(clear_label, 'Choose color…'))), syntax => 'plain', id => 'value'),
+             flex_grow => 1, flex_basis => 0, min_width => 0),
+        text_box(IF(draft.ticket IS NULL, '▾', '▴'), font_size => 16),
+        align_items => 'center', gap => 8, classes => ['color-readout']
+      ),
+      layout(
+        IF(ARRAY_LENGTH(colors) > 0, color_presets(&presets, colors, draft, allow_custom, id => 'presets'), NULL),
+        IF(allow_custom, color_surface(&field_moves, 'field', draft, id => 'field'), NULL),
+        IF(allow_custom, color_surface(&sat_moves, 'sat', draft, id => 'saturation', classes => ['compact']), NULL),
+        IF(allow_custom, color_surface(&value_moves, 'brightness', draft, id => 'brightness', classes => ['compact']), NULL),
+        IF(allow_custom, color_surface(&hue_moves, 'hue', draft, id => 'hue'), NULL),
+        IF(allow_custom AND opacity, color_surface(&alpha_moves, 'alpha', draft, id => 'alpha'), NULL),
+        color_actions(&target, &draft, &finished, sessions, presets, field_moves, sat_moves, value_moves, hue_moves, alpha_moves,
+          colors, allow_custom, opacity, clear_label, settings, id => 'actions'),
+        flex_direction => 'column', gap => 10, padding => 10, id => 'popup'
+      ),
+      id => 'trigger', disabled => disabled, close_session => IF(draft.ticket IS NOT NULL AND
+        (draft.original IS DISTINCT FROM target OR draft.configuration != settings), draft.ticket, finished)
+    ),
+    flex_direction => 'column', gap => 6, align_items => 'start'
+  ) AS chart;
+END;

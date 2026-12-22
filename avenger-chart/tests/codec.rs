@@ -199,6 +199,30 @@ fn a_column_of_charts_round_trips_with_nulls() {
 }
 
 #[test]
+fn the_codec_keeps_only_referenced_bytes_when_composing_scalar_views() {
+    use arrow::array::{BinaryViewArray, StringViewArray};
+
+    let labels = StringViewArray::from(vec![
+        Some("a long label that needs a buffer"),
+        None,
+        Some("OK"),
+    ]);
+    let bytes = BinaryViewArray::from_iter(labels.iter().map(|s| s.map(str::as_bytes)));
+    let values: Vec<ArrayRef> = [&labels as &dyn Array, &bytes as &dyn Array]
+        .into_iter()
+        .flat_map(|a| (0..a.len()).map(move |i| a.slice(i, 1)))
+        .collect();
+    let mut ipc = values_to_ipc(&values).unwrap();
+    let size = ipc.len();
+    for _ in 0..5 {
+        let decoded = values_from_ipc(&ipc).unwrap();
+        assert_eq!(decoded, values);
+        ipc = values_to_ipc(&decoded).unwrap();
+        assert_eq!(ipc.len(), size);
+    }
+}
+
+#[test]
 fn values_round_trip_through_their_stream() {
     let values: Vec<ArrayRef> = vec![
         Arc::new(Float64Array::from(vec![1.0])),

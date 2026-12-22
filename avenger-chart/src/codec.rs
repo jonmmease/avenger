@@ -366,7 +366,16 @@ fn encode_values(values: &[ArrayRef]) -> Result<Option<Vec<u8>>, ArrowError> {
     let mut columns = Vec::new();
     for run in values.chunk_by(|a, b| a.data_type() == b.data_type()) {
         let elements: Vec<&dyn Array> = run.iter().map(|value| value.as_ref()).collect();
-        let column = list_value(concat(&elements)?);
+        // Decoding slices each scalar out of a shared buffer. Concatenating
+        // views retains that entire buffer once per slice, so another level
+        // of composition can multiply the size of a single long label.
+        let joined = concat(&elements)?;
+        let compact: ArrayRef = match joined.data_type() {
+            DataType::Utf8View => Arc::new(joined.as_string_view().gc()),
+            DataType::BinaryView => Arc::new(joined.as_binary_view().gc()),
+            _ => joined,
+        };
+        let column = list_value(compact);
         fields.push(Field::new(
             fields.len().to_string(),
             column.data_type().clone(),
