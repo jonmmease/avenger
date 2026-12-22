@@ -1,16 +1,276 @@
-//! Unified reactive DAG dependency analysis, static cycle detection,
-//! `DECLARE ... DEFAULT` purity checks, and topological statement ordering.
+//! Unified reactive DAG dependency analysis, syntactic declaration pre-ordering,
+//! `DECLARE ... DEFAULT` purity checks, static cycle detection, and topological sorting.
 use super::{
+    component,
     held::{reads_new_events, scheduled_reads, stream_of, Tick},
-    placeholders, selection, variable_placeholder, Pass, Statement, StatementPlan,
+    placeholders, selection, Pass, Statement, StatementPlan,
 };
-use avenger_sql_syntax::TextRange;
+use avenger_sql_syntax::{
+    ast::{self, AstNode, CreateStmt},
+    SyntaxNode, TextRange,
+};
 use avenger_streaming::declaration::{Stream, StreamSource};
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, HashMap, HashSet},
     sync::Arc,
 };
+
+struct TopoOrder {
+    order: Vec<usize>,
+    cyclic: Vec<usize>,
+}
+
+/// Stable Kahn topological sort over `0..n` where every `dep` in `deps[node]` must
+/// precede `node`, breaking ties by `priority(node)`.
+fn kahn_topo_sort(
+    n: usize,
+    deps: &[BTreeSet<usize>],
+    priority: impl Fn(usize) -> usize,
+) -> TopoOrder {
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indegree: Vec<usize> = Vec::with_capacity(n);
+    for (node, node_deps) in deps.iter().enumerate() {
+        indegree.push(node_deps.len());
+        for &dep in node_deps {
+            dependents[dep].push(node);
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::new();
+    for (node, &deg) in indegree.iter().enumerate() {
+        if deg == 0 {
+            ready.push(Reverse((priority(node), node)));
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    while let Some(Reverse((_, node))) = ready.pop() {
+        order.push(node);
+        for &next in &dependents[node] {
+            indegree[next] -= 1;
+            if indegree[next] == 0 {
+                ready.push(Reverse((priority(next), next)));
+            }
+        }
+    }
+    let cyclic = if order.len() < n {
+        (0..n).filter(|&i| indegree[i] > 0).collect()
+    } else {
+        Vec::new()
+    };
+    TopoOrder { order, cyclic }
+}
+
+/// Pre-order statements within one scope so single-pass planning resolves forward references
+/// to components, declarations, streams, views, and tables while keeping `IMPORT MODULE`,
+/// `CREATE FUNCTION`, `CREATE TYPE`, `CREATE CONSTANT`, and external table setup top-down.
+pub(super) fn order_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
+    let mut setup = Vec::new();
+    let mut components = Vec::new();
+    let mut selections = Vec::new();
+    let mut defs = Vec::new();
+    let mut updates = Vec::new();
+    let mut queries = Vec::new();
+
+    for stmt in stmts {
+        match stmt {
+            ast::Stmt::ImportStmt(_)
+            | ast::Stmt::ImportStylesheetStmt(_)
+            | ast::Stmt::CreateTypeStmt(_)
+            | ast::Stmt::CreateSchemaStmt(_)
+            | ast::Stmt::CreateExternalTableStmt(_)
+            | ast::Stmt::LoadDataStmt(_)
+            | ast::Stmt::AlterTableStmt(_)
+            | ast::Stmt::AlterViewStmt(_)
+            | ast::Stmt::CreateConstantStmt(_)
+            | ast::Stmt::CreateFunctionStmt(_) => setup.push(stmt.clone()),
+            ast::Stmt::CreateComponentStmt(_) => components.push(stmt.clone()),
+            ast::Stmt::DeclareStmt(d) if crate::data::declares_selection(d) => {
+                selections.push(stmt.clone())
+            }
+            ast::Stmt::DeclareStmt(_)
+            | ast::Stmt::CreateStreamStmt(_)
+            | ast::Stmt::CreateViewStmt(_)
+            | ast::Stmt::CreateTableStmt(_) => defs.push(stmt.clone()),
+            ast::Stmt::SetStmt(_) | ast::Stmt::InsertStmt(_) => updates.push(stmt.clone()),
+            ast::Stmt::Query(_) => queries.push(stmt.clone()),
+        }
+    }
+
+    let components = topo_sort_stmts(
+        components,
+        |stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(c) => c
+                .path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        |stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(c) => c
+                .component_body()
+                .map(|b| syntactic_path_refs(b.syntax()))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
+    );
+
+    let defs = topo_sort_stmts(
+        defs,
+        |stmt| match stmt {
+            ast::Stmt::DeclareStmt(d) => d
+                .names()
+                .filter_map(|n| n.text().map(|t| t.to_ascii_lowercase()))
+                .collect(),
+            ast::Stmt::CreateStreamStmt(s) => s
+                .path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
+            ast::Stmt::CreateViewStmt(v) => v
+                .name_path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
+            ast::Stmt::CreateTableStmt(t) => t
+                .name_path()
+                .and_then(|p| p.names())
+                .map(|n| vec![n.join(".").to_ascii_lowercase()])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        |stmt| match stmt {
+            ast::Stmt::DeclareStmt(d) => d
+                .expr()
+                .map(|e| syntactic_path_refs(e.syntax()))
+                .unwrap_or_default(),
+            ast::Stmt::CreateStreamStmt(s) => s
+                .query()
+                .map(|q| {
+                    let mut refs = syntactic_path_refs(q.syntax());
+                    refs.extend(syntactic_relation_refs(q.syntax()));
+                    refs
+                })
+                .unwrap_or_default(),
+            ast::Stmt::CreateViewStmt(v) => v
+                .query()
+                .map(|q| {
+                    let mut refs = syntactic_path_refs(q.syntax());
+                    refs.extend(syntactic_relation_refs(q.syntax()));
+                    refs
+                })
+                .unwrap_or_default(),
+            ast::Stmt::CreateTableStmt(t) => t
+                .query()
+                .map(|q| {
+                    let mut refs = syntactic_path_refs(q.syntax());
+                    refs.extend(syntactic_relation_refs(q.syntax()));
+                    refs
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
+    );
+
+    let mut out = Vec::with_capacity(stmts.len());
+    out.extend(setup);
+    out.extend(components);
+    out.extend(selections);
+    out.extend(defs);
+    out.extend(updates);
+    out.extend(queries);
+    out
+}
+
+/// Pre-order contiguous `Entry::Body(instance, stmt)` runs using [`order_scope_statements`].
+pub(super) fn order_body_entries(entries: &mut [component::Entry]) {
+    let mut i = 0;
+    while i < entries.len() {
+        let component::Entry::Body(inst, _) = entries[i] else {
+            i += 1;
+            continue;
+        };
+        let start = i;
+        while i < entries.len()
+            && matches!(entries[i], component::Entry::Body(other, _) if other == inst)
+        {
+            i += 1;
+        }
+        let body_stmts: Vec<ast::Stmt> = entries[start..i]
+            .iter()
+            .filter_map(|e| e.statement().cloned())
+            .collect();
+        let ordered = order_scope_statements(&body_stmts);
+        for (slot, stmt) in entries[start..i].iter_mut().zip(ordered) {
+            *slot = component::Entry::Body(inst, stmt);
+        }
+    }
+}
+
+fn syntactic_path_refs(node: &SyntaxNode) -> Vec<String> {
+    node.descendants()
+        .filter_map(ast::Path::cast)
+        .filter_map(|p| {
+            let names = p.names()?;
+            if names.len() >= 3
+                && names[0].eq_ignore_ascii_case("avenger")
+                && names[1].eq_ignore_ascii_case("previous")
+            {
+                return None;
+            }
+            Some(names[0].to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn syntactic_relation_refs(node: &SyntaxNode) -> Vec<String> {
+    node.descendants()
+        .filter_map(ast::Path::cast)
+        .filter_map(|p| {
+            let names = p.names()?;
+            if names.len() >= 3
+                && names[0].eq_ignore_ascii_case("avenger")
+                && names[1].eq_ignore_ascii_case("previous")
+            {
+                return None;
+            }
+            Some(names.join(".").to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn topo_sort_stmts(
+    stmts: Vec<ast::Stmt>,
+    defines: impl Fn(&ast::Stmt) -> Vec<String>,
+    reads: impl Fn(&ast::Stmt) -> Vec<String>,
+) -> Vec<ast::Stmt> {
+    let n = stmts.len();
+    if n <= 1 {
+        return stmts;
+    }
+    let mut def_map: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, stmt) in stmts.iter().enumerate() {
+        for name in defines(stmt) {
+            def_map.entry(name).or_default().push(i);
+        }
+    }
+    let mut deps: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (i, stmt) in stmts.iter().enumerate() {
+        for r in reads(stmt) {
+            if let Some(producers) = def_map.get(&r) {
+                for &producer in producers {
+                    if producer != i {
+                        deps[i].insert(producer);
+                    }
+                }
+            }
+        }
+    }
+    let TopoOrder { mut order, cyclic } = kahn_topo_sort(n, &deps, |i| i);
+    order.extend(cyclic);
+    let mut slots: Vec<Option<ast::Stmt>> = stmts.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
 
 /// A single atomic DAG unit: all `Statement`s sharing one `stmt.index`
 /// (for example, all targets of a tuple `SET (a, b) = ...`).
@@ -171,7 +431,6 @@ impl Pass<'_> {
 
         let n = defaults.len();
         let mut deps: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
 
         for (gi, g) in defaults.iter().enumerate() {
             for s in &g.stmts {
@@ -208,9 +467,7 @@ impl Pass<'_> {
                             "use a reactive `SET {local} = ...` to read `avenger.previous.{prev_local}`"
                         ));
                     } else if let Some(&producer) = def_by_id.get(&ph) {
-                        if deps[gi].insert(producer) {
-                            dependents[producer].push(gi);
-                        }
+                        deps[gi].insert(producer);
                     }
                 }
                 for (table_name, _) in scheduled_reads(plan) {
@@ -251,27 +508,9 @@ impl Pass<'_> {
             }
         }
 
-        // Kahn topological sort over `defaults`.
-        let mut indegree: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
-        let mut ready: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::new();
-        for (gi, &deg) in indegree.iter().enumerate() {
-            if deg == 0 {
-                ready.push(Reverse((defaults[gi].orig_pos, gi)));
-            }
-        }
-        let mut order = Vec::with_capacity(n);
-        while let Some(Reverse((_, gi))) = ready.pop() {
-            order.push(gi);
-            for &next in &dependents[gi] {
-                indegree[next] -= 1;
-                if indegree[next] == 0 {
-                    ready.push(Reverse((defaults[next].orig_pos, next)));
-                }
-            }
-        }
-        if order.len() < n {
-            let remaining: Vec<usize> = (0..n).filter(|&i| indegree[i] > 0).collect();
-            if let Some(cycle) = find_cycle(&remaining, &deps) {
+        let TopoOrder { mut order, cyclic } = kahn_topo_sort(n, &deps, |gi| defaults[gi].orig_pos);
+        if !cyclic.is_empty() {
+            if let Some(cycle) = find_cycle(&cyclic, &deps) {
                 let names: Vec<String> = cycle
                     .iter()
                     .map(|&gi| match &defaults[gi].stmts[0].plan {
@@ -294,9 +533,7 @@ impl Pass<'_> {
                 );
                 self.error(at, msg);
             }
-            for i in remaining {
-                order.push(i);
-            }
+            order.extend(cyclic);
         }
 
         let mut slots: Vec<Option<Group>> = defaults.into_iter().map(Some).collect();
@@ -417,12 +654,9 @@ impl Pass<'_> {
 
         // Build directed edges: `deps[consumer]` contains `producer` (producer must run before consumer).
         let mut deps: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
 
         let mut add_edge = |consumer: usize, producer: usize| {
-            if deps[consumer].insert(producer) {
-                dependents[producer].push(consumer);
-            }
+            deps[consumer].insert(producer);
         };
 
         for (gi, g) in reactives.iter().enumerate() {
@@ -473,35 +707,16 @@ impl Pass<'_> {
             }
         }
 
-        // Kahn's topological sort breaking ties by original position `orig_pos`.
-        let mut indegree: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
-        let mut ready: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::new();
-        for (gi, &deg) in indegree.iter().enumerate() {
-            if deg == 0 {
-                ready.push(Reverse((reactives[gi].orig_pos, gi)));
-            }
-        }
-
-        let mut order = Vec::with_capacity(n);
-        while let Some(Reverse((_, gi))) = ready.pop() {
-            order.push(gi);
-            for &next in &dependents[gi] {
-                indegree[next] -= 1;
-                if indegree[next] == 0 {
-                    ready.push(Reverse((reactives[next].orig_pos, next)));
-                }
-            }
-        }
+        let TopoOrder { mut order, cyclic } = kahn_topo_sort(n, &deps, |gi| reactives[gi].orig_pos);
 
         // Report cycles if any nodes could not be topologically scheduled.
-        if order.len() < n {
-            let remaining: Vec<usize> = (0..n).filter(|&i| indegree[i] > 0).collect();
+        if !cyclic.is_empty() {
             let mut reported: HashSet<usize> = HashSet::new();
-            for &start in &remaining {
+            for &start in &cyclic {
                 if reported.contains(&start) {
                     continue;
                 }
-                let subset: Vec<usize> = remaining
+                let subset: Vec<usize> = cyclic
                     .iter()
                     .copied()
                     .filter(|i| !reported.contains(i))
@@ -515,9 +730,7 @@ impl Pass<'_> {
                 self.report_cycle(&cycle, &reactives, &infos);
             }
             // Append remaining nodes in original order so downstream error recovery continues safely.
-            for i in remaining {
-                order.push(i);
-            }
+            order.extend(cyclic);
         }
 
         let mut slots: Vec<Option<Group>> = reactives.into_iter().map(Some).collect();
@@ -658,11 +871,4 @@ fn find_cycle_from(
         &mut on_stack,
         &mut visited,
     )
-}
-
-/// Helper: check whether a `SET` statement reads `STREAM_NEW`, `STREAM_REDUCE`, or `avenger.previous.*`.
-#[allow(dead_code)]
-pub(super) fn has_placeholder(plan: &datafusion::logical_expr::LogicalPlan, var: &str) -> bool {
-    let id = format!("${}", variable_placeholder(var));
-    placeholders(plan).contains(&id)
 }

@@ -160,6 +160,10 @@ impl Binding<'_> {
         })
     }
 
+    pub(crate) fn max_origin(&self) -> Result<Option<avenger_streaming::Provenance>> {
+        self.reader.log.max_origin(self.reader.read(), self.end)
+    }
+
     pub fn commit(self) {
         self.reader.set_read(self.end);
     }

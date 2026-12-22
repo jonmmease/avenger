@@ -158,6 +158,21 @@ impl EventQueue {
         queue.interval_with_origins(after, end)
     }
 
+    /// Return the maximum stored [`crate::Provenance`] across unread rows in `(after, end]`, if any.
+    pub fn max_origin(&self, after: i64, end: i64) -> Result<Option<crate::Provenance>> {
+        let pairs = self.unread_with_origins(after, end)?;
+        let mut best: Option<[u8; 16]> = None;
+        for (_, origins) in pairs {
+            for i in 0..origins.len() {
+                let bytes: [u8; 16] = origins.value(i).try_into().expect("16-byte provenance");
+                if best.is_none_or(|b| bytes > b) {
+                    best = Some(bytes);
+                }
+            }
+        }
+        Ok(best.map(|b| crate::Provenance::decode(&b)))
+    }
+
     pub fn release(&self, through: i64, reader: &str) {
         if let Some(queue) = self.inner.unread.lock().unwrap().as_mut() {
             queue.release(through, reader);

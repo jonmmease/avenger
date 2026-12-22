@@ -88,8 +88,13 @@ fn invalid_writer_references_and_recipes_are_rejected_at_decode() {
             1 => writer.terms[0].end = 0,
             2 => writer.terms[0].start = 2,
             3 => writer.first_input = u32::MAX,
-            4 => writer.tables_before = 1,
-            5 => writer.values_before = u32::MAX,
+            4 => bad.steps.push(avenger_query_graph::proto::DagStepFile {
+                kind: avenger_query_graph::proto::dag_step_file::Kind::DagStepWriter.into(),
+                index: 99,
+            }),
+            5 => bad.steps.retain(|s| {
+                s.kind != i32::from(avenger_query_graph::proto::dag_step_file::Kind::DagStepWriter)
+            }),
             6 => writer.selection = "unknown".into(),
             7 => writer.terms[0].schema = bad.charts[0].schema.clone(),
             8 => bad.values[writer.first_input as usize].plan = None,

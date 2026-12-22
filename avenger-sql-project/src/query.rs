@@ -516,7 +516,6 @@ impl ChartQuery {
             analysis::{
                 previous_placeholder, reads_new_events, reads_origin, replace_held,
                 scheduled_reads, statement_placeholder, Every, Held, PlannedVariable, Tick,
-                TICK_ORIGIN_PLACEHOLDER,
             },
             bake::{bake_plan, variable_placeholders, Bound},
         };
@@ -674,7 +673,7 @@ impl ChartQuery {
         fn join(
             values: &mut Vec<ChartValue>,
             value: ChartValue,
-            steps: &mut Vec<PendingStep>,
+            steps: Option<&mut Vec<PendingStep>>,
         ) -> Result<()> {
             match (values.iter()).find(|known| known.placeholder == value.placeholder) {
                 Some(known) if known.plan != value.plan => plan_err!(
@@ -686,7 +685,9 @@ impl ChartQuery {
                 None => {
                     let idx = values.len();
                     values.push(value);
-                    steps.push(PendingStep::Value(idx));
+                    if let Some(steps) = steps {
+                        steps.push(PendingStep::Value(idx));
+                    }
                     Ok(())
                 }
             }
@@ -709,7 +710,7 @@ impl ChartQuery {
             }
             for (value, _) in computed {
                 if read.contains(&value.placeholder) {
-                    join(values, value, steps)?;
+                    join(values, value, Some(steps))?;
                 }
             }
             Ok(())
@@ -875,8 +876,6 @@ impl ChartQuery {
                     recipe: writer.plan.recipe.clone(),
                     guarded: writer.plan.guard.is_some(),
                     inputs: plans,
-                    values_before: values.len(),
-                    tables_before: tables.len(),
                 });
                 pending_steps.push(PendingStep::Writer(writer_idx));
                 if handoff {
@@ -921,11 +920,6 @@ impl ChartQuery {
                 } else {
                     None
                 };
-                let tick_origin_placeholder = if has_placeholder(&baked, TICK_ORIGIN_PLACEHOLDER) {
-                    Some(TICK_ORIGIN_PLACEHOLDER.to_owned())
-                } else {
-                    None
-                };
                 let plan = held(baked, new_events.as_ref())?;
                 join_read(&mut values, computed, read, &mut pending_steps)?;
                 let target_key = ins.target.to_ascii_lowercase();
@@ -943,7 +937,6 @@ impl ChartQuery {
                     immediate: ins.immediate,
                     new_events,
                     writer_order: ins.writer_order as usize,
-                    tick_origin_placeholder,
                     skip_initial_if_empty: ins.skip_initial_if_empty,
                 });
                 pending_steps.push(PendingStep::Insert(ins_idx));
@@ -1089,8 +1082,8 @@ impl ChartQuery {
                 None => None,
             };
             join_read(&mut values, computed, read, &mut pending_steps)?;
-            for value in scheduled {
-                join(&mut values, value, &mut pending_steps)?;
+            for (i, value) in scheduled.into_iter().enumerate() {
+                join(&mut values, value, (i == 0).then_some(&mut pending_steps))?;
             }
             // The statement of the table runs after the values that stand before it.
             if let Some((table, rows, plan, new_events)) = table {
@@ -1106,7 +1099,6 @@ impl ChartQuery {
                     period,
                     enabled,
                     immediate: schedule.immediate,
-                    values: values.len(),
                     new_events,
                 });
                 pending_steps.push(PendingStep::Table(table_idx));
@@ -1177,8 +1169,6 @@ impl ChartQuery {
                 ctx: first.ctx.clone(),
             })
             .collect();
-        let has_stream_dag =
-            !resolved_streams.is_empty() || !chart_inserts.is_empty() || !chart_changes.is_empty();
         let graph = ChartGraph::new(
             &first.store,
             &state,
@@ -1193,31 +1183,27 @@ impl ChartQuery {
         .with_inserts(chart_inserts)?
         .with_changes(chart_changes)?
         .with_writers(writers, first_draw)?;
-        let graph = if has_stream_dag {
-            let mut dag_steps = Vec::with_capacity(pending_steps.len());
-            for step in pending_steps {
-                match step {
-                    PendingStep::Stream(prod) => {
-                        if let Some(idx) = graph.stream_index(&prod) {
-                            dag_steps.push(DagStep::Stream(idx));
-                        }
+        let mut dag_steps = Vec::with_capacity(pending_steps.len());
+        for step in pending_steps {
+            match step {
+                PendingStep::Stream(prod) => {
+                    if let Some(idx) = graph.stream_index(&prod) {
+                        dag_steps.push(DagStep::Stream(idx));
                     }
-                    PendingStep::FlushStream(prod) => {
-                        if let Some(idx) = graph.stream_index(&prod) {
-                            dag_steps.push(DagStep::FlushStream(idx));
-                        }
-                    }
-                    PendingStep::Insert(i) => dag_steps.push(DagStep::Insert(i)),
-                    PendingStep::Changes(i) => dag_steps.push(DagStep::Changes(i)),
-                    PendingStep::Value(i) => dag_steps.push(DagStep::Value(i)),
-                    PendingStep::Table(i) => dag_steps.push(DagStep::Table(i)),
-                    PendingStep::Writer(i) => dag_steps.push(DagStep::Writer(i)),
                 }
+                PendingStep::FlushStream(prod) => {
+                    if let Some(idx) = graph.stream_index(&prod) {
+                        dag_steps.push(DagStep::FlushStream(idx));
+                    }
+                }
+                PendingStep::Insert(i) => dag_steps.push(DagStep::Insert(i)),
+                PendingStep::Changes(i) => dag_steps.push(DagStep::Changes(i)),
+                PendingStep::Value(i) => dag_steps.push(DagStep::Value(i)),
+                PendingStep::Table(i) => dag_steps.push(DagStep::Table(i)),
+                PendingStep::Writer(i) => dag_steps.push(DagStep::Writer(i)),
             }
-            graph.with_dag_steps(dag_steps)?
-        } else {
-            graph
-        };
+        }
+        let graph = graph.with_dag_steps(dag_steps)?;
         let graph = match inspection {
             Some(bindings) => graph.with_inspection(bindings),
             None => graph,
@@ -1248,28 +1234,6 @@ fn check_files(store: &ResultStore, plan: &LogicalPlan) -> Result<()> {
         store.set_source_options(&table, options);
     }
     Ok(())
-}
-
-/// Whether `plan` references the placeholder `$name` (in expressions or subqueries).
-fn has_placeholder(plan: &LogicalPlan, name: &str) -> bool {
-    use datafusion::common::tree_node::TreeNode;
-    let target = format!("${name}");
-    let mut found = false;
-    let _ = plan.apply_with_subqueries(|node| {
-        let _ = node.apply_expressions(|expr| {
-            let _ = expr.apply(|e| {
-                if let datafusion::logical_expr::Expr::Placeholder(p) = e {
-                    if p.id == target || p.id == name {
-                        found = true;
-                    }
-                }
-                Ok(TreeNodeRecursion::Continue)
-            });
-            Ok(TreeNodeRecursion::Continue)
-        });
-        Ok(TreeNodeRecursion::Continue)
-    });
-    found
 }
 
 /// The names of the tables of `plan` whose providers are `ListingTable`s, as the plan's scans

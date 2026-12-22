@@ -87,8 +87,6 @@ async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
                 plan("SELECT CAST($lo AS BIGINT) + 999").await,
             ],
             guarded: false,
-            values_before: 0,
-            tables_before: 0,
         }],
         FirstDraw::default(),
     )

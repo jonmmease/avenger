@@ -3366,17 +3366,11 @@ impl Pass<'_> {
         // An item of the script or of another module, which a module's body does not read.
         let path = names.join(".");
         let elsewhere = match what {
-            Item::Function => {
-                (self.functions.iter()).any(|f| {
-                    f.module.as_ref() != scope
-                        && !f.module.as_deref().is_some_and(standard::is_key)
-                        && f.name.eq_ignore_ascii_case(&path)
-                }) || (scope.is_some()
-                    && self
-                        .predeclared_script_functions
-                        .iter()
-                        .any(|f| f.eq_ignore_ascii_case(&path)))
-            }
+            Item::Function => (self.functions.iter()).any(|f| {
+                f.module.as_ref() != scope
+                    && !f.module.as_deref().is_some_and(standard::is_key)
+                    && f.name.eq_ignore_ascii_case(&path)
+            }),
             Item::Constant => (self.constants.iter())
                 .any(|c| Some(&c.module) != scope && c.name.eq_ignore_ascii_case(&path)),
         };

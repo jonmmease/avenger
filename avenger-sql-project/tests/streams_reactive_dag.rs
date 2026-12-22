@@ -695,35 +695,41 @@ async fn scheduled_frame_stream_reduce_resets_edge_flag_on_quiet_frames() {
 }
 
 #[tokio::test]
-async fn provenance_propagation_outer_join_aggregate_and_self_join() {
-    // Section 4.3:
-    // - Writer 1: LEFT OUTER JOIN against a static lookup table preserves stream provenance.
-    // - Writer 2: AGGREGATE over STREAM_NEW gets MAX(__avenger_origin) (latest contributing row).
-    // - Writer 3: CTE self-join over STREAM_NEW gets GREATEST of both sides' provenance.
+async fn statement_level_provenance_ordering_across_derived_streams_and_writers() {
+    // Statement-level `(tick_id, max_input_pos)` provenance:
+    // - Writers reading distinct derived streams order by each stream's max_input_pos.
+    // - Writers reading the same stream tie-break by `writer_order` (document order).
+    // - Outer joins, aggregates, and CTE self-joins execute cleanly without plan rewriting.
     let sql = r#"
+        CREATE STREAM ab_events AS (
+          FROM avenger.events
+          |> WHERE type = 'activate' AND mark_id IN ('a', 'b')
+        );
+        CREATE STREAM c_events AS (
+          FROM avenger.events
+          |> WHERE type = 'activate' AND mark_id = 'c'
+        );
+
         CREATE STREAM out_s (tag STRING);
 
-        -- Writer 1: LEFT OUTER JOIN with static lookup table
+        -- Writer 1: LEFT OUTER JOIN against static lookup table over `ab_events`
         INSERT INTO out_s
-        FROM STREAM_NEW(avenger.events) AS e
-        |> WHERE e.type = 'activate' AND e.mark_id IN ('a', 'b')
+        FROM STREAM_NEW(ab_events) AS e
         |> LEFT JOIN (FROM one_row |> SELECT 'a' AS k, 'A_hit' AS lbl) AS lut ON e.mark_id = lut.k
         |> SELECT IFNULL(lut.lbl, 'B_miss') AS tag;
 
-        -- Writer 2: AGGREGATE over STREAM_NEW (provenance = MAX(e.__avenger_origin))
+        -- Writer 2: AGGREGATE over `ab_events` (same max_input_pos as Writer 1, higher writer_order)
         INSERT INTO out_s
-        FROM STREAM_NEW(avenger.events)
-        |> WHERE type = 'activate' AND mark_id IN ('a', 'b')
+        FROM STREAM_NEW(ab_events)
         |> AGGREGATE COUNT(*) AS n
         |> WHERE n > 0
         |> SELECT FORMAT('agg:%d', n) AS tag;
 
-        -- Writer 3: CTE self-join over STREAM_NEW (GREATEST of both sides)
+        -- Writer 3: CTE self-join over `c_events` (max_input_pos from 'c' alone)
         INSERT INTO out_s
         FROM one_row
         |> WITH ev AS (
-             FROM STREAM_NEW(avenger.events)
-             |> WHERE type = 'activate' AND mark_id = 'c'
+             FROM STREAM_NEW(c_events)
            )
         |> JOIN ev AS l ON TRUE
         |> JOIN ev AS r ON l.mark_id = r.mark_id
@@ -750,10 +756,9 @@ async fn provenance_propagation_outer_join_aggregate_and_self_join() {
     );
 
     // Events in chronological order: 'a' (pos 0), 'c' (pos 1), 'b' (pos 2).
-    // Expected provenance order:
-    // - pos 0: 'A_hit' (writer 1)
-    // - pos 1: 'self_c' (writer 3)
-    // - pos 2: 'B_miss' (writer 1, writer_order 0) before 'agg:2' (writer 2, provenance MAX(0,2)=2, writer_order 1)
+    // - `c_events` has max_input_pos = 1 -> Writer 3 ('self_c') stamps (tick 1, pos 1)
+    // - `ab_events` has max_input_pos = 2 -> Writer 1 ('A_hit', 'B_miss') and Writer 2 ('agg:2')
+    //   both stamp (tick 1, pos 2), tie-breaking by writer_order (1 before 2).
     let r1 = step(
         &graph,
         &[
@@ -769,7 +774,7 @@ async fn provenance_propagation_outer_join_aggregate_and_self_join() {
             .unwrap()
             .try_as_str()
             .flatten(),
-        Some("A_hit|self_c|B_miss|agg:2")
+        Some("self_c|A_hit|B_miss|agg:2")
     );
 }
 

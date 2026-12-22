@@ -173,7 +173,6 @@ async fn multi_writer_provenance_ordering_and_idle_tick_no_op() {
         period: Period::Input,
         enabled: None,
         immediate: false,
-        values: 0,
         new_events: Some(hist_ev),
     }])
     .unwrap()
@@ -188,7 +187,6 @@ async fn multi_writer_provenance_ordering_and_idle_tick_no_op() {
             immediate: false,
             new_events: Some(writer_odd_ev),
             writer_order: 0,
-            tick_origin_placeholder: None,
             skip_initial_if_empty: true,
         },
         ChartInsert {
@@ -201,7 +199,6 @@ async fn multi_writer_provenance_ordering_and_idle_tick_no_op() {
             immediate: false,
             new_events: Some(writer_even_ev),
             writer_order: 1,
-            tick_origin_placeholder: None,
             skip_initial_if_empty: true,
         },
     ])
@@ -281,9 +278,9 @@ async fn interleaved_dag_stream_changes_and_bake_roundtrip() {
     let changes = producers.resolve(&changes_spec).unwrap();
 
     // Insert from raw events into edits.
-    let raw_ev = NewEvents::new_with_origin(&log, true).unwrap();
+    let raw_ev = NewEvents::new(&log).unwrap();
     ctx.register_table("raw_in", raw_ev.table()).unwrap();
-    let insert_plan = plan_sql(&ctx, &format!("SELECT id AS value, {ORIGIN} FROM raw_in")).await;
+    let insert_plan = plan_sql(&ctx, "SELECT id AS value FROM raw_in").await;
 
     // Value `level`: takes latest value from edits (first = 10, skip_initial_if_empty = true).
     let edits_ev = NewEvents::derived(edits.clone()).unwrap();
@@ -355,7 +352,6 @@ async fn interleaved_dag_stream_changes_and_bake_roundtrip() {
         period: Period::Input,
         enabled: None,
         immediate: false,
-        values: 0,
         new_events: Some(changes_ev),
     }])
     .unwrap()
@@ -363,13 +359,12 @@ async fn interleaved_dag_stream_changes_and_bake_roundtrip() {
         statement: 1,
         target: edits.clone(),
         plan: insert_plan,
-        has_origin_col: true,
+        has_origin_col: false,
         period: Period::Input,
         enabled: None,
         immediate: false,
         new_events: Some(raw_ev),
         writer_order: 0,
-        tick_origin_placeholder: None,
         skip_initial_if_empty: true,
     }])
     .unwrap()
@@ -437,9 +432,9 @@ async fn live_reload_preserves_tick_id_and_named_sequences() {
             stream_schema(vec![Field::new("val", DataType::Int64, true)]),
         ));
         let actions = producers.resolve(&actions_spec).unwrap();
-        let raw_ev = NewEvents::new_with_origin(&log, true).unwrap();
+        let raw_ev = NewEvents::new(&log).unwrap();
         ctx.register_table("raw_in", raw_ev.table()).unwrap();
-        let ins_plan = plan_sql(&ctx, &format!("SELECT id AS val, {ORIGIN} FROM raw_in")).await;
+        let ins_plan = plan_sql(&ctx, "SELECT id AS val FROM raw_in").await;
 
         let hist_schema = Arc::new(Schema::new(vec![
             Field::new("seq", DataType::Int64, false),
@@ -475,7 +470,6 @@ async fn live_reload_preserves_tick_id_and_named_sequences() {
             period: Period::Input,
             enabled: None,
             immediate: false,
-            values: 0,
             new_events: Some(hist_ev),
         }])
         .unwrap()
@@ -483,13 +477,12 @@ async fn live_reload_preserves_tick_id_and_named_sequences() {
             statement: 1,
             target: actions.clone(),
             plan: ins_plan,
-            has_origin_col: true,
+            has_origin_col: false,
             period: Period::Input,
             enabled: None,
             immediate: false,
             new_events: Some(raw_ev),
             writer_order: 0,
-            tick_origin_placeholder: None,
             skip_initial_if_empty: true,
         }])
         .unwrap();

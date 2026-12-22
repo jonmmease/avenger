@@ -181,10 +181,7 @@ message ScheduledTableFile {
   uint32 statement = 4;
   // A fixed period in milliseconds. A frame timer has no millis, every, input or on_change.
   optional uint64 millis = 5;
-  // The number of the values of `ChartGraphFile.values` that stand before the statement: a run
-  // computes them, then the statement runs when it is due, and the values after it read the
-  // rows of the table.
-  uint32 values = 6;
+  reserved 6;
   // The position of the table of the events since the last tick of the statement, among the
   // `ChartGraphFile.new_events` such tables, when the plan of the table scans it.
   optional uint32 new_events = 7;
@@ -248,8 +245,7 @@ message ScheduleFile {
 message WriterFile {
   string selection = 1;
   string owner = 2;
-  uint32 values_before = 3;
-  uint32 tables_before = 4;
+  reserved 3, 4;
   uint32 first_input = 5;
   bool guarded = 6;
   repeated TermFile terms = 7;
@@ -302,7 +298,7 @@ message InsertFile {
     optional bytes plan = 3;
     bool has_origin_col = 4;
     uint32 writer_order = 5;
-    optional string tick_origin_placeholder = 6;
+    reserved 6;
     optional uint64 millis = 7;
     optional uint32 new_events = 8;
     bool immediate = 9;

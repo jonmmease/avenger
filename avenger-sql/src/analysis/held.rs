@@ -103,11 +103,7 @@ pub struct NewEvents {
 
 impl NewEvents {
     pub(crate) fn new(log: Arc<dyn TableProvider>) -> Self {
-        Self {
-            log,
-            stream: None,
-            with_origin: false,
-        }
+        Self::new_with_origin(log, false)
     }
 
     pub(crate) fn new_with_origin(log: Arc<dyn TableProvider>, with_origin: bool) -> Self {

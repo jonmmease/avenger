@@ -73,7 +73,6 @@ pub use held::{
     reads_new_events, reads_origin, replace_held, scheduled_reads, stream_of, Held, NewEvents,
     ScheduledRows, Tick, PREVIOUS,
 };
-pub use insert::TICK_ORIGIN_PLACEHOLDER;
 pub use model::{
     match_recognize_part, AliasTemplate, CallArgument, CallForm, CallSignature, Column,
     ConstructorUse, Definition, EnumValue, FieldBase, MatchRecognizePart, Model, ModuleItem,
@@ -1545,7 +1544,6 @@ impl Analysis {
             if let StatementPlan::Insert {
                 target,
                 plan,
-                has_origin_col,
                 every,
                 immediate,
                 ..
@@ -1569,14 +1567,7 @@ impl Analysis {
                         &tick0_streams,
                     )?;
                     let bound = writer::bind_reads(bound, &initial_selections)?;
-                    let mut pmap = values.clone();
-                    if *has_origin_col {
-                        pmap.insert(
-                            format!("${TICK_ORIGIN_PLACEHOLDER}"),
-                            avenger_streaming::Provenance::reactive(0).scalar(),
-                        );
-                    }
-                    let bound = bound.with_param_values(param_values(&pmap))?;
+                    let bound = bound.with_param_values(param_values(&values))?;
                     let batches = initial_rows(ctx, bound).await?;
                     if let Some(stream) = self
                         .streams
@@ -2752,7 +2743,7 @@ impl<'a> Round<'a> {
             );
             return round;
         };
-        let ordered_stmts = reorder_scope_statements(stmts);
+        let ordered_stmts = dag::order_scope_statements(stmts);
         let stmts = ordered_stmts.as_slice();
         let pass = &mut round.pass;
         round.data = DataScript::new(stmts);
@@ -2768,7 +2759,7 @@ impl<'a> Round<'a> {
             Some(module) => component::module_callables(module, &modules, library),
         };
         let (mut instances, mut entries) = component::instances(stmts, &callables, &scope, active);
-        reorder_body_entries(&mut entries);
+        dag::order_body_entries(&mut entries);
         pass.scheduled = scheduled_tables(&pass.aliases, &entries, &mut instances, active);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library, active);
         pass.bindings = vec![None; instances.len()];
@@ -2810,10 +2801,6 @@ impl<'a> Round<'a> {
                             }
                         }
                     }
-                }
-            } else if let ast::Stmt::CreateFunctionStmt(func) = stmt {
-                if let Some(names) = ast::CreateStmt::name_path(func).and_then(|p| p.names()) {
-                    pass.predeclared_script_functions.push(names.join("."));
                 }
             }
         }
@@ -2968,7 +2955,6 @@ pub(crate) struct Pass<'a> {
     variables: Vec<script::Variable>,
     /// Typed `DECLARE`s pre-registered for cycle resolution among `DEFAULT` expressions.
     predeclared_variables: Vec<script::Variable>,
-    predeclared_script_functions: Vec<String>,
     /// The script's selections, by their `DECLARE`s.
     selections: Vec<Selection>,
     /// Canonical names for selection SET statements, including forward references.
@@ -3207,7 +3193,6 @@ impl<'a> Pass<'a> {
             with_names: Vec::new(),
             variables: Vec::new(),
             predeclared_variables: Vec::new(),
-            predeclared_script_functions: Vec::new(),
             selections: Vec::new(),
             selection_set_ids: Default::default(),
             generated_ids: Vec::new(),
@@ -3921,268 +3906,4 @@ impl Pass<'_> {
             self.error(e.range, e.message);
         }
     }
-}
-
-/// Reorder statements in one scope (script or component body) into order-independent
-/// planning stages while preserving relative source order for independent statements:
-/// 1. Setup: imports, type aliases, data/external tables, components, selections
-/// 2. Declarations & definitions: `DECLARE`, writable `CREATE STREAM (...)`, `CREATE FUNCTION`,
-///    derived `CREATE STREAM AS`, `CREATE VIEW`, `CREATE TABLE` (topo-sorted together by
-///    syntactic references while preserving original source order for independent statements)
-/// 3. Reactive updates: `SET`, `INSERT INTO`
-/// 4. Output queries: `Query`
-fn reorder_scope_statements(stmts: &[ast::Stmt]) -> Vec<ast::Stmt> {
-    use avenger_sql_syntax::ast::CreateStmt;
-    let mut setup_other = Vec::new();
-    let mut components = Vec::new();
-    let mut selections = Vec::new();
-    let mut defs = Vec::new();
-    let mut updates = Vec::new();
-    let mut queries = Vec::new();
-
-    for stmt in stmts {
-        match stmt {
-            ast::Stmt::ImportStmt(_)
-            | ast::Stmt::ImportStylesheetStmt(_)
-            | ast::Stmt::CreateTypeStmt(_)
-            | ast::Stmt::CreateSchemaStmt(_)
-            | ast::Stmt::CreateExternalTableStmt(_)
-            | ast::Stmt::LoadDataStmt(_)
-            | ast::Stmt::AlterTableStmt(_)
-            | ast::Stmt::AlterViewStmt(_)
-            | ast::Stmt::CreateConstantStmt(_) => setup_other.push(stmt.clone()),
-            ast::Stmt::CreateComponentStmt(_) => components.push(stmt.clone()),
-            ast::Stmt::DeclareStmt(d) if crate::data::declares_selection(d) => {
-                selections.push(stmt.clone())
-            }
-            ast::Stmt::DeclareStmt(_)
-            | ast::Stmt::CreateStreamStmt(_)
-            | ast::Stmt::CreateFunctionStmt(_)
-            | ast::Stmt::CreateViewStmt(_)
-            | ast::Stmt::CreateTableStmt(_) => defs.push(stmt.clone()),
-            ast::Stmt::SetStmt(_) | ast::Stmt::InsertStmt(_) => updates.push(stmt.clone()),
-            ast::Stmt::Query(_) => queries.push(stmt.clone()),
-        }
-    }
-
-    // Topo-sort components by syntactic call references in their views.
-    let components = topo_sort_stmts(
-        components,
-        |stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(c) => c
-                .path()
-                .and_then(|p| p.names())
-                .map(|n| vec![n.join(".").to_ascii_lowercase()])
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        },
-        |stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(c) => c
-                .component_body()
-                .map(|b| syntactic_path_refs(b.syntax()))
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        },
-    );
-
-    // Topo-sort declarations, writable streams, functions, derived streams, views, and tables
-    // together so forward references work in any direction (e.g., functions reading temp tables,
-    // tables/defaults calling functions, tables reading declared variables or streams).
-    let defs = topo_sort_stmts(
-        defs,
-        |stmt| match stmt {
-            ast::Stmt::DeclareStmt(d) => d
-                .names()
-                .filter_map(|n| n.text().map(|t| t.to_ascii_lowercase()))
-                .collect(),
-            ast::Stmt::CreateFunctionStmt(f) => f
-                .name_path()
-                .and_then(|p| p.names())
-                .map(|n| vec![n.join(".").to_ascii_lowercase()])
-                .unwrap_or_default(),
-            ast::Stmt::CreateStreamStmt(s) => s
-                .path()
-                .and_then(|p| p.names())
-                .map(|n| vec![n.join(".").to_ascii_lowercase()])
-                .unwrap_or_default(),
-            ast::Stmt::CreateViewStmt(v) => v
-                .name_path()
-                .and_then(|p| p.names())
-                .map(|n| vec![n.join(".").to_ascii_lowercase()])
-                .unwrap_or_default(),
-            ast::Stmt::CreateTableStmt(t) => t
-                .name_path()
-                .and_then(|p| p.names())
-                .map(|n| vec![n.join(".").to_ascii_lowercase()])
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        },
-        |stmt| match stmt {
-            ast::Stmt::DeclareStmt(d) => d
-                .expr()
-                .map(|e| syntactic_path_refs(e.syntax()))
-                .unwrap_or_default(),
-            ast::Stmt::CreateFunctionStmt(f) => f
-                .function_body()
-                .map(|b| {
-                    let mut refs = syntactic_path_refs(b.syntax());
-                    refs.extend(syntactic_relation_refs(b.syntax()));
-                    refs
-                })
-                .unwrap_or_default(),
-            ast::Stmt::CreateStreamStmt(s) => s
-                .query()
-                .map(|q| {
-                    let mut refs = syntactic_path_refs(q.syntax());
-                    refs.extend(syntactic_relation_refs(q.syntax()));
-                    refs
-                })
-                .unwrap_or_default(),
-            ast::Stmt::CreateViewStmt(v) => v
-                .query()
-                .map(|q| {
-                    let mut refs = syntactic_path_refs(q.syntax());
-                    refs.extend(syntactic_relation_refs(q.syntax()));
-                    refs
-                })
-                .unwrap_or_default(),
-            ast::Stmt::CreateTableStmt(t) => t
-                .query()
-                .map(|q| {
-                    let mut refs = syntactic_path_refs(q.syntax());
-                    refs.extend(syntactic_relation_refs(q.syntax()));
-                    refs
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        },
-    );
-
-    let mut out = Vec::with_capacity(stmts.len());
-    out.extend(setup_other);
-    out.extend(components);
-    out.extend(selections);
-    out.extend(defs);
-    out.extend(updates);
-    out.extend(queries);
-    out
-}
-
-/// Reorder contiguous `Entry::Body(instance, stmt)` runs using `reorder_scope_statements`.
-fn reorder_body_entries(entries: &mut [component::Entry]) {
-    let mut i = 0;
-    while i < entries.len() {
-        let component::Entry::Body(inst, _) = entries[i] else {
-            i += 1;
-            continue;
-        };
-        let start = i;
-        while i < entries.len()
-            && matches!(entries[i], component::Entry::Body(other, _) if other == inst)
-        {
-            i += 1;
-        }
-        let body_stmts: Vec<ast::Stmt> = entries[start..i]
-            .iter()
-            .filter_map(|e| e.statement().cloned())
-            .collect();
-        let ordered = reorder_scope_statements(&body_stmts);
-        for (slot, stmt) in entries[start..i].iter_mut().zip(ordered) {
-            *slot = component::Entry::Body(inst, stmt);
-        }
-    }
-}
-
-fn syntactic_path_refs(node: &SyntaxNode) -> Vec<String> {
-    node.descendants()
-        .filter_map(ast::Path::cast)
-        .filter_map(|p| {
-            let names = p.names()?;
-            if names.len() >= 3
-                && names[0].eq_ignore_ascii_case("avenger")
-                && names[1].eq_ignore_ascii_case("previous")
-            {
-                return None;
-            }
-            Some(names[0].to_ascii_lowercase())
-        })
-        .collect()
-}
-
-fn syntactic_relation_refs(node: &SyntaxNode) -> Vec<String> {
-    node.descendants()
-        .filter_map(ast::Path::cast)
-        .filter_map(|p| {
-            let names = p.names()?;
-            if names.len() >= 3
-                && names[0].eq_ignore_ascii_case("avenger")
-                && names[1].eq_ignore_ascii_case("previous")
-            {
-                return None;
-            }
-            Some(names.join(".").to_ascii_lowercase())
-        })
-        .collect()
-}
-
-/// Stable topological sort (Kahn with min-heap on original index) over a slice of statements.
-/// Cycles stay in original order so semantic analysis reports them accurately.
-fn topo_sort_stmts(
-    stmts: Vec<ast::Stmt>,
-    defines: impl Fn(&ast::Stmt) -> Vec<String>,
-    reads: impl Fn(&ast::Stmt) -> Vec<String>,
-) -> Vec<ast::Stmt> {
-    use std::{
-        cmp::Reverse,
-        collections::{BTreeSet, BinaryHeap, HashMap},
-    };
-    let n = stmts.len();
-    if n <= 1 {
-        return stmts;
-    }
-    let mut def_map: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, stmt) in stmts.iter().enumerate() {
-        for name in defines(stmt) {
-            def_map.entry(name).or_default().push(i);
-        }
-    }
-    let mut deps: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, stmt) in stmts.iter().enumerate() {
-        for r in reads(stmt) {
-            if let Some(producers) = def_map.get(&r) {
-                for &producer in producers {
-                    if producer != i && deps[i].insert(producer) {
-                        dependents[producer].push(i);
-                    }
-                }
-            }
-        }
-    }
-    let mut indegree: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
-    let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
-    for (i, &deg) in indegree.iter().enumerate() {
-        if deg == 0 {
-            ready.push(Reverse(i));
-        }
-    }
-    let mut order = Vec::with_capacity(n);
-    while let Some(Reverse(i)) = ready.pop() {
-        order.push(i);
-        for &next in &dependents[i] {
-            indegree[next] -= 1;
-            if indegree[next] == 0 {
-                ready.push(Reverse(next));
-            }
-        }
-    }
-    if order.len() < n {
-        for (i, &deg) in indegree.iter().enumerate() {
-            if deg > 0 {
-                order.push(i);
-            }
-        }
-    }
-    let mut slots: Vec<Option<ast::Stmt>> = stmts.into_iter().map(Some).collect();
-    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }

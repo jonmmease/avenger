@@ -379,7 +379,6 @@ pub struct ChartInsert {
     pub immediate: bool,
     pub new_events: Option<NewEvents>,
     pub writer_order: usize,
-    pub tick_origin_placeholder: Option<String>,
     pub skip_initial_if_empty: bool,
 }
 
@@ -392,7 +391,7 @@ pub struct ChartChanges {
 }
 
 /// One step in the unified topological DAG schedule of a [`ChartGraph`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DagStep {
     Stream(usize),
     Insert(usize),
@@ -423,7 +422,6 @@ pub struct ChartTable {
     pub period: Period,
     pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
-    pub values: usize,
     pub new_events: Option<NewEvents>,
 }
 
@@ -837,7 +835,6 @@ struct Table {
     first: Option<Vec<RecordBatch>>,
     graph: Option<QueryGraph>,
     schedule: Schedule,
-    values: usize,
     new_events: Option<NewEvents>,
 }
 
@@ -849,7 +846,6 @@ struct Insert {
     schedule: Schedule,
     new_events: Option<NewEvents>,
     writer_order: usize,
-    tick_origin_placeholder: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1107,7 +1103,6 @@ pub struct ChartGraph {
     inserts: Vec<Insert>,
     changes: Vec<StreamChanges>,
     steps: Vec<DagStep>,
-    explicit_steps: bool,
     params: ParamValues,
     source: Source,
     /// The store of the graphs of the plans.
@@ -1252,7 +1247,6 @@ impl ChartGraph {
             inserts: Vec::new(),
             changes: Vec::new(),
             steps: Vec::new(),
-            explicit_steps: false,
             params,
             source: Source::Live {
                 store: store.clone(),
@@ -1420,19 +1414,7 @@ impl ChartGraph {
         else {
             return plan_err!("a baked graph holds its tables, and takes no others");
         };
-        // The values that a caller gave the graph, before which the tables stand.
-        let given = (self.values.iter())
-            .filter(|value| value.auxiliary.is_none())
-            .count();
         for table in tables {
-            let after = self.tables.last().map_or(0, |before| before.values);
-            if table.values > given || table.values < after {
-                return plan_err!(
-                    "the table `{}` stands after {} values, which the graph does not hold in the order of its tables",
-                    table.name,
-                    table.values
-                );
-            }
             if table.period == Period::Input && (table.enabled.is_some() || table.immediate) {
                 return plan_err!("invalid input schedule for table `{}`", table.name);
             }
@@ -1507,7 +1489,6 @@ impl ChartGraph {
                     events: false,
                     skip_initial_if_empty: false,
                 },
-                values: table.values,
                 new_events: table.new_events,
             });
             plans.push(plan);
@@ -1617,7 +1598,6 @@ impl ChartGraph {
                 },
                 new_events: ins.new_events,
                 writer_order: ins.writer_order,
-                tick_origin_placeholder: ins.tick_origin_placeholder,
             });
             insert_plans.push(plan);
         }
@@ -1674,41 +1654,66 @@ impl ChartGraph {
     pub fn with_dag_steps(mut self, steps: Vec<DagStep>) -> Result<Self> {
         self.validate_steps(&steps)?;
         self.steps = steps;
-        self.explicit_steps = true;
         Ok(self)
     }
 
     fn validate_steps(&self, steps: &[DagStep]) -> Result<()> {
+        let mut seen = std::collections::HashSet::with_capacity(steps.len());
+        let mut writers_seen = 0usize;
         for &step in steps {
+            if !seen.insert(step) {
+                return Err(invalid("duplicate DAG step"));
+            }
             match step {
-                DagStep::Stream(i) | DagStep::FlushStream(i) if i >= self.streams.len() => {
-                    return plan_err!("DAG step stream index {i} out of bounds");
+                DagStep::Stream(i) => {
+                    let Some(s) = self.streams.get(i) else {
+                        return Err(invalid(format!("DAG step stream index {i} out of bounds")));
+                    };
+                    if s.source() != StreamSource::Derived {
+                        return Err(invalid("DAG stream step targets non-derived stream"));
+                    }
+                }
+                DagStep::FlushStream(i) => {
+                    let Some(s) = self.streams.get(i) else {
+                        return Err(invalid(format!("DAG step stream index {i} out of bounds")));
+                    };
+                    if s.source() != StreamSource::Writable {
+                        return Err(invalid("DAG flush step targets non-writable stream"));
+                    }
                 }
                 DagStep::Insert(i) if i >= self.inserts.len() => {
-                    return plan_err!("DAG step insert index {i} out of bounds");
+                    return Err(invalid(format!("DAG step insert index {i} out of bounds")));
                 }
                 DagStep::Changes(i) if i >= self.changes.len() => {
-                    return plan_err!("DAG step changes index {i} out of bounds");
+                    return Err(invalid(format!("DAG step changes index {i} out of bounds")));
                 }
-                DagStep::Value(i) if i >= self.values.len() => {
-                    return plan_err!("DAG step value index {i} out of bounds");
+                DagStep::Value(i) => {
+                    let Some(v) = self.values.get(i) else {
+                        return Err(invalid(format!("DAG step value index {i} out of bounds")));
+                    };
+                    if v.auxiliary.is_some() {
+                        return Err(invalid("DAG value step targets auxiliary value"));
+                    }
                 }
                 DagStep::Table(i) if i >= self.tables.len() => {
-                    return plan_err!("DAG step table index {i} out of bounds");
+                    return Err(invalid(format!("DAG step table index {i} out of bounds")));
                 }
-                DagStep::Writer(i) if i >= self.writers.len() => {
-                    return plan_err!("DAG step writer index {i} out of bounds");
+                DagStep::Writer(i) => {
+                    if i >= self.writers.len() {
+                        return Err(invalid(format!("DAG step writer index {i} out of bounds")));
+                    }
+                    writers_seen += 1;
                 }
                 _ => {}
             }
+        }
+        if writers_seen != self.writers.len() {
+            return Err(invalid("DAG steps omit a selection writer"));
         }
         Ok(())
     }
 
     pub(super) fn rebuild_default_steps(&mut self) {
-        if self.explicit_steps {
-            return;
-        }
         let mut steps = Vec::new();
         for (i, stream) in self.streams.iter().enumerate() {
             if stream.source() == StreamSource::Derived {
@@ -1723,29 +1728,8 @@ impl ChartGraph {
         for s in flushed {
             steps.push(DagStep::FlushStream(s));
         }
-        let mut writer_idx = 0;
-        let mut table_idx = 0;
         let mut position = 0;
-        loop {
-            if let Some(w) = self
-                .writers
-                .get(writer_idx)
-                .filter(|w| w.values_before == position && w.tables_before == table_idx)
-            {
-                let _ = w;
-                steps.push(DagStep::Writer(writer_idx));
-                writer_idx += 1;
-                continue;
-            }
-            if let Some(t) = self.tables.get(table_idx).filter(|t| t.values == position) {
-                let _ = t;
-                steps.push(DagStep::Table(table_idx));
-                table_idx += 1;
-                continue;
-            }
-            let Some(value) = self.values.get(position) else {
-                break;
-            };
+        while let Some(value) = self.values.get(position) {
             if value.auxiliary.is_some() {
                 position += 1;
                 continue;
@@ -1757,6 +1741,12 @@ impl ChartGraph {
             } else {
                 position += 1;
             }
+        }
+        for i in 0..self.tables.len() {
+            steps.push(DagStep::Table(i));
+        }
+        for i in 0..self.writers.len() {
+            steps.push(DagStep::Writer(i));
         }
         for i in 0..self.changes.len() {
             steps.push(DagStep::Changes(i));
@@ -1894,11 +1884,6 @@ impl ChartGraph {
                 self.values
                     .iter()
                     .filter_map(|value| value.previous.as_ref()),
-            )
-            .chain(
-                self.inserts
-                    .iter()
-                    .filter_map(|ins| ins.tick_origin_placeholder.as_ref()),
             )
             .map(|placeholder| id(placeholder))
             .collect()
@@ -2068,7 +2053,6 @@ impl ChartGraph {
                     period: period(table.schedule.every)?,
                     enabled: enabled(table.schedule.enabled)?,
                     immediate: table.schedule.immediate,
-                    values: table.values,
                     new_events: renewed(&table.new_events),
                 })
             })
@@ -2085,7 +2069,6 @@ impl ChartGraph {
                     immediate: ins.schedule.immediate,
                     new_events: renewed(&ins.new_events),
                     writer_order: ins.writer_order,
-                    tick_origin_placeholder: ins.tick_origin_placeholder.clone(),
                     skip_initial_if_empty: ins.schedule.skip_initial_if_empty,
                 })
             })
@@ -2127,15 +2110,11 @@ impl ChartGraph {
                         .iter()
                         .map(over)
                         .collect::<Result<_>>()?,
-                    values_before: writer.values_before,
-                    tables_before: writer.tables_before,
                 })
             })
             .collect::<Result<_>>()?;
         graph = graph.with_writers(writers, FirstDraw::default())?;
-        if self.explicit_steps {
-            graph = graph.with_dag_steps(self.steps.clone())?;
-        }
+        graph = graph.with_dag_steps(self.steps.clone())?;
         Ok((graph, swaps))
     }
 
@@ -2185,7 +2164,7 @@ impl ChartGraph {
                 .map(|t| t.rows.previous()),
         );
         let mut live_tables = Vec::new();
-        let mut writers = self.writers.clone();
+        let writers = self.writers.clone();
         let mut live_plans = Vec::new();
         let mut table_remap = vec![None; self.tables.len()];
         for (index, (table, plan)) in self.tables.iter().zip(scheduled).enumerate() {
@@ -2199,11 +2178,6 @@ impl ChartGraph {
                             })
                     })
                 });
-            for (writer, original) in writers.iter_mut().zip(&self.writers) {
-                if original.tables_before == index {
-                    writer.tables_before = live_tables.len();
-                }
-            }
             if dynamic {
                 table_remap[index] = Some(live_tables.len());
                 moving.push(table.rows.now());
@@ -2211,24 +2185,14 @@ impl ChartGraph {
                 live_plans.push(plan.clone());
             }
         }
-        for (writer, original) in writers.iter_mut().zip(&self.writers) {
-            if original.tables_before == self.tables.len() {
-                writer.tables_before = live_tables.len();
-            }
-        }
-        let baked_steps = if self.explicit_steps {
-            Some(
-                self.steps
-                    .iter()
-                    .filter_map(|&step| match step {
-                        DagStep::Table(idx) => table_remap[idx].map(DagStep::Table),
-                        other => Some(other),
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            None
-        };
+        let baked_steps = self
+            .steps
+            .iter()
+            .filter_map(|&step| match step {
+                DagStep::Table(idx) => table_remap[idx].map(DagStep::Table),
+                other => Some(other),
+            })
+            .collect::<Vec<_>>();
         let scheduled = &live_plans;
         // The first state: empty selections, the first value of each variable, the value of
         // each statement on a schedule before its first run, and the values that the document
@@ -2601,7 +2565,7 @@ impl ChartGraph {
         insert_plans: Vec<Option<LogicalPlan>>,
         mut changes: Vec<StreamChanges>,
         change_plans: Vec<Option<LogicalPlan>>,
-        explicit_steps: Option<Vec<DagStep>>,
+        steps: Vec<DagStep>,
         writers: Vec<Writer>,
         log: Option<EventQueue>,
     ) -> Result<Self> {
@@ -2646,7 +2610,6 @@ impl ChartGraph {
             inserts,
             changes,
             steps: Vec::new(),
-            explicit_steps: false,
             params: ParamValues::Map(HashMap::new()),
             source: Source::Baked {
                 state: state.clone(),
@@ -2671,11 +2634,8 @@ impl ChartGraph {
         }
         graph.events = log.filter(|_| graph.reads_raw_events());
         graph.bind_streams();
-        if let Some(steps) = explicit_steps {
-            graph.validate_steps(&steps)?;
-            graph.steps = steps;
-            graph.explicit_steps = true;
-        }
+        graph.validate_steps(&steps)?;
+        graph.steps = steps;
         graph.seed()?;
         Ok(graph)
     }
@@ -2932,7 +2892,6 @@ impl ChartGraph {
                 plan: None,
                 statement: table.schedule.statement as u32,
                 millis: millis(table.schedule.every),
-                values: table.values as u32,
                 new_events: events_at(&table.new_events),
                 immediate: table.schedule.immediate,
                 every: every(table.schedule.every),
@@ -2960,7 +2919,6 @@ impl ChartGraph {
                 plan: None,
                 has_origin_col: ins.has_origin_col,
                 writer_order: ins.writer_order as u32,
-                tick_origin_placeholder: ins.tick_origin_placeholder.clone(),
                 millis: millis(ins.schedule.every),
                 new_events: events_at(&ins.new_events),
                 immediate: ins.schedule.immediate,
@@ -3008,30 +2966,25 @@ impl ChartGraph {
             }
             encoded_changes.push(file);
         }
-        let encoded_steps = if self.explicit_steps {
-            self.steps
-                .iter()
-                .map(|&step| {
-                    let (kind, index) = match step {
-                        DagStep::Stream(i) => (proto::dag_step_file::Kind::DagStepStream, i),
-                        DagStep::Insert(i) => (proto::dag_step_file::Kind::DagStepInsert, i),
-                        DagStep::FlushStream(i) => {
-                            (proto::dag_step_file::Kind::DagStepFlushStream, i)
-                        }
-                        DagStep::Changes(i) => (proto::dag_step_file::Kind::DagStepChanges, i),
-                        DagStep::Value(i) => (proto::dag_step_file::Kind::DagStepValue, i),
-                        DagStep::Table(i) => (proto::dag_step_file::Kind::DagStepTable, i),
-                        DagStep::Writer(i) => (proto::dag_step_file::Kind::DagStepWriter, i),
-                    };
-                    DagStepFile {
-                        kind: kind.into(),
-                        index: index as u32,
-                    }
-                })
-                .collect()
-        } else {
-            vec![]
-        };
+        let encoded_steps = self
+            .steps
+            .iter()
+            .map(|&step| {
+                let (kind, index) = match step {
+                    DagStep::Stream(i) => (proto::dag_step_file::Kind::DagStepStream, i),
+                    DagStep::Insert(i) => (proto::dag_step_file::Kind::DagStepInsert, i),
+                    DagStep::FlushStream(i) => (proto::dag_step_file::Kind::DagStepFlushStream, i),
+                    DagStep::Changes(i) => (proto::dag_step_file::Kind::DagStepChanges, i),
+                    DagStep::Value(i) => (proto::dag_step_file::Kind::DagStepValue, i),
+                    DagStep::Table(i) => (proto::dag_step_file::Kind::DagStepTable, i),
+                    DagStep::Writer(i) => (proto::dag_step_file::Kind::DagStepWriter, i),
+                };
+                DagStepFile {
+                    kind: kind.into(),
+                    index: index as u32,
+                }
+            })
+            .collect();
 
         let tables = (used.iter())
             .map(|table| {
@@ -3264,14 +3217,12 @@ impl ChartGraph {
             });
         }
         let mut names = BTreeSet::new();
-        let mut preceding = 0;
         let mut scheduled = Vec::with_capacity(file.scheduled.len());
         let mut scheduled_plans = Vec::with_capacity(file.scheduled.len());
         for (table, (rows, first)) in file.scheduled.iter().zip(rows) {
-            if !names.insert(table.name.to_lowercase()) || table.values < preceding {
-                return Err(invalid("duplicate or out-of-order table declaration"));
+            if !names.insert(table.name.to_lowercase()) {
+                return Err(invalid("duplicate table declaration"));
             }
-            preceding = table.values;
             if !table.on_change && groups.insert(table.statement, table.input).is_some() {
                 return Err(invalid("duplicate statement for a scheduled table"));
             }
@@ -3295,11 +3246,6 @@ impl ChartGraph {
                     "a table without a schedule cannot use timer options",
                 ));
             }
-            if table.values as usize > file.values.len() {
-                return Err(invalid(
-                    "a table with a schedule stands after a value of no place",
-                ));
-            }
             scheduled.push(Table {
                 name: table.name.clone(),
                 rows,
@@ -3319,7 +3265,6 @@ impl ChartGraph {
                     events: false,
                     skip_initial_if_empty: false,
                 },
-                values: table.values as usize,
                 new_events: events_at(table.new_events)?,
             });
             scheduled_plans.push(match &table.plan {
@@ -3381,7 +3326,6 @@ impl ChartGraph {
                 },
                 new_events: events_at(ins.new_events)?,
                 writer_order: ins.writer_order as usize,
-                tick_origin_placeholder: ins.tick_origin_placeholder.clone(),
             });
             insert_plans.push(match &ins.plan {
                 Some(bytes) => Some(codec.decode(bytes, &context)?),
@@ -3410,29 +3354,24 @@ impl ChartGraph {
                 None => None,
             });
         }
-        let decoded_steps = if file.steps.is_empty() {
-            None
-        } else {
-            let mut steps = Vec::with_capacity(file.steps.len());
-            for step in &file.steps {
-                let kind = proto::dag_step_file::Kind::try_from(step.kind)
-                    .map_err(|_| invalid("unknown DAG step kind"))?;
-                let idx = step.index as usize;
-                steps.push(match kind {
-                    proto::dag_step_file::Kind::DagStepStream => DagStep::Stream(idx),
-                    proto::dag_step_file::Kind::DagStepInsert => DagStep::Insert(idx),
-                    proto::dag_step_file::Kind::DagStepFlushStream => DagStep::FlushStream(idx),
-                    proto::dag_step_file::Kind::DagStepChanges => DagStep::Changes(idx),
-                    proto::dag_step_file::Kind::DagStepValue => DagStep::Value(idx),
-                    proto::dag_step_file::Kind::DagStepTable => DagStep::Table(idx),
-                    proto::dag_step_file::Kind::DagStepWriter => DagStep::Writer(idx),
-                    proto::dag_step_file::Kind::DagStepUnspecified => {
-                        return Err(invalid("unspecified DAG step kind"));
-                    }
-                });
-            }
-            Some(steps)
-        };
+        let mut decoded_steps = Vec::with_capacity(file.steps.len());
+        for step in &file.steps {
+            let kind = proto::dag_step_file::Kind::try_from(step.kind)
+                .map_err(|_| invalid("unknown DAG step kind"))?;
+            let idx = step.index as usize;
+            decoded_steps.push(match kind {
+                proto::dag_step_file::Kind::DagStepStream => DagStep::Stream(idx),
+                proto::dag_step_file::Kind::DagStepInsert => DagStep::Insert(idx),
+                proto::dag_step_file::Kind::DagStepFlushStream => DagStep::FlushStream(idx),
+                proto::dag_step_file::Kind::DagStepChanges => DagStep::Changes(idx),
+                proto::dag_step_file::Kind::DagStepValue => DagStep::Value(idx),
+                proto::dag_step_file::Kind::DagStepTable => DagStep::Table(idx),
+                proto::dag_step_file::Kind::DagStepWriter => DagStep::Writer(idx),
+                proto::dag_step_file::Kind::DagStepUnspecified => {
+                    return Err(invalid("unspecified DAG step kind"));
+                }
+            });
+        }
         // The values that the schedules name as the plans of their options.
         let schedules = (values.iter().filter_map(|value| value.schedule))
             .chain(scheduled.iter().map(|table| table.schedule))
@@ -3839,44 +3778,31 @@ impl ChartGraph {
                         };
                         if let Some(at) = turn {
                             if let Some(graph) = &ins.graph {
-                                let tick_prov = if ins.schedule.every != Every::Input
-                                    && ins.new_events.is_none()
-                                {
-                                    Provenance::timer(tick_id)
-                                } else {
-                                    Provenance::reactive(tick_id)
-                                };
-                                let saved_tick_ph =
-                                    ins.tick_origin_placeholder.as_ref().map(|ph| {
-                                        (
-                                            ph.clone(),
-                                            params.insert(ph.clone(), tick_prov.scalar().into()),
-                                        )
-                                    });
                                 let read = match &ins.new_events {
                                     Some(events) => Some(events.fill(&self.store)?),
                                     None => None,
                                 };
-                                let inputs = Self::statement_inputs(graph, &params, &selections);
-                                let run = graph.run(&inputs).await;
-                                if let Some((ph, old)) = saved_tick_ph {
-                                    match old {
-                                        Some(v) => {
-                                            params.insert(ph, v);
-                                        }
-                                        None => {
-                                            params.remove(&ph);
-                                        }
+                                let stmt_prov = match read
+                                    .as_ref()
+                                    .map(|b| b.max_origin())
+                                    .transpose()?
+                                    .flatten()
+                                {
+                                    Some(orig) => orig,
+                                    None if ins.schedule.every != Every::Input => {
+                                        Provenance::timer(tick_id)
                                     }
-                                }
-                                let run = run?;
+                                    None => Provenance::reactive(tick_id),
+                                };
+                                let inputs = Self::statement_inputs(graph, &params, &selections);
+                                let run = graph.run(&inputs).await?;
                                 let target_schema =
                                     self.streams[ins.target_stream].log.input_schema();
                                 if let Some((payload, origins)) = extract_insert_batch(
                                     &run.batches[0],
                                     &target_schema,
                                     ins.has_origin_col,
-                                    tick_prov,
+                                    stmt_prov,
                                 )? {
                                     staged.entry(ins.target_stream).or_default().push(
                                         StagedWrite {
@@ -4407,10 +4333,7 @@ impl ChartGraph {
                     v.previous.as_deref() == Some(name)
                         || (v.placeholder == name
                             && v.schedule.is_some_and(|s| s.statement == statement))
-                }) && !self
-                    .inserts
-                    .iter()
-                    .any(|ins| ins.tick_origin_placeholder.as_deref() == Some(name))
+                })
             });
         }
         inputs.definition = definition.finish();
@@ -6029,7 +5952,7 @@ fn extract_insert_batch(
     batches: &[RecordBatch],
     target_schema: &SchemaRef,
     has_origin_col: bool,
-    tick_prov: Provenance,
+    stmt_prov: Provenance,
 ) -> Result<Option<(RecordBatch, FixedSizeBinaryArray)>> {
     let non_empty: Vec<&RecordBatch> = batches.iter().filter(|b| b.num_rows() > 0).collect();
     if non_empty.is_empty() {
@@ -6040,8 +5963,8 @@ fn extract_insert_batch(
     } else {
         concat_batches(&non_empty[0].schema(), non_empty)?
     };
-    let n_payload = target_schema.fields().len();
     if has_origin_col {
+        let n_payload = target_schema.fields().len();
         if one.num_columns() != n_payload + 1 {
             return internal_err!(
                 "INSERT INTO origin-propagating plan returned {} columns, expected {}",
@@ -6049,32 +5972,21 @@ fn extract_insert_batch(
                 n_payload + 1
             );
         }
-        let origin_col = one
+        let origins = one
             .column(n_payload)
             .as_fixed_size_binary_opt()
             .ok_or_else(|| {
                 exec_datafusion_err!(
                     "INSERT INTO trailing provenance column must be FixedSizeBinary(16)"
                 )
-            })?;
-        let origins = if origin_col.null_count() == 0 {
-            origin_col.clone()
-        } else {
-            let fallback = tick_prov.encode();
-            origin_array_from_bytes((0..origin_col.len()).map(|i| {
-                if origin_col.is_valid(i) {
-                    origin_col.value(i).try_into().expect("16-byte provenance")
-                } else {
-                    fallback
-                }
-            }))
-        };
+            })?
+            .clone();
         let payload =
             RecordBatch::try_new(target_schema.clone(), one.columns()[..n_payload].to_vec())?;
         Ok(Some((payload, origins)))
     } else {
         let payload = RecordBatch::try_new(target_schema.clone(), one.columns().to_vec())?;
-        let origins = constant_origin_array(tick_prov, payload.num_rows());
+        let origins = constant_origin_array(stmt_prov, payload.num_rows());
         Ok(Some((payload, origins)))
     }
 }
