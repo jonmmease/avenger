@@ -43,10 +43,9 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `graticule` | The graticule of a geo plot | |
 | `sphere` | The sphere of a geo plot, which it fills and outlines | |
 | `level` | A level of the axis of a nested band scale. The `label` of a level shows or hides the level's labels, which draw in the font and the text box of the axis's `label`. | |
-| `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule, and the labels of the items of a widget | |
+| `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule | |
 | `swatch`, `ramp` | The symbols of a legend and the color ramp of a colorbar | |
-| `widget` | A widget that sets a variable or turns the chart's modes on and off: a slider, a range slider, a radio group, a checkbox list, a text input or a mode widget | `type` |
-| `rail`, `thumb`, `readout` | The parts of a slider or a range slider: the line that its thumbs run along, its thumbs, and the readout of its value | |
+| `widget` | A single-line text input widget (`text_input`) that edits a variable or renders a controlled text field | `type`, `guide` |
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |
 
@@ -337,10 +336,10 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget`, `empty` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `layout`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `legend` |
-| `color` | `<color>` | `black` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
+| `color` | `<color>` | `black` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget` |
 | `accent-color` | `auto \| <color>` | `auto` | yes | `widget` |
-| `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere`, `rail`, `thumb`, `readout` |
-| `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere`, `thumb` |
+| `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere` |
+| `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere` |
 | `opacity` | `<number [0,1]>` | `1` | no | `mark` |
 | `fill-opacity` | `<number [0,1]>` | `1` | no | `mark` |
 | `stroke-opacity` | `<number [0,1]>` | `1` | no | `mark` |
@@ -367,10 +366,10 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `object-fit` | `contain \| fill` | `contain` | no | `mark` |
 | `image-rendering` | `auto \| smooth \| pixelated` | `auto` | no | `mark` |
 | `pattern` | `none \| <pattern>` | `none` | no | `mark`, `swatch` |
-| `font-size` | `<length [0,∞]>` | `1rem` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-weight` | `normal \| bold \| <number [1,1000]>` | `normal` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-family` | `<family-name>#` | `sans-serif` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
-| `font-style` | `normal \| italic` | `normal` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `label`, `widget`, `readout` |
+| `font-size` | `<length [0,∞]>` | `1rem` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget` |
+| `font-weight` | `normal \| bold \| <number [1,1000]>` | `normal` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget` |
+| `font-family` | `<family-name>#` | `sans-serif` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget` |
+| `font-style` | `normal \| italic` | `normal` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `label`, `widget` |
 | `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
 | `max-width` | `<length [0,∞]> \| none` | `none` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `mark`, `title`, `subtitle`, `label`, `widget`, `empty` |
 | `max-height` | `<length [0,∞]> \| none` | `none` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `plot-area`, `widget`, `empty` |
@@ -401,7 +400,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
-| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
+| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `empty` |
 | `forced-color-adjust` | `auto \| none` | `auto` | yes | every node |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
@@ -452,7 +451,7 @@ A property without a declaration takes the value of the parent when it is inheri
 
 A custom property computes at the node that declares it, with the custom properties of that node and the `env()` values of its own stylesheet, and the children inherit the computed value. So `--b: var(--a)` on a plot keeps the plot's `--a` in the marks below it, also when a mark declares its own `--a`. Custom properties that refer to each other in a cycle, also through a fallback, are invalid, and an invalid custom property has no value, so a `var()` of it takes its fallback. `initial` removes an inherited custom property, and `inherit` and `unset` keep it. `1rem` is 10 pixels times the text scale, and `em` is the font size of the node, or of its parent for `font-size`. `currentColor` is the `color` of the node, or of its parent for `color`. A node that inherits a color that reads `currentColor`, such as `fill: currentColor` or a `color-mix()` of it, resolves it against its own `color`, as CSS Color 4 specifies.
 
-`auto` paints by the kind of node: `fill: auto` is the `color` of a filled mark or a text, and `stroke: auto` is the `color` of a line, a trail, a rule, a tick, or a grid line. On a widget's `rail` and `thumb`, `auto` is the widget's own paint, as `accent-color: auto` is its own accent. Other nodes paint nothing with `auto`. `outline-style: auto` and `outline-color: auto` keep the focus ring of the widget's own style, a solid ring in its focus color, which the ring of an instance of a component also takes, and `outline-style: none` draws no ring. When the reader prefers forced colors and a stylesheet imports the base stylesheet, its important declarations give the system colors, and `forced-color-adjust: none` on a node keeps its own colors.
+`auto` paints by the kind of node: `fill: auto` is the `color` of a filled mark or a text, and `stroke: auto` is the `color` of a line, a trail, a rule, a tick, or a grid line. `accent-color: auto` keeps a widget's own accent. Other nodes paint nothing with `auto`. `outline-style: auto` and `outline-color: auto` keep the focus ring of the widget's own style, a solid ring in its focus color, which the ring of an instance of a component also takes, and `outline-style: none` draws no ring. When the reader prefers forced colors and a stylesheet imports the base stylesheet, its important declarations give the system colors, and `forced-color-adjust: none` on a node keeps its own colors.
 
 `ComputedStyles::needs_update` tells whether a render at new host inputs needs new styles: when the preferences or the host theme change, or when a condition changes its outcome. A resize within a breakpoint keeps the styles, so a renderer computes them again only when the host box crosses a breakpoint. Two `StyleTree`s are equal when their nodes have the same elements, ids, classes, attributes, inline styles, and places, so a renderer that builds the tree of an updated chart keeps the old computed styles when the trees are equal and the cascade and the host inputs are the same. On the tree of `examples/cascade_bench.rs`, the comparison takes about 1% of the time of `Cascade::compute`.
 

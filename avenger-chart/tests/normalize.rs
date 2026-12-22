@@ -295,17 +295,11 @@ fn a_repeated_class_counts_once() {
 /// variables come in the order of their names, one for each name.
 #[test]
 fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
-    let slider = |key: &str, name: &str, classes: &[&str]| proto::Widget {
+    let field = |key: &str, name: &str, classes: &[&str]| proto::Widget {
         id: key.to_string(),
         classes: classes.iter().map(|class| class.to_string()).collect(),
-        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
             variable: name.into(),
-            domain: Some(proto::WidgetDomain {
-                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
-                    index: 0,
-                })),
-            }),
-            step: Some(ValueRef { index: 1 }),
             ..Default::default()
         })),
         ..Default::default()
@@ -315,31 +309,29 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
         plot_mut(&mut scatter).controls = vec![leaf(filter)];
         row(vec![leaf(level), scatter])
     };
-    let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
-    let mut values = vec![domain];
-    values.extend(numbers(&[0.5, 4.0, 20.0, 4.0]));
+    let values = strings(&["four", "twenty", "four"]);
 
     let mut a = parts(
         root(
-            slider("", "level", &["wide", "wide"]),
-            slider("", "bins", &[]),
+            field("", "level", &["wide", "wide"]),
+            field("", "bins", &[]),
         ),
         values.clone(),
     );
     a.0.variables = vec![
+        variable("level", 0),
+        variable("bins", 1),
         variable("level", 2),
-        variable("bins", 3),
-        variable("level", 4),
     ];
 
     let mut b = parts(
         root(
-            slider("level", "level", &["wide"]),
-            slider("bins", "bins", &[]),
+            field("level", "level", &["wide"]),
+            field("bins", "bins", &[]),
         ),
         values,
     );
-    b.0.variables = vec![variable("bins", 3), variable("level", 2)];
+    b.0.variables = vec![variable("bins", 1), variable("level", 0)];
 
     let chart = same_chart(a, b);
     let names: Vec<&str> = (chart.variables().iter())
@@ -358,15 +350,10 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
 /// concat in every way of writing it.
 #[test]
 fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
-    let slider = || proto::Widget {
+    let field = || proto::Widget {
         id: "level".to_string(),
-        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
             variable: "level".into(),
-            domain: Some(proto::WidgetDomain {
-                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
-                    index: 0,
-                })),
-            }),
             ..Default::default()
         })),
         ..Default::default()
@@ -375,25 +362,22 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     let root = |on_layer: bool| {
         let mut scatter = plot_with("scatter", vec![], vec![symbols(0)]);
         match on_layer {
-            false => plot_mut(&mut scatter).partition = vec![value("sex", 2)],
+            false => plot_mut(&mut scatter).partition = vec![value("sex", 1)],
             true => {
                 let Some(proto::plot::Coord::Cartesian(cartesian)) =
                     plot_mut(&mut scatter).coord.as_mut()
                 else {
                     panic!("a Cartesian plot");
                 };
-                cartesian.layers[0].partition = vec![value("sex", 2)];
+                cartesian.layers[0].partition = vec![value("sex", 1)];
             }
         }
-        row(vec![leaf(slider()), scatter])
+        row(vec![leaf(field()), scatter])
     };
-    let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
-    let mut values = vec![domain];
-    values.extend(numbers(&[2.0]));
-    values.extend(strings(&["female"]));
+    let values = strings(&["two", "female"]);
     let with = |on_layer: bool| {
         let mut parts = parts(root(on_layer), values.clone());
-        parts.0.variables = vec![variable("level", 1)];
+        parts.0.variables = vec![variable("level", 0)];
         parts
     };
     let chart = same_chart(with(false), with(true));

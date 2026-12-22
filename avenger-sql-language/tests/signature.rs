@@ -235,25 +235,24 @@ fn a_channel_function_shows_the_options_of_its_channel() {
 }
 
 #[test]
-fn a_widget_shows_its_target_its_column_and_its_options() {
+fn a_widget_shows_its_target_and_its_options() {
     let at = |call: &str| {
         let text = format!(
-            "DECLARE f FLOAT64;\nIMPORT MODULE avenger.native.slider;\nFROM penguins |> AGGREGATE {call} AS chart"
+            "DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT {call} AS chart"
         );
         let help = help(&text).unwrap();
         let signature = &help.signatures[help.active_signature];
         assert!(
-            (signature.label).starts_with("slider(&target: ANY[, column: ANY][, domain => ANY]"),
+            (signature.label).starts_with("text_input([&target: STRING][, submissions => &INT64]"),
             "{}",
             signature.label
         );
         active(signature).map(str::to_string)
     };
-    assert_eq!(at("slider($0)").as_deref(), Some("&target: ANY"));
-    assert_eq!(at("slider(&f, $0)").as_deref(), Some("column: ANY"));
+    assert_eq!(at("text_input($0)").as_deref(), Some("&target: STRING"));
     assert_eq!(
-        at("slider(&f, body_mass_g, step => $0)").as_deref(),
-        Some("step => ANY")
+        at("text_input(&f, placeholder => $0)").as_deref(),
+        Some("placeholder => STRING")
     );
 }
 

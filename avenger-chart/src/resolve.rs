@@ -1717,37 +1717,19 @@ pub struct WidgetGroup {
     pub owner: String,
 }
 
-/// A copy of a widget: the plot or the leaf that declares it, and its part of a summary domain.
+/// A copy of a widget: the plot or the leaf that declares it.
 pub struct WidgetMember {
     /// The plot or the leaf that declares the copy.
     pub site: WidgetSite,
     /// The position of the copy among the widgets of its plot, and 0 for a leaf.
     pub index: usize,
-    /// The copy's summary, for a summary domain.
-    pub summary: Option<proto::ValueRef>,
 }
 
-/// The domain type or the scalar type for widgets without a domain. Modes have no variable.
+/// The scalar type of the variable set by `widget`, if any.
 fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::datatypes::DataType> {
-    use arrow::datatypes::DataType;
-    use proto::{widget::Kind, widget_domain::Domain};
-    let data_type = match widget.kind.as_ref()? {
-        Kind::TextInput(_) => {
-            let name = widget.variable()?;
-            let variable = chart.variables().iter().find(|v| v.name == name)?;
-            chart.value(variable.initial.as_ref()?).data_type().clone()
-        }
-        _ => {
-            let values = match widget.domain()? {
-                Domain::Explicit(values) => values,
-                Domain::Summary(summary) => summary.values.as_ref()?,
-            };
-            match chart.value(values).data_type() {
-                DataType::List(field) => field.data_type().clone(),
-                _ => return None,
-            }
-        }
-    };
+    let name = widget.variable()?;
+    let variable = chart.variables().iter().find(|v| v.name == name)?;
+    let data_type = chart.value(variable.initial.as_ref()?).data_type().clone();
     Some(crate::validate::dictionary_values(&data_type).clone())
 }
 
@@ -1769,14 +1751,9 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                 .and_then(|g| g.item.as_ref()),
             WidgetSite::Leaf(_) => None,
         };
-        let summary = match declared.domain() {
-            Some(proto::widget_domain::Domain::Summary(summary)) => summary.values,
-            _ => None,
-        };
         let member = WidgetMember {
             site,
             index: declaration.index,
-            summary,
         };
         match group_of.get(declaration.id.as_str()) {
             Some(&group) => {
@@ -1869,29 +1846,19 @@ impl proto::widget::Kind {
     /// The field name used in validation paths and the CSS widget type selector.
     pub fn field_name(&self) -> &'static str {
         match self {
-            Self::Slider(_) => "slider",
-            Self::RangeSlider(_) => "range_slider",
-            Self::Radio(_) => "radio",
-            Self::Checkboxes(_) => "checkboxes",
             Self::TextInput(_) => "text_input",
-            Self::Mode(_) => "mode",
         }
     }
 }
 
 impl proto::Widget {
-    /// The variable set by the widget, or None for mode controls and controlled editors.
+    /// The variable set by the widget, or None for controlled editors.
     pub fn variable(&self) -> Option<&str> {
         use proto::widget::Kind;
-        Some(match self.kind.as_ref()? {
-            Kind::Slider(w) => &w.variable,
-            Kind::RangeSlider(w) => &w.variable,
-            Kind::Radio(w) => &w.variable,
-            Kind::Checkboxes(w) => &w.variable,
-            Kind::TextInput(w) if w.value.is_some() => return None,
-            Kind::TextInput(w) => &w.variable,
-            Kind::Mode(_) => return None,
-        })
+        match self.kind.as_ref()? {
+            Kind::TextInput(w) if w.value.is_some() => None,
+            Kind::TextInput(w) => Some(&w.variable),
+        }
     }
 
     /// Variables written by this widget, primary first.
@@ -1903,51 +1870,22 @@ impl proto::Widget {
         self.variable().into_iter().chain(output)
     }
 
-    /// The id defaults to the variable, mode group or toggle name.
+    /// The id defaults to the variable name.
     pub fn default_id(&self) -> &str {
-        use proto::{mode_widget::Modes, widget::Kind};
-        match self.kind.as_ref() {
-            Some(Kind::Mode(mode)) => match mode.modes.as_ref() {
-                Some(Modes::Group(name) | Modes::Toggle(name)) => name,
-                None => "",
-            },
-            _ => self.variable().unwrap_or(""),
-        }
+        self.variable().unwrap_or("")
     }
 
     /// The end of an error about the id of this widget, when its id is its default id: what the
     /// default stands for, and the advice to give each widget an explicit `id`. Empty for a
     /// widget whose id is not its default.
     pub(crate) fn default_id_hint(&self) -> String {
-        use proto::{mode_widget::Modes, widget::Kind};
         if self.id.is_empty() || self.id != self.default_id() {
             return String::new();
         }
-        let of = match self.kind.as_ref() {
-            Some(Kind::Mode(mode)) => match mode.modes.as_ref() {
-                Some(Modes::Group(group)) => format!("a mode widget of the group `{group}`"),
-                Some(Modes::Toggle(toggle)) => format!("a mode widget of the toggle `{toggle}`"),
-                None => return String::new(),
-            },
-            _ => format!("a widget of the variable `{}`", self.default_id()),
-        };
         format!(
-            ", and `{}` is the default id of {of}, so give each widget an explicit `id`",
-            self.id
+            ", and `{}` is the default id of a widget of the variable `{}`, so give each widget an explicit `id`",
+            self.id,
+            self.default_id()
         )
-    }
-
-    /// The domain of the widget's kind, or `None` for a text input or a mode widget, which have
-    /// none.
-    pub fn domain(&self) -> Option<&proto::widget_domain::Domain> {
-        use proto::widget::Kind;
-        let domain = match self.kind.as_ref()? {
-            Kind::Slider(slider) => slider.domain.as_ref(),
-            Kind::RangeSlider(slider) => slider.domain.as_ref(),
-            Kind::Radio(radio) => radio.domain.as_ref(),
-            Kind::Checkboxes(checkboxes) => checkboxes.domain.as_ref(),
-            Kind::TextInput(_) | Kind::Mode(_) => None,
-        };
-        domain?.domain.as_ref()
     }
 }

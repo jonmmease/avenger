@@ -344,8 +344,8 @@ fn hover_shows_a_selection_with_its_resolution() {
 #[test]
 fn hover_shows_a_widget_its_target_and_its_options() {
     let document = document(
-        "DECLARE f STRUCT<low INT64, high INT64>;\nIMPORT MODULE avenger.native.range_slider;\nFROM penguins |> AGGREGATE range_slider(&f, body_mass_g, \
-         nice => nice(enabled => TRUE), readout => '%.0f g', id => 'mass') AS chart",
+        "DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&f, \
+         placeholder => 'Search', id => 'search') AS chart",
     );
     assert!(
         document.diagnostics().is_empty(),
@@ -353,14 +353,14 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         document.diagnostics()
     );
     // The widget's function.
-    let (range, markdown) = hover(&document, "range_slider", 0).unwrap();
-    assert_eq!(range, "range_slider");
+    let (range, markdown) = hover(&document, "text_input", 1).unwrap();
+    assert_eq!(range, "text_input");
     assert!(
-        markdown.starts_with("```googlesql\nrange_slider(...) -> CHART\n```"),
+        markdown.starts_with("```googlesql\ntext_input(...) -> CHART\n```"),
         "{markdown}"
     );
     assert!(
-        markdown.contains("A slider that writes both endpoints"),
+        markdown.contains("A single-line STRING editor."),
         "{markdown}"
     );
     // The target of a widget of a variable is the variable that the widget sets.
@@ -379,27 +379,10 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         markdown.contains("bins") && markdown.contains("INT64"),
         "{markdown}"
     );
-    // A fit option takes the forms that it takes in a scale, and its constructor fills it.
-    let (range, markdown) = hover(&document, "nice =>", 0).unwrap();
-    assert_eq!(range, "nice");
+    let (range, markdown) = hover(&document, "placeholder =>", 0).unwrap();
+    assert_eq!(range, "placeholder");
     assert!(
-        markdown.starts_with(
-            "```googlesql\nnice => BOOL | INT64 | FLOAT64\nnice => nice([value: ANY]\
-             [, enabled => BOOL][, nice_count => ANY])\n```\n\nA parameter of `range_slider`: \
-             Whether the fitted domain has nice ends"
-        ),
-        "{markdown}"
-    );
-    let (range, markdown) = hover(&document, "nice(", 0).unwrap();
-    assert_eq!(range, "nice");
-    assert!(
-        markdown.contains("Builds the `nice` of `range_slider(...)`."),
-        "{markdown}"
-    );
-    // An option of the kind, with the forms of its labels.
-    let (_, markdown) = hover(&document, "readout =>", 0).unwrap();
-    assert!(
-        markdown.contains("A parameter of `range_slider`: The readouts of the thumbs' values."),
+        markdown.contains("A parameter of `text_input`"),
         "{markdown}"
     );
 }

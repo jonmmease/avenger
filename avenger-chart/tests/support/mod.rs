@@ -227,12 +227,7 @@ pub fn selecting() -> Node {
 pub fn target_mut(widget: &mut proto::Widget) -> &mut String {
     use proto::widget::Kind;
     match widget.kind.as_mut().expect("a widget has a kind") {
-        Kind::Slider(slider) => &mut slider.variable,
-        Kind::RangeSlider(slider) => &mut slider.variable,
-        Kind::Radio(radio) => &mut radio.variable,
-        Kind::Checkboxes(checkboxes) => &mut checkboxes.variable,
         Kind::TextInput(input) => &mut input.variable,
-        Kind::Mode(_) => panic!("a mode widget has no target"),
     }
 }
 

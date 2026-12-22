@@ -662,7 +662,7 @@ impl<'a> Messages<'a> {
                             "            (merged @ None, Some(other)) => *merged = Some(other.clone()),"
                         )
                         .unwrap();
-                        for member in members {
+                        for member in &members {
                             let variant = format!(
                                 "{module}::{}::{}",
                                 camel(oneof_name),
@@ -686,11 +686,14 @@ impl<'a> Messages<'a> {
                             )
                             .unwrap();
                         }
-                        writeln!(
-                            body,
-                            "            _ => return Err(differ(&format!(\"{{path}}.{oneof_name}\"))),\n        }}"
-                        )
-                        .unwrap();
+                        if members.len() > 1 {
+                            writeln!(
+                                body,
+                                "            _ => return Err(differ(&format!(\"{{path}}.{oneof_name}\"))),"
+                            )
+                            .unwrap();
+                        }
+                        body.push_str("        }\n");
                     }
                     _ => {
                         let call = if field.label() == Label::Repeated && field.name() == "classes"

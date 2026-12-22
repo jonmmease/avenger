@@ -1014,19 +1014,6 @@ fn all_marks(evaluated: &EvaluatedChart) -> Vec<&SceneMark> {
     out
 }
 
-/// The text mark named `name` of a scene.
-fn text_named<'a>(
-    evaluated: &'a EvaluatedChart,
-    name: &str,
-) -> &'a avenger_scenegraph::marks::text::SceneTextMark {
-    (all_marks(evaluated).into_iter())
-        .find_map(|mark| match mark {
-            SceneMark::Text(text) if text.name == name => Some(text),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("a text mark named `{name}`"))
-}
-
 #[test]
 fn a_canvas_fits_its_view_box_inside_the_styled_plot_area() {
     let layer = CanvasLayer::symbol(penguins(), SymbolMark::builder());
@@ -1255,206 +1242,42 @@ fn a_geo_plot_draws_its_sphere_and_its_box_from_their_nodes() {
     assert_eq!(sphere(&hidden), None);
 }
 
-/// The title, the labels of the items, and the readout of a widget take the fonts of their nodes,
-/// and its rail and its thumbs their paints: the inline fonts of the format over the stylesheets.
+/// The title of a widget takes the font of its node, inline fonts over stylesheets.
 #[test]
 fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
     use avenger_common::types::{FontStyle, FontWeight};
-    use avenger_widgets::WidgetStyle;
-    let fit = |column: &str| {
-        let values = penguins().column_by_name(column).unwrap().clone();
-        WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
-    };
-    let slider = Widget::slider(
-        SliderWidget::new("mass", fit("mass")).step(50.0).readout(
-            Labels::builder()
-                .format(",.0f")
-                .font_size(15.0)
-                .color("red"),
-        ),
-    )
-    .id("mass")
-    .title(Title::builder().text("Mass").font_weight(700.0));
-    let radio = Widget::radio(
-        RadioWidget::new("species", fit("species")).labels(Labels::builder().font_size(14.0)),
-    )
-    .id("species");
+    let field = Widget::text_input(TextInputWidget::builder().variable("search"))
+        .id("search")
+        .title(Title::builder().text("Search").font_weight(700.0));
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
-    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([slider, radio]))
-        .number_format_syntax("d3")
-        .variables([
-            Variable::new("mass", 3000.0),
-            Variable::new("species", "Adelie"),
-        ])
+    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([field]))
+        .variables([Variable::new("search", "Adelie")])
         .build()
         .unwrap();
     {
         let evaluator = evaluator(chart.clone(), cascade(""));
         let tree = evaluator.style_tree();
         let widgets = nodes_of(tree, Element::Widget);
-        assert_eq!(
-            elements(tree, widgets[0]),
-            [
-                Element::Title,
-                Element::Rail,
-                Element::Thumb,
-                Element::Readout
-            ]
-        );
-        assert_eq!(elements(tree, widgets[1]), [Element::Title, Element::Label]);
+        assert_eq!(elements(tree, widgets[0]), [Element::Title]);
     }
 
     let plain = evaluated(&chart, "");
     assert!(plain.warnings.is_empty(), "{:#?}", plain.warnings);
-    let [slider, radio] = &plain.widgets[..] else {
-        panic!("two widgets: {:#?}", plain.widgets);
+    let [field] = &plain.widgets[..] else {
+        panic!("one widget: {:#?}", plain.widgets);
     };
-    let red = [1.0, 0.0, 0.0, 1.0];
-    assert_eq!(slider.style.title.font_weight, FontWeight::BOLD);
-    assert_eq!(
-        (slider.style.readout.font_size, slider.style.readout.color),
-        (15.0, red)
-    );
-    assert_eq!(radio.style.label.font_size, 14.0);
-    // A part without styles of its own takes the widget's font, and the rail and the thumbs take
-    // the widget style's own paints.
-    assert_eq!(radio.style.title.font_size, 11.0);
-    assert_eq!(radio.style.title.font_weight, FontWeight::NORMAL);
-    assert_eq!(slider.style.rail, WidgetStyle::default().rail);
-    assert_eq!(slider.style.thumb, WidgetStyle::default().thumb);
-    // The drawn texts take the parts' fonts, and the readout its color.
-    assert_eq!(
-        text_named(&plain, "slider_label").font_weight.first(),
-        Some(&FontWeight::BOLD)
-    );
-    let readout = text_named(&plain, "readout");
-    assert_eq!(readout.font_size.first(), Some(&15.0));
-    assert_eq!(readout.color.first(), Some(&red));
-    assert_eq!(
-        text_named(&plain, "radio_label").font_size.first(),
-        Some(&14.0)
-    );
+    assert_eq!(field.style.title.font_weight, FontWeight::BOLD);
 
-    // A stylesheet paints the rail and the thumbs and styles the texts, below the inline fonts.
     let styled = evaluated(
         &chart,
-        "widget > rail { fill: green; }
-         widget > thumb { fill: white; stroke: black; }
-         widget > readout { font-size: 20px; font-style: italic; }
-         widget[type=radio] > title { color: blue; }",
+        "widget[type=text_input] > title { color: blue; font-style: italic; }",
     );
-    let green = [0.0, 128.0 / 255.0, 0.0, 1.0];
-    assert_eq!(rect_paints(&styled, "rail").unwrap()[0], green);
-    assert_eq!(
-        rect_paints(&styled, "thumb"),
-        Some([[1.0; 4], [0.0, 0.0, 0.0, 1.0]])
-    );
-    let readout = text_named(&styled, "readout");
-    assert_eq!(readout.font_size.first(), Some(&15.0));
-    assert_eq!(readout.font_style.first(), Some(&FontStyle::Italic));
-    assert_eq!(
-        text_named(&styled, "radio_group_label").color.first(),
-        Some(&[0.0, 0.0, 1.0, 1.0])
-    );
-}
-
-/// Each kind of widget has the nodes of the parts that it draws, and a range slider's readout and a
-/// check box list's labels take their inline fonts.
-#[test]
-fn every_kind_of_widget_has_the_nodes_of_its_parts() {
-    let fit = |column: &str| {
-        let values = penguins().column_by_name(column).unwrap().clone();
-        WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
+    let [field] = &styled.widgets[..] else {
+        panic!("one widget: {:#?}", styled.widgets);
     };
-    let widgets = [
-        Widget::range_slider(
-            RangeSliderWidget::new("mass", fit("mass"))
-                .readout(Labels::builder().format(",.0f").font_size(15.0)),
-        )
-        .id("mass"),
-        Widget::checkboxes(
-            CheckboxesWidget::new("species", fit("species"))
-                .labels(Labels::builder().font_size(14.0)),
-        )
-        .id("species"),
-        Widget::mode(ModeWidget::group("drag")).id("drag"),
-        Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
-    ];
-    let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
-        .tools([LayerToolBuilder::from(
-            Tooltip::builder().modes(["tooltips"]),
-        )]);
-    let tools = [
-        ToolBuilder::from(Navigate::builder().modes(["pan"])),
-        ToolBuilder::from(Select::interval("filter", IntervalSelect::builder()).modes(["box"])),
-    ];
-    let plot = Plot::cartesian([symbols]).id("penguins").tools(tools);
-    let chart = Chart::builder(plot.widgets(widgets))
-        .number_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
-        .variables([
-            Variable::new(
-                "species",
-                Value::list(std::sync::Arc::new(arrow::array::StringArray::from(vec![
-                    "Adelie",
-                ]))),
-            ),
-            Variable::new(
-                "mass",
-                Value::scalar(arrow::array::new_null_array(
-                    &arrow::datatypes::DataType::Struct(
-                        ["low", "high"]
-                            .map(|name| {
-                                arrow::datatypes::Field::new(
-                                    name,
-                                    arrow::datatypes::DataType::Float64,
-                                    true,
-                                )
-                            })
-                            .into_iter()
-                            .collect(),
-                    ),
-                    1,
-                )),
-            ),
-        ])
-        .modes([
-            Mode::new("pan").label("Pan").group("drag"),
-            Mode::new("box").label("Box").group("drag"),
-            Mode::new("tooltips").label("Tooltips").on(true),
-        ])
-        .build()
-        .unwrap();
-    {
-        let evaluator = evaluator(chart.clone(), cascade(""));
-        let tree = evaluator.style_tree();
-        let parts: Vec<Vec<Element>> = (nodes_of(tree, Element::Widget).into_iter())
-            .map(|widget| elements(tree, widget))
-            .collect();
-        use Element::{Label, Rail, Readout, Thumb, Title};
-        assert_eq!(
-            parts,
-            [
-                vec![Title, Rail, Thumb, Readout],
-                vec![Title, Label],
-                vec![Title, Label],
-                vec![Title],
-            ]
-        );
-    }
-    let evaluated = evaluated(&chart, "");
-    assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);
-    let styles: Vec<_> = evaluated
-        .widgets
-        .iter()
-        .map(|widget| &widget.style)
-        .collect();
-    assert_eq!(styles[0].readout.font_size, 15.0);
-    assert_eq!(styles[1].label.font_size, 14.0);
-    assert_eq!(
-        text_named(&evaluated, "readout").font_size.first(),
-        Some(&15.0)
-    );
+    assert_eq!(field.style.title.font_style, FontStyle::Italic);
+    assert_eq!(field.style.title.color, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(field.style.title.font_weight, FontWeight::BOLD);
 }
 
 /// The scene marks of the layer at `layer` of the first plot of a scene, whose names are the

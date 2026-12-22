@@ -56,25 +56,11 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
     ("TextBox", &["value", "measure_over", "partition"]),
 ];
 
-/// The widget functions set the kind, target and domain. The enclosing
+/// The widget functions set the kind and target. The enclosing
 /// `item()` supplies placement. The remaining fields are widget options.
-pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
-    (
-        "Widget",
-        &[
-            "slider",
-            "range_slider",
-            "radio",
-            "checkboxes",
-            "text_input",
-            "mode",
-        ],
-    ),
-    ("SliderWidget", &["target", "domain"]),
-    ("RangeSliderWidget", &["target", "domain"]),
-    ("RadioWidget", &["target", "domain"]),
-    ("CheckboxesWidget", &["target", "domain"]),
-    ("TextInputWidget", &["target", "submissions"]),
+pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 2] = [
+    ("Widget", &["text_input"]),
+    ("TextInputWidget", &["variable", "submissions", "value"]),
 ];
 
 /// The layer of the mark functions, with the fields that a mark call takes: its id, its classes,

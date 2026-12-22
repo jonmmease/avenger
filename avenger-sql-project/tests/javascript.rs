@@ -173,13 +173,15 @@ async fn dropping_a_running_query_interrupts_the_guest() {
 async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
     use std::{collections::BTreeMap, time::Duration};
     let p = project(authorized()).await;
-    let sql = r#"DECLARE factor INT64 DEFAULT 2;
-        IMPORT MODULE avenger.native.slider;
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+        DECLARE factor INT64;
+        IMPORT MODULE avenger.controls.text_input;
+        SET factor = CAST(factor_text AS INT64);
         CREATE FUNCTION spin(x INT64) RETURNS INT64 LANGUAGE js AS 'while (x > 100n) {} return x';
         FROM UNNEST([1,2,3]) AS x
         |> EXTEND spin(x*factor) AS y
         |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-            controls=>[slider(&factor, domain=>[1,500],step=>1)]) AS chart"#;
+            controls=>[text_input(&factor_text)]) AS chart"#;
     let live = p
         .run_chart("live", sql)
         .await
@@ -187,7 +189,7 @@ async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
         .chart_graph()
         .unwrap();
     let factor = |value: i64| -> BTreeMap<String, datafusion::common::ScalarValue> {
-        [("factor".to_owned(), value.into())].into()
+        [("factor_text".to_owned(), value.to_string().into())].into()
     };
     let first = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
     let start = std::time::Instant::now();
@@ -391,7 +393,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     use std::collections::BTreeMap;
     let p = project(authorized()).await;
     let sql = format!(
-        r#"DECLARE factor INT64 DEFAULT 2; IMPORT MODULE avenger.native.slider; {WEIGHTED}
+        r#"DECLARE factor_text STRING DEFAULT '2'; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {WEIGHTED}
       CREATE FUNCTION bump(x INT64) RETURNS INT64 LANGUAGE js AS 'return x+17n';
       CREATE FUNCTION echo_js(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return xs.toArray()';
 
@@ -400,7 +402,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
       |> EXTEND echo_js(product) OVER (ORDER BY x) AS result
       |> AGGREGATE weighted(result,1) AS y GROUP BY x
       |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-            controls=>[slider(&factor,domain=>[1,5],step=>1)]) AS chart"#
+            controls=>[text_input(&factor_text)]) AS chart"#
     );
     let live = p
         .run_chart("publication", &sql)
@@ -431,8 +433,8 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
         .run(
             &BTreeMap::new(),
             &BTreeMap::from([(
-                "factor".to_string(),
-                datafusion::common::ScalarValue::from(4_i64),
+                "factor_text".to_string(),
+                datafusion::common::ScalarValue::from("4"),
             )]),
             None,
         )
@@ -981,9 +983,9 @@ async fn same_module_at_different_widths_and_types() {
     // All three readers must survive publication under a single definition ID.
     use avenger_query_graph::{chart_graph::ChartGraph, javascript};
     let reactive = format!(
-        "DECLARE factor INT64 DEFAULT 1; IMPORT MODULE avenger.native.slider; {}
+        "DECLARE factor_text STRING DEFAULT '1'; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {}
         |> AGGREGATE mark_symbol(x=>description,y=>factor,
-             controls=>[slider(&factor,domain=>[1,5],step=>1)]) AS chart",
+             controls=>[text_input(&factor_text)]) AS chart",
         sql.replace("[1,NULL]", "[factor,NULL]")
     );
     let live = p
@@ -1009,8 +1011,8 @@ async fn same_module_at_different_widths_and_types() {
     .unwrap();
     let graph = ChartGraph::decode(&file.bytes, &state).unwrap();
     let vars = [(
-        "factor".to_owned(),
-        datafusion::common::ScalarValue::from(3_i64),
+        "factor_text".to_owned(),
+        datafusion::common::ScalarValue::from("3"),
     )]
     .into();
     let outputs = graph.run(&Default::default(), &vars, None).await.unwrap();

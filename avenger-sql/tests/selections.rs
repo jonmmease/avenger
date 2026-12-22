@@ -13,7 +13,7 @@ mod imported {
     use super::pass;
     use avenger_sql::analysis::Analysis;
 
-    const IMPORTS: &str = "IMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.native.slider;\n";
+    const IMPORTS: &str = "IMPORT MODULE avenger.tools.*;\n";
 
     pub fn with_imports(text: &str) -> String {
         use avenger_sql_syntax::ast::{self, AstNode};
@@ -827,82 +827,6 @@ fn exclude_names_a_mark_that_writes_the_selection() {
             "'nope'".to_string()
         )]
     );
-}
-
-#[test]
-fn a_fitted_widget_warns_only_when_its_input_depends_on_its_output() {
-    let direct = "DECLARE minimum FLOAT64;
-FROM penguins |> WHERE body_mass_g >= minimum
-|> AGGREGATE slider(&minimum, body_mass_g) AS chart";
-    let indirect = "DECLARE minimum FLOAT64;
-DECLARE enabled BOOL DEFAULT TRUE;
-DECLARE f SELECTION;
-SET f = IF(enabled AND minimum IS NOT NULL, body_mass_g >= minimum, NULL) OPTIONS (id = 'cutoff');
-FROM penguins |> WHERE f
-|> AGGREGATE slider(&minimum, body_mass_g) AS chart";
-    for text in [direct, indirect] {
-        let found = warnings(text);
-        assert_eq!(found.len(), 1, "{text}: {found:?}");
-        assert!(found[0].0.contains("domain"), "{found:?}");
-        assert!(
-            warnings(&text.replace("&minimum, body_mass_g", "&minimum, domain => [0, 7000]"))
-                .is_empty()
-        );
-    }
-    assert!(warnings(indirect)[0].0.contains("exclude => 'cutoff'"));
-    let derived = indirect
-        .replace(
-            "SET f =",
-            "DECLARE cutoff FLOAT64; SET cutoff = minimum; SET f =",
-        )
-        .replace("body_mass_g >= minimum", "body_mass_g >= cutoff");
-    let nested = indirect.replace(
-        "FROM penguins |> WHERE f",
-        "FROM (FROM penguins |> WHERE f)",
-    );
-    for sql in [derived, nested] {
-        assert_eq!(warnings(&sql).len(), 1, "{sql}");
-    }
-    let hosted = indirect.replace(
-        "slider(&minimum, body_mass_g)",
-        "mark_symbol(x => body_mass_g, controls => [slider(&minimum, body_mass_g)])",
-    );
-    assert_eq!(warnings(&hosted).len(), 1);
-    let restyle = hosted
-        .replace("WHERE f\n|> AGGREGATE", "AGGREGATE")
-        .replace(
-            "controls =>",
-            "opacity => IF(f, value(1.), value(0.2)), controls =>",
-        );
-    for other in [
-        indirect.replace("WHERE f", "WHERE selected(f, exclude => 'cutoff')"),
-        indirect.replace("WHERE f", "WHERE species = 'Adelie'"),
-        indirect.replace(
-            "FROM penguins |> WHERE f",
-            "FROM penguins |> WHERE f; FROM penguins",
-        ),
-        restyle,
-    ] {
-        let errors = pass::errors(&imported::with_imports(&other));
-        assert!(errors.is_empty(), "{other}: {errors:?}");
-        assert!(warnings(&other).is_empty(), "{other}");
-    }
-}
-
-#[test]
-fn a_fitted_control_only_inherits_filters_from_its_own_group_rows() {
-    let sql = "DECLARE minimum FLOAT64;
-DECLARE f SELECTION;
-IMPORT MODULE avenger.native.slider;
-CREATE COMPONENT panel(INOUT n FLOAT64, mass FLOAT64) BEGIN
-    FROM GROUP ROWS |> AGGREGATE slider(&n, mass) AS control;
-END;
-SET f = IF(minimum IS NOT NULL, body_mass_g >= minimum, NULL) OPTIONS (id = 'cutoff');
-FROM penguins |> WHERE f |> AGGREGATE panel(&minimum, body_mass_g) AS chart";
-    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
-    assert_eq!(warnings(sql).len(), 1);
-    let skipped = sql.replace("WHERE f", "WHERE selected(f, exclude => 'cutoff')");
-    assert!(warnings(&skipped).is_empty());
 }
 
 #[test]

@@ -336,12 +336,14 @@ async fn a_new_value_of_a_variable_chooses_another_branch_from_the_kept_input() 
 #[tokio::test]
 async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_set_of_it() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least INT64 DEFAULT 0;\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE least_text STRING DEFAULT '0';\n\
+                DECLARE least INT64;\n\
                 DECLARE twice INT64;\n\
                 DECLARE other INT64 DEFAULT 0;\n\
-                IMPORT MODULE avenger.native.slider;\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                SET least = CAST(least_text AS INT64);\n\
                 SET twice = least * 2;\n\
-                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+                FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice + other |> ORDER BY k";
     let rows = |values: Overrides| {
@@ -351,17 +353,17 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
             let query = query.unwrap();
             // The rows of the chart depend on the widget's variable through the `SET`.
             let reads: Vec<&str> = query.variable_reads().iter().map(String::as_str).collect();
-            assert_eq!(reads, ["least", "other", "twice"]);
+            assert_eq!(reads, ["least", "least_text", "other", "twice"]);
             pretty_format_batches(&query.collect().await.unwrap())
                 .unwrap()
                 .to_string()
         }
     };
-    let value = |name: &str, value: i64| (name.to_string(), ScalarValue::Int64(Some(value)));
+    let value = |name: &str, value: &str| (name.to_string(), ScalarValue::from(value));
     let all = rows(Overrides::new()).await;
     assert_eq!(all, collected(&project, text, &Overrides::new()).await);
     // The widget at 2 keeps the groups whose total is 4 or more: `a` and `c`.
-    let some = rows(Overrides::from([value("least", 2)])).await;
+    let some = rows(Overrides::from([value("least_text", "2")])).await;
     assert_ne!(some, all);
     let filtered = "IMPORT MODULE fixture.*; FROM host |> AGGREGATE SUM(v) AS total GROUP BY k |> WHERE total >= 4 \
                     |> ORDER BY k";
@@ -379,12 +381,16 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
         }
     };
     assert_eq!(ran(Overrides::new()).await, all);
-    assert_eq!(ran(Overrides::from([value("least", 2)])).await, some);
+    assert_eq!(ran(Overrides::from([value("least_text", "2")])).await, some);
     // No widget sets `other`, so a value of it is no value of the run.
-    let same = ran(Overrides::from([value("least", 2), value("other", 100)])).await;
+    let same = ran(Overrides::from([
+        value("least_text", "2"),
+        ("other".to_string(), ScalarValue::Int64(Some(100))),
+    ]))
+    .await;
     assert_eq!(same, some);
     // A value of another type than the variable is no value of the run, and not a cast of it.
-    let wrong = Overrides::from([("least".to_string(), ScalarValue::Float64(Some(2.5)))]);
+    let wrong = Overrides::from([("least_text".to_string(), ScalarValue::Float64(Some(2.5)))]);
     assert_eq!(ran(wrong).await, all);
 }
 
@@ -394,16 +400,16 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
 #[tokio::test]
 async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least INT64 DEFAULT 0;\n\
-                DECLARE twice INT64 DEFAULT least * 2;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE least_text STRING DEFAULT '0';\n\
+                DECLARE twice INT64 DEFAULT CAST(least_text AS INT64) * 2;\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice |> ORDER BY k";
     let all = collected(&project, text, &Overrides::new()).await;
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
-    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let moved = Overrides::from([("least_text".to_string(), ScalarValue::from("2"))]);
     let ran = (graph
         .run(&Default::default(), &graph_values(&moved), None)
         .await)
@@ -414,12 +420,12 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
 #[tokio::test]
 async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least INT64 DEFAULT 0;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
-                FROM host |> WHERE v >= least \
+    let text = "IMPORT MODULE fixture.*; DECLARE least STRING DEFAULT '0';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM one_row |> SELECT text_input(&least) AS controls;\n\
+                FROM host |> WHERE v >= CAST(least AS INT64) \
                 |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5)) AS chart";
-    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let moved = Overrides::from([("least".to_string(), ScalarValue::from("2"))]);
     let direct = collected(&project, text, &moved).await;
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
@@ -824,22 +830,20 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "a panel of widgets",
         "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64>; DECLARE kinds ARRAY<STRING>;\n\
-         FROM events |> WHERE brush |> AGGREGATE vconcat(native.range_slider(&span, v, id => 'values'), \
+         FROM events |> WHERE brush |> AGGREGATE vconcat(range_slider(&span, v, id => 'values'), \
          checkboxes(&kinds, k, id => 'items')) AS chart",
         true,
     ),
-    // The widgets of variables, whose calls travel as their declarations, since a run binds
-    // the variable before the call is bound.
     (
         "slider of a variable",
         "IMPORT MODULE observed.*; DECLARE least INT64 DEFAULT 2;\n\
-         FROM events |> WHERE brush |> AGGREGATE native.slider(&least, v) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE slider(&least, v) AS chart",
         true,
     ),
     (
         "range_slider of a variable",
         "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
-         FROM events |> WHERE brush |> AGGREGATE native.range_slider(&span, v, nice => TRUE) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE range_slider(&span, v) AS chart",
         true,
     ),
     (
@@ -864,10 +868,10 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     ),
     (
         "a widget of a variable in a layer",
-        "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
+        "IMPORT MODULE observed.*; DECLARE search STRING DEFAULT '';\n\
          FROM events |> WHERE brush \
-         |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-         controls => [native.slider(&bins, domain => [2, 10], step => 2)]) AS chart",
+         |> AGGREGATE layer(mark_bar(x => bin(v), y => COUNT(*)), \
+         controls => [text_input(&search)]) AS chart",
         true,
     ),
 ];
@@ -876,12 +880,12 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
 #[tokio::test]
 async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let (_root, project) = one_partition().await;
-    let text = "IMPORT MODULE observed.*; IMPORT MODULE avenger.native.slider;
-    DECLARE threshold INT64;
+    let text = "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.text_input;
+    DECLARE threshold STRING DEFAULT '';
     DECLARE brush SELECTION;
-    SET brush = IF(threshold IS NOT NULL, v >= threshold, NULL) OPTIONS (id = 'cutoff');
+    SET brush = IF(threshold != '', v >= CAST(threshold AS INT64), NULL) OPTIONS (id = 'cutoff');
     FROM events |> WHERE selected(brush, exclude => 'cutoff')
-    |> AGGREGATE slider(&threshold,v,id => 'minimum') AS controls;
+    |> AGGREGATE hconcat(text_input(&threshold, id => 'minimum'), mark_bar(x => k, y => SUM(v))) AS controls;
     FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k,y => SUM(v)) AS chart";
     let parts = [
         part(text, "FROM events |> WHERE selected"),
@@ -894,21 +898,18 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let mut reference = None;
     for graph in three_graphs(&queries).await {
         let mut snapshots = Vec::new();
-        for threshold in [None, Some(4), None] {
+        for threshold in ["", "4", ""] {
             let vars = std::collections::BTreeMap::from([(
                 "threshold".into(),
-                datafusion::common::ScalarValue::Int64(threshold),
+                datafusion::common::ScalarValue::from(threshold),
             )]);
             let ran = graph.run(&Default::default(), &vars, None).await.unwrap();
             let panel = avenger_chart::Chart::from_bytes(chart_bytes(&ran[0])).unwrap();
-            let group = &panel.resolve().widgets[0];
-            let summary = group.members[0].summary.as_ref().unwrap();
-            snapshots.push((panel.list_elements(summary).clone(), chart_bytes(&ran[1])));
+            snapshots.push((panel.tables()[0].clone(), chart_bytes(&ran[1])));
         }
         assert_eq!(
-            snapshots[0].0.as_ref(),
-            snapshots[1].0.as_ref(),
-            "the widget keeps its domain"
+            snapshots[0].0, snapshots[1].0,
+            "the control keeps its unfiltered rows"
         );
         assert_ne!(snapshots[0].1, snapshots[1].1, "the bars follow the widget");
         assert_eq!(snapshots[0], snapshots[2]);
@@ -940,19 +941,19 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
     // Each function again above a filter by the variable of a widget, in place of the brush.
     for (name, pipes) in SURVEY {
         let cells = |default: &str| {
-            let declare = format!("DECLARE least INT64 DEFAULT {default};");
+            let declare = format!("DECLARE least STRING DEFAULT '{default}';");
             vec![
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.native.slider;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
-                format!("IMPORT MODULE observed.*; {declare}\nFROM events |> WHERE v >= least {pipes}"),
+                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&least) AS controls"),
+                format!("IMPORT MODULE observed.*; {declare}\nFROM events |> WHERE v >= CAST(least AS INT64) {pipes}"),
             ]
         };
         wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
     }
     for (name, text, fits) in WIDGET_SURVEY {
         let text = if let Some((decls, rest)) = text.rsplit_once(";\n") {
-            format!("DECLARE brush SELECTION;\n{decls};\nIMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n{rest}")
+            format!("DECLARE brush SELECTION;\n{decls};\nIMPORT MODULE avenger.controls.*;\n{rest}")
         } else {
-            format!("DECLARE brush SELECTION;\nIMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n{text}")
+            format!("DECLARE brush SELECTION;\nIMPORT MODULE avenger.controls.*;\n{text}")
         };
         let query = project.run_chart(CHART, &text).await.unwrap();
         match file_charts(&brusher, &query).await {
@@ -1086,9 +1087,9 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
 #[tokio::test]
 async fn the_widget_of_a_variable_builds_a_graph() {
     let (_root, project) = one_partition().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE bins INT64 DEFAULT 10;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
+    let text = "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM one_row |> SELECT text_input(&bins) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
@@ -1105,13 +1106,13 @@ async fn the_widget_of_a_variable_builds_a_graph() {
 #[tokio::test]
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
-    let slider = "IMPORT MODULE fixture.*; DECLARE bins INT64 DEFAULT 10;\n\
-                  IMPORT MODULE avenger.native.slider;\n\
-                  FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
-    let bars = "IMPORT MODULE fixture.*; FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let input = "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\n\
+                  IMPORT MODULE avenger.controls.text_input;\n\
+                  FROM one_row |> SELECT text_input(&bins) AS controls";
+    let bars = "IMPORT MODULE fixture.*; FROM host |> WHERE v <= CAST(bins AS INT64) |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let twice = |factor: i64| {
         format!(
-            "IMPORT MODULE fixture.*; DECLARE bins INT64 DEFAULT 10;\nDECLARE twice INT64;\nSET twice = bins * \
+            "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\nDECLARE twice INT64;\nSET twice = CAST(bins AS INT64) * \
              {factor};\nFROM host |> WHERE v <= twice |> AGGREGATE mark_bar(x => k, y => \
              SUM(v)) AS chart"
         )
@@ -1119,13 +1120,13 @@ async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let cases = [
         (
             vec![
-                slider.to_string(),
-                format!("DECLARE bins INT64 DEFAULT 20;\n{bars}"),
+                input.to_string(),
+                format!("DECLARE bins STRING DEFAULT '20';\n{bars}"),
             ],
             "the variable `bins` starts from another value in another chart of the document",
         ),
         (
-            vec![slider.to_string(), twice(2), twice(3)],
+            vec![input.to_string(), twice(2), twice(3)],
             "the variable `twice` takes another value in another chart of the document",
         ),
     ];
@@ -1143,8 +1144,8 @@ async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     // The queries that agree build a graph.
     let mut queries = Vec::new();
     for text in [
-        slider.to_string(),
-        format!("DECLARE bins INT64 DEFAULT 10;\n{bars}"),
+        input.to_string(),
+        format!("DECLARE bins STRING DEFAULT '10';\n{bars}"),
         twice(2),
         twice(2),
     ] {
@@ -1357,25 +1358,25 @@ fn initial(bytes: &[u8], name: &str) -> String {
 /// transform, in a filter through a `SET`, in a named constant of a mark through a `SET`, and
 /// beside a copy of the widget in one query.
 const FOLLOWING: [&str; 5] = [
-    "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
-     IMPORT MODULE avenger.native.slider;\n\
-     FROM events |> AGGREGATE slider(&bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
-    "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
-     FROM events |> WHERE v <= bins \
-     |> AGGREGATE mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
+    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
+     IMPORT MODULE avenger.controls.text_input;\n\
+     FROM one_row |> SELECT text_input(&bins, id => 'bins') AS controls",
+    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
+     FROM events |> WHERE v <= CAST(bins AS INT64) \
+     |> AGGREGATE mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*)) AS chart",
+    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
      DECLARE twice INT64;\n\
-     SET twice = bins * 2;\n\
+     SET twice = CAST(bins AS INT64) * 2;\n\
      FROM events |> WHERE v <= twice - 5 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
+    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
      DECLARE label STRING;\n\
-     SET label = CONCAT('Up to ', CAST(bins AS STRING));\n\
+     SET label = CONCAT('Up to ', bins);\n\
      FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT 4;\n\
-     IMPORT MODULE avenger.native.slider;\n\
+    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
+     IMPORT MODULE avenger.controls.text_input;\n\
      FROM events |> AGGREGATE hconcat(\
-     slider(&bins, domain => [2, 10], step => 2, id => 'bins'), \
-     mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart",
+     text_input(&bins, id => 'bins'), \
+     mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*))) AS chart",
 ];
 
 /// A document of a widget cell and of cells whose charts read the widget's variable gets one
@@ -1388,8 +1389,12 @@ const FOLLOWING: [&str; 5] = [
 #[tokio::test]
 async fn a_document_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
-    let bins =
-        |value: i64| Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(value)))]);
+    let bins = |value: i64| {
+        Overrides::from([(
+            "bins".to_string(),
+            ScalarValue::Utf8View(Some(value.to_string())),
+        )])
+    };
     for widget_first in [true, false] {
         let mut texts = FOLLOWING.to_vec();
         if !widget_first {
@@ -1448,10 +1453,12 @@ async fn a_document_follows_the_variable_of_its_widget() {
 async fn a_recursion_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
     let texts = [
-        "IMPORT MODULE observed.*; DECLARE most INT64 DEFAULT 2;\n\
-         IMPORT MODULE avenger.native.slider;\n\
-         FROM events |> AGGREGATE slider(&most, domain => [0, 5], step => 1, id => 'most') AS controls",
-        "IMPORT MODULE observed.*; DECLARE most INT64 DEFAULT 2;\n\
+        "IMPORT MODULE observed.*; DECLARE most_text STRING DEFAULT '2';\n\
+         IMPORT MODULE avenger.controls.text_input;\n\
+         FROM one_row |> SELECT text_input(&most_text, id => 'most') AS controls",
+        "IMPORT MODULE observed.*; DECLARE most_text STRING DEFAULT '2';\n\
+         DECLARE most INT64;\n\
+         SET most = CAST(most_text AS INT64);\n\
          FROM events |> WHERE v = 1 |> SELECT v \
          |> RECURSIVE UNION ALL WITH DEPTH MAX most \
          (FROM r |> JOIN events AS e ON e.v = r.v + 1 |> WHERE e.v < most + 3 |> SELECT e.v) AS r \
@@ -1461,8 +1468,12 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     for text in texts {
         queries.push(project.run_chart(CHART, text).await.unwrap());
     }
-    let most =
-        |value: i64| Overrides::from([("most".to_string(), ScalarValue::Int64(Some(value)))]);
+    let most = |value: i64| {
+        Overrides::from([(
+            "most_text".to_string(),
+            ScalarValue::from(value.to_string()),
+        )])
+    };
     for graph in three_graphs(&queries).await {
         let mut seen = Vec::new();
         for value in [2, 4, 1, 2] {
@@ -1540,14 +1551,13 @@ async fn the_file_of_a_graph_holds_its_variables_and_the_values_of_their_sets() 
 async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
     let (_root, project) = one_partition().await;
     let widget = "IMPORT MODULE observed.*; DECLARE other INT64 DEFAULT 1;\n\
-                  DECLARE most INT64 DEFAULT 4;\n\
-                  IMPORT MODULE avenger.native.slider;\n\
-                  FROM events |> WHERE v >= other \
-                  |> AGGREGATE slider(&most, domain => [1, 6], step => 1) AS controls";
-    let chart = "IMPORT MODULE observed.*; DECLARE most INT64 DEFAULT 4;\n\
-                 FROM events |> WHERE v <= most |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+                  DECLARE most STRING DEFAULT '4';\n\
+                  IMPORT MODULE avenger.controls.text_input;\n\
+                  FROM one_row |> SELECT text_input(&most) AS controls";
+    let chart = "IMPORT MODULE observed.*; DECLARE most STRING DEFAULT '4';\n\
+                 FROM events |> WHERE v <= CAST(most AS INT64) |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let most =
-        |value: i64| Overrides::from([("most".to_string(), ScalarValue::Int64(Some(value)))]);
+        |value: i64| Overrides::from([("most".to_string(), ScalarValue::from(value.to_string()))]);
     for texts in [[widget, chart], [chart, widget]] {
         let at = texts.iter().position(|text| *text == chart).unwrap();
         let mut queries = Vec::new();
@@ -1575,54 +1585,15 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
 /// The cases of the kinds of widgets of variables: the `DECLARE` of the variable with `{}` in
 /// the place of its `DEFAULT`, the first `DEFAULT` and another, the call of the widget, and the
 /// pipes of a chart over `events` that reads the variable.
-const KINDS: &[(&str, &str, &str, &str, &str)] = &[
-    (
-        "DECLARE least INT64{};",
-        " DEFAULT 2",
-        " DEFAULT 5",
-        "native.slider(&least, v)",
-        "|> WHERE v >= least",
-    ),
-    (
-        "DECLARE share FLOAT64{};",
-        " DEFAULT 0.25",
-        " DEFAULT 0.75",
-        "native.slider(&share, domain => [0, 1])",
-        "|> WHERE v >= share * 6",
-    ),
-    (
-        "DECLARE since DATE{};",
-        " DEFAULT DATE '2024-02-01'",
-        " DEFAULT DATE '2024-04-01'",
-        "native.slider(&since, d)",
-        "|> WHERE d >= since",
-    ),
-    (
-        "DECLARE moment TIMESTAMP{};",
-        " DEFAULT TIMESTAMP '2024-02-01 00:00:00+00'",
-        " DEFAULT TIMESTAMP '2024-04-01 00:00:00+00'",
-        "native.slider(&moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
-         TIMESTAMP '2024-05-01 00:00:00+00'])",
-        "|> WHERE TIMESTAMP(d) >= moment",
-    ),
-    (
-        "DECLARE span STRUCT<low INT64, high INT64>{};",
-        " DEFAULT STRUCT(2 AS low, 5 AS high)",
-        " DEFAULT STRUCT(4 AS low, 6 AS high)",
-        "native.range_slider(&span, v)",
-        "|> WHERE v BETWEEN span.low AND span.high",
-    ),
-    (
-        "DECLARE kind STRING{};",
-        " DEFAULT 'a'",
-        " DEFAULT 'c'",
-        "text_input(&kind)",
-        "|> WHERE k = kind",
-    ),
-];
+const KINDS: &[(&str, &str, &str, &str, &str)] = &[(
+    "DECLARE kind STRING{};",
+    " DEFAULT 'a'",
+    " DEFAULT 'c'",
+    "text_input(&kind)",
+    "|> WHERE k = kind",
+)];
 
-/// The value of each kind of widget binds in a run of a graph: the scalar of a slider over
-/// numbers, dates, and timestamps, the struct of a range slider, and a string from a text input.
+/// The value of a native widget (`text_input`) binds in a run of a graph.
 /// Compare the live, baked and reloaded graphs with a script that sets the same default.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
@@ -1632,7 +1603,7 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
         let cells = |default: &str| {
             let declare = declare.replace("{}", default);
             [
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n{source} {widget} AS controls",source=if widget.starts_with("text_input") {"FROM one_row |> SELECT"} else {"FROM events |> AGGREGATE"}),
+                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.*;\nFROM one_row |> SELECT {widget} AS controls"),
                 format!(
                     "IMPORT MODULE observed.*; {declare}\nFROM events {pipes} \
                      |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
@@ -1683,7 +1654,7 @@ async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
     }
     let first = native_charts(&queries).await;
     for graph in three_graphs(&queries).await {
-        for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::from("8")] {
+        for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::Int64(Some(8))] {
             let values = std::collections::BTreeMap::from([("bins".to_string(), wrong)]);
             let ran = graph.run(&Default::default(), &values, None).await.unwrap();
             assert_eq!(chart_bytes(&ran[1]), first[1]);
@@ -1702,18 +1673,19 @@ async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
 async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     use avenger_query_graph::proto::ChartGraphFile;
     let (_root, project) = one_partition().await;
-    let bins = "DECLARE bins INT64 DEFAULT 4;\n";
+    let bins = "DECLARE bins_text STRING DEFAULT '4';\n";
+    let parsed = "DECLARE bins INT64;\nSET bins = CAST(bins_text AS INT64);\n";
     let twice = "DECLARE twice INT64;\nSET twice = bins * 2;\n";
     let most = "DECLARE most INT64;\n\
                 SET most = (FROM events |> WHERE v <= bins |> AGGREGATE MAX(v));\n";
     let again = "SET twice = twice + 1;\n";
     let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let texts = [
-        format!("IMPORT MODULE observed.*; {bins}IMPORT MODULE avenger.native.slider;\nFROM events |> AGGREGATE slider(&bins, domain => [2, 10]) AS controls"),
-        format!("IMPORT MODULE observed.*; {bins}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{most}FROM events |> WHERE v >= most - 2 {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{twice}{again}FROM events |> WHERE v <= twice - 5 {bars}"),
+        format!("IMPORT MODULE observed.*; {bins}IMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&bins_text) AS controls"),
+        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
+        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
+        format!("IMPORT MODULE observed.*; {bins}{parsed}{most}FROM events |> WHERE v >= most - 2 {bars}"),
+        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}{again}FROM events |> WHERE v <= twice - 5 {bars}"),
     ];
     let mut queries = Vec::new();
     for text in &texts {
@@ -1728,12 +1700,18 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     assert_eq!(
         values,
         [
+            ("__set_1_bins", true),
             ("__set_1_twice", true),
             ("__set_1_most", true),
             ("__set_2_twice", true)
         ]
     );
-    let value = |value: i64| Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
+    let value = |value: i64| {
+        Overrides::from([(
+            "bins_text".to_string(),
+            ScalarValue::from(value.to_string()),
+        )])
+    };
     for graph in three_graphs(&queries).await {
         let mut seen = Vec::new();
         for bins in [4, 8, 3] {
@@ -1764,11 +1742,11 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
 async fn the_chart_of_a_widget_alone_declares_the_value_of_each_native_run() {
     let (_root, project) = one_partition().await;
     let text = FOLLOWING[0];
-    for value in [4_i64, 8, 4, 6] {
+    for value in ["4", "8", "4", "6"] {
         let values = Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
         let query = (project.run_chart_with(CHART, text, &values).await).unwrap();
         let collected = chart_bytes(&query.collect().await.unwrap());
-        assert_eq!(initial(&collected, "bins"), value.to_string());
+        assert_eq!(initial(&collected, "bins"), value);
         let frame = chart_bytes(&query.into_frame().collect().await.unwrap());
         assert_eq!(collected, frame);
     }
@@ -1789,11 +1767,11 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
                    tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let text =
-        "IMPORT MODULE observed.*; DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
-                IMPORT MODULE avenger.native.slider;\n\
+        "IMPORT MODULE observed.*; DECLARE brush SELECTION;\nDECLARE bins STRING DEFAULT '4';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
                 FROM events |> WHERE brush \
-                |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-                controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart";
+                |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*)), \
+                controls => [text_input(&bins)]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {
@@ -1813,28 +1791,27 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     }
 }
 
-/// A slider with a `domain` reads no column of its rows, so beside a chart in one query its
-/// aggregate reads the table only for its rows. The graph of the query bakes, and its file
-/// builds the chart of the project's run for each value of the slider's variable.
+/// A widget beside a chart in one query: the graph of the query bakes, and its file
+/// builds the chart of the project's run for each value of the widget's variable.
 #[tokio::test]
 async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     let (_root, project) = one_partition().await;
-    let cell = |default: i64| {
+    let cell = |default: &str| {
         format!(
-            "IMPORT MODULE observed.*; DECLARE bins INT64 DEFAULT {default};\n\
-             IMPORT MODULE avenger.native.slider;\n\
+            "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '{default}';\n\
+             IMPORT MODULE avenger.controls.text_input;\n\
              FROM events |> AGGREGATE hconcat(\
-             slider(&bins, domain => [1, 6], step => 1), \
-             mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
+             text_input(&bins), \
+             mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*))) AS chart"
         )
     };
-    let query = project.run_chart(CHART, &cell(2)).await.unwrap();
-    let moved = project.run_chart(CHART, &cell(5)).await.unwrap();
+    let query = project.run_chart(CHART, &cell("2")).await.unwrap();
+    let moved = project.run_chart(CHART, &cell("5")).await.unwrap();
     let [first, expected] = [&query, &moved].map(|query| query.clone());
     let first = native_charts(&[first]).await.remove(0);
     let expected = native_charts(&[expected]).await.remove(0);
     assert_ne!(first, expected);
-    let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(5_i64))]);
+    let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from("5"))]);
     for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
         let ran = graph.run(&Default::default(), &values, None).await.unwrap();
         assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
@@ -1869,31 +1846,31 @@ type Place = (
 const PLACES: &[Place] = &[
     (
         "WHERE",
-        "DECLARE least FLOAT64",
-        ["5", "18"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'18'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a channel",
-        "DECLARE least FLOAT64",
-        ["5", "18"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'18'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, maxbins",
-        "DECLARE bins INT64",
-        ["4", "9"],
-        "native.slider(&bins, domain => [2, 12], step => 1)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "DECLARE bins INT64;\nDECLARE bins_text STRING",
+        ["'4'", "'9'"],
+        "text_input(&bins_text)",
+        "IMPORT MODULE travel.*; SET bins = CAST(bins_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, step",
-        "DECLARE width FLOAT64",
-        ["10", "4"],
-        "native.slider(&width, domain => [1, 20])",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "DECLARE width FLOAT64;\nDECLARE width_text STRING",
+        ["'10'", "'4'"],
+        "text_input(&width_text)",
+        "IMPORT MODULE travel.*; SET width = CAST(width_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "timeunit, unit",
@@ -1905,10 +1882,10 @@ const PLACES: &[Place] = &[
     ),
     (
         "lump, n",
-        "DECLARE top INT64",
-        ["1", "3"],
-        "native.slider(&top, domain => [1, 4], step => 1)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "DECLARE top INT64;\nDECLARE top_text STRING",
+        ["'1'", "'3'"],
+        "text_input(&top_text)",
+        "IMPORT MODULE travel.*; SET top = CAST(top_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "stack, offset",
@@ -1920,27 +1897,27 @@ const PLACES: &[Place] = &[
     ),
     (
         "impute, value",
-        "DECLARE gap INT64",
-        ["0", "5"],
-        "native.slider(&gap, domain => [0, 9], step => 1)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
+        "DECLARE gap INT64;\nDECLARE gap_text STRING",
+        ["'0'", "'5'"],
+        "text_input(&gap_text)",
+        "IMPORT MODULE travel.*; SET gap = CAST(gap_text AS INT64);\nFROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
          |> CALL impute(zone, [kind], n, value => gap) \
          |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
     ),
     (
         "LIMIT",
-        "DECLARE top INT64",
-        ["5", "12"],
-        "native.slider(&top, domain => [1, 20], step => 1)",
-        "IMPORT MODULE travel.*; FROM trips |> ORDER BY km DESC, name |> LIMIT top \
+        "DECLARE top INT64;\nDECLARE top_text STRING",
+        ["'5'", "'12'"],
+        "text_input(&top_text)",
+        "IMPORT MODULE travel.*; SET top = CAST(top_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT top \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "OFFSET",
-        "DECLARE skip INT64",
-        ["0", "20"],
-        "native.slider(&skip, domain => [0, 40], step => 10)",
-        "IMPORT MODULE travel.*; FROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
+        "DECLARE skip INT64;\nDECLARE skip_text STRING",
+        ["'0'", "'20'"],
+        "text_input(&skip_text)",
+        "IMPORT MODULE travel.*; SET skip = CAST(skip_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
@@ -1952,78 +1929,70 @@ const PLACES: &[Place] = &[
     ),
     (
         "an option of a constructor",
-        "DECLARE size INT64",
-        ["12", "20"],
-        "native.slider(&size, domain => [8, 24], step => 1)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(\
+        "DECLARE size INT64;\nDECLARE size_text STRING",
+        ["'12'", "'20'"],
+        "text_input(&size_text)",
+        "IMPORT MODULE travel.*; SET size = CAST(size_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(\
          x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a SET that reads the variable",
-        "DECLARE twice FLOAT64;\nDECLARE least FLOAT64",
-        ["3", "9"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; SET twice = least * 2;\n\
+        "DECLARE twice FLOAT64;\nDECLARE least_text STRING",
+        ["'3'", "'9'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET twice = CAST(least_text AS FLOAT64) * 2;\n\
          FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a subquery",
-        "DECLARE least FLOAT64",
-        ["5", "24"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'24'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
          OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a correlated count with no matching trips",
-        "DECLARE least FLOAT64",
-        ["5", "24"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE 1 + (FROM trips AS other \
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'24'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE 1 + (FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> AGGREGATE COUNT(*) AS c) = 1 \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "nullable membership with a correlated candidate set",
-        "DECLARE least FLOAT64",
-        ["5", "24"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE name NOT IN (FROM trips AS other \
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'24'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE name NOT IN (FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> SELECT other.name AS n) \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a scalar with one row per key",
-        "DECLARE least FLOAT64",
-        ["5", "24"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE (FROM trips AS other \
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'24'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE (FROM trips AS other \
          |> WHERE other.name = trips.name |> SELECT other.km AS k) >= least \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a projected existence test with an offset",
-        "DECLARE least FLOAT64",
-        ["5", "24"],
-        "native.slider(&least, km)",
-        "IMPORT MODULE travel.*; FROM trips |> EXTEND EXISTS(FROM trips AS other \
+        "DECLARE least FLOAT64;\nDECLARE least_text STRING",
+        ["'5'", "'24'"],
+        "text_input(&least_text)",
+        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> EXTEND EXISTS(FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> LIMIT 1 OFFSET 1) AS enough |> WHERE enough \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
-        "the values of a range slider",
-        "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
-        ["(2, 20)", "(10, 14)"],
-        "native.range_slider(&span, km)",
-        "IMPORT MODULE travel.*; FROM trips |> WHERE km BETWEEN span.low AND span.high \
-         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
-    ),
-    (
         "a Boolean choice, in a column that a mark reads",
-        "DECLARE split INT64",
-        ["1", "0"],
-        "native.slider(&split, domain => [0, 1])",
-        "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split = 1, zone, 'every zone') AS color \
+        "DECLARE split STRING",
+        ["'1'", "'0'"],
+        "text_input(&split)",
+        "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split = '1', zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
 ];
@@ -2142,7 +2111,7 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
     for place in PLACES {
         let (_, declare, _, widget, chart) = place;
         let controls = format!(
-            "IMPORT MODULE travel.*; IMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n{source} {widget} AS controls",source=if widget.starts_with("text_input") {"FROM one_row |> SELECT"} else {"FROM trips |> AGGREGATE"}
+            "IMPORT MODULE travel.*; IMPORT MODULE avenger.controls.*;\nFROM one_row |> SELECT {widget} AS controls"
         );
         let before = |default: &str| {
             let declare = format!("{declare} DEFAULT {default};");
@@ -2164,7 +2133,7 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             let beside = |default: &str| {
                 let (head, mark) = &mark;
                 vec![format!(
-                    "{declare} DEFAULT {default};\nIMPORT MODULE avenger.controls.*; IMPORT MODULE avenger.native;\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                    "{declare} DEFAULT {default};\nIMPORT MODULE avenger.controls.*;\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
                 )]
             };
             let differences =
@@ -2297,10 +2266,10 @@ async fn a_part_builds_only_the_tables_of_files_that_it_reads() {
 async fn widget_id(query: &ChartQuery) -> String {
     let bytes = chart_bytes(&query.collect().await.unwrap());
     let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-    let Some(avenger_chart::proto::node::Node::Widget(node)) = &chart.root().node else {
+    let Some(avenger_chart::proto::node::Node::Component(comp)) = &chart.root().node else {
         panic!("a widget alone")
     };
-    node.widget.as_ref().unwrap().id.clone()
+    comp.scope.as_ref().unwrap().id.clone()
 }
 
 /// The parts of one text share its analysis, so a call without an `id` has the id that the
@@ -2308,27 +2277,29 @@ async fn widget_id(query: &ChartQuery) -> String {
 #[tokio::test]
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
-                IMPORT MODULE avenger.native.range_slider;\n\
-                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
-                FROM events |> AGGREGATE range_slider(&g, v) AS second";
+    let text =
+        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT ''; DECLARE g STRING DEFAULT '';\n\
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM one_row |> SELECT text_input(&f) AS first;\n\
+                FROM one_row |> SELECT text_input(&g) AS second";
     let first = run_part(
         &project,
         text,
-        "FROM events |> AGGREGATE range_slider(&f, v) AS first",
+        "FROM one_row |> SELECT text_input(&f) AS first",
     );
-    assert_eq!(widget_id(&first.await.unwrap()).await, "range_slider_1");
+    assert_eq!(widget_id(&first.await.unwrap()).await, "text_input_1");
     let second = project.run_chart(CHART, text).await.unwrap();
-    assert_eq!(widget_id(&second).await, "range_slider_2");
+    assert_eq!(widget_id(&second).await, "text_input_2");
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
-    let cut = "IMPORT MODULE observed.*; DECLARE f STRUCT<low INT64, high INT64>; DECLARE g STRUCT<low INT64, high INT64>;\n\
-               IMPORT MODULE avenger.native.range_slider;\n\
-               FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
-               CREATE TABLE second AS (FROM events |> AGGREGATE range_slider(&g, v) AS c);\n\
+    let cut =
+        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT ''; DECLARE g STRING DEFAULT '';\n\
+               IMPORT MODULE avenger.controls.text_input;\n\
+               FROM one_row |> SELECT text_input(&f) AS first;\n\
+               CREATE TABLE second AS (FROM one_row |> SELECT text_input(&g) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
-    assert_eq!(widget_id(&table).await, "range_slider_2");
+    assert_eq!(widget_id(&table).await, "text_input_2");
 }
 
 #[path = "../../avenger-sql/tests/common/examples.rs"]
@@ -2513,26 +2484,26 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     // A slider sets `top`, a chart reads `top` and writes `brush`, a chart and a table read
     // `brush`, a table reads a variable that no widget sets, and a chart shares nothing.
     let text = "IMPORT MODULE observed.*; DECLARE brush SELECTION;\n\
-                DECLARE top INT64 DEFAULT 3;\n\
+                DECLARE top STRING DEFAULT '3';\n\
                 DECLARE floor INT64 DEFAULT 1;\n\
                 IMPORT MODULE avenger.tools.*;\n\
-                IMPORT MODULE avenger.native.slider;\n\
-                FROM events |> AGGREGATE slider(&top, domain => [1, 5]) AS controls;\n\
-                FROM events |> WHERE v <= top |> AGGREGATE mark_symbol(x => v, y => k, \
+                IMPORT MODULE avenger.controls.text_input;\n\
+                FROM one_row |> SELECT text_input(&top) AS controls;\n\
+                FROM events |> WHERE v <= CAST(top AS INT64) |> AGGREGATE mark_symbol(x => v, y => k, \
                 tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS bars;\n\
                 FROM events |> WHERE brush |> ORDER BY v;\n\
                 FROM events |> WHERE v >= floor |> ORDER BY v;\n\
                 FROM events |> AGGREGATE mark_bar(x => k, y => COUNT(*)) AS counts";
     let queries = [
-        "FROM events |> AGGREGATE slider",
-        "FROM events |> WHERE v <= top",
+        "FROM one_row |> SELECT text_input",
+        "FROM events |> WHERE v <= CAST(top",
         "FROM events |> WHERE brush |> AGGREGATE",
         "FROM events |> WHERE brush |> ORDER",
         "FROM events |> WHERE v >= floor",
         "FROM events |> AGGREGATE mark_bar(x => k, y => COUNT",
     ];
-    // The slider and the chart of the brush change every query of the chain.
+    // The widget and the chart of the brush change every query of the chain.
     assert_eq!(
         connected(&project, text, &queries, queries[0]).await,
         [0, 1, 2, 3]
@@ -2541,7 +2512,7 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
         connected(&project, text, &queries, queries[1]).await,
         [0, 1, 2, 3]
     );
-    // A query that only reads the brush shows with the chart of the brush and with its slider,
+    // A query that only reads the brush shows with the chart of the brush and with its widget,
     // and not with the other query that reads the brush.
     assert_eq!(
         connected(&project, text, &queries, queries[2]).await,
@@ -2554,16 +2525,16 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     assert_eq!(connected(&project, text, &queries, queries[4]).await, [4]);
     assert_eq!(connected(&project, text, &queries, queries[5]).await, [5]);
 
-    // Both readers follow one slider. A reader does not need the other reader.
-    let text = "IMPORT MODULE observed.*; DECLARE top INT64 DEFAULT 3;
-                IMPORT MODULE avenger.native.slider;
-                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS control;
-                FROM events |> WHERE v <= top |> ORDER BY v;
-                FROM events |> WHERE v > top |> ORDER BY v";
+    // Both readers follow one widget. A reader does not need the other reader.
+    let text = "IMPORT MODULE observed.*; DECLARE top STRING DEFAULT '3';
+                IMPORT MODULE avenger.controls.text_input;
+                FROM one_row |> SELECT text_input(&top, id => 'top') AS control;
+                FROM events |> WHERE v <= CAST(top AS INT64) |> ORDER BY v;
+                FROM events |> WHERE v > CAST(top AS INT64) |> ORDER BY v";
     let queries = [
-        "FROM events |> AGGREGATE slider",
-        "FROM events |> WHERE v <= top",
-        "FROM events |> WHERE v > top",
+        "FROM one_row |> SELECT text_input",
+        "FROM events |> WHERE v <= CAST(top",
+        "FROM events |> WHERE v > CAST(top",
     ];
     assert_eq!(
         connected(&project, text, &queries, queries[0]).await,
@@ -2634,10 +2605,10 @@ async fn the_charts_of_a_case_follow_the_variable_of_a_widget() {
     let mut wrong = Vec::new();
     for (name, pipes) in CASES {
         let cells = |default: &str| {
-            let declare = format!("DECLARE least INT64 DEFAULT {default};");
+            let declare = format!("DECLARE least_text STRING DEFAULT '{default}';");
             vec![
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.native.slider;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
-                format!("{declare}\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
+                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&least_text) AS controls"),
+                format!("{declare}\nDECLARE least INT64;\nSET least = CAST(least_text AS INT64);\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
             ]
         };
         wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
@@ -3130,13 +3101,13 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
 async fn a_second_quarto_cell_cannot_redeclare_the_control() {
     let doc = avenger_sql_project::qmd::Qmd::parse(
         "```{avenger-sql}
-DECLARE n INT64 DEFAULT 1;
-IMPORT MODULE avenger.native.slider;
-FROM one_row |> AGGREGATE slider(&n, domain => [1,5], id => 'top') AS chart;
+DECLARE n STRING DEFAULT '1';
+IMPORT MODULE avenger.controls.text_input;
+FROM one_row |> SELECT text_input(&n, id => 'top') AS chart;
 ```
 
 ```{avenger-sql}
-FROM one_row |> AGGREGATE slider(&n, domain => [1,5], id => 'top') AS chart;
+FROM one_row |> SELECT text_input(&n, id => 'top') AS chart;
 ```",
     );
     let (_root, project) = one_partition().await;
@@ -4064,16 +4035,17 @@ async fn a_scheduled_set_that_nothing_reads_still_runs() {
 /// rows that set a variable, and `latest` is the value of the latest row of `n`.
 const ROWS: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
     DECLARE quiet INT64 DEFAULT 0;\n\
-    DECLARE least INT64 DEFAULT 0;\n\
-    DECLARE twice, sets, latest INT64;\n\
-    IMPORT MODULE avenger.native.slider;\n\
+    DECLARE least_text STRING DEFAULT '0';\n\
+    DECLARE least, twice, sets, latest INT64;\n\
+    IMPORT MODULE avenger.controls.text_input;\n\
+    SET least = CAST(least_text AS INT64);\n\
     SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\
     SET sets = IFNULL(sets,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
     SET latest = (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
     |> SELECT value.n);\n\
-    FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+    FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 
@@ -4122,7 +4094,7 @@ async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
         // A new value of the widget's variable is no row.
         let (clauses, values) = (
             Default::default(),
-            std::collections::BTreeMap::from([("least".to_string(), ScalarValue::from(1_i64))]),
+            std::collections::BTreeMap::from([("least_text".to_string(), ScalarValue::from("1"))]),
         );
         for _ in 0..2 {
             let ran = graph.run(&clauses, &values, None).await.unwrap();
@@ -6285,9 +6257,9 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
     let query = project
         .run_chart(
             CHART,
-            "IMPORT MODULE fixture.*; DECLARE bins INT64 DEFAULT 4;
+            "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '4';
         CREATE TABLE fixed AS (FROM host |> AGGREGATE SUM(v) AS total);
-        CREATE TABLE a AS (FROM fixed |> SELECT total+bins AS n);
+        CREATE TABLE a AS (FROM fixed |> SELECT total+CAST(bins AS INT64) AS n);
         CREATE TABLE b AS (FROM a |> SELECT n*2 AS x);
         FROM b",
         )
@@ -6318,7 +6290,7 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
         for n in [4i64, 8, 4] {
             let overrides = std::collections::BTreeMap::from([(
                 "bins".to_string(),
-                ScalarValue::Int64(Some(n)),
+                ScalarValue::from(n.to_string()),
             )]);
             let batches = graph
                 .run(&Default::default(), &overrides, None)
@@ -6338,8 +6310,8 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
     use avenger_query_graph::chart_graph::ChartGraph;
     async fn draw(graph: &ChartGraph, bins: i64, other: i64) -> (ScalarValue, ScalarValue) {
         let values = std::collections::BTreeMap::from([
-            ("bins".to_string(), ScalarValue::Int64(Some(bins))),
-            ("other".to_string(), ScalarValue::Int64(Some(other))),
+            ("bins".to_string(), ScalarValue::from(bins.to_string())),
+            ("other".to_string(), ScalarValue::from(other.to_string())),
         ]);
         let rows = graph.run(&Default::default(), &values, None).await.unwrap();
         let get = |i| ScalarValue::try_from_array(rows[0][0].column(i), 0).unwrap();
@@ -6349,11 +6321,11 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
     }
 
     let (_root, project) = one_partition().await;
-    let text = "DECLARE bins INT64 DEFAULT 4;
-                DECLARE other INT64 DEFAULT 4;
+    let text = "DECLARE bins STRING DEFAULT '4';
+                DECLARE other STRING DEFAULT '4';
                 CREATE TABLE fixed AS (FROM one_row |> SELECT RAND() AS original);
-                CREATE TABLE changing AS (FROM fixed |> SELECT original, RAND() AS draw, bins AS n);
-                FROM changing |> SELECT original, draw, other AS unrelated, n";
+                CREATE TABLE changing AS (FROM fixed |> SELECT original, RAND() AS draw, CAST(bins AS INT64) AS n);
+                FROM changing |> SELECT original, draw, CAST(other AS INT64) AS unrelated, n";
     let query = project.run_chart(CHART, text).await.unwrap();
     let a = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
     let b = project
@@ -6530,8 +6502,8 @@ async fn linked_outputs_share_one_volatile_result_at_its_statement() {
 #[tokio::test]
 async fn a_failed_table_run_does_not_install_the_failed_inputs() {
     let (_root, project) = one_partition().await;
-    let text = "DECLARE bins INT64 DEFAULT 4;
-              CREATE TABLE results AS (FROM one_row |> SELECT DIV(12, bins) AS value);
+    let text = "DECLARE bins STRING DEFAULT '4';
+              CREATE TABLE results AS (FROM one_row |> SELECT DIV(12, CAST(bins AS INT64)) AS value);
               FROM results";
     let query = project.run_chart(CHART, text).await.unwrap();
     let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
@@ -6539,7 +6511,7 @@ async fn a_failed_table_run_does_not_install_the_failed_inputs() {
         for bins in [4, 0, 0, 3, 4] {
             let values = std::collections::BTreeMap::from([(
                 "bins".to_string(),
-                ScalarValue::Int64(Some(bins)),
+                ScalarValue::from(bins.to_string()),
             )]);
             let rows = graph.run(&Default::default(), &values, None).await;
             if bins == 0 {
@@ -7000,11 +6972,12 @@ async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix
 #[tokio::test]
 async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_deltas() {
     let text = "IMPORT MODULE fixture.*;
-        IMPORT MODULE avenger.native.slider;
-        DECLARE least, bucket, runs, last_delta INT64 DEFAULT 0;
-        SET bucket=DIV(least,2);
+        IMPORT MODULE avenger.controls.text_input;
+        DECLARE least STRING DEFAULT '0';
+        DECLARE bucket, runs, last_delta INT64 DEFAULT 0;
+        SET bucket=DIV(CAST(least AS INT64),2);
         SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)));
-        FROM host |> AGGREGATE slider(&least,domain=>[0,5]) AS controls;
+        FROM one_row |> SELECT text_input(&least) AS controls;
         FROM one_row |> SELECT runs,last_delta";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7013,8 +6986,10 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
         first_rows(&graph).await;
         for (i, runs, delta) in [(0_i64, 2_i64, 1_i64), (1, 2, 1), (2, 4, 0), (3, 4, 0)] {
             let delivery = if i == 0 { clicks(&[]) } else { vec![] };
-            let vars =
-                std::collections::BTreeMap::from([("least".to_owned(), ScalarValue::from(i))]);
+            let vars = std::collections::BTreeMap::from([(
+                "least".to_owned(),
+                ScalarValue::from(i.to_string()),
+            )]);
             graph
                 .update(delivery, None, true, &Default::default(), &vars)
                 .await
@@ -8730,11 +8705,11 @@ async fn reload_continues_raw_merge_and_output_sequences_independently() {
 async fn component_input_updates_choices_without_replaying_actions() {
     use avenger_chart::events::{frame, types, Event};
     let text = "IMPORT MODULE fixture.*;
-        IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.radio;
-        DECLARE cutoff INT64 DEFAULT 4;
+        IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.radio;
+        DECLARE cutoff STRING DEFAULT '4';
         DECLARE chosen STRING DEFAULT 'a';
-        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
-        FROM host |> WHERE v<=cutoff |> AGGREGATE radio(&chosen,k,id=>'picker') AS chart";
+        FROM one_row |> SELECT text_input(&cutoff) AS control;
+        FROM host |> WHERE v<=CAST(cutoff AS INT64) |> AGGREGATE radio(&chosen,k,id=>'picker') AS chart";
     let (_root, project, scans) = project().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let click = |pos: usize, value: &str| Event {
@@ -8782,7 +8757,7 @@ async fn component_input_updates_choices_without_replaying_actions() {
         ] {
             let vars = std::collections::BTreeMap::from([(
                 "cutoff".into(),
-                ScalarValue::from(i64::from(cutoff)),
+                ScalarValue::from(cutoff.to_string()),
             )]);
             let delivery = if actions.is_empty() {
                 vec![]
@@ -8838,8 +8813,8 @@ async fn component_input_splits_panels_in_live_and_saved_graphs() {
 async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
     use avenger_chart::events::{frame, types, Event};
     let text = "IMPORT MODULE fixture.*;
-        IMPORT MODULE avenger.native.slider;
-        DECLARE cutoff INT64 DEFAULT 4;
+        IMPORT MODULE avenger.controls.text_input;
+        DECLARE cutoff STRING DEFAULT '4';
         CREATE TOOL snap(value_x FLOAT64) BEGIN
             DECLARE cursor_x FLOAT64 DEFAULT 1.0;
             DECLARE nearest FLOAT64;
@@ -8861,8 +8836,8 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
                 mark_text(text=>label)
             ) AS chart;
         END;
-        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
-        FROM host |> WHERE v<=cutoff
+        FROM one_row |> SELECT text_input(&cutoff) AS control;
+        FROM host |> WHERE v<=CAST(cutoff AS INT64)
         |> AGGREGATE mark_symbol(x=>v*1.0,y=>v*1.0,tools=>[snap(v,id=>'tool')]) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -8885,7 +8860,7 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
         ] {
             let vars = std::collections::BTreeMap::from([(
                 "cutoff".into(),
-                ScalarValue::from(i64::from(cutoff)),
+                ScalarValue::from(cutoff.to_string()),
             )]);
             let data = graph.run(&Default::default(), &vars, None).await.unwrap();
             let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[0])).unwrap();
@@ -8977,19 +8952,19 @@ async fn component_input_links_output_readers_to_the_filtering_selection() {
 #[tokio::test]
 async fn component_input_links_a_private_input_table_to_the_filtering_slider() {
     let (_root, project) = one_partition().await;
-    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.native.slider;
-        DECLARE cutoff INT64 DEFAULT 2;
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.controls.text_input;
+        DECLARE cutoff STRING DEFAULT '2';
         CREATE COMPONENT counter(v INT64) BEGIN
             CREATE TABLE snap (v INT64) AS (
                 FROM avenger.previous.snap |> UNION ALL (FROM GROUP ROWS |> SELECT v)
             );
             FROM snap |> AGGREGATE mark_text(text=>CAST(COUNT(*) AS STRING)) AS chart;
         END;
-        FROM one_row |> AGGREGATE slider(&cutoff, domain=>[1,5]) AS chart;
-        FROM host |> WHERE v>=cutoff |> AGGREGATE counter(v) AS chart";
+        FROM one_row |> SELECT text_input(&cutoff) AS chart;
+        FROM host |> WHERE v>=CAST(cutoff AS INT64) |> AGGREGATE counter(v) AS chart";
     let queries = [
-        "FROM one_row |> AGGREGATE slider",
-        "FROM host |> WHERE v>=cutoff",
+        "FROM one_row |> SELECT text_input",
+        "FROM host |> WHERE v>=CAST(cutoff",
     ];
     assert_eq!(
         connected(&project, text, &queries, queries[1]).await,
@@ -9607,11 +9582,11 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
     use avenger_chart::events::{frame, types, Event};
     let (_root, project, _) = project().await;
     let sql = "IMPORT MODULE fixture.*;
-        IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.controls.checkboxes;
-        DECLARE cutoff INT64 DEFAULT 4;
+        IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.checkboxes;
+        DECLARE cutoff STRING DEFAULT '4';
         DECLARE picked ARRAY<STRING> DEFAULT ['c'];
-        FROM one_row |> AGGREGATE slider(&cutoff, domain => [0, 4]) AS control;
-        FROM host |> WHERE v <= cutoff |> AGGREGATE checkboxes(&picked, k, id => 'picker') AS chart";
+        FROM one_row |> SELECT text_input(&cutoff) AS control;
+        FROM host |> WHERE v <= CAST(cutoff AS INT64) |> AGGREGATE checkboxes(&picked, k, id => 'picker') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let key = |ty: &str, key: &str| Event {
         ty: ty.into(),
@@ -9637,7 +9612,7 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
         ] {
             let vars = std::collections::BTreeMap::from([(
                 "cutoff".into(),
-                ScalarValue::from(i64::from(cutoff)),
+                ScalarValue::from(cutoff.to_string()),
             )]);
             graph
                 .update(

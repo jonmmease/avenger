@@ -1,22 +1,19 @@
-//! The modes of a chart: their groups and toggles, the tools that name them, their joins, and the
-//! widgets that turn them on and off.
+//! The modes of a chart: their groups and toggles, the tools that name them, and their joins.
 
 mod support;
 
 use avenger_chart::{prelude::*, ChartError};
 use support::points;
 
-/// A plot `plot` of points, which pans in the mode `pan`, draws a box in the mode `box`, and
-/// declares `widgets`.
-fn modal(widgets: Vec<WidgetBuilder>) -> ChartBuilder {
+/// A plot `plot` of points, which pans in the mode `pan` and draws a box in the mode `box`.
+fn modal() -> ChartBuilder {
     let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
     let tools = [
         ToolBuilder::from(Navigate::builder().modes(["pan"])),
         ToolBuilder::from(Select::interval("brush", IntervalSelect::builder()).modes(["box"])),
     ];
     let plot = Plot::cartesian([symbols]).id("plot").tools(tools);
-    Chart::builder(plot.widgets(widgets))
-        .selections([Selection::new("brush", SelectionResolution::Global)])
+    Chart::builder(plot).selections([Selection::new("brush", SelectionResolution::Global)])
 }
 
 /// The modes `pan` and `box` of the group `drag`, and the toggle `tooltips`, which is on.
@@ -50,12 +47,12 @@ fn names(chart: &Chart) -> Vec<&str> {
 
 #[test]
 fn tools_name_the_modes_of_their_chart() {
-    let chart = modal(Vec::new()).modes(drag_modes()).build().unwrap();
+    let chart = modal().modes(drag_modes()).build().unwrap();
     assert_eq!(names(&chart), ["pan", "box", "tooltips"]);
 
     // A tool names a mode of the chart, once.
     invalid(
-        modal(Vec::new()).modes([Mode::new("pan")]).build(),
+        modal().modes([Mode::new("pan")]).build(),
         "root.plot.tools[1].select.modes[0]",
         "the chart has no mode `box`",
     );
@@ -77,7 +74,7 @@ fn tools_name_the_modes_of_their_chart() {
 
     // A mode of a group is on when it is the first of its group.
     invalid(
-        modal(Vec::new())
+        modal()
             .modes([
                 Mode::new("pan").group("drag"),
                 Mode::new("box").group("drag").on(true),
@@ -90,14 +87,14 @@ fn tools_name_the_modes_of_their_chart() {
 
 #[test]
 fn modes_with_one_name_join_at_the_first() {
-    let chart = modal(Vec::new())
+    let chart = modal()
         .modes([Mode::new("box"), Mode::new("pan"), Mode::new("box")])
         .build()
         .unwrap();
     assert_eq!(names(&chart), ["box", "pan"]);
 
     // An embedded chart's modes join the embedding builder's, after them.
-    let inner = modal(Vec::new())
+    let inner = modal()
         .modes([Mode::new("pan"), Mode::new("box")])
         .build()
         .unwrap();
@@ -113,101 +110,13 @@ fn modes_with_one_name_join_at_the_first() {
         Mode::new("pan").group("drag"),
     ] {
         invalid(
-            modal(Vec::new())
+            modal()
                 .modes([Mode::new("pan"), Mode::new("box"), other])
                 .build(),
             "modes[2]",
             "they differ",
         );
     }
-}
-
-#[test]
-fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
-    let widgets = vec![
-        Widget::mode(ModeWidget::group("drag")).id("drag"),
-        Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
-    ];
-    let chart = modal(widgets).modes(drag_modes()).build().unwrap();
-    for group in &chart.resolve().widgets {
-        assert!(group.widget.variable().is_none());
-        assert!(group.widget.domain().is_none());
-    }
-
-    // Without an id, a mode widget takes the name of its group or its toggle.
-    let keyless = vec![
-        WidgetBuilder::from(ModeWidget::group("drag")),
-        WidgetBuilder::from(ModeWidget::toggle("tooltips")),
-    ];
-    let chart = modal(keyless).modes(drag_modes()).build().unwrap();
-    let resolved = chart.resolve();
-    let keys: Vec<&str> = (resolved.widgets.iter())
-        .map(|group| group.id.as_str())
-        .collect();
-    assert_eq!(keys, ["drag", "tooltips"]);
-
-    // The group or the toggle is one of the chart's.
-    let one = |widget: ModeWidgetBuilder| modal(vec![Widget::mode(widget).id("drag")]);
-    let path = "root.plot.controls[0].mode";
-    invalid(
-        one(ModeWidget::group("zoom")).modes(drag_modes()).build(),
-        &format!("{path}.group"),
-        "no group of modes `zoom`",
-    );
-    // A mode of a group is not a toggle.
-    invalid(
-        one(ModeWidget::toggle("pan")).modes(drag_modes()).build(),
-        &format!("{path}.toggle"),
-        "no toggle `pan`",
-    );
-
-    // A mode widget writes no clause.
-    let clause = Clause::new([Condition::range(ValueRange::new("a").low(1.0))]).owner("drag");
-    let built = one(ModeWidget::group("drag"))
-        .modes(drag_modes())
-        .selections([
-            Selection::new("brush", SelectionResolution::Global),
-            Selection::new("filter", SelectionResolution::Union).initial([clause]),
-        ])
-        .build();
-    match built {
-        Err(ChartError::Invalid { reason, .. }) => {
-            assert!(reason.contains("no plot or layer"), "{reason}")
-        }
-        other => panic!("a clause of a mode widget is invalid: {other:?}"),
-    }
-}
-
-/// A plot and a widget leaf declare mode widgets, and the mode widgets of two plots are copies
-/// of one widget.
-#[test]
-fn a_plot_and_a_leaf_declare_mode_widgets() {
-    let drag = || Widget::mode(ModeWidget::group("drag"));
-    let plot = || {
-        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
-        Plot::cartesian([symbols]).widgets([drag()])
-    };
-    let row = Concat::new(Direction::Row).children([plot(), plot()]);
-    let chart = Chart::builder(row).modes(drag_modes()).build().unwrap();
-    let resolved = chart.resolve();
-    let [group] = &resolved.widgets[..] else {
-        panic!("one widget of {} groups", resolved.widgets.len());
-    };
-    assert_eq!(group.id, "drag");
-    assert_eq!(group.members.len(), 2);
-    assert!(group.widget.variable().is_none());
-
-    let leaf = |widget: ModeWidgetBuilder| {
-        Chart::builder(WidgetNode::new(Widget::mode(widget)))
-            .modes(drag_modes())
-            .build()
-    };
-    leaf(ModeWidget::toggle("tooltips")).unwrap();
-    invalid(
-        leaf(ModeWidget::group("zoom")),
-        "root.widget.widget.mode.group",
-        "no group of modes `zoom`",
-    );
 }
 
 #[test]

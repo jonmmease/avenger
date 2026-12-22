@@ -487,7 +487,6 @@ impl ChartEvaluator {
             plot_groups,
             state: EvaluationState {
                 selections: states,
-                held: variables.clone(),
                 variables,
                 ..EvaluationState::default()
             },
@@ -1430,7 +1429,6 @@ impl ChartEvaluator {
         self.plot_groups = plot_groups;
         self.state = EvaluationState {
             selections: states,
-            held: variables.clone(),
             variables,
             views,
             carried,
@@ -1668,8 +1666,7 @@ impl ChartEvaluator {
         if value.len() != 1 || value.data_type() != own.data_type() {
             return false;
         }
-        *own = value.clone();
-        self.state.held.insert(name.to_string(), value);
+        *own = value;
         self.prepared = None;
         self.measured = None;
         true
@@ -1678,7 +1675,7 @@ impl ChartEvaluator {
     /// Read the displayed value from the current variable or mode.
     pub fn widget_value(&self, widget: &EvaluatedWidget) -> WidgetValue {
         let variable = (widget.variable()).and_then(|name| self.state.variables.get(name));
-        widget.value(variable, |name| self.is_on(name))
+        widget.value(variable)
     }
 
     /// Apply a widget edit and return the names of the variables written, if any.
@@ -1687,11 +1684,10 @@ impl ChartEvaluator {
         widget: &EvaluatedWidget,
         value: &WidgetValue,
     ) -> Option<Vec<String>> {
-        match (&widget.target, &widget.spec, value) {
+        match (&widget.target, &widget.spec) {
             (
                 WidgetTarget::Variable { variable, .. },
                 WidgetSpec::TextInput { submissions, .. },
-                _,
             ) => {
                 use arrow::array::Int64Array;
                 let scalar = widget.scalar_for(value)?;
@@ -1721,22 +1717,7 @@ impl ChartEvaluator {
                 }
                 Some(names)
             }
-            (WidgetTarget::Variable { variable, .. }, _, _) => {
-                let scalar = widget.scalar_for(value)?;
-                *self.state.variables.get_mut(variable)? = scalar;
-                Some(vec![variable.clone()])
-            }
-            (WidgetTarget::Modes, WidgetSpec::ModeGroup { modes, .. }, WidgetValue::Item(item)) => {
-                if let Some(name) = item.and_then(|item| modes.get(item)) {
-                    self.set_mode(name.clone(), true);
-                }
-                None
-            }
-            (WidgetTarget::Modes, WidgetSpec::ModeToggle { mode }, WidgetValue::Checked(on)) => {
-                self.set_mode(mode.clone(), *on);
-                None
-            }
-            (WidgetTarget::Controlled | WidgetTarget::Modes, _, _) => None,
+            (WidgetTarget::Controlled, _) => None,
         }
     }
 
@@ -2523,7 +2504,6 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             resolved,
             styles,
             nodes: &nodes.widgets,
-            held: &state.held,
             engine,
         },
         &mut warnings,

@@ -245,32 +245,23 @@ fn values_round_trip_through_their_stream() {
 
 /// A chart with a widget leaf, a widget of a plot, and a variable, as a producer writes them.
 fn controls() -> Chart {
-    let slider = |name: &str| proto::Widget {
+    let field = |name: &str| proto::Widget {
         width: Some(240.0),
-        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
             variable: name.into(),
-            domain: Some(proto::WidgetDomain {
-                domain: Some(proto::widget_domain::Domain::Explicit(proto::ValueRef {
-                    index: 0,
-                })),
-            }),
-            step: Some(proto::ValueRef { index: 1 }),
+            placeholder: "Search".into(),
             ..Default::default()
         })),
         ..Default::default()
     };
     let mut scatter = plot(vec![symbols(0)]);
-    plot_mut(&mut scatter).controls = vec![leaf(slider("filters"))];
+    plot_mut(&mut scatter).controls = vec![leaf(field("filters"))];
     let mut message = chart(concat(
         proto::Direction::Row,
-        vec![leaf(slider("level")), scatter],
+        vec![leaf(field("level")), scatter],
     ));
-    message.variables = vec![variable("level", 2), variable("filters", 2)];
-    let values: Vec<ArrayRef> = vec![
-        list_value(Arc::new(Float64Array::from(vec![0.0, 10.0]))),
-        Arc::new(Float64Array::from(vec![0.5])),
-        Arc::new(Float64Array::from(vec![4.0])),
-    ];
+    message.variables = vec![variable("level", 0), variable("filters", 0)];
+    let values: Vec<ArrayRef> = vec![Arc::new(StringArray::from(vec!["initial"]))];
     Chart::from_parts(message, vec![points()], values).unwrap()
 }
 
@@ -287,7 +278,7 @@ fn widget_leaves_plot_widgets_and_variables_round_trip() {
     assert_eq!(filters.name, "filters");
     assert_eq!(level.name, "level");
     let initial = decoded.value(level.initial.as_ref().unwrap());
-    assert_eq!(initial.as_ref(), &Float64Array::from(vec![4.0]));
+    assert_eq!(initial.as_ref(), &StringArray::from(vec!["initial"]));
     let resolved = decoded.resolve();
     assert_eq!(resolved.tree.widgets[0].widget.width, Some(240.0));
     assert_eq!(decoded.message().version, FORMAT_VERSION);

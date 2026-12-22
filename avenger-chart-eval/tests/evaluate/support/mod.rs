@@ -20,16 +20,6 @@ mod scenes;
 pub(crate) use data::*;
 pub(crate) use scenes::*;
 
-/// A summary of the values of `column` of `table`, which the domain of a widget fits by its fit
-/// fields.
-pub(crate) fn summary_of(
-    table: &arrow::array::RecordBatch,
-    column: &str,
-) -> avenger_chart::builder::Builder<avenger_chart::proto::WidgetSummaryDomain> {
-    let values = table.column_by_name(column).unwrap().clone();
-    avenger_chart::proto::WidgetSummaryDomain::new(avenger_chart::builder::Value::list(values))
-}
-
 pub(crate) fn engine() -> LabelEngine {
     LabelEngine::new(EngineOptions {
         fonts: avenger_render_fixtures::scene::fonts(),
@@ -92,6 +82,7 @@ pub(crate) fn dark_host([width, height]: [f32; 2]) -> HostInputs {
 
 /// Evaluates `chart` on a dark host at `size`, renders it, and compares it with the baseline
 /// `name`.
+#[cfg(feature = "geo")]
 pub(crate) fn render_dark(chart: &Chart, size: [f32; 2], name: &str) -> EvaluatedChart {
     let mut evaluator =
         ChartEvaluator::new(chart.clone(), dark_cascade(), engine(), Registry::new()).unwrap();

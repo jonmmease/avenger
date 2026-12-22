@@ -934,42 +934,37 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     assert!(item(&unimported, "slider").is_none());
 
     let script = |rest: &str| {
-        format!("DECLARE f FLOAT64;\nIMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> AGGREGATE {rest}")
+        format!("DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.slider; IMPORT MODULE avenger.controls.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> SELECT {rest}")
     };
     let (completions, _) = complete(&script("$0"));
-    let slider = item(&completions, "slider").unwrap();
-    assert_eq!(slider.kind, CompletionKind::Function(FunctionRole::Widget));
-    assert!(slider
+    let input = item(&completions, "text_input").unwrap();
+    assert_eq!(
+        input.kind,
+        CompletionKind::Function(FunctionRole::Component)
+    );
+    assert!(input
         .documentation
         .as_deref()
         .unwrap()
-        .contains("## `slider`"));
-    for name in ["range_slider", "text_input"] {
-        assert!(item(&completions, name).is_some(), "{name}");
-    }
-    // A widget's options complete by name, after its target and its column.
-    let (completions, _) = complete(&script("slider(&f, body_mass_g, $0) AS chart"));
+        .contains("## `text_input`"));
+    // A widget's options complete by name, after its target.
+    let (completions, _) = complete(&script("text_input(&f, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
-    for name in ["domain", "nice", "step", "readout", "id"] {
+    for name in ["placeholder", "update", "clear_on_submit", "title", "id"] {
         assert!(parameters.contains(&name), "{name}: {parameters:?}");
     }
     assert!(!parameters.contains(&"sort"), "{parameters:?}");
-    assert_eq!(item(&completions, "step").unwrap().insert, "step => ");
-    assert!(!parameters.contains(&"comparison") && !parameters.contains(&"selection_field"));
-    let (completions, _) = complete(&script("slider(&f, body_mass_g, pin => $0) AS chart"));
-    let constructors = labels(
-        &completions,
-        CompletionKind::Function(FunctionRole::Constructor),
+    assert_eq!(
+        item(&completions, "placeholder").unwrap().insert,
+        "placeholder => "
     );
-    assert!(constructors.contains(&"pin"), "{constructors:?}");
-    // Widgets edit variables. SET and component calls still accept selections.
-    for target in ["$0", "&$0"] {
-        let (completions, _) = complete(&format!(
-            "DECLARE f SELECTION; DECLARE bins INT64; IMPORT MODULE avenger.native.slider; FROM penguins |> AGGREGATE slider({target}) AS chart"
-        ));
-        assert!(item(&completions, "bins").is_some());
-        assert!(item(&completions, "f").is_none(), "{target}");
-    }
+    assert!(!parameters.contains(&"comparison") && !parameters.contains(&"selection_field"));
+    // Writable targets of `text_input` complete variables, not selections.
+    let (completions, _) = complete(
+        "DECLARE f SELECTION; DECLARE query STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&$0) AS chart",
+    );
+    assert!(item(&completions, "query").is_some());
+    assert!(item(&completions, "f").is_none());
 }
 
 #[test]

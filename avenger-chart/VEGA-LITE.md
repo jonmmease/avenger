@@ -149,9 +149,10 @@ A `format` pattern in a chart of avenger-sql, on labels, a text mark, or a toolt
 | `condition` with a `param` | `ConditionalValue` with `Predicate.selected` | Format only | |
 | `empty: false` | `Selected.empty`: `none` | Format only | |
 | `and`, `or`, `not` | `Predicate.all`, `any`, `negate` | Format only | |
-| `bind` with `input: 'range'` | `SliderWidget` | Format only | |
-| `bind` with `input: 'radio'` or `'select'` | `RadioWidget` | Format only | |
+| `bind` with `input: 'range'` | `avenger.controls.slider` | SQL component | |
+| `bind` with `input: 'radio'` or `'select'` | `avenger.controls.radio` / `dropdown` | SQL component | |
 | `bind` with `input: 'checkbox'` | `avenger.controls.checkbox` | SQL component | |
+| `bind` with `input: 'text'` | `TextInputWidget` | `avenger.controls.text_input` | Native text editor widget |
 | A variable parameter bound to an input | `Chart.variables` and a widget that sets the variable | Format only | The host reads the variable. Nothing in the chart reads it |
 
 ## Coordinates and geo

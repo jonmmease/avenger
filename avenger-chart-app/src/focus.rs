@@ -99,10 +99,6 @@ pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
                     definition: None,
                     keys: match w.spec {
                         WidgetSpec::TextInput { .. } => KeyUse::Text,
-                        WidgetSpec::Slider { .. } | WidgetSpec::RangeSlider { .. } => {
-                            KeyUse::Navigation
-                        }
-                        _ => KeyUse::Other,
                     },
                 },
             ));
@@ -195,7 +191,6 @@ enum KeyUse {
     Dropdown,
     Text,
     Navigation,
-    Other,
 }
 
 /// The keys that a chart keeps from its page, so a page stops the browser's own action of each,

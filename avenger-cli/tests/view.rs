@@ -599,15 +599,15 @@ async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() 
     use avenger_style::HostInputs;
     let (_directory, root) = project();
     let text = "DECLARE f SELECTION;
-DECLARE span STRUCT<low INT64, high INT64>;
-IMPORT MODULE avenger.native.range_slider;
+DECLARE origin_q STRING DEFAULT '';
+IMPORT MODULE avenger.controls.text_input;
 IMPORT MODULE vega_datasets;
-SET f = IF(span IS NOT NULL, Horsepower BETWEEN span.low AND span.high, NULL) OPTIONS (id = 'power_filter');
+SET f = IF(origin_q != '', Origin = origin_q, NULL) OPTIONS (id = 'origin_filter');
 FROM vega_datasets.cars
 |> WHERE f
 |> AGGREGATE layer(
     mark_symbol(x => Horsepower, y => Miles_per_Gallon),
-    controls => [range_slider(&span, domain => [0, 250], id => 'power')],
+    controls => [text_input(&origin_q, placeholder => 'Origin', id => 'origin')],
    ) AS chart
 ";
     std::fs::write(root.join("charts/filtered.av.sql"), text).unwrap();
@@ -619,20 +619,20 @@ FROM vega_datasets.cars
         |chart: &Chart| -> Vec<String> { chart.tree().widgets.into_iter().map(|w| w.id).collect() };
     let points = |chart: &Chart| chart.tables()[0].num_rows();
     let first = chart_of(&first.unwrap());
-    assert_eq!(widgets(&first), ["power"]);
+    assert_eq!(widgets(&first), ["origin.line"]);
     let all = points(&first);
 
     let engine = avenger_sql_project::charts::label_engine();
     let mut evaluator = evaluator_of(&first);
     let host = HostInputs::sized(640.0, 400.0);
-    let value = WidgetValue::Range([100.0, 150.0]);
-    let change = set_widget(&mut evaluator, "power", value.clone());
+    let value = WidgetValue::Text("Japan".into());
+    let change = set_widget(&mut evaluator, "origin", value.clone());
     let ran = session.gestured(vec![change]).await.unwrap();
     let (second, change) = publication(ran);
-    assert_eq!(change.selection("f").unwrap()[0].owner, "power_filter");
+    assert_eq!(change.selection("f").unwrap()[0].owner, "origin_filter");
     let second = chart_of(&second.unwrap());
     assert!(0 < points(&second) && points(&second) < all);
-    assert_eq!(widgets(&second), ["power"]);
+    assert_eq!(widgets(&second), ["origin.line"]);
 
     let prepared = PreparedChart::new(second, &engine, &Registry::new()).unwrap();
     evaluator.install(prepared, &UpdateOptions::new()).unwrap();
@@ -668,7 +668,7 @@ fn set_widget(
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
     let evaluated = evaluator.evaluate(&host).unwrap();
     let widget = (evaluated.widgets.iter())
-        .find(|widget| widget.id == key)
+        .find(|widget| widget.id == key || widget.id == format!("{key}.line"))
         .unwrap_or_else(|| panic!("the widget `{key}` draws: {:#?}", evaluated.widgets));
     let variable = widget
         .variable()
@@ -704,11 +704,11 @@ async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_sc
     use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
     use avenger_style::HostInputs;
     let (_directory, root) = project();
-    let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.native.slider;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;
+    let text = "DECLARE bins STRING DEFAULT '20';
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&bins) AS controls;
 FROM vega_datasets.cars
-|> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart
+|> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => CAST(bins AS INT64)), y => COUNT(*)) AS chart
 ";
     let path = root.join("charts/binned.av.sql");
     std::fs::write(&path, text).unwrap();
@@ -720,24 +720,28 @@ FROM vega_datasets.cars
     assert!(first.variables().is_empty());
     let bars = |chart: &avenger_chart::Chart| chart.tables()[0].num_rows();
     let twenty = bars(&first);
-    // The statement at line 3 is the slider alone, a chart of one leaf.
-    let (mut controls, slider) = Session::open_single(&format!("{path}:3")).await.unwrap();
+    // The statement at line 3 is the input alone, a chart of one leaf.
+    let (mut controls, input) = Session::open_single(&format!("{path}:3")).await.unwrap();
     assert_eq!(controls.title(), "charts/binned.av.sql:3 · query 1");
-    let slider = chart_of(&slider);
-    assert!(matches!(slider.root().node, Some(Node::Widget(_))));
-    assert_eq!(initial(&slider, "bins"), "20");
+    let input = chart_of(&input);
+    assert!(matches!(input.root().node, Some(Node::Component(_))));
+    assert_eq!(initial(&input, "bins"), "20");
 
-    // A gesture on the slider sets `bins`, and the bars run again with fewer bins.
-    let mut evaluator = evaluator_of(&slider);
-    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(5.0));
+    // A gesture on the input sets `bins`, and the bars run again with fewer bins.
+    let mut evaluator = evaluator_of(&input);
+    let change = set_widget(
+        &mut evaluator,
+        "text_input_1",
+        WidgetValue::Text("5".into()),
+    );
     let ran = session.gestured(vec![change.clone()]).await.unwrap();
     let five = bars(&chart_of(&ran));
     assert!(0 < five && five < twenty, "{five} of {twenty} bars");
     // The same value again changes nothing.
     assert!(session.gestured(vec![change.clone()]).await.is_none());
-    // The query of the slider reads no value of `bins`, so its window does not run it again.
+    // The query of the widget reads no value of `bins`, so its window does not run it again.
     assert!(controls.gestured(vec![change]).await.is_none());
-    // An edit of the script runs it with the value that the slider left.
+    // An edit of the script runs it with the value that the widget left.
     let outcomes = edit(
         &mut session,
         &root,
@@ -746,9 +750,9 @@ FROM vega_datasets.cars
     )
     .await;
     assert_eq!(bars(&chart_of(&outcomes[0])), five);
-    // And the slider's window. The query of the slider reads no value of `bins`, so its chart
+    // And the widget's window. The query of the widget reads no value of `bins`, so its chart
     // declares the first value of the variable, the `DEFAULT`. The window installs the new chart
-    // over the old one, which carries the value of the variable, so the slider still shows the
+    // over the old one, which carries the value of the variable, so the widget still shows the
     // reader's value.
     let outcomes = edit(&mut controls, &root, "charts/binned.av.sql", text).await;
     let edited = chart_of(&outcomes[0]);
@@ -759,10 +763,10 @@ FROM vega_datasets.cars
     let evaluated = evaluator
         .evaluate(&HostInputs::sized(640.0, 400.0))
         .unwrap();
-    let slider = (evaluated.widgets.iter())
-        .find(|widget| widget.id == "slider_1")
-        .expect("the slider draws");
-    assert_eq!(evaluator.widget_value(slider), WidgetValue::Number(5.0));
+    let input = (evaluated.widgets.iter())
+        .find(|widget| widget.id == "text_input_1.line")
+        .expect("the widget draws");
+    assert_eq!(evaluator.widget_value(input), WidgetValue::Text("5".into()));
 }
 
 /// A widget beside the chart that reads its variable, in one query: a gesture on the widget runs
@@ -774,12 +778,12 @@ async fn a_widget_beside_its_chart_runs_the_chart_again_and_keeps_its_value() {
     use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
     use avenger_style::HostInputs;
     let (_directory, root) = project();
-    let text = "DECLARE bins INT64 DEFAULT 20;
-IMPORT MODULE avenger.native.slider;
+    let text = "DECLARE bins STRING DEFAULT '20';
+IMPORT MODULE avenger.controls.text_input;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
-    slider(&bins, domain => [5, 50], step => 5, id => 'bins'),
-    mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
+    text_input(&bins, id => 'bins'),
+    mark_bar(x => bin(Horsepower, maxbins => CAST(bins AS INT64)), y => COUNT(*)),
    ) AS chart
 ";
     std::fs::write(root.join("charts/panel.av.sql"), text).unwrap();
@@ -789,13 +793,13 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
     let Some(Node::Concat(concat)) = &first.root().node else {
         panic!("the root is a concat: {:?}", first.root().node);
     };
-    assert!(matches!(concat.children[0].node, Some(Node::Widget(_))));
+    assert!(matches!(concat.children[0].node, Some(Node::Component(_))));
     assert_eq!(initial(&first, "bins"), "20");
     let bars = |chart: &avenger_chart::Chart| chart.tables()[0].num_rows();
     let twenty = bars(&first);
 
     let mut evaluator = evaluator_of(&first);
-    let value = WidgetValue::Number(5.0);
+    let value = WidgetValue::Text("5".into());
     let change = set_widget(&mut evaluator, "bins", value.clone());
     let ran = session.gestured(vec![change]).await.unwrap();
     let second = chart_of(&ran);
@@ -803,17 +807,17 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
     // The chart of the new run declares the reader's value.
     assert_eq!(initial(&second, "bins"), "5");
 
-    // The window installs the chart of the new run, and the slider still shows the value.
+    // The window installs the chart of the new run, and the widget still shows the value.
     let engine = avenger_sql_project::charts::label_engine();
     let prepared = PreparedChart::new(second, &engine, &Registry::new()).unwrap();
     evaluator.install(prepared, &UpdateOptions::new()).unwrap();
     let evaluated = evaluator
         .evaluate(&HostInputs::sized(640.0, 400.0))
         .unwrap();
-    let slider = (evaluated.widgets.iter())
-        .find(|widget| widget.id == "bins")
-        .expect("the slider draws");
-    assert_eq!(evaluator.widget_value(slider), value);
+    let input = (evaluated.widgets.iter())
+        .find(|widget| widget.id == "bins.line")
+        .expect("the widget draws");
+    assert_eq!(evaluator.widget_value(input), value);
 }
 
 /// A `SET` of another variable that reads the variable of a widget is computed again when the
@@ -822,11 +826,11 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 async fn a_set_that_reads_the_variable_of_a_widget_follows_the_widget() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let text = "DECLARE top INT64 DEFAULT 20;
+    let text = "DECLARE top STRING DEFAULT '20';
 DECLARE shown INT64;
-IMPORT MODULE avenger.native.slider;
-SET shown = top * 2;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&top, domain => [5, 50], step => 5) AS controls;
+IMPORT MODULE avenger.controls.text_input;
+SET shown = CAST(top AS INT64) * 2;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&top) AS controls;
 FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/top.av.sql");
@@ -834,9 +838,13 @@ FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol
     let path = path.to_str().unwrap();
     let (mut session, first) = Session::open_single(path).await.unwrap();
     assert_eq!(rows(&first).await, 40);
-    let (_, slider) = Session::open_single(&format!("{path}:5")).await.unwrap();
-    let mut evaluator = evaluator_of(&chart_of(&slider));
-    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(5.0));
+    let (_, input) = Session::open_single(&format!("{path}:5")).await.unwrap();
+    let mut evaluator = evaluator_of(&chart_of(&input));
+    let change = set_widget(
+        &mut evaluator,
+        "text_input_1",
+        WidgetValue::Text("5".into()),
+    );
     let ran = session.gestured(vec![change]).await.unwrap();
     assert_eq!(rows(&ran).await, 10);
     // A value of a variable that no widget sets is no value of a run: `shown` keeps its `SET`.
@@ -867,10 +875,10 @@ async fn a_brush_and_a_widget_keep_the_state_of_each_other() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;
-DECLARE min_hp INT64 DEFAULT 0;
-IMPORT MODULE avenger.native.slider;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&min_hp, Horsepower) AS controls;
-FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
+DECLARE min_hp STRING DEFAULT '0';
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&min_hp) AS controls;
+FROM vega_datasets.cars |> WHERE brush AND Horsepower >= CAST(min_hp AS INT64) |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
 ";
     let path = root.join("charts/both.av.sql");
     std::fs::write(&path, text).unwrap();
@@ -896,14 +904,18 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
     assert!(0 < both && both < strong && both < japanese);
     let values = Arc::new(arrow::array::StringArray::from(vec!["Japan"]));
     let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
-    let (_, slider) = Session::open_single(&format!("{path}:4")).await.unwrap();
-    let slider = chart_of(&slider);
+    let (_, input) = Session::open_single(&format!("{path}:4")).await.unwrap();
+    let input = chart_of(&input);
     let moved = || {
-        let mut evaluator = evaluator_of(&slider);
-        set_widget(&mut evaluator, "slider_1", WidgetValue::Number(100.0))
+        let mut evaluator = evaluator_of(&input);
+        set_widget(
+            &mut evaluator,
+            "text_input_1",
+            WidgetValue::Text("100".into()),
+        )
     };
 
-    // The slider, then the brush.
+    // The widget, then the brush.
     let (mut session, _) = Session::open_single(&path).await.unwrap();
     let ran = session.gestured(vec![moved()]).await.unwrap();
     assert_eq!(rows(&ran).await, strong);
@@ -912,7 +924,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
         .await)
         .unwrap();
     assert_eq!(rows(&ran).await, both);
-    // The brush, then the slider.
+    // The brush, then the widget.
     let (mut session, _) = Session::open_single(&path).await.unwrap();
     let ran = (session
         .gestured(vec![change("brush", clauses.clone())])
@@ -934,25 +946,24 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
     assert_eq!(rows(&ran).await, strong);
 }
 
-/// The value of each kind of widget, as a window's chart reports it, runs the chart with it: the
-/// struct of a range slider and the number of a slider.
+/// Multiple widgets in one control panel each drive the chart with their reported values.
 #[tokio::test]
-async fn the_value_of_each_kind_of_widget_runs_the_chart() {
+async fn multiple_widgets_each_run_the_chart() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
     let rows_of = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars";
     let text = format!(
-        "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
-DECLARE max_weight INT64 DEFAULT 10000;
-IMPORT MODULE avenger.native.slider; IMPORT MODULE avenger.native.range_slider;
-{rows_of}
-|> AGGREGATE vconcat(
-    range_slider(&power, Horsepower, id => 'power'),
-    slider(&max_weight, domain => [0, 10000], id => 'weight'),
+        "DECLARE origin_q STRING DEFAULT '';
+DECLARE max_weight STRING DEFAULT '10000';
+IMPORT MODULE avenger.controls.text_input;
+FROM one_row
+|> SELECT vconcat(
+    text_input(&origin_q, id => 'origin'),
+    text_input(&max_weight, id => 'weight'),
    ) AS controls;
-FROM vega_datasets.cars
-|> WHERE Horsepower BETWEEN power.low AND power.high
-|> WHERE Weight_in_lbs <= max_weight
+{rows_of}
+|> WHERE origin_q = '' OR Origin = origin_q
+|> WHERE Weight_in_lbs <= CAST(max_weight AS INT64)
 |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 "
     );
@@ -980,19 +991,19 @@ FROM vega_datasets.cars
             rows(&outcome).await
         }
     };
-    let power = "Horsepower BETWEEN 100 AND 150";
+    let origin = "Origin = 'USA'";
     let weight = "Weight_in_lbs <= 3000";
     let (mut session, first) = Session::open_single(&path).await.unwrap();
-    // A row without a horsepower is not between the ends, and every other row shows.
-    assert_eq!(
-        rows(&first).await,
-        count(vec!["Horsepower IS NOT NULL"]).await
-    );
+    assert_eq!(rows(&first).await, count(vec![]).await);
     let (_, controls) = Session::open_single(&format!("{path}:4")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
     let steps = [
-        ("power", WidgetValue::Range([100.0, 150.0]), vec![power]),
-        ("weight", WidgetValue::Number(3000.0), vec![power, weight]),
+        ("origin", WidgetValue::Text("USA".into()), vec![origin]),
+        (
+            "weight",
+            WidgetValue::Text("3000".into()),
+            vec![origin, weight],
+        ),
     ];
     let mut counts = Vec::new();
     for (key, value, filters) in steps {
@@ -1014,10 +1025,10 @@ FROM vega_datasets.cars
 async fn a_value_of_another_type_than_its_variable_leaves_the_session() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let text = "DECLARE least INT64 DEFAULT 3;
-IMPORT MODULE avenger.native.slider;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [3, 8], step => 1) AS controls;
-FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
+    let text = "DECLARE least STRING DEFAULT '3';
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS controls;
+FROM vega_datasets.cars |> WHERE Cylinders >= CAST(least AS INT64) |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/least.av.sql");
     std::fs::write(&path, text).unwrap();
@@ -1026,13 +1037,22 @@ FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x =
     let all = rows(&first).await;
     let (_, controls) = Session::open_single(&format!("{path}:3")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
-    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(6.0));
+    let change = set_widget(
+        &mut evaluator,
+        "text_input_1",
+        WidgetValue::Text("6".into()),
+    );
     let ran = session.gestured(vec![change]).await.unwrap();
     let six = rows(&ran).await;
     assert!(0 < six && six < all);
-    // The variable becomes a `FLOAT64`, and the session holds the `INT64` of the widget.
-    let float = text.replace("least INT64", "least FLOAT64");
-    let outcomes = edit(&mut session, &root, "charts/least.av.sql", &float).await;
+    // The variable becomes an `INT64` submission counter, and the session holds the `STRING` of the widget.
+    let counter = "DECLARE q STRING DEFAULT '';
+DECLARE least INT64;
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&q, submissions => &least) AS controls;
+FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
+";
+    let outcomes = edit(&mut session, &root, "charts/least.av.sql", counter).await;
     assert_eq!(rows(&outcomes[0]).await, all, "{:?}", kinds(&outcomes));
     // The value is gone, so the first type of the variable does not bring it back.
     let outcomes = edit(&mut session, &root, "charts/least.av.sql", text).await;
@@ -1070,13 +1090,13 @@ async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
     let (_directory, root) = project();
     let pairs = root.join("data/pairs.csv");
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
-    let text = "DECLARE least INT64 DEFAULT 0;
-IMPORT MODULE avenger.native.slider;
+    let text = "DECLARE least STRING DEFAULT '0';
+IMPORT MODULE avenger.controls.text_input;
 CREATE EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
 FROM pairs
-|> WHERE v >= least
+|> WHERE v >= CAST(least AS INT64)
 |> AGGREGATE hconcat(
-    slider(&least, domain => [0, 5], id => 'least'),
+    text_input(&least, id => 'least'),
     mark_symbol(x => k, y => v),
    ) AS chart
 ";
@@ -1085,53 +1105,14 @@ FROM pairs
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
     assert_eq!(rows(&first).await, 3);
     let mut evaluator = evaluator_of(&chart_of(&first));
-    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(2.0));
+    let change = set_widget(&mut evaluator, "least", WidgetValue::Text("2".into()));
     let ran = session.gestured(vec![change]).await.unwrap();
     assert_eq!(rows(&ran).await, 2);
     // The file gets two rows more, and the session hears of no change.
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\nd,4\ne,5\n").unwrap();
-    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(3.0));
+    let change = set_widget(&mut evaluator, "least", WidgetValue::Text("3".into()));
     let ran = session.gestured(vec![change]).await.unwrap();
     assert_eq!(rows(&ran).await, 3);
-}
-
-/// A `DEFAULT` whose query gives `NULL` is a first value outside the domain of its widget, and
-/// no error: the slider draws at the low end of its domain, the query reads the `NULL`, and the
-/// variable stays `NULL` until a gesture sets it.
-#[tokio::test]
-async fn a_widget_draws_a_null_first_value_and_sets_the_variable_at_its_first_gesture() {
-    use arrow::array::Array;
-    use avenger_chart_eval::WidgetValue;
-    let (_directory, root) = project();
-    let text = "IMPORT MODULE vega_datasets; DECLARE least INT64 DEFAULT (
-    FROM vega_datasets.cars |> WHERE FALSE |> AGGREGATE MAX(Cylinders)
-);
-IMPORT MODULE avenger.native.slider;
-FROM vega_datasets.cars
-|> AGGREGATE hconcat(
-    slider(&least, domain => [3, 8], step => 1, id => 'least'),
-    mark_bar(x => Origin, y => COUNTIF(least IS NULL OR Cylinders >= least)),
-   ) AS chart
-";
-    std::fs::write(root.join("charts/null.av.sql"), text).unwrap();
-    let chart = root.join("charts/null.av.sql");
-    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
-    let first = chart_of(&first);
-    assert_eq!(initial(&first, "least"), "");
-    let mut evaluator = evaluator_of(&first);
-    let host = avenger_style::HostInputs::sized(640.0, 400.0);
-    let evaluated = evaluator.evaluate(&host).unwrap();
-    let slider = (evaluated.widgets.iter())
-        .find(|widget| widget.id == "least")
-        .expect("the slider draws");
-    assert_eq!(evaluator.widget_value(slider), WidgetValue::Number(3.0));
-    assert_eq!(evaluator.variables()["least"].null_count(), 1);
-    // The first gesture sets the variable, and the chart runs again with its value.
-    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(8.0));
-    let ran = session.gestured(vec![change]).await.unwrap();
-    let second = chart_of(&ran);
-    assert_eq!(initial(&second, "least"), "8");
-    assert_ne!(first.tables()[0], second.tables()[0]);
 }
 
 /// The latest click on the bars of a chart, as a query of one row.
@@ -1418,11 +1399,11 @@ title: Cars
 ```{avenger-sql}
 #| label: power
 #| fig-cap: The least power of a car
-DECLARE least INT64 DEFAULT 100;
+DECLARE least STRING DEFAULT '100';
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.*;
-IMPORT MODULE avenger.native.slider;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS controls
 ```
 
 ## Charts
@@ -1432,7 +1413,7 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least,
 ```{avenger-sql}
 #| label: scatter
 FROM vega_datasets.cars
-|> WHERE Horsepower >= least
+|> WHERE Horsepower >= CAST(least AS INT64)
 |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon,
      tools => [select(&picked, type => interval(channels => ['x']))]) AS chart
 ```
@@ -1530,7 +1511,7 @@ fn powered() -> Vec<avenger_selection::Clause> {
 /// A change of a widget that sets the variable `name` to `value`.
 fn set(name: &str, value: i64) -> avenger_chart_app::ChartChange {
     let value: arrow::array::ArrayRef =
-        std::sync::Arc::new(arrow::array::Int64Array::from(vec![value]));
+        std::sync::Arc::new(arrow::array::StringArray::from(vec![value.to_string()]));
     avenger_chart_app::ChartChange {
         variables: vec![(name.to_string(), value)],
         settled: true,
@@ -1722,8 +1703,8 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
     // An error in another cell of the column gives its errors as its section, in its place,
     // and the other sections run.
     let broken = LINKED.replace(
-        "|> WHERE Horsepower >= least",
-        "|> WHERE Horsepowr >= least",
+        "|> WHERE Horsepower >= CAST(least AS INT64)",
+        "|> WHERE Horsepowr >= CAST(least AS INT64)",
     );
     let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &broken).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
@@ -1754,12 +1735,12 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
 
 /// A chart script of a slider, a chart that reads its variable, and a chart that shares nothing.
 const QUERIES: &str = "\
-DECLARE least INT64 DEFAULT 100;
-IMPORT MODULE avenger.native.slider;
-IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls;
+DECLARE least STRING DEFAULT '100';
+IMPORT MODULE avenger.controls.text_input;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS controls;
 
 FROM vega_datasets.cars
-|> WHERE Horsepower >= least
+|> WHERE Horsepower >= CAST(least AS INT64)
 |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart;
 
 FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Cylinders, y => COUNT(*)) AS chart
@@ -2113,13 +2094,13 @@ fn publication(outcome: Outcome) -> (Option<Outcome>, Box<avenger_chart_app::Cha
 async fn a_selected_cell_shares_a_writer_with_a_control_and_a_paged_reader() {
     let (_dir, root) = project();
     let path = root.join("reports/writer.av.qmd");
-    let text = "```{avenger-sql}\nIMPORT MODULE avenger.native.slider;
+    let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.text_input;
 DECLARE b SELECTION;
-DECLARE n INT64 DEFAULT 1;
-FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
+DECLARE n STRING DEFAULT '1';
+FROM one_row |> SELECT text_input(&n) AS control\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x\n```\n
-```{avenger-sql}\nSET b = x >= n OPTIONS (id='cutoff')\n```\n";
+```{avenger-sql}\nSET b = x >= CAST(n AS INT64) OPTIONS (id='cutoff')\n```\n";
     std::fs::write(&path, text).unwrap();
     let (mut session, first) = Session::open(&format!("{}#2", path.display()))
         .await
@@ -2158,11 +2139,11 @@ FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
 async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_across_edits() {
     let (_dir, root) = project();
     let path = "charts/writer.av.sql";
-    let source = "IMPORT MODULE avenger.native.slider;
+    let source = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION OPTIONS (resolution='global');
-        DECLARE n INT64 DEFAULT 1;
-        SET b = x >= n OPTIONS (id='cutoff');
-        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart, slider(&n,domain => [0,5]) AS control";
+        DECLARE n STRING DEFAULT '1';
+        SET b = x >= CAST(n AS INT64) OPTIONS (id='cutoff');
+        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1)),controls => [text_input(&n)]) AS chart";
     std::fs::write(root.join(path), source).unwrap();
     let (mut session, first) = Session::open(root.join(path).to_str().unwrap())
         .await
@@ -2221,14 +2202,14 @@ async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_ac
             &mut session,
             &root,
             path,
-            &source.replace("x >= n", "x > n"),
+            &source.replace("x >= CAST(n AS INT64)", "x > CAST(n AS INT64)"),
         )
         .await
         .pop()
         .unwrap(),
     );
     assert_eq!(changed.selection("b").unwrap()[0].owner, "cutoff");
-    let removed = source.replace("SET b = x >= n OPTIONS (id='cutoff');", "");
+    let removed = source.replace("SET b = x >= CAST(n AS INT64) OPTIONS (id='cutoff');", "");
     let (_, deleted) = publication(
         edit(&mut session, &root, path, &removed)
             .await

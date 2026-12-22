@@ -378,6 +378,7 @@ pub(crate) fn aggregates<'l>(
     calls: &[PrintedCall],
     library: &'l Library,
     resolve_builtin: &BuiltinResolver<'_, 'l>,
+    is_aggregate_component: &dyn Fn(&ast::CallExpr) -> bool,
 ) -> Vec<TextRange> {
     let mut found: Vec<TextRange> = Vec::new();
     for node in expr.syntax().descendants() {
@@ -402,7 +403,8 @@ pub(crate) fn aggregates<'l>(
             continue;
         };
         if call.over_clause().is_none()
-            && function_kind(&call, library, resolve_builtin) == Some(FunctionKind::Aggregate)
+            && (function_kind(&call, library, resolve_builtin) == Some(FunctionKind::Aggregate)
+                || is_aggregate_component(&call))
         {
             found.push(range);
         }

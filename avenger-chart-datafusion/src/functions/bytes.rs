@@ -1,14 +1,14 @@
-//! The bytes of the bound calls of marks, widgets, and compositions, which the codec of a plan
+//! The bytes of the bound calls of marks and compositions, which the codec of a plan
 //! writes with a function's name, so a plan that a host sends builds the same charts where it
 //! runs.
 
 use arrow::datatypes::{FieldRef, Schema};
-use avenger_chart::functions::{composition, MarkTemplate, WidgetTemplate};
+use avenger_chart::functions::{composition, MarkTemplate};
 use datafusion_common::{exec_datafusion_err, Result, ScalarValue};
 use datafusion_proto_common as protobuf;
 use prost::Message;
 
-use super::{composition::CompositionInstance, mark::MarkInstance, widget::WidgetInstance};
+use super::{composition::CompositionInstance, mark::MarkInstance};
 
 #[derive(Clone, PartialEq, Message)]
 struct MarkBytes {
@@ -18,15 +18,6 @@ struct MarkBytes {
     fields: Option<protobuf::Schema>,
     #[prost(message, repeated, tag = "3")]
     order: Vec<OrderBytes>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct WidgetBytes {
-    #[prost(bytes = "vec", tag = "1")]
-    template: Vec<u8>,
-    /// The field of the widget's column, as a schema of one field.
-    #[prost(message, optional, tag = "2")]
-    field: Option<protobuf::Schema>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -102,30 +93,6 @@ impl MarkInstance {
             fields,
             from_orders(&decoded.order),
         ))
-    }
-}
-
-impl WidgetInstance {
-    /// The bound call as bytes, which [`WidgetInstance::from_bytes`] reads.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let (template, field) = self.parts();
-        let schema = Schema::new(vec![field.clone()]);
-        Ok(WidgetBytes {
-            template: template.to_bytes(),
-            field: Some(protobuf::Schema::try_from(&schema).map_err(invalid)?),
-        }
-        .encode_to_vec())
-    }
-
-    /// The bound call of the bytes `bytes`, as [`WidgetInstance::to_bytes`] writes them.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let decoded = WidgetBytes::decode(bytes).map_err(invalid)?;
-        let template = WidgetTemplate::from_bytes(&decoded.template).map_err(invalid)?;
-        let schema = decoded.field.as_ref().ok_or_else(|| invalid("no field"))?;
-        let schema = Schema::try_from(schema).map_err(invalid)?;
-        let field: FieldRef = (schema.fields().first().cloned())
-            .ok_or_else(|| invalid("no field of the widget's column"))?;
-        Ok(Self::new(template, field))
     }
 }
 

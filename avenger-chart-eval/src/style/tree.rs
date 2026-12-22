@@ -655,35 +655,12 @@ fn composition(
     }
 }
 
-/// The nodes of the parts that a widget of `kind` draws under its `widget`: a title for every kind,
-/// the labels of the items of a radio group, a check box list, and a mode widget of a group, and
-/// the rail, the thumbs, and the readout of the sliders.
-fn widget_nodes(tree: &mut Styled, widget: NodeId, kind: Option<&widget::Kind>) -> WidgetNodes {
-    let mut nodes = WidgetNodes {
+/// The nodes of the parts that a widget draws under its `widget`: its title.
+fn widget_nodes(tree: &mut Styled, widget: NodeId, _kind: Option<&widget::Kind>) -> WidgetNodes {
+    WidgetNodes {
         widget,
         title: tree.add(widget, Element::Title),
-        label: None,
-        rail: None,
-        thumb: None,
-        readout: None,
-    };
-    match kind {
-        Some(widget::Kind::Slider(_) | widget::Kind::RangeSlider(_)) => {
-            nodes.rail = Some(tree.add(widget, Element::Rail));
-            nodes.thumb = Some(tree.add(widget, Element::Thumb));
-            nodes.readout = Some(tree.add(widget, Element::Readout));
-        }
-        Some(widget::Kind::Radio(_) | widget::Kind::Checkboxes(_)) => {
-            nodes.label = Some(tree.add(widget, Element::Label));
-        }
-        Some(widget::Kind::Mode(mode)) => {
-            if let Some(proto::mode_widget::Modes::Group(_)) = mode.modes {
-                nodes.label = Some(tree.add(widget, Element::Label));
-            }
-        }
-        Some(widget::Kind::TextInput(_)) | None => {}
     }
-    nodes
 }
 
 /// The `projection` of the `plot[type=geo]` of a geo plot, and the nodes of its sphere and of its

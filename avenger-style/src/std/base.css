@@ -27,7 +27,6 @@ label { font-size: 1rem; }
 legend { offset: 12; }
 /* Hosted controls share one default gap below the host. */
 widget[guide], component[guide], plot[guide], layout[guide], text-box[guide] { orient: bottom; offset: 12; }
-widget > label { font-size: inherit; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }
 
@@ -293,7 +292,6 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
               env(background, white));
   }
   label { font-weight: bold; }
-  widget > label { font-weight: inherit; }
 }
 
 /* A dark color scheme: a sphere of a geo plot that reads on a dark background. The colors that

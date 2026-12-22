@@ -4,52 +4,24 @@ mod support;
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float64Array};
+use arrow::array::{ArrayRef, StringArray};
 use avenger_chart::{
-    list_value,
-    proto::{self, CartesianLayer, Node, ValueRef},
+    proto::{self, CartesianLayer, Node},
     resolve::{WidgetGroup, WidgetSite},
     Chart,
 };
 use support::*;
 
-/// A slider with the explicit domain at the given index.
-fn explicit_slider(index: u32) -> proto::Widget {
+/// A text input with the id `magnitude` bound to `filters`.
+fn text_field() -> proto::Widget {
     proto::Widget {
         id: "magnitude".to_string(),
-        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
             variable: "filters".into(),
-            domain: Some(proto::WidgetDomain {
-                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef { index })),
-            }),
             ..Default::default()
         })),
         ..Default::default()
     }
-}
-
-/// A slider with the id `magnitude` over the column `a`, whose domain fits the summary
-/// `summary`.
-fn summary_slider(summary: proto::WidgetSummaryDomain) -> proto::Widget {
-    let mut widget = explicit_slider(0);
-    if let Some(proto::widget::Kind::Slider(slider)) = widget.kind.as_mut() {
-        slider.domain = Some(proto::WidgetDomain {
-            domain: Some(proto::widget_domain::Domain::Summary(summary)),
-        });
-    }
-    widget
-}
-
-/// A summary of value `index`, with the fit of the widget's kind.
-fn summary(index: u32) -> proto::WidgetSummaryDomain {
-    proto::WidgetSummaryDomain {
-        values: Some(ValueRef { index }),
-        ..Default::default()
-    }
-}
-
-fn ends(low: f64, high: f64) -> ArrayRef {
-    list_value(Arc::new(Float64Array::from(vec![low, high])))
 }
 
 /// A plot of symbols with `id` and `partition` that declares `widget`.
@@ -67,7 +39,7 @@ fn declaring(widget: proto::Widget) -> Node {
 fn with_filters(root: Node, values: Vec<ArrayRef>) -> Parts {
     let mut parts = parts(root, values);
     let i = parts.2.len() as u32;
-    parts.2.push(Arc::new(Float64Array::from(vec![2.0])));
+    parts.2.push(Arc::new(StringArray::from(vec!["two"])));
     parts.0.variables = vec![variable("filters", i)];
     parts
 }
@@ -85,36 +57,32 @@ fn groups(chart: &Chart) -> Vec<(String, usize)> {
 fn the_declarations_of_plots_are_one_widget() {
     let row = concat(
         proto::Direction::Row,
-        vec![declaring(explicit_slider(0)), declaring(explicit_slider(0))],
+        vec![declaring(text_field()), declaring(text_field())],
     );
-    let chart = read(with_filters(row, vec![ends(0.0, 5.0)])).unwrap();
+    let chart = read(with_filters(row, vec![])).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 2)]);
     assert_eq!(chart.resolve().widgets[0].owner, "root.concat");
     let mut grid = concat(
         proto::Direction::Row,
         vec![
-            declaring_with("panel", vec![value("species", 0)], explicit_slider(2)),
-            declaring_with("panel", vec![value("species", 1)], explicit_slider(2)),
+            declaring_with("panel", vec![value("species", 0)], text_field()),
+            declaring_with("panel", vec![value("species", 1)], text_field()),
         ],
     );
     concat_mut(&mut grid).facet = Some(proto::Facet {
         column: "species".to_string(),
         ..Default::default()
     });
-    let mut values = strings(&["Adelie", "Gentoo"]);
-    values.push(ends(0.0, 5.0));
+    let values = strings(&["Adelie", "Gentoo"]);
     let chart = read(with_filters(grid, values)).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 2)]);
     // A concat inside a concat holds copies of the id too.
     let inner = concat(
         proto::Direction::Column,
-        vec![declaring(explicit_slider(0)), declaring(explicit_slider(0))],
+        vec![declaring(text_field()), declaring(text_field())],
     );
-    let outer = concat(
-        proto::Direction::Row,
-        vec![inner, declaring(explicit_slider(0))],
-    );
-    let chart = read(with_filters(outer, vec![ends(0.0, 5.0)])).unwrap();
+    let outer = concat(proto::Direction::Row, vec![inner, declaring(text_field())]);
+    let chart = read(with_filters(outer, vec![])).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 3)]);
 }
 
@@ -127,28 +95,26 @@ fn a_widget_draws_in_one_place() {
     let mut leaves = with_filters(
         concat(
             proto::Direction::Column,
-            vec![leaf(explicit_slider(0)), leaf(explicit_slider(0))],
+            vec![leaf(text_field()), leaf(text_field())],
         ),
-        vec![ends(0.0, 5.0)],
+        vec![],
     );
     leaves.1.clear();
     invalid(leaves, "root.concat.children[1].widget.widget", reason);
     let row = concat(
         proto::Direction::Row,
-        vec![leaf(explicit_slider(0)), declaring(explicit_slider(0))],
+        vec![leaf(text_field()), declaring(text_field())],
     );
     invalid(
-        with_filters(row, vec![ends(0.0, 5.0)]),
+        with_filters(row, vec![]),
         "root.concat.children[1].plot.controls[0]",
         reason,
     );
     let row = concat(
         proto::Direction::Row,
-        vec![declaring(explicit_slider(0)), leaf(explicit_slider(0))],
+        vec![declaring(text_field()), leaf(text_field())],
     );
-    let error = read(with_filters(row, vec![ends(0.0, 5.0)]))
-        .unwrap_err()
-        .to_string();
+    let error = read(with_filters(row, vec![])).unwrap_err().to_string();
     assert!(
         error.contains("root.concat.children[1].widget.widget")
             && error
@@ -158,8 +124,7 @@ fn a_widget_draws_in_one_place() {
     );
 }
 
-/// The copies of one widget agree: one variable, one kind, equal explicit domains, and values of
-/// one type, while the fits of their summary domains merge.
+/// The copies of one widget agree on target and options.
 #[test]
 fn the_copies_of_one_widget_agree() {
     let pair = |a: proto::Widget, b: proto::Widget, values: Vec<ArrayRef>| {
@@ -167,106 +132,24 @@ fn the_copies_of_one_widget_agree() {
         with_filters(row, values)
     };
     let second = "root.concat.children[1].plot.controls[0]";
-    let mut other_variable = explicit_slider(0);
+    let mut other_variable = text_field();
     *target_mut(&mut other_variable) = "brush".to_string();
-    let mut both = pair(explicit_slider(0), other_variable, vec![ends(0.0, 5.0)]);
-    both.0.variables.push(variable("brush", 1));
+    let mut both = pair(text_field(), other_variable, vec![]);
+    both.0.variables.push(variable("brush", 0));
     invalid(both, second, "have different targets");
 
-    let mut slider = explicit_slider(0);
-    slider.kind = Some(proto::widget::Kind::Radio(proto::RadioWidget {
-        variable: "filters".into(),
-        domain: Some(proto::WidgetDomain {
-            domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
-                index: 0,
-            })),
-        }),
-        ..Default::default()
-    }));
-    invalid(
-        pair(explicit_slider(0), slider.clone(), vec![ends(0.0, 5.0)]),
-        second,
-        "are of two kinds",
-    );
-    // Without keys, both take the name of their variable, so they are copies of one widget.
-    let mut keyless_range = explicit_slider(0);
-    keyless_range.id.clear();
-    let mut keyless_slider = slider;
-    keyless_slider.id.clear();
-    let error = read(pair(keyless_range, keyless_slider, vec![ends(0.0, 5.0)]))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains(second)
-            && error.contains("the copies of the widget `filters`")
-            && error.contains("are of two kinds")
-            && error.contains("`filters` is the default id of a widget of the variable `filters`")
-            && error.contains("give each widget an explicit `id`"),
-        "{error}"
-    );
-
-    read(pair(
-        explicit_slider(0),
-        explicit_slider(1),
-        vec![ends(0.0, 5.0), ends(0.0, 5.0)],
-    ))
-    .unwrap();
-    invalid(
-        pair(
-            explicit_slider(0),
-            explicit_slider(1),
-            vec![ends(0.0, 5.0), ends(0.0, 6.0)],
-        ),
-        second,
-        "set `domain` to different values",
-    );
-    invalid(
-        pair(
-            explicit_slider(0),
-            summary_slider(summary(0)),
-            vec![ends(0.0, 5.0)],
-        ),
-        second,
-        "an explicit domain and a summary",
-    );
-
-    // The fit fields of summary domains merge field by field, and each copy keeps its values.
-    let nice = |index: u32, count: Option<f64>, zero: Option<bool>| {
-        summary_slider(proto::WidgetSummaryDomain {
-            nice: count.map(proto::widget_summary_domain::Nice::NiceCount),
-            zero,
-            ..summary(index)
-        })
+    // The width of one copy is the width of the widget, and two widths are equal.
+    let wide = |width: f64| {
+        let mut widget = text_field();
+        widget.width = Some(width);
+        widget
     };
-    let values = vec![ends(0.0, 5.0), ends(2.0, 9.0)];
-    let chart = read(pair(
-        nice(0, Some(6.0), None),
-        nice(1, None, Some(true)),
-        values.clone(),
-    ))
-    .unwrap();
-    let group = &chart.resolve().widgets[0];
-    let Some(proto::widget_domain::Domain::Summary(merged)) = group.widget.domain() else {
-        panic!("a summary domain");
-    };
-    assert_eq!(
-        *merged,
-        proto::WidgetSummaryDomain {
-            nice: Some(proto::widget_summary_domain::Nice::NiceCount(6.0)),
-            zero: Some(true),
-            ..summary(0)
-        }
-    );
-    let summaries: Vec<Option<ValueRef>> =
-        group.members.iter().map(|member| member.summary).collect();
-    assert_eq!(
-        summaries,
-        [Some(ValueRef { index: 0 }), Some(ValueRef { index: 1 })]
-    );
+    let chart = read(pair(text_field(), wide(200.0), vec![])).unwrap();
+    assert_eq!(chart.resolve().widgets[0].widget.width, Some(200.0));
     invalid(
-        pair(nice(0, Some(6.0), None), nice(1, Some(4.0), None), values),
+        pair(wide(240.0), wide(200.0), vec![]),
         second,
-        "different values",
+        "set `widget.width` to different values",
     );
 }
 
@@ -275,10 +158,7 @@ fn the_copies_of_one_widget_agree() {
 #[test]
 fn the_id_of_a_widget_is_the_id_of_no_other_part() {
     invalid(
-        with_filters(
-            declaring_with("magnitude", vec![], explicit_slider(0)),
-            vec![ends(0.0, 5.0)],
-        ),
+        with_filters(declaring_with("magnitude", vec![], text_field()), vec![]),
         "root.plot.controls[0].id",
         "the id `magnitude` of the widget is the id of `root.plot`, and an id names one part",
     );
@@ -288,37 +168,36 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
     };
     let row = concat(
         proto::Direction::Row,
-        vec![leaf(explicit_slider(0)), plot(vec![layer])],
+        vec![leaf(text_field()), plot(vec![layer])],
     );
     invalid(
-        with_filters(row, vec![ends(0.0, 5.0)]),
+        with_filters(row, vec![]),
         "root.concat.children[0].widget.widget.id",
         "is the id of `root.concat.children[1].plot.cartesian.layers[0]`",
     );
     // A concat that holds the widget, and a plot of a facet with a partition.
     let mut row = concat(
         proto::Direction::Row,
-        vec![leaf(explicit_slider(0)), plot(vec![symbols(0)])],
+        vec![leaf(text_field()), plot(vec![symbols(0)])],
     );
     concat_mut(&mut row).id = "magnitude".to_string();
     invalid(
-        with_filters(row, vec![ends(0.0, 5.0)]),
+        with_filters(row, vec![]),
         "root.concat.children[0].widget.widget.id",
         "is the id of `root.concat`",
     );
     let mut grid = concat(
         proto::Direction::Row,
         vec![
-            declaring_with("magnitude", vec![value("species", 0)], explicit_slider(2)),
-            declaring_with("magnitude", vec![value("species", 1)], explicit_slider(2)),
+            declaring_with("magnitude", vec![value("species", 0)], text_field()),
+            declaring_with("magnitude", vec![value("species", 1)], text_field()),
         ],
     );
     concat_mut(&mut grid).facet = Some(proto::Facet {
         column: "species".to_string(),
         ..Default::default()
     });
-    let mut values = strings(&["Adelie", "Gentoo"]);
-    values.push(ends(0.0, 5.0));
+    let values = strings(&["Adelie", "Gentoo"]);
     invalid(
         with_filters(grid, values),
         "root.concat.children[0].plot.controls[0].id",
@@ -331,18 +210,18 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
         ..Default::default()
     });
     let mut scatter = plot(vec![layer]);
-    plot_mut(&mut scatter).controls = vec![leaf(explicit_slider(0))];
+    plot_mut(&mut scatter).controls = vec![leaf(text_field())];
     invalid(
-        with_filters(scatter, vec![ends(0.0, 5.0)]),
+        with_filters(scatter, vec![]),
         "root.plot.controls[0].id",
         "is the id of `root.plot.cartesian.layers[0].symbol.x.axis`",
     );
     // A widget without an id takes the name of its variable, which the error says.
-    let mut unnamed = explicit_slider(0);
+    let mut unnamed = text_field();
     unnamed.id.clear();
     let error = read(with_filters(
         declaring_with("filters", vec![], unnamed),
-        vec![ends(0.0, 5.0)],
+        vec![],
     ))
     .unwrap_err()
     .to_string();
@@ -358,15 +237,15 @@ fn the_id_of_a_widget_is_the_id_of_no_other_part() {
 /// that it declares.
 #[test]
 fn a_leaf_stands_beside_a_plot_with_a_widget_of_its_own() {
-    let mut depth = explicit_slider(0);
+    let mut depth = text_field();
     depth.id = "depth".into();
     *target_mut(&mut depth) = "depth".into();
     let row = concat(
         proto::Direction::Row,
-        vec![leaf(explicit_slider(0)), declaring(depth)],
+        vec![leaf(text_field()), declaring(depth)],
     );
-    let mut both = with_filters(row, vec![ends(0.0, 5.0)]);
-    both.0.variables.push(variable("depth", 1));
+    let mut both = with_filters(row, vec![]);
+    both.0.variables.push(variable("depth", 0));
     let chart = read(both).unwrap();
     let resolved = chart.resolve();
     assert_eq!(
@@ -401,54 +280,14 @@ fn a_leaf_stands_beside_a_plot_with_a_widget_of_its_own() {
     assert_eq!(place("root.concat.children[1]"), [1..2, 0..1]);
 
     // The widget of a plot alone, and of a leaf alone at the root.
-    let chart = read(with_filters(
-        declaring(explicit_slider(0)),
-        vec![ends(0.0, 5.0)],
-    ))
-    .unwrap();
+    let chart = read(with_filters(declaring(text_field()), vec![])).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 1)]);
     assert_eq!(chart.resolve().widgets[0].owner, "root.plot");
-    let mut parts = with_filters(leaf(explicit_slider(0)), vec![ends(0.0, 5.0)]);
+    let mut parts = with_filters(leaf(text_field()), vec![]);
     parts.1.clear();
     let chart = read(parts).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 1)]);
     assert_eq!(chart.resolve().widgets[0].owner, "root.widget");
-}
-
-/// The copies of a widget take the type of their values from their domains, and the types of the
-/// copies are equal.
-#[test]
-fn the_copies_agree_on_domain_kind_and_width() {
-    // An explicit domain and a summary domain are of two kinds.
-    let row = concat(
-        proto::Direction::Row,
-        vec![
-            declaring(explicit_slider(0)),
-            declaring(summary_slider(summary(0))),
-        ],
-    );
-    invalid(
-        with_filters(row, vec![ends(0.0, 5.0)]),
-        "root.concat.children[1].plot.controls[0]",
-        "an explicit domain and a summary",
-    );
-    // The width of one copy is the width of the widget, and two widths are equal.
-    let wide = |width: f64| {
-        let mut widget = explicit_slider(0);
-        widget.width = Some(width);
-        widget
-    };
-    let pair = |a: proto::Widget, b: proto::Widget| {
-        let row = concat(proto::Direction::Column, vec![declaring(a), declaring(b)]);
-        with_filters(row, vec![ends(0.0, 5.0)])
-    };
-    let chart = read(pair(explicit_slider(0), wide(200.0))).unwrap();
-    assert_eq!(chart.resolve().widgets[0].widget.width, Some(200.0));
-    invalid(
-        pair(wide(240.0), wide(200.0)),
-        "root.concat.children[1].plot.controls[0]",
-        "set `widget.width` to different values",
-    );
 }
 
 /// A leaf is not a child of a facet, whose children each hold a value of the facet's column.
@@ -457,16 +296,15 @@ fn a_leaf_is_not_a_child_of_a_facet() {
     let mut grid = concat(
         proto::Direction::Row,
         vec![
-            plot_with("panel", vec![value("species", 1)], vec![symbols(0)]),
-            leaf(explicit_slider(0)),
+            plot_with("panel", vec![value("species", 0)], vec![symbols(0)]),
+            leaf(text_field()),
         ],
     );
     concat_mut(&mut grid).facet = Some(proto::Facet {
         column: "species".to_string(),
         ..Default::default()
     });
-    let mut values = vec![ends(0.0, 5.0)];
-    values.extend(strings(&["Adelie"]));
+    let values = strings(&["Adelie"]);
     invalid(
         with_filters(grid, values),
         "root.concat.children[1]",
@@ -474,17 +312,12 @@ fn a_leaf_is_not_a_child_of_a_facet() {
     );
 }
 
-/// A slider that sets the variable `level`, with `id` and the explicit domain of value 0.
-fn level_slider(id: &str) -> proto::Widget {
+/// A text input that sets the variable `level`, with `id`.
+fn level_field(id: &str) -> proto::Widget {
     proto::Widget {
         id: id.to_string(),
-        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
             variable: "level".into(),
-            domain: Some(proto::WidgetDomain {
-                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
-                    index: 0,
-                })),
-            }),
             ..Default::default()
         })),
         ..Default::default()
@@ -494,20 +327,20 @@ fn level_slider(id: &str) -> proto::Widget {
 /// Each variable has a single widget id.
 #[test]
 fn the_widgets_of_a_variable_are_copies_of_one_widget() {
-    let level: ArrayRef = Arc::new(Float64Array::from(vec![2.0]));
+    let level: ArrayRef = Arc::new(StringArray::from(vec!["two"]));
     let panel = |a: proto::Widget, b: proto::Widget| {
         let column = concat(proto::Direction::Column, vec![declaring(a), declaring(b)]);
-        let mut parts = with_filters(column, vec![ends(0.0, 5.0), level.clone()]);
-        parts.0.variables = vec![variable("level", 1)];
+        let mut parts = with_filters(column, vec![level.clone()]);
+        parts.0.variables = vec![variable("level", 0)];
         parts
     };
-    let chart = read(panel(level_slider("level"), level_slider("level"))).unwrap();
+    let chart = read(panel(level_field("level"), level_field("level"))).unwrap();
     assert_eq!(groups(&chart), [("level".to_string(), 2)]);
     // Without keys, both take the name of their variable.
-    let chart = read(panel(level_slider(""), level_slider(""))).unwrap();
+    let chart = read(panel(level_field(""), level_field(""))).unwrap();
     assert_eq!(groups(&chart), [("level".to_string(), 2)]);
     invalid(
-        panel(level_slider("level"), level_slider("threshold")),
+        panel(level_field("level"), level_field("threshold")),
         "root.concat.children[1].plot.controls[0].id",
         "one widget sets a variable",
     );
@@ -520,11 +353,11 @@ fn a_leaf_takes_a_cell_of_a_wrap() {
         guide: None,
         item: None,
         node: Some(proto::node::Node::Wrap(proto::Wrap {
-            children: vec![leaf(explicit_slider(0)), plot(vec![symbols(0)])],
+            children: vec![leaf(text_field()), plot(vec![symbols(0)])],
             ..Default::default()
         })),
     };
-    let chart = read(with_filters(wrap, vec![ends(0.0, 5.0)])).unwrap();
+    let chart = read(with_filters(wrap, vec![])).unwrap();
     assert_eq!(groups(&chart), [("magnitude".to_string(), 1)]);
     let resolved = chart.resolve();
     assert_eq!(resolved.widgets[0].owner, "root.wrap.children[0].widget");

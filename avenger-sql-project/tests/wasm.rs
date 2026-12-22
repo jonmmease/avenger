@@ -98,19 +98,21 @@ async fn counting() -> (LoadedProject, Arc<Counted>) {
 /// A chart of `y` over a slider of `factor`, after the functions `sq` and `inc`.
 fn chart_of(y: &str) -> String {
     format!(
-        r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.native.slider;
+        r#"DECLARE factor_text STRING DEFAULT '2';
+    DECLARE factor INT64;
+    IMPORT MODULE avenger.controls.text_input;
+    SET factor = CAST(factor_text AS INT64);
     {SCALAR}
     CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
     FROM UNNEST([1,2,3]) AS x
     |> EXTEND {y} AS y
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+        controls=>[text_input(&factor_text)]) AS chart"#
     )
 }
 
 fn factor(value: i64) -> std::collections::BTreeMap<String, datafusion::common::ScalarValue> {
-    [("factor".to_owned(), value.into())].into()
+    [("factor_text".to_owned(), value.to_string().into())].into()
 }
 
 #[tokio::test]
@@ -144,8 +146,10 @@ async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
 #[tokio::test]
 async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_value() {
     use std::collections::BTreeMap;
-    let sql = r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.native.slider;
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+    DECLARE factor INT64;
+    IMPORT MODULE avenger.controls.text_input;
+    SET factor = CAST(factor_text AS INT64);
     CREATE FUNCTION ahead(xs INT64, step INT64 NOT AGGREGATE) OVER w
         RETURNS INT64 LANGUAGE js AS r"""
           return xs.toArray().map((_, i) => i + Number(step) < xs.length ? xs.get(i + Number(step)) : null);
@@ -155,7 +159,7 @@ async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_v
         |> EXTEND COALESCE(ahead(x, factor) OVER (ORDER BY x), 0) AS y);
     FROM shifted
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#;
+        controls=>[text_input(&factor_text)]) AS chart"#;
     let p = project(true, true).await;
     let live = (p.run_chart("live", sql).await.unwrap())
         .chart_graph()
@@ -171,8 +175,10 @@ async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_v
 #[tokio::test]
 async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
     use std::{collections::BTreeMap, sync::atomic::Ordering};
-    let sql = r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.native.slider;
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+    DECLARE factor INT64;
+    IMPORT MODULE avenger.controls.text_input;
+    SET factor = CAST(factor_text AS INT64);
     CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
         'if (x > 8) throw new Error("too large"); return x';
     CREATE TABLE scaled AS (
@@ -180,7 +186,7 @@ async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
         |> EXTEND small(CAST(x*factor AS FLOAT64)) AS y);
     FROM scaled
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#;
+        controls=>[text_input(&factor_text)]) AS chart"#;
     let (p, counted) = counting().await;
     let live = (p.run_chart("live", sql).await.unwrap())
         .chart_graph()
@@ -281,9 +287,11 @@ async fn the_partitions_of_a_query_call_wasm_functions_at_once() {
 async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
     use std::collections::BTreeMap;
     let sql = format!(
-        r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.native.slider;
+        r#"DECLARE factor_text STRING DEFAULT '2';
+    DECLARE factor INT64;
+    IMPORT MODULE avenger.controls.text_input;
     IMPORT MODULE host;
+    SET factor = CAST(factor_text AS INT64);
     {SCALAR}
     CREATE FUNCTION small(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS
         'if (x > 25e8) throw new Error("too large"); return x';
@@ -293,7 +301,7 @@ async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
         |> AGGREGATE SUM(y) AS total);
     FROM scaled
     |> AGGREGATE layer(mark_symbol(x=>total,y=>total),
-        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+        controls=>[text_input(&factor_text)]) AS chart"#
     );
     // Only the last rows of the table, which one partition reads, pass the limit at factor 3.
     let (p, runtime) = partitioned(30_000).await;
@@ -413,14 +421,16 @@ async fn mixed_graph_requires_two_exact_grants() {
     use std::collections::BTreeMap;
     let p = project(true, true).await;
     let sql = format!(
-        r#"DECLARE factor INT64 DEFAULT 2;
-    IMPORT MODULE avenger.native.slider;
+        r#"DECLARE factor_text STRING DEFAULT '2';
+    DECLARE factor INT64;
+    IMPORT MODULE avenger.controls.text_input;
+    SET factor = CAST(factor_text AS INT64);
     {SCALAR}
     CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
     FROM UNNEST([1,2,3]) AS x
     |> EXTEND inc(sq(CAST(x*factor AS FLOAT64))) AS y
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+        controls=>[text_input(&factor_text)]) AS chart"#
     );
     let live = p
         .run_chart("mixed", &sql)
@@ -455,8 +465,8 @@ async fn mixed_graph_requires_two_exact_grants() {
     wasm::install(&mut state, modules, Some(digest), policy()).unwrap();
     let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
     let params = BTreeMap::from([(
-        "factor".to_owned(),
-        datafusion::common::ScalarValue::from(4i64),
+        "factor_text".to_owned(),
+        datafusion::common::ScalarValue::from("4"),
     )]);
     let clone = decoded.clone();
     drop(decoded);

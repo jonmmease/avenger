@@ -66,9 +66,7 @@ pass the side's length starts a new line farther out. Such a widget takes its pr
 computed `width`, which `Widget.width` or a stylesheet sets, or the width of its content.
 
 A widget leaf draws in a cell of its own. It fills the width of its cell, or takes its `width`,
-and its height is the height that its control needs at that width: the rail of a slider takes the
-width that its label and its readout leave, and the items of a radio group or a check box list
-stand in a row where the row fits and in a column where it does not. A track of a concat that holds
+and its height is the height that its control needs at that width. A track of a concat that holds
 widget leaves, and no plot that stands in that track alone, takes the size of its content, and not
 a share, unless the `tracks` of the concat give it a size: the preferred width of a leaf in a row,
 and the height of a leaf at the width of its column. A plot that spans several tracks, such as a
@@ -86,52 +84,14 @@ preferred width of its widgets and the height that they need at it, and
 the leaf, or under the root `chart`, and the `widget` of plots under the `plot` of the node that
 holds them. Each has the id of its widget, so `#id` in a stylesheet selects it.
 
-The evaluator fits the domain once, when it prepares the chart: the explicit values, or the
-summaries of the declarations of its plots together. A widget reads no table, so its domain is explicit or a summary.
-An explicit domain takes no fit: its two values are the ends of a slider, and its values are the
-items of a radio group or a check box list, in their order. A summary domain fits by its fit
-fields as the domain of a scale fits by the fields of the same names, through the same fit of
-avenger-scales:
-
-- The extent of a slider or a range slider is the domain that a linear scale fits from the values,
-  or a time scale for dates and timestamps. Without fit fields it runs between the least and the
-  greatest value. `zero` holds zero, `nice` rounds the ends, at a count of 10 or at its
-  `nice_count`, and `pin` holds a value at the low end, the middle, or the high end. Values that
-  coincide take the span that the scale gives them. Without values, the extent is the
-  `domain_empty`, and a slider without values and without a `domain_empty` does not draw. A time
-  scale fits no `zero` and no `nice`, so a slider over dates or timestamps that sets one does not
-  draw, with the reason of the scale in its warning.
-- The items of a radio group or a check box list are the categories that an ordinal scale fits
-  from the values: the distinct values, ascending, or descending by the `direction` of `sort`,
-  or with the `preferred` items that the values hold first, in the order of their list. A null is
-  no item.
-
-A slider or a range slider over dates or timestamps runs over the whole numbers that hold them in
-the type of its domain: the days of a `Date32`, the milliseconds of a `Date64`, and the units of a
-`Timestamp`. The `domain` and the `step` of its `WidgetSpec` and its `WidgetValue` are these
-numbers, and the `data_type` of its `WidgetSpec` is the type. Its step is a duration of any unit,
-as the nearest whole count of the units of the type, and one unit at the least. Its readout shows
-the dates or the timestamps as the label engine formats them, through the pattern of the `readout`
-or, without one, in the engine's default format of dates and datetimes, as an axis of a time scale
-labels its ticks. A slider over numbers shows a readout only with a pattern. Sliders write values in the declared variable type.
-
-A mode widget of a group lists the group's modes with their labels, and a mode widget of a
-toggle is a check box. The `widget` node gives the
-font, the color of the text, and with `accent-color`, the color of the checked and filled parts.
-
-A mode widget reflects its group or toggle. A value widget displays its variable. A slider sets
-the value at its thumb in the type of the variable, a range slider a struct of `low` and `high`, a
-radio group its chosen item or null, and a checkbox list its checked items in domain order.
-For a null variable a slider starts at the minimum, a range slider spans the domain, and a
-checkbox list starts with no checked items. The extent of a slider holds a first value outside its domain, a
-radio group draws no chosen item for a value that is no item, and a check box list checks the
-items of its domain that the list holds. `EvaluatedChart::widgets` holds each
-widget that draws, with its id, its target, its spec, its style, and the rectangle of its
-drawing.
-`ChartEvaluator::widget_value` reads the displayed value. `ChartEvaluator::write_widget` sets variables or changes modes and returns the names of the variables written. A `Control` is the avenger-widgets
-control of a widget's spec over any state, which the evaluator draws over the value alone, and an
-app over its own state. `ChartEvaluator::set_draws_widgets(false)` leaves the drawings out of the
-scene for an app that draws its own at the widgets' rectangles.
+The `widget` node gives the font, the color of the text, and with `accent-color`, the accent color
+of the text input. `EvaluatedChart::widgets` holds each widget that draws, with its id, its target,
+its spec, its style, and the rectangle of its drawing. `ChartEvaluator::widget_value` reads the
+displayed value, and `ChartEvaluator::write_widget` updates the bound variable (and optional
+submissions counter) and returns the names of the variables written. A `Control` is the
+avenger-widgets control of a widget's spec over any state, which the evaluator draws over the value
+alone, and an app over its own state. `ChartEvaluator::set_draws_widgets(false)` leaves the
+drawings out of the scene for an app that draws its own at the widgets' rectangles.
 
 ## State and updates
 

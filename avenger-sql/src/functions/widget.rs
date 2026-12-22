@@ -1,70 +1,17 @@
-//! Each widget builds a chart and edits a variable. A fitted domain uses
-//! the extent of the input column in each group.
-//!
-//! ```sql
-//! IMPORT MODULE avenger.native.range_slider;
-//! IMPORT MODULE avenger.native.slider;
-//! DECLARE years STRUCT<low INT64, high INT64>;
-//! DECLARE price FLOAT64;
-//! FROM cars
-//! |> AGGREGATE vconcat(range_slider(&years, year), slider(&price, cost)) AS controls
-//! ```
-//!
-//! The registered function of a widget is a declaration, as the registered function of a mark
-//! is: DataFusion's expression simplifier binds each call to an aggregate of its own, which
-//! takes only the column of the call, so the errors of a call are planning errors. The analysis
-//! passes the target variable name and placeholder together.
-//! A call whose arguments hold the placeholder of a variable stays a declaration until a run
-//! binds the variable, as [`unbound`](super::unbound) tells, so the chart of the call declares the
-//! variable with the value of the run, in the session that planned the call and where a plan
-//! that bakes runs.
+//! Target bindings and placeholder tracking for `text_input`.
 
-use std::{
-    collections::HashSet,
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::collections::HashSet;
 
 use datafusion::{
-    arrow::{
-        array::Array,
-        datatypes::{DataType, Field, FieldRef},
-    },
     common::{
-        internal_err, plan_datafusion_err, plan_err,
         tree_node::{TreeNode, TreeNodeRecursion},
-        Result, ScalarValue,
+        ScalarValue,
     },
-    logical_expr::{
-        expr::{AggregateFunction, ScalarFunction},
-        function::{AccumulatorArgs, AggregateFunctionSimplification},
-        simplify::SimplifyContext,
-        Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
-        DocumentationBuilder, Expr, ExprSchemable, LogicalPlan, Signature, Volatility,
-    },
-};
-
-use avenger_chart::{
-    chart_field,
-    functions::{ArgError, WidgetFunction},
-};
-use avenger_chart_datafusion::functions::{WidgetInstance, FORMAT_SYNTAXES};
-
-use super::declaration::{column_name, constants};
-use crate::library::Ty;
-
-/// The documentation section of the widget functions.
-const SECTION: DocSection = DocSection {
-    include: true,
-    label: "Chart Widgets",
-    description: Some("Functions that build the widgets of avenger charts."),
+    logical_expr::{expr::ScalarFunction, Expr, LogicalPlan},
 };
 
 /// The name of the first parameter of a widget function, which names what the widget writes.
 pub(crate) const TARGET: &str = "target";
-
-/// Expression whose values determine a fitted domain.
-pub(crate) const COLUMN: &str = "column";
 
 /// The target of a widget call: what its first argument names.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,9 +54,9 @@ pub(crate) fn target_of(expr: &Expr) -> Option<Target> {
 }
 
 /// The ids of the placeholders whose values the rows of `plan` read, in its subqueries too. The
-/// target of a widget call is not such a read: it names the variable that the widget sets, and
-/// gives the chart of the widget the first value of the variable, so the rows of the charts
-/// beside it stay the same when the variable changes.
+/// target of a `text_input` call is not such a read: it names the variable that the input sets,
+/// and gives the chart the first value of the variable, so the rows of the charts beside it stay
+/// the same when the variable changes.
 pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
     fn collect(expr: &Expr, ids: &mut HashSet<String>) {
         expr.apply(|expr| {
@@ -122,18 +69,6 @@ pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
                     for arg in call.args.iter().skip(2) {
                         collect(arg, ids);
                     }
-                    return Ok(TreeNodeRecursion::Jump);
-                }
-                Expr::AggregateFunction(call) => {
-                    let params = &call.params;
-                    let inner: &dyn std::any::Any = call.func.inner().as_ref();
-                    let Some(widget) = inner.downcast_ref::<WidgetDeclaration>() else {
-                        return Ok(TreeNodeRecursion::Continue);
-                    };
-                    let spec = widget.spec;
-                    let read = (params.args.iter().skip(1 + spec.outputs().len()))
-                        .chain(params.filter.as_deref());
-                    read.for_each(|expr| collect(expr, ids));
                     return Ok(TreeNodeRecursion::Jump);
                 }
                 _ => {}
@@ -151,244 +86,4 @@ pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
     })
     .expect("the walk does not fail");
     ids
-}
-
-/// The registered function of a widget: its signature, its parameter names, and its
-/// documentation. Its `simplify` hook binds each call to a [`WidgetInstance`], so the declaration
-/// itself never runs.
-pub(crate) struct WidgetDeclaration {
-    spec: &'static WidgetFunction,
-    signature: Signature,
-    documentation: Documentation,
-}
-
-impl WidgetDeclaration {
-    pub(crate) fn new(spec: &'static WidgetFunction) -> Self {
-        let names: Vec<&str> = std::iter::once(TARGET)
-            .chain(spec.outputs().iter().map(|o| o.name))
-            .chain(spec.has_column().then_some(COLUMN))
-            .chain(spec.params.iter().map(|param| param.name))
-            .collect();
-        let signature = Signature::user_defined(Volatility::Immutable)
-            .with_parameter_names(names.clone())
-            .expect("the parameter names of a widget are distinct");
-        let mut options: Vec<String> = (spec.params.iter())
-            .map(|param| format!("{} => value", param.name))
-            .collect();
-        if spec.has_column() {
-            options.insert(0, COLUMN.into());
-        }
-        for output in spec.outputs().iter().rev() {
-            options.insert(0, format!("{} => &variable", output.name));
-        }
-        let mut documentation = DocumentationBuilder::new_with_details(
-            SECTION,
-            spec.doc,
-            format!("{}(&{TARGET}, {})", spec.name, options.join(", ")),
-        )
-        .with_argument(
-            TARGET,
-            if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
-                "A STRING variable with a non-null single-line DEFAULT."
-            } else {
-                "The variable this widget sets."
-            },
-        );
-        for output in spec.outputs() {
-            documentation = documentation.with_argument(output.name, output.doc);
-        }
-        if spec.has_column() {
-            documentation = documentation
-                .with_argument(COLUMN, "The column whose values determine the domain.");
-        }
-        for param in spec.params {
-            documentation = documentation.with_argument(param.name, param.doc);
-        }
-        Self {
-            spec,
-            signature,
-            documentation: documentation.build(),
-        }
-    }
-}
-
-impl std::fmt::Debug for WidgetDeclaration {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WidgetDeclaration")
-            .field("name", &self.spec.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for WidgetDeclaration {
-    fn eq(&self, other: &Self) -> bool {
-        self.spec.name == other.spec.name
-    }
-}
-
-impl Eq for WidgetDeclaration {}
-
-impl Hash for WidgetDeclaration {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.spec.name.hash(state);
-    }
-}
-
-impl AggregateUDFImpl for WidgetDeclaration {
-    fn name(&self) -> &str {
-        self.spec.name
-    }
-
-    fn signature(&self) -> &Signature {
-        &self.signature
-    }
-
-    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
-        let name = self.spec.name;
-        let count = self.spec.params.len() + self.spec.options_start();
-        if arg_types.len() > count {
-            return plan_err!(
-                "{name}() takes {count} arguments at most, not {}",
-                arg_types.len()
-            );
-        }
-        Ok(arg_types.to_vec())
-    }
-
-    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
-        Ok(DataType::BinaryView)
-    }
-
-    fn return_field(&self, _arg_fields: &[FieldRef]) -> Result<FieldRef> {
-        Ok(Arc::new(chart_field(self.spec.name, true)))
-    }
-
-    fn accumulator(&self, _acc_args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
-        internal_err!(
-            "{}() runs only after the simplifier binds its call, which a session that skips \
-             failed optimizer rules can leave unbound",
-            self.spec.name
-        )
-    }
-
-    fn simplify(&self) -> Option<AggregateFunctionSimplification> {
-        let spec = self.spec;
-        Some(Box::new(move |call, context| bind(spec, call, context)))
-    }
-
-    fn documentation(&self) -> Option<&Documentation> {
-        Some(&self.documentation)
-    }
-}
-
-/// The call `call` of the widget function `spec`, bound to an instance that takes only its
-/// column, or the call as it is while it holds a variable that no run bound.
-fn bind(
-    spec: &'static WidgetFunction,
-    call: AggregateFunction,
-    context: &SimplifyContext,
-) -> Result<Expr> {
-    let name = spec.name;
-    if super::unbound(&call.params) {
-        return Ok(Expr::AggregateFunction(call));
-    }
-    let params = call.params;
-    if params.distinct {
-        return plan_err!("{name}() takes no DISTINCT");
-    }
-    if params.null_treatment.is_some() {
-        return plan_err!("{name}() takes no IGNORE NULLS or RESPECT NULLS");
-    }
-    if !params.order_by.is_empty() {
-        return plan_err!("{name}() takes no ORDER BY: a widget summarizes its column");
-    }
-    let schema = context.schema();
-    // The error of a call names its function once.
-    let failed = |error: ArgError| {
-        let text = error.to_string();
-        match text.starts_with(&format!("{name}()")) {
-            true => plan_datafusion_err!("{text}"),
-            false => plan_datafusion_err!("{name}(): {text}"),
-        }
-    };
-    let mut args = params.args.into_iter();
-    let target = args.next();
-    let mut widget = spec.call();
-    for output in spec.outputs() {
-        match args.next() {
-            None => {}
-            Some(Expr::Literal(value, _)) if value.is_null() => {}
-            Some(expr) => {
-                let Some(Target {
-                    name: variable,
-                    value: Expr::Literal(initial, _),
-                }) = target_of(&expr)
-                else {
-                    return plan_err!("{name}() requires a bound variable for {}", output.name);
-                };
-                widget
-                    .output(output.name, &variable, initial.to_array()?)
-                    .map_err(failed)?;
-            }
-        }
-    }
-    let column = if spec.has_column() { args.next() } else { None };
-    let options: Vec<Expr> = args.collect();
-    let column =
-        column.filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
-    let (field, args) = match target.as_ref().and_then(target_of) {
-        Some(Target {
-            name: variable,
-            value,
-        }) => {
-            let Expr::Literal(initial, _) = value else {
-                return plan_err!(
-                    "{name}() declares the variable `{variable}` in its chart with the value \
-                     of the run, which binds the variable before it plans the call, and this \
-                     plan holds the variable unbound"
-                );
-            };
-            let initial = initial.to_array()?;
-            widget.variable(&variable, initial.clone(), column.is_some());
-            // The summary of the column has the type of the values of the widget's domain, as
-            // the type of the variable gives it. A type that gives none is an error of the
-            // bound call.
-            let domain = spec.kind.domain_type(initial.data_type());
-            let domain = domain.unwrap_or_else(|| initial.data_type().clone());
-            match column {
-                Some(column) => {
-                    let (_, field) = column.to_field(schema)?;
-                    if Ty::of_arrow(field.data_type()) != Ty::of_arrow(&domain) {
-                        return plan_err!(
-                            "{name}() fits the domain of the variable `{variable}` to its \
-                             column, which holds {}, and the variable takes values of type \
-                             {domain}",
-                            field.data_type()
-                        );
-                    }
-                    let field = Field::new(column_name(&column), domain, field.is_nullable());
-                    (field, vec![column])
-                }
-                // An aggregate takes an argument, so a call without a column gives a null of
-                // the type of its domain's values in its place.
-                None => {
-                    let null = Expr::Literal(ScalarValue::try_from(&domain)?, None);
-                    (Field::new(variable, domain, true), vec![null])
-                }
-            }
-        }
-        None => return plan_err!("{name}() requires a variable target"),
-    };
-    let options = constants(name, "an option", options)?;
-    widget.options(&options).map_err(failed)?;
-    let template = widget.bind(FORMAT_SYNTAXES).map_err(failed)?;
-    let instance = WidgetInstance::new(template, Arc::new(field));
-    Ok(Expr::AggregateFunction(AggregateFunction::new_udf(
-        Arc::new(AggregateUDF::new_from_impl(instance)),
-        args,
-        false,
-        params.filter,
-        Vec::new(),
-        None,
-    )))
 }

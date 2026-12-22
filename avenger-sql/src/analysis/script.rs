@@ -80,7 +80,6 @@ pub(super) struct VariableWidget {
     /// The id of the widget, its own or the one that the pass generated.
     pub id: String,
     pub kind: WidgetKind,
-    pub fitted: bool,
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,

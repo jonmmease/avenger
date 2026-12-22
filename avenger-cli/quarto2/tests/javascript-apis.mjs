@@ -28,7 +28,7 @@ integrity = "sha512-${digest.toString("base64")}"
     "DECLARE enabled INT64 DEFAULT 1;",
     "DECLARE active BOOL;",
     "SET active = enabled = 1;",
-    "IMPORT MODULE avenger.native.slider;",
+    "IMPORT MODULE avenger.controls.slider;",
     "CREATE FUNCTION exact_decimal(x NUMERIC) RETURNS NUMERIC LANGUAGE js",
     'AS r"""if (x !== "7.25") throw Error("decimal"); return x;""";',
     "CREATE FUNCTION instant(t TIMESTAMP, b BYTES) RETURNS TIMESTAMP LANGUAGE js",

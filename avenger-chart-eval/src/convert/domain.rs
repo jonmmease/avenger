@@ -328,27 +328,6 @@ impl From<&proto::Scale> for FitFields {
     }
 }
 
-impl From<&proto::WidgetSummaryDomain> for FitFields {
-    fn from(summary: &proto::WidgetSummaryDomain) -> Self {
-        use proto::widget_summary_domain as domain;
-        Self {
-            zero: summary.zero,
-            nice: summary.nice.map(|nice| match nice {
-                domain::Nice::Enabled(enabled) => Nice::Enabled(enabled),
-                domain::Nice::NiceCount(count) => Nice::Count(count),
-            }),
-            pin: summary.pin,
-            domain_empty: summary.domain_empty,
-            sort: summary.sort.map(|sort| match sort {
-                domain::Sort::Direction(sort) => {
-                    Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
-                }
-                domain::Sort::Preferred(preferred) => Sort::Preferred(preferred),
-            }),
-        }
-    }
-}
-
 impl FitFields {
     /// Whether a field that fits an interval is set.
     fn fits_interval(&self) -> bool {

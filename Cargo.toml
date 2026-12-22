@@ -86,7 +86,6 @@ members = [
     "examples/chart-web",
     "examples/chart-crossfilter",
     "examples/chart-lump",
-    "examples/chart-widgets",
     "examples/chart-geo",
     "examples/sql-chart",
     "examples/egui-embed",

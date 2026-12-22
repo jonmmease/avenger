@@ -995,19 +995,7 @@ const DEFERRED_FIELDS: &[(&str, &[&str])] = &[];
 /// The messages that the test does not classify field by field: the widgets, whose style fields are
 /// their `width`, which the evaluator maps to the `width` of the `widget`, and their `Title` and
 /// `Labels`, which it maps as those messages.
-const DEFERRED: &[(&str, &[&str])] = &[(
-    "PR 7, widgets",
-    &[
-        "Widget",
-        "SliderWidget",
-        "RangeSliderWidget",
-        "RadioWidget",
-        "CheckboxesWidget",
-        "ModeWidget",
-        "WidgetDomain",
-        "WidgetSummaryDomain",
-    ],
-)];
+const DEFERRED: &[(&str, &[&str])] = &[("PR 7, widgets", &["Widget"])];
 
 #[test]
 fn every_field_is_mapped_content_or_deferred() {

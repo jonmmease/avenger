@@ -172,9 +172,10 @@ async fn the_calls_that_read_a_variable_travel_as_their_declarations() {
     use std::collections::HashMap;
     let text = "DECLARE bins INT64 DEFAULT 10;
 DECLARE label STRING DEFAULT 'Masses';
-IMPORT MODULE avenger.native.slider;
+DECLARE search STRING DEFAULT 'Adelie';
+IMPORT MODULE avenger.controls.text_input;
 FROM penguins |> AGGREGATE hconcat(
-  slider(&bins, domain => [5, 50], step => 5),
+  text_input(&search, placeholder => label),
   mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins),
     coord => cartesian(inset_x => bins), min_width => 60, preferred_width => 100 + bins),
 ) AS chart";
@@ -186,10 +187,10 @@ FROM penguins |> AGGREGATE hconcat(
         .await)
         .unwrap();
     let ids: Vec<&str> = query.variables.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(ids, ["$__var_bins", "$__var_label"]);
+    assert_eq!(ids, ["$__var_bins", "$__var_label", "$__var_search"]);
     assert_eq!(variable_placeholder("bins"), "__var_bins");
 
-    // The label is a constant of the plan, and `bins` is a variable of its runs.
+    // The label is a constant of the plan, and `bins` and `search` are variables of its runs.
     let variables = HashMap::from([
         (
             "$__var_bins".to_string(),
@@ -199,17 +200,19 @@ FROM penguins |> AGGREGATE hconcat(
             "$__var_label".to_string(),
             Bound::Value(ScalarValue::from("Masses")),
         ),
+        (
+            "$__var_search".to_string(),
+            Bound::Placeholder(variable_placeholder("search")),
+        ),
     ]);
     let sent = bake_plan(query.plan.clone(), &variables, &session.state()).unwrap();
-    let read: Vec<String> = variable_placeholders(&sent).into_iter().collect();
-    assert_eq!(read, ["__var_bins"]);
-    // The aggregates of the bound calls, which take only the columns of their calls.
-    let bound = [
-        "aggr=[[slider(Int64(NULL)) AS ",
-        "aggr=[[mark_bar(body_mass_g, COUNT(*)) AS ",
-    ];
+    let mut read: Vec<String> = variable_placeholders(&sent).into_iter().collect();
+    read.sort();
+    assert_eq!(read, ["__var_bins", "__var_search"]);
+    // The aggregate of the bound mark call, which takes only the columns of its call.
+    let bound = ["aggr=[[mark_bar(body_mass_g, COUNT(*)) AS "];
     let display = sent.display_indent().to_string();
-    assert!(display.contains("aggr=[[slider(named_struct("), "{display}");
+    assert!(display.contains("$text_input(named_struct("), "{display}");
     assert!(
         bound.iter().all(|call| !display.contains(call)),
         "{display}"
@@ -224,20 +227,26 @@ FROM penguins |> AGGREGATE hconcat(
         .decode(&bytes, &runner.task_ctx())
         .unwrap();
 
-    for bins in [10_i64, 25] {
-        let overrides = Overrides::from([("bins".to_string(), ScalarValue::from(bins))]);
+    for (bins, search) in [(10_i64, "Adelie"), (25, "Gentoo")] {
+        let overrides = Overrides::from([
+            ("bins".to_string(), ScalarValue::from(bins)),
+            ("search".to_string(), ScalarValue::from(search)),
+        ]);
         let expected = (analysis
             .planned_query(&Default::default(), &session, &overrides)
             .await)
             .unwrap();
         let expected = chart(expected.dataframe(&session).await.unwrap()).await;
-        let params = ParamValues::from(vec![("__var_bins", ScalarValue::from(bins))]);
+        let params = ParamValues::from(vec![
+            ("__var_bins", ScalarValue::from(bins)),
+            ("__var_search", ScalarValue::from(search)),
+        ]);
         let bound = decoded.clone().with_param_values(params).unwrap();
         let ran = chart(DataFrame::new(runner.state(), bound)).await;
         // The session of baked plans has one partition, so its rows can have another order.
         assert_eq!(rows(&ran), rows(&expected), "bins {bins}");
         // The chart declares the variable with the value of the run, and its title reads it.
-        assert_eq!(ran.variables()[0].name, "bins");
+        assert_eq!(ran.variables()[0].name, "search");
         assert_eq!(
             format!("{:?}", ran.variables()),
             format!("{:?}", expected.variables())

@@ -9,7 +9,7 @@
 
 use std::{any::Any, sync::Arc};
 
-use avenger_chart::functions::{channel_function, compositions, constructor, mark, widget, Kind};
+use avenger_chart::functions::{channel_function, compositions, constructor, mark, Kind};
 use datafusion::{
     common::{exec_datafusion_err, Result},
     logical_expr::{AggregateUDF, ScalarUDF},
@@ -20,12 +20,11 @@ use super::{
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction, RestyleFunction},
-    widget::WidgetDeclaration,
 };
 
 /// The kinds of the functions, the first byte of the bytes of each.
 const MARK: u8 = 1;
-const WIDGET: u8 = 2;
+// 2 was WIDGET.
 const COMPOSITION: u8 = 3;
 const CONSTRUCTOR: u8 = 4;
 const CHANNEL: u8 = 5;
@@ -44,8 +43,6 @@ pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     let inner = udaf.inner().as_ref() as &dyn Any;
     let kind = if inner.is::<MarkDeclaration>() {
         MARK
-    } else if inner.is::<WidgetDeclaration>() {
-        WIDGET
     } else if inner.is::<CompositionDeclaration>() {
         COMPOSITION
     } else {
@@ -61,9 +58,6 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
         [MARK] => mark(name)
             .map(|spec| AggregateUDF::new_from_impl(MarkDeclaration::new(spec)))
             .ok_or_else(|| unknown("the mark", name)),
-        [WIDGET] => widget(name)
-            .map(|spec| AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)))
-            .ok_or_else(|| unknown("the widget", name)),
         [COMPOSITION] => (compositions().iter())
             .find(|spec| aggregate_name(spec) == name)
             .map(|spec| AggregateUDF::new_from_impl(CompositionDeclaration::new(spec)))
@@ -121,7 +115,7 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
 
 #[cfg(test)]
 mod tests {
-    use avenger_chart::functions::{channel_functions, constructors, marks, widgets};
+    use avenger_chart::functions::{channel_functions, constructors, marks};
 
     use super::*;
 
@@ -132,9 +126,6 @@ mod tests {
         let mut declarations: Vec<AggregateUDF> = Vec::new();
         for spec in marks() {
             declarations.push(AggregateUDF::new_from_impl(MarkDeclaration::new(spec)));
-        }
-        for spec in widgets() {
-            declarations.push(AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)));
         }
         for spec in compositions() {
             declarations.push(AggregateUDF::new_from_impl(CompositionDeclaration::new(

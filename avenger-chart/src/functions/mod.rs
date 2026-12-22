@@ -45,8 +45,7 @@ pub use call::{ChannelArg, Conditional, MarkCall, MarkTemplate};
 pub use compose::{composition, compositions, Child, ChildOrder, Composition, CompositionKind};
 pub use error::{ArgError, Expected, Reason};
 pub use widget::{
-    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetOutput, WidgetSummary,
-    WidgetTemplate,
+    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetOutput, WidgetTemplate,
 };
 
 use crate::{
@@ -395,7 +394,6 @@ pub fn surface() -> String {
     for widget in widgets() {
         let leading = std::iter::once("target")
             .chain(widget.outputs().iter().map(|output| output.name))
-            .chain(widget.has_column().then_some("column"))
             .collect::<Vec<_>>();
         function(widget.name, &leading, widget.params);
     }

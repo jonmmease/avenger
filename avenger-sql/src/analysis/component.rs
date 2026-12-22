@@ -1665,6 +1665,11 @@ impl super::Pass<'_> {
         self.in_scope(&self.components, &names).one()
     }
 
+    pub(super) fn is_aggregate_component(&self, call: &ast::CallExpr) -> bool {
+        self.resolved_component(call)
+            .is_some_and(|component| component.params.iter().any(|param| param.row))
+    }
+
     /// Whether `call` calls a component or tool (including a forward call to one defined or
     /// imported below, whose error is reported when its instance head runs).
     pub(super) fn is_component_call(&self, call: &ast::CallExpr) -> bool {
@@ -2249,7 +2254,9 @@ impl super::Pass<'_> {
                 }
                 cursor = self.instances[i].parent;
             }
-            self.child_errors(instance, parent, &component);
+            if self.child_errors(instance, parent, &component) {
+                return Vec::new();
+            }
         }
         let (Some(options), Some(args)) = (
             self.bind_options(component.is_tool.then_some(component.name.as_str()), &call),
@@ -2604,14 +2611,14 @@ impl super::Pass<'_> {
     }
 
     /// A part and a mark in the same view must have distinct event names.
-    fn child_errors(&mut self, instance: usize, parent: usize, component: &Component) {
+    fn child_errors(&mut self, instance: usize, parent: usize, component: &Component) -> bool {
         let range = self.instances[instance].range();
         let Some(outer) = self.instances[parent].definition.clone() else {
-            return;
+            return false;
         };
         let local = self.instances[instance].local.clone();
         let Some(view) = outer.view() else {
-            return;
+            return false;
         };
         let marks = super::events::written_ids(
             &[ast::Stmt::Query(view)],
@@ -2631,7 +2638,9 @@ impl super::Pass<'_> {
                 ),
             )
             .help("give the instance an `id` of its own");
+            return true;
         }
+        false
     }
 
     /// The values of the `NOT AGGREGATE` parameters of `component` in a call whose arguments
