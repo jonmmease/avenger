@@ -452,6 +452,7 @@ struct Core {
 
 struct View {
     id: u32,
+    mirror: RefCell<crate::access::Mirror>,
     canvas: HtmlCanvasElement,
     wheel: Wheel,
     updates: ChartUpdates,
@@ -511,6 +512,7 @@ struct State {
     /// The keys that the chart keeps from the page, whose action the listener of `keydown`
     /// stops before the key reaches the chart.
     keys: avenger_chart_app::KeptKeys,
+    popup: Option<[f32; 4]>,
     selected_text: String,
 }
 
@@ -548,6 +550,7 @@ impl State {
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
             keys: app.kept_keys(),
+            popup: app.popup_bounds(),
             selected_text: view.copy_text().to_owned(),
         }
     }
@@ -671,6 +674,7 @@ impl ChartView {
         });
         let view = Rc::new(View {
             id,
+            mirror: RefCell::default(),
             canvas: canvas.clone(),
             wheel: options.wheel.unwrap_or_default(),
             updates,
@@ -940,6 +944,7 @@ impl View {
         if self.destroyed.replace(true) {
             return;
         }
+        self.mirror.borrow_mut().clear(&self.canvas);
         for (target, kind, callback) in self.listeners.take() {
             let _ = target.remove_event_listener_with_callback_and_bool(
                 kind,
@@ -1102,6 +1107,11 @@ async fn drive(view: Rc<View>) {
                 view.events.borrow_mut().extend(rows);
             }
             let changed = install(&view, &mut core, changes);
+            let _ = view.mirror.borrow_mut().sync(
+                &view.canvas,
+                view.id,
+                core.app.state().focused_dropdown(),
+            );
             let mut state = State::of(&core.app);
             // Browser defaults are synchronous. Include every Tab queued while
             // the app awaited this input, even if two arrived in one frame.
@@ -1480,7 +1490,7 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         let touches = event
             .dyn_ref::<TouchEvent>()
             .map_or(0, |event| event.touches().length());
-        if touches >= 2 || view.touches.borrow().pinching() {
+        if touches >= 2 || view.touches.borrow().pinching() || view.touches.borrow().in_popup() {
             event.prevent_default();
         }
     })?;
@@ -1488,7 +1498,9 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         let Some(wheel) = event.dyn_ref::<WheelEvent>() else {
             return;
         };
-        if !view.wheel.reaches(focused(&view.canvas)) {
+        if !input::in_list(view.state.borrow().popup, position(&view.canvas, wheel))
+            && !view.wheel.reaches(focused(&view.canvas))
+        {
             return;
         }
         event.prevent_default();
@@ -1609,16 +1621,21 @@ fn pointer_down(view: &Rc<View>, event: Event) {
     view.pressing.set(true);
     let _ = view.canvas.focus_with_options(&options);
     view.pressing.set(false);
-    pointer(view, &event, Touches::down, |pointer, at| {
-        // The canvas keeps the pointer during a drag that leaves it, and the page selects no text.
-        event.prevent_default();
-        let _ = view.canvas.set_pointer_capture(pointer.pointer_id());
-        let button = input::button(pointer.button());
-        vec![
-            input::moved(at),
-            input::press(button, ElementState::Pressed),
-        ]
-    });
+    pointer(
+        view,
+        &event,
+        |t, id, at| t.start(id, at, view.state.borrow().popup),
+        |pointer, at| {
+            // The canvas keeps the pointer during a drag that leaves it, and the page selects no text.
+            event.prevent_default();
+            let _ = view.canvas.set_pointer_capture(pointer.pointer_id());
+            let button = input::button(pointer.button());
+            vec![
+                input::moved(at),
+                input::press(button, ElementState::Pressed),
+            ]
+        },
+    );
 }
 
 fn pointer_move(view: &Rc<View>, event: Event) {
@@ -1755,6 +1772,26 @@ impl Input {
                     && mods.allows_tab() =>
             {
                 keys.advance(!mods.shift);
+            }
+            Input::WithModifiers(WindowEvent::KeyboardInput(k), mods)
+                if keys.dropdown
+                    && k.state == ElementState::Pressed
+                    && !mods.meta
+                    && !mods.control =>
+            {
+                use NamedKey as K;
+                match k.key {
+                    Key::Named(K::ArrowUp) => keys.expanded = !mods.alt,
+                    Key::Named(K::ArrowDown) => keys.expanded = true,
+                    Key::Named(K::Enter | K::Space) if !k.repeat && !mods.alt => {
+                        keys.expanded = !keys.expanded
+                    }
+                    Key::Named(K::Escape) => keys.expanded = false,
+                    Key::Named(K::Home | K::End) | Key::Character(_) if !mods.alt => {
+                        keys.expanded = true
+                    }
+                    _ => {}
+                }
             }
             Input::Event(WindowEvent::WindowFocused(false)) => keys.blur(),
             _ => {}

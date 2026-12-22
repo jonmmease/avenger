@@ -457,18 +457,25 @@ impl Select {
                 0
             };
             let style = &self.rows[variant(row.token == "NULL", selected, state)];
-            add(rect(
-                [
-                    x + self.inset,
-                    y + 1.,
-                    w - 2. * self.inset,
-                    self.height - 2.,
-                ],
-                style.fill,
-                self.cursor,
-                if cursor == i { 1. } else { 0. },
-                style.radius,
-            ));
+            // The stroke straddles its path. Inset the cursor half a pixel
+            // so the painted edge never grows past the row background.
+            let bounds = [
+                x + self.inset,
+                y + 1.,
+                w - 2. * self.inset,
+                self.height - 2.,
+            ];
+            add(rect(bounds, style.fill, [0.; 4], 0., style.radius));
+            if cursor == i {
+                let [left, top, width, height] = bounds;
+                add(rect(
+                    [left + 0.5, top + 0.5, width - 1., height - 1.],
+                    [0.; 4],
+                    self.cursor,
+                    1.,
+                    (style.radius - 0.5).max(0.),
+                ));
+            }
             if selected {
                 add(Self::text(
                     &style.label,

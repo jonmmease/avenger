@@ -118,6 +118,20 @@ if (!baseline) {
 assert.doesNotMatch(widgets, /<img /);
 const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
+// The first dropdown has groups and an unavailable option. The second has
+// a hidden caption and more choices than will fit in its viewport.
+const destinations = readFileSync(join(here, "../../../examples/dropdown/destinations.av.sql"), "utf8");
+writeFileSync(join(project, "dropdown.av.qmd"), [
+  "---", "title: Dropdown", "---", "",
+  "```{avenger-sql}", "#| echo: false", destinations, "```", "",
+  "```{avenger-sql}", "#| echo: false",
+  "DECLARE n INT64 DEFAULT 1;",
+  "FROM UNNEST(GENERATE_ARRAY(1, 100)) AS v",
+  "|> AGGREGATE layout(dropdown(&n,v,title => '', id => 'count'),text_box(CAST(airport AS STRING)),flex_direction => 'column', gap => 12) AS chart",
+  "```",
+].join("\n"));
+run("q2", ["render", "dropdown.av.qmd"]);
+
 // A cross-filter: three histograms whose boxes filter each other are elements of one graph, which
 // the page's larger library runs, with the selection that their boxes write.
 cpSync(join(here, "fixtures", "crossfilter.av.qmd"), join(project, "crossfilter.av.qmd"));

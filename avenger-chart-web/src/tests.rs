@@ -333,3 +333,19 @@ fn a_project_stylesheet_reports_its_diagnostics_at_their_files_lines_and_columns
         diagnostics[0].message
     );
 }
+
+#[test]
+fn dropdown_drag_scrolls_only_when_it_starts_in_the_list() {
+    let mut t = Touches::default();
+    let bounds = Some([10., 20., 100., 60.]);
+    t.start(1, [15., 35.], bounds);
+    assert!(t.in_popup());
+    assert_eq!(
+        t.moved(1, [15., 5.]),
+        [input::moved([15., 35.]), input::wheel(0., 30., 0)]
+    );
+    assert!(t.up(1, [15., 5.]).is_empty());
+    assert!(!t.in_popup());
+    t.start(2, [0., 0.], bounds);
+    assert!(t.moved(2, [15., 35.]).is_empty());
+}

@@ -147,3 +147,9 @@ The module holds Arrow's compute kernels, the chart evaluator, the label engine,
 - Tooltips draw inside the canvas, so a tooltip near an edge of a small chart is clipped.
 - A view fetches the raster tiles of a geo plot and the images of image marks with the browser's `fetch`, so a server of them must allow requests from the page's origin. An image that does not load draws its placeholder.
 - A page reads a change's selections and variables only as bytes: the values of their clauses and of the variables need a server, or a decoder that the library does not export yet. A page cannot hear tooltip contents.
+
+### Dropdowns
+
+A focused dropdown uses the canvas as a select-only combobox. Its listbox sits beside the canvas in the same DOM tree and adds no Tab stop. The list reports the positions of visible options in the full set and retains the keyboard candidate during scrolling. Enter and Space confirm a choice. Escape, blur and Tab cancel a preview. Dragging with one finger inside the list scrolls it. A drag that starts outside keeps normal page scrolling.
+
+The native viewer supports keyboard and pointer interaction. Platform screen reader integration remains separate work.
