@@ -292,4 +292,5 @@ message RecognitionFile {
     bytes pattern = 5;
     StreamPlanFile measures = 6;
     bool live = 8;
+    StreamPlanFile partition = 9;
 }

@@ -177,6 +177,7 @@ pub(super) fn encode(
                     pattern: encode_pattern(&m.pattern),
                     measures,
                     live,
+                    partition: m.partition.as_ref().map(|p| codec.encode(p)).transpose()?,
                 })
             }
             None => None,
@@ -263,6 +264,21 @@ pub(super) fn decode(
             None => None,
             Some(m) => {
                 let input = codec.decode(m.input.as_ref(), false)?;
+                let partition = m
+                    .partition
+                    .as_ref()
+                    .map(|p| codec.decode(Some(p), false))
+                    .transpose()?;
+                if let Some(part) = &partition {
+                    if !partition_input_matches(part, &input)
+                        || avenger_streaming::producer::partition_key_converter(
+                            part.schema().as_arrow(),
+                        )
+                        .is_err()
+                    {
+                        return Err(invalid("invalid event matcher partition keys"));
+                    }
+                }
                 let defined = codec.decode(m.predicates.as_ref(), false)?;
                 let previous = m
                     .previous
@@ -289,14 +305,14 @@ pub(super) fn decode(
                     (true, None) => MatchOutput::Live(None),
                     (true, Some(p)) => {
                         let measures = codec.decode(Some(p), true)?;
-                        if !measures_input_matches(&measures, &input) {
+                        if !measures_input_matches(&measures, &input, partition.as_ref(), true) {
                             return Err(invalid("invalid event matcher measures input"));
                         }
                         MatchOutput::Live(Some(measures))
                     }
                     (false, Some(p)) => {
                         let measures = codec.decode(Some(p), true)?;
-                        if !measures_input_matches(&measures, &input) {
+                        if !measures_input_matches(&measures, &input, partition.as_ref(), false) {
                             return Err(invalid("invalid event matcher measures input"));
                         }
                         MatchOutput::Completed(measures)
@@ -310,6 +326,7 @@ pub(super) fn decode(
                 }
                 Some(Recognition {
                     input,
+                    partition,
                     defined,
                     previous,
                     names: m.labels.clone(),
@@ -376,29 +393,75 @@ fn defined_input_matches(
     true
 }
 
-fn measures_input_matches(measures: &LogicalPlan, input: &LogicalPlan) -> bool {
+fn partition_input_matches(partition: &LogicalPlan, input: &LogicalPlan) -> bool {
+    let mut node = partition;
+    loop {
+        match node {
+            LogicalPlan::Projection(p) => node = &p.input,
+            LogicalPlan::TableScan(_) => break,
+            _ => return false,
+        }
+    }
+    let scan_fields = node.schema().fields();
+    let in_fields = input.schema().fields();
+    scan_fields.len() == in_fields.len()
+        && scan_fields
+            .iter()
+            .zip(in_fields.iter())
+            .all(|(s, i)| s.data_type() == i.data_type() && (s.is_nullable() || !i.is_nullable()))
+}
+
+fn measures_input_matches(
+    measures: &LogicalPlan,
+    input: &LogicalPlan,
+    partition: Option<&LogicalPlan>,
+    live: bool,
+) -> bool {
     let mut node = measures;
     while let [child] = node.inputs().as_slice() {
         node = child;
     }
     let scan_fields = node.schema().fields();
     let in_fields = input.schema().fields();
-    if scan_fields.len() != in_fields.len() + 3 {
-        return false;
-    }
-    if scan_fields
-        .iter()
-        .zip(in_fields.iter())
-        .any(|(a, b)| a.data_type() != b.data_type())
+    let p_len = in_fields.len();
+    if scan_fields.len() < p_len
+        || scan_fields[..p_len]
+            .iter()
+            .zip(in_fields.iter())
+            .any(|(a, b)| a.data_type() != b.data_type())
     {
         return false;
     }
-    scan_fields[in_fields.len()].data_type() == &DataType::Int64
-        && !scan_fields[in_fields.len()].is_nullable()
-        && scan_fields[in_fields.len() + 1].data_type() == &DataType::Int64
-        && !scan_fields[in_fields.len() + 1].is_nullable()
-        && scan_fields[in_fields.len() + 2].data_type() == &DataType::Utf8
-        && !scan_fields[in_fields.len() + 2].is_nullable()
+    match (live, partition) {
+        (true, _) | (false, None) => {
+            scan_fields.len() == p_len + 3
+                && scan_fields[p_len].data_type() == &DataType::Int64
+                && !scan_fields[p_len].is_nullable()
+                && scan_fields[p_len + 1].data_type() == &DataType::Int64
+                && !scan_fields[p_len + 1].is_nullable()
+                && scan_fields[p_len + 2].data_type() == &DataType::Utf8
+                && !scan_fields[p_len + 2].is_nullable()
+        }
+        (false, Some(part)) => {
+            let part_fields = part.schema().fields();
+            let k = part_fields.len();
+            scan_fields.len() == p_len + k + 4
+                && scan_fields[p_len..p_len + k]
+                    .iter()
+                    .zip(part_fields.iter())
+                    .all(|(a, b)| {
+                        a.data_type() == b.data_type() && (a.is_nullable() || !b.is_nullable())
+                    })
+                && scan_fields[p_len + k].data_type() == &DataType::Int64
+                && !scan_fields[p_len + k].is_nullable()
+                && scan_fields[p_len + k + 1].data_type() == &DataType::Int64
+                && !scan_fields[p_len + k + 1].is_nullable()
+                && scan_fields[p_len + k + 2].data_type() == &DataType::Utf8
+                && !scan_fields[p_len + k + 2].is_nullable()
+                && scan_fields[p_len + k + 3].data_type() == &DataType::Int64
+                && !scan_fields[p_len + k + 3].is_nullable()
+        }
+    }
 }
 
 fn matcher_output_matches_plan(
@@ -511,6 +574,7 @@ mod tests {
                 pattern: encode_pattern(&Pattern::Variable(0)),
                 measures: None,
                 live: true,
+                partition: None,
             }),
         }
     }
@@ -808,6 +872,7 @@ mod tests {
                     pattern: encode_pattern(&Pattern::Variable(0)),
                     measures: measures.map(|p| codec.encode(p).unwrap()),
                     live,
+                    partition: None,
                 }),
             }
         };
@@ -898,6 +963,381 @@ mod tests {
             assert!(
                 decode(&[bad], &readers, Some(&log), &state).is_err(),
                 "expected invalid live RecognitionFile to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_validates_partitioned_live_and_completed_recognition_files() {
+        use datafusion::arrow::datatypes::{Fields, IntervalUnit};
+        use datafusion::functions_aggregate::sum::sum_udaf;
+        use datafusion::logical_expr::{expr::AggregateFunction, lit};
+
+        let ctx = datafusion::prelude::SessionContext::new();
+        let state = ctx.state();
+        let codec = Plans(&state);
+        let log = EventQueue::new(Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+        ])))
+        .unwrap();
+        let readers = [StreamReaderFile { source: Some(0) }];
+        let base_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let input = LogicalPlanBuilder::scan(
+            "t",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let defined = LogicalPlanBuilder::scan(
+            "d",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x").is_not_null().alias("a")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let valid_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("k").alias("$part0")])
+        .unwrap()
+        .build()
+        .unwrap();
+        let out_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let make_stream = |partition: Option<&LogicalPlan>,
+                           measures: Option<&LogicalPlan>,
+                           live: bool,
+                           proj_in_fields: Vec<Field>,
+                           proj_expr: Expr| {
+            let proj_in = Arc::new(Schema::new(proj_in_fields));
+            let projection = LogicalPlanBuilder::scan(
+                "o",
+                provider_as_source(Arc::new(EmptyTable::new(proj_in))),
+                None,
+            )
+            .unwrap()
+            .project(vec![proj_expr])
+            .unwrap()
+            .build()
+            .unwrap();
+            StreamFile {
+                name: "s".into(),
+                sources: vec![],
+                alignment: vec![],
+                projection: Some(codec.encode(&projection).unwrap()),
+                schema: schema_bytes(&out_schema).unwrap(),
+                recognition: Some(RecognitionFile {
+                    input: Some(codec.encode(&input).unwrap()),
+                    predicates: Some(codec.encode(&defined).unwrap()),
+                    previous: vec![],
+                    labels: vec!["a".into()],
+                    pattern: encode_pattern(&Pattern::Variable(0)),
+                    measures: measures.map(|p| codec.encode(p).unwrap()),
+                    live,
+                    partition: partition.map(|p| codec.encode(p).unwrap()),
+                }),
+            }
+        };
+
+        // Valid partitioned Live without MEASURES.
+        assert!(decode(
+            &[make_stream(
+                Some(&valid_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            )],
+            &readers,
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+
+        // Valid partitioned Live with MEASURES (3 metadata cols).
+        let live_m_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+            Field::new("pos", DataType::Int64, false),
+            Field::new("num", DataType::Int64, false),
+            Field::new("cls", DataType::Utf8, false),
+        ]));
+        let sum_x = Expr::AggregateFunction(AggregateFunction::new_udf(
+            sum_udaf(),
+            vec![col("x")],
+            false,
+            None,
+            vec![],
+            None,
+        ))
+        .alias("sum_x");
+        let live_measures = LogicalPlanBuilder::scan(
+            "m",
+            provider_as_source(Arc::new(EmptyTable::new(live_m_schema))),
+            None,
+        )
+        .unwrap()
+        .aggregate(
+            vec![col("num"), col("pos"), col("cls")],
+            vec![sum_x.clone()],
+        )
+        .unwrap()
+        .project(vec![col("sum_x").alias("total")])
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(decode(
+            &[make_stream(
+                Some(&valid_part),
+                Some(&live_measures),
+                true,
+                vec![
+                    Field::new("seq", DataType::Int64, false),
+                    Field::new("k", DataType::Utf8, true),
+                    Field::new("x", DataType::Int64, true),
+                    Field::new("total", DataType::Int64, true),
+                ],
+                col("total").alias("x"),
+            )],
+            &readers,
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+
+        // Valid partitioned Completed with MEASURES (k + 4 metadata cols, non-null settlement).
+        let comp_m_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+            Field::new("$part0", DataType::Utf8, true),
+            Field::new("pos", DataType::Int64, false),
+            Field::new("num", DataType::Int64, false),
+            Field::new("cls", DataType::Utf8, false),
+            Field::new("settle", DataType::Int64, false),
+        ]));
+        let comp_measures = LogicalPlanBuilder::scan(
+            "m",
+            provider_as_source(Arc::new(EmptyTable::new(comp_m_schema))),
+            None,
+        )
+        .unwrap()
+        .aggregate(vec![col("$part0"), col("num"), col("settle")], vec![sum_x])
+        .unwrap()
+        .project(vec![
+            col("$part0").alias("k"),
+            col("sum_x").alias("total"),
+            col("settle").alias("$stream_ordinal"),
+        ])
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(decode(
+            &[make_stream(
+                Some(&valid_part),
+                Some(&comp_measures),
+                false,
+                vec![
+                    Field::new("k", DataType::Utf8, true),
+                    Field::new("total", DataType::Int64, true),
+                ],
+                col("total").alias("x"),
+            )],
+            &readers,
+            Some(&log),
+            &state,
+        )
+        .is_ok());
+
+        // Invalid: filtered partition plan.
+        let filtered_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .filter(col("x").gt(lit(0i64)))
+        .unwrap()
+        .project(vec![col("k").alias("$part0")])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        // Invalid: empty partition output schema.
+        let empty_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(base_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(Vec::<Expr>::new())
+        .unwrap()
+        .build()
+        .unwrap();
+
+        // Invalid: mismatched partition input schema.
+        let wrong_in_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(out_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![col("x").alias("$part0")])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        // Invalid: top-level and nested general Interval(MonthDayNano) partition key.
+        let bad_interval_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+        ]));
+        let flat_interval_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(bad_interval_schema.clone()))),
+            None,
+        )
+        .unwrap()
+        .project(vec![
+            lit(ScalarValue::IntervalMonthDayNano(None)).alias("$part0")
+        ])
+        .unwrap()
+        .build()
+        .unwrap();
+        let nested_interval_part = LogicalPlanBuilder::scan(
+            "p",
+            provider_as_source(Arc::new(EmptyTable::new(bad_interval_schema))),
+            None,
+        )
+        .unwrap()
+        .project(vec![lit(ScalarValue::Struct(Arc::new(
+            datafusion::arrow::array::StructArray::new_null(
+                Fields::from(vec![Field::new(
+                    "d",
+                    DataType::Interval(IntervalUnit::MonthDayNano),
+                    true,
+                )]),
+                1,
+            ),
+        )))
+        .alias("$part0")])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        // Invalid: partitioned Completed measures missing $settlement (only 3 metadata cols).
+        let missing_settle_schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("x", DataType::Int64, true),
+            Field::new("pos", DataType::Int64, false),
+            Field::new("num", DataType::Int64, false),
+            Field::new("cls", DataType::Utf8, false),
+        ]));
+        let missing_settle_measures = LogicalPlanBuilder::scan(
+            "m",
+            provider_as_source(Arc::new(EmptyTable::new(missing_settle_schema))),
+            None,
+        )
+        .unwrap()
+        .aggregate(vec![col("num")], Vec::<Expr>::new())
+        .unwrap()
+        .project(vec![
+            col("num").alias("total"),
+            col("num").alias("$stream_ordinal"),
+        ])
+        .unwrap()
+        .build()
+        .unwrap();
+
+        for bad in [
+            make_stream(
+                Some(&filtered_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            ),
+            make_stream(
+                Some(&empty_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            ),
+            make_stream(
+                Some(&wrong_in_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            ),
+            make_stream(
+                Some(&flat_interval_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            ),
+            make_stream(
+                Some(&nested_interval_part),
+                None,
+                true,
+                base_schema
+                    .fields()
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect(),
+                col("x"),
+            ),
+            make_stream(
+                Some(&valid_part),
+                Some(&missing_settle_measures),
+                false,
+                vec![Field::new("total", DataType::Int64, false)],
+                col("total").alias("x"),
+            ),
+        ] {
+            assert!(
+                decode(&[bad], &readers, Some(&log), &state).is_err(),
+                "expected invalid partitioned RecognitionFile to be rejected"
             );
         }
     }

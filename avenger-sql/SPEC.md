@@ -1462,30 +1462,46 @@ FROM penguins
 Start a stream with `FROM avenger.events`, an earlier stream or `MERGE_EVENTS`. Use
 `WHERE`, `EXTEND` and `SELECT` for deterministic work on each row. Use
 `MATCH_RECOGNIZE` to recognize a gesture. Stream patterns already run in sequence order
-and do not take `ORDER BY`, `PARTITION BY`, `AFTER MATCH SKIP`, or `OPTIONS`. In
-`DEFINE`, `PREV(column)` and `PREV(column, n)` read an earlier input column up to a
-literal offset of 16 rows (`NULL` when fewer than `n` prior rows exist); `NEXT` is not allowed.
+and do not take `ORDER BY`, `AFTER MATCH SKIP`, or `OPTIONS`. An optional
+`PARTITION BY expr [, ...]` clause tracks independent concurrent patterns per key tuple
+(for example simultaneous keyboard holds, per-mark state machines, or multi-pointer
+input) using deterministic row-local expressions over any groupable key type except
+mixed `INTERVAL` or `CHART` (`NULL` keys form their own partition). Each partition
+maintains isolated matcher state, `PREV(column, n)` history, running measure
+accumulators, `MATCH_NUMBER()` from 1, and `MATCH_ROW_NUMBER()` from 1. Output rows
+preserve chronological sequence order across interleaved partitions. Partition state is
+bounded to 1,024 partitions with deterministic LRU eviction: idle partitions are evicted
+first, live streams fall back to evicting the stalest active partition, and completed
+streams fault if all 1,024 partitions hold unsettled matches simultaneously. Reloading
+the script resets all partitions cleanly. In `DEFINE`, `PREV(column)` and
+`PREV(column, n)` read an earlier input column within the same partition up to a literal
+offset of 16 rows (`NULL` when fewer than `n` prior rows exist); `NEXT` is not allowed.
 
 `MATCH_RECOGNIZE` has two stream forms:
 
 - **Completed matches** (without `ALL ROWS PER MATCH`): accept any non-empty, unanchored
-  stream pattern and emit one row per match once the match settles. `MEASURES` accepts
-  immutable expressions over `FIRST`, `LAST`, `COUNT`, `COUNTIF`, `MIN`, `MAX`, `SUM`,
-  `AVG` (without `DISTINCT`, `WHERE`, `ORDER BY`, `HAVING`, `LIMIT`, or null-treatment
-  modifiers), `MATCH_NUMBER()`, and aggregated `CLASSIFIER()` or `MATCH_ROW_NUMBER()`.
-  Use this form for patterns that must wait to settle, such as `PATTERN (press move+ release)`.
+  stream pattern and emit one row per match in settlement order once the match settles,
+  projecting any `PARTITION BY` expressions before the measures (name computed
+  `PARTITION BY` expressions in an earlier `|> EXTEND` or drop them in a following
+  `|> SELECT`). `MEASURES` accepts immutable expressions over `FIRST`, `LAST`, `COUNT`,
+  `COUNTIF`, `MIN`, `MAX`, `SUM`, `AVG` (without `DISTINCT`, `WHERE`, `ORDER BY`,
+  `HAVING`, `LIMIT`, or null-treatment modifiers), `MATCH_NUMBER()`, bare `PARTITION BY`
+  columns, and aggregated `CLASSIFIER()` or `MATCH_ROW_NUMBER()`. Use this form for
+  patterns that must wait to settle, such as `PATTERN (press move+ release)`.
 - **Live matches** (`ALL ROWS PER MATCH`): emit each matched row immediately on arrival
-  with no later retraction, keeping all input columns followed by any `MEASURES`. The
-  pattern must be **prefix-closed** — after every matched label, the match can end
-  without another row — so `PATTERN (press (move | wheel)* (release | cancel)?)` passes
-  while `PATTERN (press move+ release)` fails because a match cannot end after `press`.
+  with no later retraction, keeping all input columns followed by any `MEASURES` (even
+  when `PARTITION BY` is present). The pattern must be **prefix-closed** — after every
+  matched label, the match can end without another row — so
+  `PATTERN (press (move | wheel)* (release | cancel)?)` passes while
+  `PATTERN (press move+ release)` fails because a match cannot end after `press`.
   `MEASURES` accepts running values of the same constant-state aggregates (`FIRST`,
   `LAST`, `COUNT`, `COUNTIF`, `MIN`, `MAX`, `SUM`, `AVG`, global or variable-qualified,
   over the rows of the match so far), plus `CLASSIFIER()`, `MATCH_NUMBER()`, and
   `MATCH_ROW_NUMBER()` either bare (for the current row) or inside those aggregates.
-  Unaggregated input columns (such as `x AS x2` or `x - FIRST(x)`) are errors in
-  `MEASURES` because the input columns are already emitted; compute row-local
-  expressions in a following `|> EXTEND` or use `LAST(x) - FIRST(x)`.
+  Unaggregated input columns (including `PARTITION BY` columns, such as `x AS x2` or
+  `x - FIRST(x)`) are errors in live `MEASURES` because the input columns are already
+  emitted; compute row-local expressions in a following `|> EXTEND` or use
+  `LAST(x) - FIRST(x)`.
 
 ```sql
 DECLARE span FLOAT64 DEFAULT 0.0;

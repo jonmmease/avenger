@@ -21,6 +21,7 @@ pub const MAX_PREV_OFFSET: usize = 16;
 #[derive(Clone, Debug)]
 pub struct Recognition {
     pub input: LogicalPlan,
+    pub partition: Option<LogicalPlan>,
     pub defined: LogicalPlan,
     pub previous: Vec<(usize, usize)>,
     pub names: Vec<String>,
