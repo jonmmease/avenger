@@ -3514,16 +3514,25 @@ impl Pass<'_> {
 
     fn structure(&mut self, structure: &ast::StructExpr, scope: Scope) -> Option<Expr> {
         let range = structure.syntax().text_range();
-        let mut declared = Vec::new();
-        let mut left = crate::aliases::MAX_TYPE_NODES - 1;
-        for field in structure.struct_fields() {
-            let ty = self
-                .type_args
-                .resolve_in(&self.aliases, &field.ty()?, &mut left, 1)
-                .map_err(|e| self.error(e.range, e.message))
-                .ok()?;
-            declared.push((field.name().and_then(|n| n.text()).unwrap_or_default(), ty));
+        if let Some(rest) = structure
+            .syntax()
+            .children()
+            .find_map(ast::StructRest::cast)
+        {
+            self.error(
+                rest.range(),
+                "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+            );
+            return None;
         }
+        let mut declared = if structure.lt().is_some() {
+            self.type_args
+                .resolve_struct_expr(&self.aliases, structure)
+                .map_err(|e| self.error(e.range, e.message))
+                .ok()?
+        } else {
+            Vec::new()
+        };
         if let Some(fields) = structure.braced_fields() {
             let target = structure.lt().map(|_| Ty::Struct(declared));
             return self.braced(&fields, target.as_ref(), scope);
@@ -6677,7 +6686,7 @@ pub(super) fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
 
 fn struct_arguments(s: &ast::Expr) -> Option<Vec<ast::Expr>> {
     match unparen(s.clone())? {
-        ast::Expr::StructExpr(e) if e.struct_fields().next().is_none() => {
+        ast::Expr::StructExpr(e) if e.struct_entries().next().is_none() => {
             e.aliased_exprs().map(|a| a.expr()).collect()
         }
         ast::Expr::TupleExpr(e) => Some(e.exprs().collect()),
@@ -6693,7 +6702,7 @@ pub(super) fn inferred_list(expr: &ast::Expr) -> bool {
             Some(ast::Expr::TupleExpr(t)) => t.exprs().all(literal),
             Some(ast::Expr::ArrayExpr(a)) => a.ty().is_none() && a.exprs().all(literal),
             Some(ast::Expr::StructExpr(s)) => {
-                s.struct_fields().next().is_none()
+                s.struct_entries().next().is_none()
                     && s.braced_fields()
                         .is_none_or(|b| b.braced_fields().all(|f| f.expr().is_some_and(literal)))
                     && s.aliased_exprs().all(|e| e.expr().is_some_and(literal))

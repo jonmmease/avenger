@@ -251,6 +251,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
         NAME_LIST => match parent.parent().map(|node| node.kind()) {
             Some(SET_STMT) => NameRole::Variable,
             Some(RETURN_STAR) => NameRole::Parameter,
+            Some(STRUCT_SPREAD) => NameRole::Field,
             _ => NameRole::Column,
         },
         SET_STMT => NameRole::Variable,

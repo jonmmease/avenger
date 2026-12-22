@@ -90,6 +90,12 @@ fn module_key(path: &[String]) -> Vec<String> {
     path.iter().map(|part| part.to_ascii_lowercase()).collect()
 }
 
+pub(super) struct ResolvedNamed {
+    pub(super) binding: Binding,
+    pub(super) prefix_len: usize,
+    pub(super) fields: Vec<(String, avenger_sql_syntax::TextRange)>,
+}
+
 impl<'a> Resolver<'a> {
     pub fn register_module(&self, path: &[String], root: &SyntaxNode) -> SyntaxNode {
         self.roots
@@ -218,8 +224,65 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn binding(&self, n: &ast::NamedType) -> Result<Binding> {
-        let parts: Vec<_> = n.name_refs().filter_map(|r| r.text()).collect();
+    /// Resolve a `NamedType` either as a full type alias (`physics.Vec2`) or as a struct type
+    /// alias followed by projected field segments (`Body.x`, `physics.Body.x`, `Vec2<T>.x`).
+    pub(super) fn resolve_named(&self, n: &ast::NamedType) -> Result<ResolvedNamed> {
+        let refs: Vec<_> = n.name_refs().collect();
+        let parts: Vec<_> = refs.iter().filter_map(|r| r.text()).collect();
+        let trailing: Vec<_> = n
+            .field_path()
+            .into_iter()
+            .flat_map(|fp| fp.name_refs())
+            .filter_map(|r| Some((r.text()?, r.range())))
+            .collect();
+        if !trailing.is_empty() {
+            let binding = self.binding_parts(n, &parts)?;
+            return Ok(ResolvedNamed {
+                binding,
+                prefix_len: parts.len(),
+                fields: trailing,
+            });
+        }
+        let full = self.binding_parts(n, &parts);
+        let mut prefixes = Vec::new();
+        if parts.len() >= 2 && n.type_args().is_none() {
+            for k in [1usize, 2usize] {
+                if k < parts.len() {
+                    if let Ok(binding) = self.binding_parts(n, &parts[..k]) {
+                        prefixes.push((binding, k));
+                    }
+                }
+            }
+        }
+        match (full, prefixes.as_slice()) {
+            (Ok(binding), []) => Ok(ResolvedNamed {
+                binding,
+                prefix_len: parts.len(),
+                fields: Vec::new(),
+            }),
+            (Ok(_), [..]) | (Err(_), [_, _, ..]) => Err(TypeError::new(
+                n.range(),
+                format!(
+                    "Ambiguous type or struct field reference {}",
+                    parts.join(".")
+                ),
+            )),
+            (Err(_), [(binding, k)]) => {
+                let fields = refs[*k..]
+                    .iter()
+                    .filter_map(|r| Some((r.text()?, r.range())))
+                    .collect();
+                Ok(ResolvedNamed {
+                    binding: binding.clone(),
+                    prefix_len: *k,
+                    fields,
+                })
+            }
+            (Err(err), []) => Err(err),
+        }
+    }
+
+    fn binding_parts(&self, n: &ast::NamedType, parts: &[String]) -> Result<Binding> {
         let text = parts.join(".");
         let scope = self.scope(n.syntax());
         let at = n.range().start();
@@ -281,7 +344,7 @@ impl<'a> Resolver<'a> {
                 {
                     continue;
                 }
-                matches.extend(self.imported(import, &parts));
+                matches.extend(self.imported(import, parts));
             }
             if !matches.is_empty() {
                 break;
@@ -476,19 +539,23 @@ impl Resolver<'_> {
             }
         }
         for named in root.descendants().filter_map(ast::NamedType::cast) {
-            let Some(last) = named.name_refs().last() else {
+            let refs: Vec<_> = named.name_refs().collect();
+            if refs.is_empty() {
                 continue;
-            };
-            if named.name_refs().count() == 1
-                && named
-                    .name_ref()
-                    .and_then(|n| n.text())
+            }
+            if refs.len() == 1
+                && refs[0]
+                    .text()
                     .is_some_and(|s| reserved(&s.to_ascii_uppercase()))
             {
                 continue;
             }
-            if let Ok(binding) = self.binding(&named) {
-                record(last.range(), binding, Some(&named));
+            if let Ok(resolved) = self.resolve_named(&named) {
+                let target = refs
+                    .get(resolved.prefix_len.saturating_sub(1))
+                    .unwrap_or(&refs[0]);
+                let app = resolved.fields.is_empty().then_some(&named);
+                record(target.range(), resolved.binding, app);
             }
         }
         for import in root
