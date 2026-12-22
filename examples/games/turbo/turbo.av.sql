@@ -79,41 +79,41 @@ CREATE TABLE one_row (id INT64) AS (
     |> SELECT id
 );
 
--- Prebuilt perspective trapezoid band endpoints (0 = horizon far, 11 = bottom near).
-CREATE TABLE road_slices (
-    idx INT64,
-    y0 FLOAT64,
-    y1 FLOAT64,
-    e0 FLOAT64,
-    e1 FLOAT64,
-    hw0 FLOAT64,
-    hw1 FLOAT64,
-    curb0 FLOAT64,
-    curb1 FLOAT64,
-    lw0 FLOAT64,
-    lw1 FLOAT64,
-    depth_d FLOAT64,
+-- Prebuilt 21-vertex closed ribbon template for seamless curved highway polygons (0..9 down, 10..19 up, 20 close).
+CREATE TABLE road_ring_steps (
+    step INT64,
+    side INT64,
+    e FLOAT64,
+    y FLOAT64,
+    hw FLOAT64,
+    ew FLOAT64,
 ) AS (
-    FROM UNNEST(generate_array(0, 11)) AS i
-    |> EXTEND
-        CAST(i AS FLOAT64) / 12.0 AS t0,
-        CAST(i + 1 AS FLOAT64) / 12.0 AS t1,
-    |> EXTEND
-        pow(t0, 1.55) AS e0,
-        pow(t1, 1.55) AS e1,
+    FROM UNNEST(
+        [
+            STRUCT(0 AS idx, 0.0 AS e),
+            STRUCT(1, 0.03),
+            STRUCT(2, 0.08),
+            STRUCT(3, 0.16),
+            STRUCT(4, 0.26),
+            STRUCT(5, 0.38),
+            STRUCT(6, 0.52),
+            STRUCT(7, 0.68),
+            STRUCT(8, 0.84),
+            STRUCT(9, 1.00),
+        ],
+    ) AS p
+    |> CROSS JOIN UNNEST([0, 1]) AS half
     |> SELECT
-        i AS idx,
-        horizon_y + e0 * (field_height - horizon_y) AS y0,
-        horizon_y + e1 * (field_height - horizon_y) + 1.0 AS y1,
-        e0 AS e0,
-        e1 AS e1,
-        24.0 + e0 * 188.0 AS hw0,
-        24.0 + e1 * 188.0 AS hw1,
-        3.0 + e0 * 14.0 AS curb0,
-        3.0 + e1 * 14.0 AS curb1,
-        1.0 + e0 * 4.2 AS lw0,
-        1.0 + e1 * 4.2 AS lw1,
-        10.0 / (0.09 + (e0 + e1) * 0.455) AS depth_d,
+        if(half = 0, p.idx, 19 - p.idx) AS step,
+        if(half = 0, -1, 1) AS side,
+        p.e AS e,
+        horizon_y + p.e * (field_height - horizon_y) AS y,
+        22.0 + p.e * 190.0 AS hw,
+        1.2 + p.e * 4.8 AS ew,
+    |> UNION ALL (
+        FROM one_row
+        |> SELECT 20 AS step, -1 AS side, 0.0 AS e, horizon_y AS y, 22.0 AS hw, 1.2 AS ew
+       )
 );
 
 -- Four distinct atmospheric stage palettes (Daylight, Golden Sunset, Night Synthwave, Dawn).
@@ -125,13 +125,12 @@ CREATE TABLE stage_palettes (
     sky_bot STRING,
     sun STRING,
     mtn STRING,
-    grass_a STRING,
-    grass_b STRING,
-    road_a STRING,
-    road_b STRING,
-    curb_a STRING,
-    curb_b STRING,
+    grass STRING,
+    road STRING,
+    edge STRING,
     lane STRING,
+    prop_fill STRING,
+    prop_hi STRING,
 ) AS (
     FROM UNNEST(
         [
@@ -143,13 +142,12 @@ CREATE TABLE stage_palettes (
                 '#bae6fd' AS sky_bot,
                 '#fef08a' AS sun,
                 '#334155' AS mtn,
-                '#15803d' AS grass_a,
-                '#166534' AS grass_b,
-                '#334155' AS road_a,
-                '#3f4d63' AS road_b,
-                '#ef4444' AS curb_a,
-                '#f8fafc' AS curb_b,
+                '#15803d' AS grass,
+                '#334155' AS road,
+                '#e2e8f0' AS edge,
                 '#f8fafc' AS lane,
+                '#14532d' AS prop_fill,
+                '#22c55e' AS prop_hi,
             ),
             STRUCT(
                 1,
@@ -160,12 +158,11 @@ CREATE TABLE stage_palettes (
                 '#fde047',
                 '#312e81',
                 '#78350f',
-                '#451a03',
                 '#292524',
-                '#3b3533',
-                '#f97316',
-                '#fef3c7',
+                '#fed7aa',
                 '#fde68a',
+                '#451a03',
+                '#d97706',
             ),
             STRUCT(
                 2,
@@ -176,12 +173,11 @@ CREATE TABLE stage_palettes (
                 '#f43f5e',
                 '#0f172a',
                 '#0c0a2e',
-                '#171242',
                 '#0f172a',
-                '#1e293b',
                 '#22d3ee',
-                '#e879f9',
                 '#38bdf8',
+                '#1e1b4b',
+                '#e879f9',
             ),
             STRUCT(
                 3,
@@ -192,12 +188,11 @@ CREATE TABLE stage_palettes (
                 '#fed7aa',
                 '#1e293b',
                 '#14532d',
-                '#064e3b',
                 '#27303f',
-                '#334155',
-                '#fb7185',
-                '#f8fafc',
                 '#e2e8f0',
+                '#f1f5f9',
+                '#064e3b',
+                '#34d399',
             ),
         ],
     ) AS p
@@ -209,13 +204,12 @@ CREATE TABLE stage_palettes (
         p.sky_bot,
         p.sun,
         p.mtn,
-        p.grass_a,
-        p.grass_b,
-        p.road_a,
-        p.road_b,
-        p.curb_a,
-        p.curb_b,
+        p.grass,
+        p.road,
+        p.edge,
         p.lane,
+        p.prop_fill,
+        p.prop_hi,
 );
 
 -- Prebuilt jagged mountain range silhouette across the horizon (zero per-frame ST_Buffer).
@@ -230,30 +224,15 @@ CREATE TABLE mountain_poly (geom GEOMETRY) AS (
 CREATE TABLE static_bg AS (
     FROM (
         FROM one_row
-        |> AGGREGATE layer(
-            -- Top dark arcade telemetry strip
-            mark_canvas_rect(
-                id => 'backdrop',
-                x => 0,
-                y => 0,
-                width => field_width,
-                height => 50.0,
-                fill => '#020617',
-                opacity => 0.86,
-                coord => canvas(view_box => [field_width, field_height]),
-            ),
-            -- Nitro boost bezel (bottom right)
-            mark_canvas_rect(
-                x => 348.0,
-                y => 486.0,
-                width => 116.0,
-                height => 14.0,
-                corner_radius => 4.0,
-                fill => '#0f172a',
-                stroke => '#475569',
-                stroke_width => 1.2,
-                interactive => FALSE,
-            ),
+        |> AGGREGATE mark_canvas_rect(
+            id => 'backdrop',
+            x => 0,
+            y => 0,
+            width => field_width,
+            height => 50.0,
+            fill => '#020617',
+            opacity => 0.86,
+            coord => canvas(view_box => [field_width, field_height]),
            ) AS hud_chrome
     ) CROSS JOIN (
         FROM UNNEST(
@@ -826,240 +805,187 @@ BEGIN
                 opacity => 0.90,
                 interactive => FALSE,
             ),
+            -- Steady solid ground backdrop (zero flashing bands)
+            mark_canvas_rect(
+                x => 0,
+                y => horizon_y,
+                width => field_width,
+                height => field_height - horizon_y,
+                fill => value(pal.grass),
+                interactive => FALSE,
+            ),
            ) AS sky_marks
        )
     |> CROSS JOIN (
-        -- Sharp jagged horizon mountain silhouette (prebuilt polygon shifted by road.mountain_x).
-        FROM mountain_poly AS m
-        |> CROSS JOIN stage_palettes AS pal
-        |> WHERE pal.idx = mod(game.stage - 1, 4)
-        |> EXTEND (road.mountain_x - floor(road.mountain_x / 160.0) * 160.0) - 80.0 AS mx
-        |> AGGREGATE mark_canvas_shape(
-            geometry => st_translate(m.geom, mx, 0.0),
-            fill => value(pal.mtn),
-            stroke => value(pal.mtn),
-            stroke_width => 1.0,
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
-           ) AS mtn_marks
-       )
-    |> CROSS JOIN (
-        -- Smooth continuous perspective highway built from tapered PostGIS polygons (zero stair-stepping).
+        -- Horizon mountain ridge + seamless curved asphalt + shoulder edge lines + true 1/z gliding lane dashes.
         FROM (
-            FROM road_slices AS s
+            -- -1: Jagged horizon mountain silhouette shifted by road.mountain_x
+            FROM mountain_poly AS m
             |> CROSS JOIN stage_palettes AS pal
             |> WHERE pal.idx = mod(game.stage - 1, 4)
-            |> EXTEND
-                240.0 + road.curve * pow(1.0 - s.e0, 2.0) * 112.0 - player.x * s.e0 * 28.0 AS cx0,
-                240.0 + road.curve * pow(1.0 - s.e1, 2.0) * 112.0 - player.x * s.e1 * 28.0 AS cx1,
-                mod(CAST(floor(s.depth_d + road.dist / 26.0) AS INT64), 2) = 0 AS stripe_a,
+            |> EXTEND (road.mountain_x - floor(road.mountain_x / 160.0) * 160.0) - 80.0 AS mx
             |> SELECT
-                s.idx AS idx,
-                s.y0 AS y0,
-                s.y1 AS y1,
-                cx0,
-                cx1,
-                s.hw0,
-                s.hw1,
-                s.curb0,
-                s.curb1,
-                s.lw0,
-                s.lw1,
-                stripe_a,
-                pal.grass_a,
-                pal.grass_b,
-                pal.curb_a,
-                pal.curb_b,
-                pal.road_a,
-                pal.road_b,
-                pal.lane,
-        ) AS r
-        |> CROSS JOIN UNNEST([0, 1, 2, 3, 4, 5]) AS part
-        |> WHERE part < 4 OR r.stripe_a
-        |> EXTEND
-            CASE part
-                -- 0: Grass band
-                WHEN 0 THEN st_geomfromtext(
-                    concat(
-                        'POLYGON((0 ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(field_width AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(field_width AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', 0 ',
-                        CAST(r.y1 AS STRING),
-                        ', 0 ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-                -- 1: Left rumble curb ribbon (separate from asphalt so zero bleed-through)
-                WHEN 1 THEN st_geomfromtext(
-                    concat(
-                        'POLYGON((',
-                        CAST(r.cx0 - r.hw0 - r.curb0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx0 - r.hw0 + 0.8 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx1 - r.hw1 + 0.8 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx1 - r.hw1 - r.curb1 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx0 - r.hw0 - r.curb0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-                -- 2: Right rumble curb ribbon (separate from asphalt so zero bleed-through)
-                WHEN 2 THEN st_geomfromtext(
-                    concat(
-                        'POLYGON((',
-                        CAST(r.cx0 + r.hw0 - 0.8 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx0 + r.hw0 + r.curb0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx1 + r.hw1 + r.curb1 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx1 + r.hw1 - 0.8 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx0 + r.hw0 - 0.8 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-                -- 3: Tapered smooth asphalt highway deck
-                WHEN 3 THEN st_geomfromtext(
-                    concat(
-                        'POLYGON((',
-                        CAST(r.cx0 - r.hw0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx0 + r.hw0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx1 + r.hw1 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx1 - r.hw1 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx0 - r.hw0 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-                -- 4: Tapered left dashed lane marker
-                WHEN 4 THEN st_geomfromtext(
-                    concat(
-                        'POLYGON((',
-                        CAST(r.cx0 - r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx0 - r.hw0 * 0.34 + r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx1 - r.hw1 * 0.34 + r.lw1 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx1 - r.hw1 * 0.34 - r.lw1 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx0 - r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-                -- 5: Tapered right dashed lane marker
-                ELSE st_geomfromtext(
-                    concat(
-                        'POLYGON((',
-                        CAST(r.cx0 + r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx0 + r.hw0 * 0.34 + r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        ', ',
-                        CAST(r.cx1 + r.hw1 * 0.34 + r.lw1 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx1 + r.hw1 * 0.34 - r.lw1 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y1 AS STRING),
-                        ', ',
-                        CAST(r.cx0 + r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
-                        ' ',
-                        CAST(r.y0 AS STRING),
-                        '))',
-                    ),
-                )
-            END AS geom,
-            CASE part
-                WHEN 0 THEN r.grass_a
-                WHEN 1 THEN if(r.stripe_a, r.curb_a, r.curb_b)
-                WHEN 2 THEN if(r.stripe_a, r.curb_a, r.curb_b)
-                WHEN 3 THEN r.road_a
-                ELSE r.lane
-            END AS fill,
-        |> ORDER BY part, r.idx
+                -1 AS poly_id,
+                st_translate(m.geom, mx, 0.0) AS geom,
+                pal.mtn AS fill,
+                1.0 AS op,
+            |> UNION ALL (
+                -- 0: Seamless curved asphalt highway deck; 1 & 2: crisp left & right shoulder edge lines
+                FROM road_ring_steps AS s
+                |> CROSS JOIN stage_palettes AS pal
+                |> WHERE pal.idx = mod(game.stage - 1, 4)
+                |> CROSS JOIN UNNEST([0, 1, 2]) AS poly_id
+                |> EXTEND
+                    240.0 + road.curve * pow(1.0 - s.e, 2.0) * 112.0 - player.x * s.e * 28.0 AS cx,
+                |> EXTEND
+                    CASE poly_id
+                        WHEN 0 THEN cx + s.side * s.hw
+                        WHEN 1 THEN cx - s.hw + if(s.side = -1, -s.ew, 0.4)
+                        ELSE cx + s.hw + if(s.side = -1, -0.4, s.ew)
+                    END AS px,
+                    if(poly_id = 0, pal.road, pal.edge) AS fill,
+                    if(poly_id = 0, 1.0, 0.85) AS op,
+                |> AGGREGATE st_makeline_agg(st_point(px, s.y) ORDER BY s.step) AS ring
+                   GROUP BY poly_id, fill, op
+                |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
+               )
+            |> UNION ALL (
+                -- 7 pairs of lane dashes gliding continuously in true 1/z perspective (zero blinking)
+                FROM UNNEST([0, 1, 2, 3, 4, 5, 6]) AS i
+                |> CROSS JOIN UNNEST([-0.34, 0.34]) AS lane_off
+                |> CROSS JOIN stage_palettes AS pal
+                |> WHERE pal.idx = mod(game.stage - 1, 4)
+                |> EXTEND
+                    (CAST(i AS FLOAT64) / 7.0)
+                        - (road.dist / 340.0 - floor(road.dist / 340.0)) AS u,
+                |> EXTEND u - floor(u) AS z_front
+                |> EXTEND least(z_front + 0.052, 1.0) AS z_back
+                |> EXTEND
+                    (1.0 - z_back) / (1.0 + z_back * 5.5) AS e0,
+                    (1.0 - z_front) / (1.0 + z_front * 5.5) AS e1,
+                |> WHERE e1 > 0.015
+                |> EXTEND
+                    horizon_y + e0 * (field_height - horizon_y) AS y0,
+                    horizon_y + e1 * (field_height - horizon_y) AS y1,
+                    240.0 + road.curve * pow(1.0 - e0, 2.0) * 112.0 - player.x * e0 * 28.0 AS cx0,
+                    240.0 + road.curve * pow(1.0 - e1, 2.0) * 112.0 - player.x * e1 * 28.0 AS cx1,
+                    22.0 + e0 * 190.0 AS hw0,
+                    22.0 + e1 * 190.0 AS hw1,
+                    0.9 + e0 * 3.8 AS lw0,
+                    0.9 + e1 * 3.8 AS lw1,
+                |> CROSS JOIN UNNEST([0, 1, 2, 3, 4]) AS step
+                |> EXTEND
+                    CASE step
+                        WHEN 0 THEN cx0 + lane_off * hw0 - lw0 * 0.5
+                        WHEN 1 THEN cx0 + lane_off * hw0 + lw0 * 0.5
+                        WHEN 2 THEN cx1 + lane_off * hw1 + lw1 * 0.5
+                        WHEN 3 THEN cx1 + lane_off * hw1 - lw1 * 0.5
+                        ELSE cx0 + lane_off * hw0 - lw0 * 0.5
+                    END AS px,
+                    if(step IN (2, 3), y1, y0) AS py,
+                    10 + i * 2 + if(lane_off > 0.0, 1, 0) AS poly_id,
+                    pal.lane AS fill,
+                    least(e1 * 5.5, 0.80) AS op,
+                |> AGGREGATE st_makeline_agg(st_point(px, py) ORDER BY step) AS ring
+                   GROUP BY poly_id, fill, op
+                |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
+               )
+        ) AS rp
+        |> ORDER BY rp.poly_id
         |> AGGREGATE mark_canvas_shape(
-            geometry => geom,
-            fill => value(fill),
+            geometry => rp.geom,
+            fill => value(rp.fill),
+            opacity => value(rp.op),
             stroke_width => 0.0,
             interactive => FALSE,
             coord => canvas(view_box => [field_width, field_height]),
            ) AS road_marks
        )
     |> CROSS JOIN (
-        -- Depth-sorted traffic cars + player sports car + particles + nitro bar fill.
+        -- Subtle stage-matched roadside silhouettes gliding in true 1/z perspective (fade in gently at horizon)
+        -- plus delicate Nitro edge speed-lines only while boosting.
+        FROM (
+            FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
+            |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
+            |> CROSS JOIN stage_palettes AS pal
+            |> WHERE pal.idx = mod(game.stage - 1, 4)
+            |> EXTEND
+                (CAST(i AS FLOAT64) / 6.0) - (road.dist / 420.0 - floor(road.dist / 420.0)) AS u,
+            |> EXTEND u - floor(u) AS z
+            |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
+            |> WHERE e > 0.015
+            |> EXTEND
+                240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+                22.0 + e * 190.0 AS rhw,
+                horizon_y + e * (field_height - horizon_y) AS sy,
+                4.0 + e * 18.0 AS pw,
+                10.0 + e * 46.0 AS ph,
+            |> SELECT
+                rcx + side * (rhw + 18.0 + e * 56.0) - pw / 2.0 AS x,
+                sy - ph AS y,
+                pw AS w,
+                ph AS h,
+                pal.prop_fill AS fill,
+                pal.prop_hi AS hi,
+                least(e * 4.5, 0.78) AS op,
+                z AS z_ord,
+            |> UNION ALL (
+                -- Subtle translucent speed lines along screen edges only during Nitro boost
+                FROM UNNEST([0, 1, 2]) AS i
+                |> CROSS JOIN UNNEST([0, 1]) AS side
+                |> WHERE player.boost_t > 0.0
+                |> EXTEND
+                    (CAST(i AS FLOAT64) / 3.0 + clock * 4.5)
+                        - floor(CAST(i AS FLOAT64) / 3.0 + clock * 4.5) AS p,
+                |> SELECT
+                    if(side = 0, 10.0 + i * 7.0, field_width - 14.0 - i * 7.0) AS x,
+                    horizon_y + p * (field_height - horizon_y - 40.0) AS y,
+                    2.0 AS w,
+                    28.0 + p * 34.0 AS h,
+                    '#bae6fd' AS fill,
+                    '#ffffff' AS hi,
+                    0.34 AS op,
+                    0.0 AS z_ord,
+               )
+        ) AS pr
+        |> ORDER BY pr.z_ord DESC
+        |> AGGREGATE layer(
+            mark_canvas_rect(
+                x => pr.x,
+                y => pr.y,
+                width => pr.w,
+                height => pr.h,
+                corner_radius => 4.0,
+                fill => value(pr.fill),
+                opacity => value(pr.op),
+                interactive => FALSE,
+                coord => canvas(view_box => [field_width, field_height]),
+            ),
+            mark_canvas_rect(
+                x => pr.x + pr.w * 0.2,
+                y => pr.y + pr.h * 0.12,
+                width => greatest(pr.w * 0.6, 1.0),
+                height => greatest(pr.h * 0.18, 1.0),
+                corner_radius => 2.0,
+                fill => value(pr.hi),
+                opacity => value(pr.op * 0.55),
+                interactive => FALSE,
+            ),
+           ) AS prop_marks
+       )
+    |> CROSS JOIN (
+        -- Depth-sorted traffic cars (same unified 1/z projection) + player sports car + particles.
         FROM (
             -- Traffic cars (far -> near)
             FROM traffic AS c
             |> WHERE c.z > 0.02 AND c.z <= 1.0
             |> EXTEND
-                greatest(1.0 - c.z, 0.0) AS p,
-            |> EXTEND
-                pow(p, 1.45) AS e,
+                (1.0 - c.z) / (1.0 + c.z * 5.5) AS e,
                 if(c.kind = 'truck', 58.0, 44.0) AS bw,
                 if(c.kind = 'truck', 44.0, 26.0) AS bh,
             |> EXTEND
                 240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS road_cx,
-                24.0 + e * 188.0 AS road_hw,
+                22.0 + e * 190.0 AS road_hw,
                 horizon_y + e * (field_height - horizon_y) AS sy,
                 0.18 + e * 0.92 AS sc,
             |> EXTEND
@@ -1074,32 +1000,8 @@ BEGIN
                 h AS h,
                 c.fill AS fill,
                 c.hi AS hi,
-                1.0 AS op,
+                least(e * 6.0, 1.0) AS op,
                 z_ord,
-            |> UNION ALL (
-                -- Smoothly scrolling roadside guideposts (left & right shoulders, depth-sorted).
-                FROM UNNEST([0, 1, 2, 3, 4]) AS i
-                |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
-                |> EXTEND
-                    (CAST(i AS FLOAT64) / 5.0 + road.dist / 260.0)
-                        - floor(CAST(i AS FLOAT64) / 5.0 + road.dist / 260.0) AS e,
-                |> EXTEND
-                    240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
-                    24.0 + e * 188.0 AS rhw,
-                    3.0 + e * 14.0 AS rcw,
-                    horizon_y + e * (field_height - horizon_y) AS sy,
-                    3.0 + e * 7.5 AS pw,
-                    8.0 + e * 26.0 AS ph,
-                |> SELECT
-                    rcx + side * (rhw + rcw + 10.0 + e * 22.0) - pw / 2.0 AS x,
-                    sy - ph AS y,
-                    pw AS w,
-                    ph AS h,
-                    '#e2e8f0' AS fill,
-                    '#fb923c' AS hi,
-                    0.92 AS op,
-                    1.0 - e AS z_ord,
-               )
             |> UNION ALL (
                 -- Player sports car (rear tires, wide body, tinted cabin, twin taillights)
                 FROM one_row
@@ -1156,6 +1058,49 @@ BEGIN
                     greatest(1.0 - pt.age / pt.max_age, 0.0) AS op,
                     0.01 AS z_ord,
                )
+            |> UNION ALL (
+                -- Nitro boost bezel & live fill bar
+                FROM one_row
+                |> SELECT
+                    348.0 AS x,
+                    486.0 AS y,
+                    116.0 AS w,
+                    14.0 AS h,
+                    '#0f172a' AS fill,
+                    '#334155' AS hi,
+                    0.95 AS op,
+                    0.005 AS z_ord,
+               )
+            |> UNION ALL (
+                FROM one_row
+                |> SELECT
+                    350.0 AS x,
+                    488.0 AS y,
+                    greatest(player.nitro * 112.0, 1.0) AS w,
+                    10.0 AS h,
+                    if(
+                        player.boost_t > 0.0,
+                        '#38bdf8',
+                        if(player.nitro >= 0.45, '#4ade80', '#facc15'),
+                    ) AS fill,
+                    '#ffffff' AS hi,
+                    1.0 AS op,
+                    0.001 AS z_ord,
+               )
+            |> UNION ALL (
+                -- Frosted overlay card for Ready / Paused / Game Over (0 rows while playing)
+                FROM one_row
+                |> WHERE game.phase != 'playing'
+                |> SELECT
+                    112.0 AS x,
+                    196.0 AS y,
+                    256.0 AS w,
+                    126.0 AS h,
+                    '#0f172a' AS fill,
+                    '#1e293b' AS hi,
+                    0.94 AS op,
+                    -1.0 AS z_ord,
+               )
         ) AS m
         |> ORDER BY m.z_ord DESC
         |> AGGREGATE layer(
@@ -1179,48 +1124,10 @@ BEGIN
                 height => greatest(m.h * 0.28, 1.0),
                 corner_radius => 2.0,
                 fill => value(m.hi),
-                opacity => value(m.op * 0.55),
+                opacity => value(if(m.z_ord < 0.0, 0.0, m.op * 0.55)),
                 interactive => FALSE,
             ),
            ) AS entity_marks
-       )
-    |> CROSS JOIN (
-        -- Nitro boost fill bar drawn cleanly ON TOP of the dark bezel in bg.hud_chrome.
-        FROM one_row
-        |> AGGREGATE mark_canvas_rect(
-            x => 350.0,
-            y => 488.0,
-            width => greatest(player.nitro * 112.0, 1.0),
-            height => 10.0,
-            corner_radius => 3.0,
-            fill => value(
-                if(
-                    player.boost_t > 0.0,
-                    '#38bdf8',
-                    if(player.nitro >= 0.45, '#4ade80', '#facc15'),
-                ),
-            ),
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
-           ) AS nitro_bar
-       )
-    |> CROSS JOIN (
-        -- Frosted rounded overlay card for Ready / Paused / Game Over (0 rows while playing).
-        FROM one_row
-        |> WHERE game.phase != 'playing'
-        |> AGGREGATE mark_canvas_rect(
-            x => 112.0,
-            y => 196.0,
-            width => 256.0,
-            height => 126.0,
-            corner_radius => 10.0,
-            fill => '#0f172a',
-            stroke => '#475569',
-            stroke_width => 1.5,
-            opacity => 0.94,
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
-           ) AS overlay_card
        )
     |> CROSS JOIN (
         -- Dynamic HUD telemetry, floating callouts, and overlay text.
@@ -1369,13 +1276,11 @@ BEGIN
        )
     |> SELECT layer(
         sky_marks,
-        mtn_marks,
         road_marks,
+        prop_marks,
         entity_marks,
         bg.hud_chrome,
-        nitro_bar,
         bg.hud_labels,
-        overlay_card,
         hud_text,
         width => 624,
         height => 676,
