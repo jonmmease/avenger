@@ -69,6 +69,20 @@ DECLARE stage_up BOOL DEFAULT FALSE;
 DECLARE hit_car BOOL DEFAULT FALSE;
 DECLARE near_miss_count INT64 DEFAULT 0;
 DECLARE spawn_ok BOOL DEFAULT FALSE;
+DECLARE pal STRUCT<name STRING, sky_top STRING, sky_mid STRING, sky_bot STRING, sun STRING, mtn STRING, grass STRING, road STRING, edge STRING, lane STRING, prop_fill STRING, prop_hi STRING> DEFAULT STRUCT(
+    'DAYLIGHT',
+    '#1d4ed8',
+    '#38bdf8',
+    '#bae6fd',
+    '#fef08a',
+    '#334155',
+    '#15803d',
+    '#334155',
+    '#e2e8f0',
+    '#f8fafc',
+    '#14532d',
+    '#22c55e',
+);
 
 -- ============================================================================
 -- 2. Static Tables (Perspective Slices, Stage Palettes, Chrome) & ECS Functions
@@ -461,7 +475,7 @@ OPTIONS (every = 'frame') AS (
     |> EXTEND
         if(
             in_play,
-            c.z - greatest(avenger.previous.player.speed - c.speed, -20.0) * dt / 360.0,
+            c.z - greatest(avenger.previous.player.speed - c.speed, -20.0) * dt / 205.0,
             c.z,
         ) AS nz,
         if(c.kind = 'truck', 0.30, 0.23) AS hit_w,
@@ -748,6 +762,25 @@ OPTIONS (every = 'frame') AS (
        )
 );
 
+-- Resolve active stage palette once per frame (eliminates 5 redundant joins inside stage).
+SET pal = (
+    FROM stage_palettes
+    |> WHERE idx = mod(game.stage - 1, 4)
+    |> SELECT AS STRUCT
+        name,
+        sky_top,
+        sky_mid,
+        sky_bot,
+        sun,
+        mtn,
+        grass,
+        road,
+        edge,
+        lane,
+        prop_fill,
+        prop_hi,
+) OPTIONS (every = 'frame');
+
 -- ============================================================================
 -- 6. Pure Focusable View (MVI)
 -- ============================================================================
@@ -758,16 +791,17 @@ CREATE COMPONENT stage(
     horizon_y FLOAT64 NOT AGGREGATE,
     player_y FLOAT64 NOT AGGREGATE,
     clock FLOAT64 NOT AGGREGATE,
+    max_speed FLOAT64 NOT AGGREGATE,
     player STRUCT<x FLOAT64, vx FLOAT64, speed FLOAT64, boost_t FLOAT64, nitro FLOAT64, safe_t FLOAT64, steer FLOAT64, offroad BOOL> NOT AGGREGATE,
     road STRUCT<dist FLOAT64, curve FLOAT64, target_curve FLOAT64, seg_t FLOAT64, mountain_x FLOAT64> NOT AGGREGATE,
     game STRUCT<phase STRING, score INT64, bonus INT64, best INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, hit_flash FLOAT64> NOT AGGREGATE,
+    pal STRUCT<name STRING, sky_top STRING, sky_mid STRING, sky_bot STRING, sun STRING, mtn STRING, grass STRING, road STRING, edge STRING, lane STRING, prop_fill STRING, prop_hi STRING> NOT AGGREGATE,
 ) OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     FROM static_bg AS bg
     |> CROSS JOIN (
-        -- Dynamic sky gradient bands + sun.
-        FROM stage_palettes AS pal
-        |> WHERE pal.idx = mod(game.stage - 1, 4)
+        -- Dynamic sky gradient bands + sun + steady ground backdrop.
+        FROM one_row
         |> AGGREGATE layer(
             mark_canvas_rect(
                 x => 0,
@@ -821,8 +855,6 @@ BEGIN
         FROM (
             -- -1: Jagged horizon mountain silhouette shifted by road.mountain_x
             FROM mountain_poly AS m
-            |> CROSS JOIN stage_palettes AS pal
-            |> WHERE pal.idx = mod(game.stage - 1, 4)
             |> EXTEND (road.mountain_x - floor(road.mountain_x / 160.0) * 160.0) - 80.0 AS mx
             |> SELECT
                 -1 AS poly_id,
@@ -831,17 +863,17 @@ BEGIN
                 1.0 AS op,
             |> UNION ALL (
                 -- 0: Seamless curved asphalt highway deck; 1 & 2: crisp left & right shoulder edge lines
+                -- Subtle dynamic FOV road widening as speed climbs above cruise.
                 FROM road_ring_steps AS s
-                |> CROSS JOIN stage_palettes AS pal
-                |> WHERE pal.idx = mod(game.stage - 1, 4)
                 |> CROSS JOIN UNNEST([0, 1, 2]) AS poly_id
                 |> EXTEND
                     240.0 + road.curve * pow(1.0 - s.e, 2.0) * 112.0 - player.x * s.e * 28.0 AS cx,
+                    s.hw * (1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08) AS hw_fov,
                 |> EXTEND
                     CASE poly_id
-                        WHEN 0 THEN cx + s.side * s.hw
-                        WHEN 1 THEN cx - s.hw + if(s.side = -1, -s.ew, 0.4)
-                        ELSE cx + s.hw + if(s.side = -1, -0.4, s.ew)
+                        WHEN 0 THEN cx + s.side * hw_fov
+                        WHEN 1 THEN cx - hw_fov + if(s.side = -1, -s.ew, 0.4)
+                        ELSE cx + hw_fov + if(s.side = -1, -0.4, s.ew)
                     END AS px,
                     if(poly_id = 0, pal.road, pal.edge) AS fill,
                     if(poly_id = 0, 1.0, 0.85) AS op,
@@ -850,27 +882,26 @@ BEGIN
                 |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
                )
             |> UNION ALL (
-                -- 7 pairs of lane dashes gliding continuously in true 1/z perspective (zero blinking)
+                -- 7 pairs of lane dashes gliding continuously in true 1/z perspective (~7-18/sec arcade cadence)
                 FROM UNNEST([0, 1, 2, 3, 4, 5, 6]) AS i
                 |> CROSS JOIN UNNEST([-0.34, 0.34]) AS lane_off
-                |> CROSS JOIN stage_palettes AS pal
-                |> WHERE pal.idx = mod(game.stage - 1, 4)
                 |> EXTEND
                     (CAST(i AS FLOAT64) / 7.0)
-                        - (road.dist / 340.0 - floor(road.dist / 340.0)) AS u,
+                        - (road.dist / 130.0 - floor(road.dist / 130.0)) AS u,
                 |> EXTEND u - floor(u) AS z_front
-                |> EXTEND least(z_front + 0.052, 1.0) AS z_back
+                |> EXTEND least(z_front + 0.056, 1.0) AS z_back
                 |> EXTEND
                     (1.0 - z_back) / (1.0 + z_back * 5.5) AS e0,
                     (1.0 - z_front) / (1.0 + z_front * 5.5) AS e1,
+                    1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08 AS fov,
                 |> WHERE e1 > 0.015
                 |> EXTEND
                     horizon_y + e0 * (field_height - horizon_y) AS y0,
                     horizon_y + e1 * (field_height - horizon_y) AS y1,
                     240.0 + road.curve * pow(1.0 - e0, 2.0) * 112.0 - player.x * e0 * 28.0 AS cx0,
                     240.0 + road.curve * pow(1.0 - e1, 2.0) * 112.0 - player.x * e1 * 28.0 AS cx1,
-                    22.0 + e0 * 190.0 AS hw0,
-                    22.0 + e1 * 190.0 AS hw1,
+                    (22.0 + e0 * 190.0) * fov AS hw0,
+                    (22.0 + e1 * 190.0) * fov AS hw1,
                     0.9 + e0 * 3.8 AS lw0,
                     0.9 + e1 * 3.8 AS lw1,
                 |> CROSS JOIN UNNEST([0, 1, 2, 3, 4]) AS step
@@ -902,15 +933,13 @@ BEGIN
            ) AS road_marks
        )
     |> CROSS JOIN (
-        -- Subtle stage-matched roadside silhouettes gliding in true 1/z perspective (fade in gently at horizon)
-        -- plus delicate Nitro edge speed-lines only while boosting.
+        -- Subtle stage-matched roadside silhouettes + peripheral ground tufts + speed-reactive edge streaks.
         FROM (
+            -- Primary roadside silhouettes (6 pairs gliding in brisk 1/z perspective)
             FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
             |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
-            |> CROSS JOIN stage_palettes AS pal
-            |> WHERE pal.idx = mod(game.stage - 1, 4)
             |> EXTEND
-                (CAST(i AS FLOAT64) / 6.0) - (road.dist / 420.0 - floor(road.dist / 420.0)) AS u,
+                (CAST(i AS FLOAT64) / 6.0) - (road.dist / 155.0 - floor(road.dist / 155.0)) AS u,
             |> EXTEND u - floor(u) AS z
             |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
             |> WHERE e > 0.015
@@ -919,58 +948,72 @@ BEGIN
                 22.0 + e * 190.0 AS rhw,
                 horizon_y + e * (field_height - horizon_y) AS sy,
                 4.0 + e * 18.0 AS pw,
-                10.0 + e * 46.0 AS ph,
+                10.0 + e * 44.0 AS ph,
             |> SELECT
                 rcx + side * (rhw + 18.0 + e * 56.0) - pw / 2.0 AS x,
                 sy - ph AS y,
                 pw AS w,
                 ph AS h,
                 pal.prop_fill AS fill,
-                pal.prop_hi AS hi,
                 least(e * 4.5, 0.78) AS op,
                 z AS z_ord,
             |> UNION ALL (
-                -- Subtle translucent speed lines along screen edges only during Nitro boost
+                -- Subtle peripheral ground tufts/pebbles rushing past outer shoulders for speed sensation
+                FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
+                |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
+                |> EXTEND
+                    (CAST(i AS FLOAT64) / 6.0 + 0.08)
+                        - (road.dist / 115.0 - floor(road.dist / 115.0)) AS u,
+                |> EXTEND u - floor(u) AS z
+                |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
+                |> WHERE e > 0.02
+                |> EXTEND
+                    240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+                    22.0 + e * 190.0 AS rhw,
+                    horizon_y + e * (field_height - horizon_y) AS sy,
+                    3.0 + e * 12.0 AS tw,
+                    1.5 + e * 5.0 AS th,
+                |> SELECT
+                    rcx + side * (rhw + 36.0 + e * 115.0) - tw / 2.0 AS x,
+                    sy - th AS y,
+                    tw AS w,
+                    th AS h,
+                    pal.prop_hi AS fill,
+                    least(e * 3.5, 0.38) AS op,
+                    z AS z_ord,
+               )
+            |> UNION ALL (
+                -- Speed-reactive edge streaks fading in smoothly above 175 MPH (brighter on Nitro)
                 FROM UNNEST([0, 1, 2]) AS i
                 |> CROSS JOIN UNNEST([0, 1]) AS side
-                |> WHERE player.boost_t > 0.0
+                |> WHERE player.speed > 175.0
                 |> EXTEND
-                    (CAST(i AS FLOAT64) / 3.0 + clock * 4.5)
-                        - floor(CAST(i AS FLOAT64) / 3.0 + clock * 4.5) AS p,
+                    (CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0))
+                        - floor(
+                            CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0),
+                        ) AS p,
+                    least((player.speed - 175.0) / 140.0, 1.0) AS intensity,
                 |> SELECT
                     if(side = 0, 10.0 + i * 7.0, field_width - 14.0 - i * 7.0) AS x,
                     horizon_y + p * (field_height - horizon_y - 40.0) AS y,
                     2.0 AS w,
-                    28.0 + p * 34.0 AS h,
-                    '#bae6fd' AS fill,
-                    '#ffffff' AS hi,
-                    0.34 AS op,
+                    22.0 + p * 38.0 AS h,
+                    if(player.boost_t > 0.0, '#bae6fd', '#f8fafc') AS fill,
+                    intensity * if(player.boost_t > 0.0, 0.42, 0.24) AS op,
                     0.0 AS z_ord,
                )
         ) AS pr
         |> ORDER BY pr.z_ord DESC
-        |> AGGREGATE layer(
-            mark_canvas_rect(
-                x => pr.x,
-                y => pr.y,
-                width => pr.w,
-                height => pr.h,
-                corner_radius => 4.0,
-                fill => value(pr.fill),
-                opacity => value(pr.op),
-                interactive => FALSE,
-                coord => canvas(view_box => [field_width, field_height]),
-            ),
-            mark_canvas_rect(
-                x => pr.x + pr.w * 0.2,
-                y => pr.y + pr.h * 0.12,
-                width => greatest(pr.w * 0.6, 1.0),
-                height => greatest(pr.h * 0.18, 1.0),
-                corner_radius => 2.0,
-                fill => value(pr.hi),
-                opacity => value(pr.op * 0.55),
-                interactive => FALSE,
-            ),
+        |> AGGREGATE mark_canvas_rect(
+            x => pr.x,
+            y => pr.y,
+            width => pr.w,
+            height => pr.h,
+            corner_radius => 4.0,
+            fill => value(pr.fill),
+            opacity => value(pr.op),
+            interactive => FALSE,
+            coord => canvas(view_box => [field_width, field_height]),
            ) AS prop_marks
        )
     |> CROSS JOIN (
@@ -1003,11 +1046,12 @@ BEGIN
                 least(e * 6.0, 1.0) AS op,
                 z_ord,
             |> UNION ALL (
-                -- Player sports car (rear tires, wide body, tinted cabin, twin taillights)
+                -- Player sports car (subtle high-speed suspension hum + steer lean)
                 FROM one_row
+                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
                 |> SELECT
                     240.0 + player.x * 165.0 - 27.0 AS x,
-                    player_y - 12.0 AS y,
+                    player_y - 12.0 + vib AS y,
                     54.0 AS w,
                     20.0 AS h,
                     if(game.hit_flash > 0.0, '#fef08a', '#ef4444') AS fill,
@@ -1022,9 +1066,10 @@ BEGIN
             |> UNION ALL (
                 -- Player car cabin / rear windshield
                 FROM one_row
+                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
                 |> SELECT
                     240.0 + player.x * 165.0 - 17.0 + player.steer * 3.0 AS x,
-                    player_y - 21.0 AS y,
+                    player_y - 21.0 + vib AS y,
                     34.0 AS w,
                     12.0 AS h,
                     '#1e293b' AS fill,
@@ -1035,9 +1080,10 @@ BEGIN
             |> UNION ALL (
                 -- Player car twin glowing taillights
                 FROM UNNEST([-21.0, 9.0]) AS tx
+                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
                 |> SELECT
                     240.0 + player.x * 165.0 + tx AS x,
-                    player_y - 7.0 AS y,
+                    player_y - 7.0 + vib AS y,
                     12.0 AS w,
                     6.0 AS h,
                     '#fde047' AS fill,
@@ -1124,7 +1170,7 @@ BEGIN
                 height => greatest(m.h * 0.28, 1.0),
                 corner_radius => 2.0,
                 fill => value(m.hi),
-                opacity => value(if(m.z_ord < 0.0, 0.0, m.op * 0.55)),
+                opacity => value(if(m.z_ord < 0.008, 0.0, m.op * 0.55)),
                 interactive => FALSE,
             ),
            ) AS entity_marks
@@ -1132,9 +1178,7 @@ BEGIN
     |> CROSS JOIN (
         -- Dynamic HUD telemetry, floating callouts, and overlay text.
         FROM (
-            FROM stage_palettes AS pal
-            |> WHERE pal.idx = mod(game.stage - 1, 4)
-            |> CROSS JOIN UNNEST(
+            FROM UNNEST(
                 [
                     STRUCT(
                         'left' AS align,
@@ -1225,7 +1269,7 @@ BEGIN
                         1.0,
                     ),
                 ],
-               ) AS d
+            ) AS d
             |> WHERE d.label != ''
             |> SELECT d.align, d.label, d.x, d.y, d.size, d.fill, d.op
             |> UNION ALL (
@@ -1288,4 +1332,15 @@ BEGIN
 END;
 
 FROM one_row
-|> SELECT stage(field_width, field_height, horizon_y, player_y, clock, player, road, game) AS chart;
+|> SELECT stage(
+    field_width,
+    field_height,
+    horizon_y,
+    player_y,
+    clock,
+    max_speed,
+    player,
+    road,
+    game,
+    pal,
+   ) AS chart;
