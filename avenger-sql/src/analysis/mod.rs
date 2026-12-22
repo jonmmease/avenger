@@ -13,6 +13,7 @@
 mod build;
 mod javascript;
 pub use javascript::JavaScriptInputs;
+mod argument_title;
 mod component;
 mod data;
 #[cfg(test)]

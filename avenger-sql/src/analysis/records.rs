@@ -48,9 +48,7 @@ const MARK_ONLY: [&str; 3] = ["band_position", "band_level", "selection_field"];
 pub(crate) struct Record {
     /// The name of the function of the call.
     function: String,
-    /// The title, a string, or `None` for a column whose options set no title, which a mark
-    /// titles by the column's name.
-    title: Option<Expr>,
+    title: Title,
     options: Vec<RecordOption>,
     /// The field of the argument's value in a selection: the column's name, or the text of
     /// another value, which a mark's channel or a widget over the parameter in the body names as
@@ -72,7 +70,34 @@ pub(crate) struct Record {
     parents: Vec<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum Title {
+    /// A column with no title option takes its name at the call site.
+    Inherit,
+    /// A literal has no label. Suppress the automatic label on a mark.
+    Absent,
+    /// Includes an explicitly empty string.
+    Value(Expr),
+}
+
 impl Record {
+    fn title_value(&self) -> Option<Expr> {
+        match &self.title {
+            Title::Value(title) => Some(title.clone()),
+            Title::Inherit | Title::Absent => None,
+        }
+    }
+
+    pub(super) fn argument_title(&self) -> Option<Expr> {
+        // Marks also use Arrow Utf8 for inferred labels. SQL strings use Utf8View.
+        Some(match self.title_value()? {
+            Expr::Literal(ScalarValue::Utf8(value), _) => {
+                Expr::Literal(ScalarValue::Utf8View(value), None)
+            }
+            title => title,
+        })
+    }
+
     /// The options that the record carries from the `OPTIONS (...)` of a column.
     fn column_options(&self) -> impl Iterator<Item = &RecordOption> {
         (self.options.iter()).filter(|option| option.origin == Origin::Column)
@@ -125,24 +150,21 @@ impl Pass<'_> {
             return None;
         }
         let Some((channel, options)) = wrapped.function else {
-            if let Some(record) = self.record_of(node, scope) {
-                if self.records[record].field.is_some() {
-                    return Some((planned, record));
-                }
-                // A column record (from `OPTIONS (...)`) carries `field: None`; preserve its
-                // title and column options while attaching the caller's selection field.
-                let carried = self.records[record].clone();
-                let options: Vec<RecordOption> = carried.column_options().cloned().collect();
-                let title = carried
-                    .title
-                    .or_else(|| Some(self.default_title(node, "", &planned)));
-                let next = self.new_record(function, title, options, range, carried.null);
-                self.records[next].field = field_of(&planned);
-                return Some((planned, next));
+            let index = self.record_of(node, scope);
+            if let Some(index) = index.filter(|&i| self.records[i].field.is_some()) {
+                return Some((planned, index));
             }
-            let title = self.default_title(node, "", &planned);
-            let null = null_value(&planned);
-            let record = self.new_record(function, Some(title), Vec::new(), range, null);
+            // A column's OPTIONS carry no selection field. Attach the caller's
+            // field while keeping the column's title and options.
+            let carried = index.map(|i| &self.records[i]);
+            let title = self.inherited_title(carried, node, "", &planned);
+            let options = carried
+                .into_iter()
+                .flat_map(Record::column_options)
+                .cloned()
+                .collect();
+            let null = carried.map_or_else(|| null_value(&planned), |record| record.null);
+            let record = self.new_record(function, title, options, range, null);
             self.records[record].field = field_of(&planned);
             return Some((planned, record));
         };
@@ -172,6 +194,12 @@ impl Pass<'_> {
                 .help("set it on the channel of the mark in the function's body");
                 ok = false;
             } else if option.name == "title" {
+                if given.any_column_refs() || given.contains_outer() {
+                    self.report(at, "An argument title cannot depend on individual rows")
+                        .help("Use a string literal or an expression over a scalar variable, such as title => UPPER(heading).");
+                    ok = false;
+                    continue;
+                }
                 title = Some(given.clone());
             } else {
                 carried.push(RecordOption {
@@ -198,10 +226,10 @@ impl Pass<'_> {
         // over its own, and it gives the rest of its title and of a column's options.
         let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
             .map(|index| self.records[index].clone());
-        let title = match title.or_else(|| carried_record.as_ref()?.title.clone()) {
-            Some(title) => title,
-            None => self.default_title(node, channel.name, &value),
-        };
+        let title = title.map_or_else(
+            || self.inherited_title(carried_record.as_ref(), node, channel.name, &value),
+            Title::Value,
+        );
         let under: Vec<_> = (carried_record.iter())
             .flat_map(Record::column_options)
             .filter(|option| !carried.iter().any(|own| own.name == option.name))
@@ -212,7 +240,7 @@ impl Pass<'_> {
             .as_ref()
             .and_then(|carried| carried.field.clone())
             .or_else(|| field_of(&value));
-        let record = self.new_record(function, Some(title), carried, range, null);
+        let record = self.new_record(function, title, carried, range, null);
         self.records[record].field = field;
         Some((value, record))
     }
@@ -288,17 +316,47 @@ impl Pass<'_> {
         ))
     }
 
+    fn inherited_title(
+        &self,
+        carried: Option<&Record>,
+        node: &ast::Expr,
+        channel: &str,
+        value: &Expr,
+    ) -> Title {
+        match carried.map(|record| &record.title) {
+            None | Some(Title::Inherit) => self
+                .default_title(node, channel, value)
+                .map_or(Title::Absent, Title::Value),
+            Some(title) => title.clone(),
+        }
+    }
+
     /// The title of a channel that shows the value `value` of the syntax `node`, inside the
     /// channel function `channel` when it has one, as the lifting names a channel's column: a
-    /// column by its name, and another value by its text. A literal, which a mark's channel draws
-    /// without a title, takes the empty title, which hides the title of the body's text.
-    fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Expr {
+    /// column by its name, another expression by its text, and no title for a literal.
+    fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Option<Expr> {
         // A worded call, and a worded call in the argument that titles a call, as
         // `stack(SUM(v))`.
         let mut titled = lifting::channel_node(node, channel);
+        // A constant or target can also be forwarded to a row parameter.
+        if self.bodies == 0 && !matches!(value, Expr::Column(_)) {
+            if let (Some(instance), Some((name, _))) = (
+                self.instance,
+                super::selection::single_name(&super::selection_set::unparen(titled.clone())?),
+            ) {
+                let component = self.instances[instance].definition.as_ref()?;
+                if let Some(i) = component
+                    .params
+                    .iter()
+                    .position(|p| !p.row && p.name.eq_ignore_ascii_case(&name))
+                {
+                    return self.bindings[instance].as_ref()?.titles[i].clone();
+                }
+            }
+        }
         loop {
             if let Some(title) = self.worded_title(&titled) {
-                return Expr::Literal(ScalarValue::from(title), None);
+                return Some(Expr::Literal(ScalarValue::from(title), None));
             }
             match &titled {
                 ast::Expr::CallExpr(call) => match self.titling_argument(call) {
@@ -313,17 +371,17 @@ impl Pass<'_> {
             literal = &cast.expr;
         }
         let title = match value {
-            _ if matches!(literal, Expr::Literal(..)) => String::new(),
+            _ if matches!(literal, Expr::Literal(..)) => return None,
             Expr::Column(column) => column.name.clone(),
             _ => lifting::channel_title(node, channel, &|call| self.titling_argument(call)),
         };
-        Expr::Literal(ScalarValue::from(title), None)
+        Some(Expr::Literal(ScalarValue::from(title), None))
     }
 
     fn new_record(
         &mut self,
         function: &str,
-        title: Option<Expr>,
+        title: Title,
         options: Vec<RecordOption>,
         range: TextRange,
         null: bool,
@@ -387,8 +445,7 @@ impl Pass<'_> {
     /// The record of a parameter that a call of `function` at `range` leaves out with a `NULL`
     /// default, which leaves unset each mark channel that shows the parameter.
     pub(super) fn null_record(&mut self, function: &str, range: TextRange) -> usize {
-        let title = Expr::Literal(ScalarValue::from(""), None);
-        self.new_record(function, Some(title), Vec::new(), range, true)
+        self.new_record(function, Title::Absent, Vec::new(), range, true)
     }
 
     /// The options of the column `name`, planned from `description` and `channel`, the syntax of
@@ -459,7 +516,13 @@ impl Pass<'_> {
                 origin: Origin::Column,
             })
             .collect();
-        Some(self.new_record(&options.name, options.title.clone(), carried, range, false))
+        Some(self.new_record(
+            &options.name,
+            options.title.clone().map_or(Title::Inherit, Title::Value),
+            carried,
+            range,
+            false,
+        ))
     }
 
     /// The record of a column whose own options are `own`, read at `range`, over `carried`, the
@@ -475,7 +538,11 @@ impl Pass<'_> {
             return carried;
         }
         let merged = own.clone().over(self.carried_options(carried));
-        self.column_record(Some(&merged), range)
+        let index = self.column_record(Some(&merged), range)?;
+        if own.title.is_none() && carried.is_some_and(|i| self.records[i].title == Title::Absent) {
+            self.records[index].title = Title::Absent;
+        }
+        Some(index)
     }
 
     /// The options that a definition stores for `col`, a column of the query of a view or a
@@ -494,7 +561,7 @@ impl Pass<'_> {
     fn carried_options(&self, record: Option<usize>) -> ColumnOptions {
         let record = record.map(|index| &self.records[index]);
         ColumnOptions {
-            title: record.and_then(|record| record.title.clone()),
+            title: record.and_then(Record::title_value),
             options: (record.iter())
                 .flat_map(|record| record.column_options())
                 .map(|option| (option.name, option.value.clone()))
@@ -557,8 +624,9 @@ impl Pass<'_> {
                     Worded::Unclear => None,
                     Worded::Words(words) => {
                         let title = match &record.title {
-                            Some(title) => title_text(title),
-                            None => self.text_title(&argument),
+                            Title::Value(title) => title_text(title),
+                            Title::Inherit => self.text_title(&argument),
+                            Title::Absent => None,
                         };
                         title.map(|title| format!("{words} {title}"))
                     }
@@ -571,7 +639,9 @@ impl Pass<'_> {
                     false => (Vec::new(), Vec::new()),
                 };
                 self.records.push(Record {
-                    title: title.map(|title| Expr::Literal(ScalarValue::from(title), None)),
+                    title: title.map_or(Title::Inherit, |title| {
+                        Title::Value(Expr::Literal(ScalarValue::from(title), None))
+                    }),
                     options,
                     taken: false,
                     misfits: Vec::new(),
@@ -663,8 +733,14 @@ impl Pass<'_> {
         if record.null && !title_only {
             return (Expr::Literal(ScalarValue::Null, None), None);
         }
-        if let Some(title) = record.title {
-            options[title_at].get_or_insert(title);
+        match record.title {
+            Title::Inherit => {}
+            Title::Absent => {
+                options[title_at].get_or_insert_with(|| Expr::Literal(ScalarValue::from(""), None));
+            }
+            Title::Value(title) => {
+                options[title_at].get_or_insert(title);
+            }
         }
         // A select tool in the body tests the caller's column, which the rows of the body name
         // by the parameter.

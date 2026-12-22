@@ -1764,3 +1764,19 @@ fn alias_arguments_and_braces_have_distinct_completions() {
         assert!(labels(&items, CompletionKind::Field).is_empty());
     }
 }
+
+#[test]
+fn argument_title_completes_only_the_enclosing_formals() {
+    assert!(item(&complete("FROM penguins |> SELECT $0").0, "ARGUMENT_TITLE").is_none());
+    let (inside, _) = complete(
+        "CREATE COMPONENT badge(INOUT target BOOL) BEGIN
+        FROM one_row |> SELECT $0 AS chart; END;",
+    );
+    assert!(item(&inside, "ARGUMENT_TITLE").is_some());
+    let (choices, _) = complete("CREATE COMPONENT badge(INOUT target BOOL, measure FLOAT64, label STRING NOT AGGREGATE) BEGIN
+        FROM penguins |> SELECT text_box(ARGUMENT_TITLE($0)) AS chart; END;");
+    assert_eq!(choices.items.len(), 3, "{:?}", choices.items);
+    for name in ["target", "measure", "label"] {
+        assert!(item(&choices, name).is_some());
+    }
+}

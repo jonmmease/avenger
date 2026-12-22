@@ -788,6 +788,27 @@ FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL
 - In a stylesheet, the element `component` is the instance of a `CREATE COMPONENT` and `tool` is the instance of a `CREATE TOOL`, whose id is the instance's id: `component#apples mark#button` selects the mark `button` of the component instance `apples`, `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`, and `#button` selects the mark `button` of every instance.
 - In the script, `exclude => 'mass'` skips every selection writer of the instance `mass`, and `exclude => 'mass.bars'` skips one of them. In the body, `exclude => 'bars'` names the instance's own mark.
 
+#### Reading an argument title
+
+`ARGUMENT_TITLE(parameter)` returns a nullable `STRING` in the body or view of a SQL component or tool. Write a single formal parameter name without `&`, even for a target. Lookup is case-insensitive and uses the enclosing declaration, so a column of the same name cannot hide the parameter.
+
+```sql
+CREATE COMPONENT caption(v ANY TYPE, label STRING DEFAULT NULL NOT AGGREGATE)
+BEGIN
+    FROM one_row
+    |> SELECT text_box(COALESCE(label, ARGUMENT_TITLE(v), 'Untitled')) AS chart;
+END;
+
+FROM UNNEST([1, 2, 3]) AS mass
+|> AGGREGATE caption(x(mass, title => 'Mass (g)')) AS chart
+```
+
+The caption displays **Mass (g)**. Row arguments use the same title as a mark channel. An explicit channel title wins over a column title, then the usual column name or expression wording applies. A title can depend on a scalar variable, as in `title => UPPER(heading)`. It cannot depend on individual input rows. The result is an ordinary string. Use plain text rendering for names.
+
+- A variable or selection passed as `&show_grid` gives `'show_grid'`, even while its value is NULL. If a wrapper passes `&enabled` to another wrapper which passes `&target` to a child, the child still sees `'show_grid'`. A private variable keeps its local name.
+- A variable passed to a `NOT AGGREGATE` parameter also supplies its name. Forwarding that parameter as `n`, `(n)` or `x((n))` preserves the name. Literals, NULL, omitted defaults and omitted `OUT` targets give SQL NULL. An explicit empty title stays empty. For a label override, `COALESCE(label, ARGUMENT_TITLE(target))` preserves `label => ''`.
+- Reading the title alone does not read or set a target, consume scale or axis options, or require `FROM GROUP ROWS`. A component with a row parameter still belongs in `AGGREGATE`. Ordinary functions cannot inspect the arguments of a surrounding component.
+
 #### Reading the rows of a component or tool
 
 `FROM GROUP ROWS` sees the rows that reach the calling `AGGREGATE` after filtering. Each row contains only the row arguments under their parameter names, with the declared conversions applied. A grouped call has a separate input and private state for each panel. A caller can leave an existing panel empty. Use ordinary SQL empty-input rules, for example `COUNT(*)` gives zero. Keep scalar outputs private when a grouped call would give the same variable multiple writers.

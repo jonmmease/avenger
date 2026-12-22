@@ -1,5 +1,5 @@
 //! Component state executes before the caller. Defer planning until its aggregate
-//! supplies typed rows, then restore statement order before dependency analysis.
+//! supplies typed rows or argument titles, then restore statement order before dependency analysis.
 use super::{
     component::Entry,
     rows::{Col, Rows},
@@ -43,14 +43,24 @@ pub(super) fn source(pass: &Pass<'_>, node: &SyntaxNode) -> Option<SyntaxNode> {
         .find(|n| n.kind() == SyntaxKind::GROUP_ROWS_SOURCE && local(n) && pass.selected(node, n))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitFor {
+    ProjectedRows,
+    StateTitles,
+    ChildArguments,
+}
+
+#[derive(Clone)]
+struct Deferred {
+    reason: WaitFor,
+    entries: Vec<(usize, Entry)>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Inputs {
     scopes: Vec<super::OperatorScope>,
     heads: HashMap<usize, usize>,
-    pending: HashMap<usize, Vec<(usize, Entry)>>,
-    // Descendant calls need the parent view's bound types, even if
-    // no state statement needs a projection of the caller's rows.
-    children: HashMap<usize, Vec<(usize, Entry)>>,
+    deferred: HashMap<usize, Deferred>,
     // Ancestors forwarding their input also need a standalone projection.
     project: HashSet<usize>,
     rows: HashMap<usize, Rows>,
@@ -62,49 +72,58 @@ pub(super) struct Inputs {
 impl Pass<'_> {
     pub(super) fn await_input(&mut self, instance: usize) {
         self.inputs.heads.insert(instance, self.statement);
-        if self.instances[instance]
-            .definition
-            .as_ref()
-            .is_some_and(|d| !d.state_rows && d.needs_row_types())
-        {
-            self.inputs.children.entry(instance).or_default();
-        }
-        if self.instances[instance]
-            .definition
-            .as_ref()
-            .is_some_and(|d| d.state_rows)
-        {
-            self.inputs.pending.entry(instance).or_default();
+        let Some(definition) = &self.instances[instance].definition else {
+            return;
+        };
+        let reason = if definition.state_rows {
             let mut next = Some(instance);
             while let Some(i) = next {
                 self.inputs.project.insert(i);
                 next = self.instances[i].parent;
             }
-        }
+            WaitFor::ProjectedRows
+        } else if definition.waits_for_arguments() {
+            // Titles need the caller's bindings, but never a projection of its rows.
+            let view = definition.view().map(|v| v.range());
+            if definition
+                .row_titles()
+                .any(|at| view.is_none_or(|v| !v.contains_range(at)))
+            {
+                WaitFor::StateTitles
+            } else {
+                WaitFor::ChildArguments
+            }
+        } else {
+            return;
+        };
+        self.inputs.deferred.insert(
+            instance,
+            Deferred {
+                reason,
+                entries: Vec::new(),
+            },
+        );
     }
 
     pub(super) fn defer_entry(&mut self, index: usize, entry: &Entry) -> bool {
-        let mut child = entry.instance();
-        let mut next = child;
+        let mut child: Option<usize> = None;
+        let mut next = entry.instance();
         while let Some(i) = next {
-            if let Some(queue) = self.inputs.pending.get_mut(&i) {
-                queue.push((index, entry.clone()));
-                return true;
-            }
-            // Independent children must register their row projections and
-            // event targets before planning the caller. Defer only the subtree
-            // whose call actually reads one of the missing types.
-            if let Some(index_of_child) = child.filter(|c| *c != i) {
-                if let Some(queue) = self.inputs.children.get_mut(&i) {
-                    let call = &self.instances[index_of_child].call;
-                    if self.instances[i]
-                        .definition
-                        .as_ref()
-                        .is_some_and(|d| d.child_needs_row_types(call))
-                    {
-                        queue.push((index, entry.clone()));
-                        return true;
-                    }
+            if let Some(queue) = self.inputs.deferred.get_mut(&i) {
+                // Independent children must register their projections and event
+                // targets before planning the caller.
+                let wait = match queue.reason {
+                    WaitFor::ProjectedRows | WaitFor::StateTitles => true,
+                    WaitFor::ChildArguments => match (&self.instances[i].definition, child) {
+                        (Some(definition), Some(c)) => {
+                            definition.child_waits_for_arguments(&self.instances[c].call)
+                        }
+                        _ => false,
+                    },
+                };
+                if wait {
+                    queue.entries.push((index, entry.clone()));
+                    return true;
                 }
             }
             child = Some(i);
@@ -113,9 +132,9 @@ impl Pass<'_> {
         false
     }
 
-    pub(super) fn resume_children(&mut self, instance: usize) {
-        if let Some(entries) = self.inputs.children.remove(&instance) {
-            self.resume_body(entries);
+    pub(super) fn resume_deferred(&mut self, instance: usize) {
+        if let Some(queue) = self.inputs.deferred.remove(&instance) {
+            self.resume_body(queue.entries);
         }
     }
 
@@ -162,9 +181,7 @@ impl Pass<'_> {
         self.inputs
             .rows
             .insert(instance, Rows::new(plan, cols, Vec::new()));
-        if let Some(entries) = self.inputs.pending.remove(&instance) {
-            self.resume_body(entries);
-        }
+        self.resume_deferred(instance);
         Some(())
     }
 
