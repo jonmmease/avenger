@@ -264,6 +264,28 @@ impl WidgetCall {
         Ok(())
     }
 
+    /// Finish an editor whose value comes from the query. There is no variable
+    /// to initialize or domain to fit, but its ordinary display options apply.
+    pub fn controlled(self, value: String, syntaxes: FormatSyntaxes) -> Result<Chart, ChartError> {
+        if self.target.is_some() || !self.outputs.is_empty() {
+            return Err(ChartError::invalid(
+                "",
+                "a controlled field cannot bind variables",
+            ));
+        }
+        let mut builder = self.options.widget;
+        let KindBuilder::TextInput(input) = self.options.kind else {
+            return Err(ChartError::invalid(
+                "",
+                "only a text input takes a controlled value",
+            ));
+        };
+        let mut input = builder.parts.embed("text_input", input);
+        input.value = Some(value);
+        builder.message.kind = Some(widget::Kind::TextInput(input));
+        syntaxes.builder(proto::WidgetNode::new(builder)).build()
+    }
+
     /// Validate the variable and domain and build a template for this call.
     pub fn bind(self, syntaxes: FormatSyntaxes) -> Result<WidgetTemplate, ArgError> {
         let name = self.function.name;

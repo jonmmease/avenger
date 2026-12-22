@@ -680,7 +680,9 @@ async fn a_new_chart_keeps_the_value_of_a_variable_that_it_still_declares() {
     assert_eq!(shown(&app, "origin"), WidgetValue::Item(None));
 
     let mut widgets = variable_widgets();
-    widgets.push(Widget::text_input(TextInputWidget::new("query")));
+    widgets.push(Widget::text_input(
+        TextInputWidget::builder().variable("query"),
+    ));
     let mut values = variable_values();
     values.push(Variable::new("query", "cars"));
     updates.send(ChartUpdate::new(leaves(widgets, values)));
@@ -1021,7 +1023,8 @@ fn keypress(key: NamedKey) -> WindowEvent {
 
 fn guess_chart(prefix: bool) -> Chart {
     let field = Widget::text_input(
-        TextInputWidget::new("guess")
+        TextInputWidget::builder()
+            .variable("guess")
             .update(TextInputUpdate::Submit)
             .clear_on_submit(true)
             .submissions("attempts")
@@ -1032,7 +1035,7 @@ fn guess_chart(prefix: bool) -> Chart {
     if prefix {
         widgets.insert(
             0,
-            Widget::text_input(TextInputWidget::new("other")).id("other"),
+            Widget::text_input(TextInputWidget::builder().variable("other")).id("other"),
         );
     }
     leaves(
@@ -1145,7 +1148,8 @@ async fn text_input_keeps_an_identical_draft_if_the_counter_overflows() {
 async fn text_input_clears_an_unchanged_draft_without_reporting_a_write() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
     let field = Widget::text_input(
-        TextInputWidget::new("guess")
+        TextInputWidget::builder()
+            .variable("guess")
             .update(TextInputUpdate::Submit)
             .clear_on_submit(true)
             .placeholder("Type"),
@@ -1163,7 +1167,11 @@ async fn text_input_clears_an_unchanged_draft_without_reporting_a_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_text_input_counts_enters_separately_from_edits() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
-    let field = Widget::text_input(TextInputWidget::new("guess").submissions("n"));
+    let field = Widget::text_input(
+        TextInputWidget::builder()
+            .variable("guess")
+            .submissions("n"),
+    );
     let chart = leaves(
         vec![field],
         vec![Variable::new("guess", ""), Variable::new("n", 0_i64)],
@@ -1217,7 +1225,8 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
     let chart = |counter: &str| {
         let field = Widget::text_input(
-            TextInputWidget::new("guess")
+            TextInputWidget::builder()
+                .variable("guess")
                 .update(TextInputUpdate::Submit)
                 .submissions(counter)
                 .placeholder("Type"),
@@ -1253,7 +1262,8 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
 fn seeded_chart(seed: &str) -> Chart {
     leaves(
         vec![Widget::text_input(
-            TextInputWidget::new("guess")
+            TextInputWidget::builder()
+                .variable("guess")
                 .update(TextInputUpdate::Submit)
                 .initial_text(seed)
                 .autofocus(true)
@@ -1380,7 +1390,8 @@ async fn autofocus_respects_a_focused_slider() {
         let mut fields = vec![stepper("level", "level")];
         if open {
             fields.push(
-                Widget::text_input(TextInputWidget::new("guess").autofocus(true)).id("editor"),
+                Widget::text_input(TextInputWidget::builder().variable("guess").autofocus(true))
+                    .id("editor"),
             );
         }
         leaves(
@@ -1410,7 +1421,8 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
     app.state_mut().set_host_focused(true);
     let field = |name: &str| {
         Widget::text_input(
-            TextInputWidget::new(name)
+            TextInputWidget::builder()
+                .variable(name)
                 .update(TextInputUpdate::Submit)
                 .initial_text(name)
                 .autofocus(true),
@@ -1431,11 +1443,13 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
 #[tokio::test(flavor = "multi_thread")]
 async fn autofocus_preserves_a_field_focused_while_the_editor_was_pending() {
     let make = |open: bool| {
-        let mut fields = vec![Widget::text_input(TextInputWidget::new("add")).id("add")];
+        let mut fields =
+            vec![Widget::text_input(TextInputWidget::builder().variable("add")).id("add")];
         if open {
             fields.insert(
                 0,
-                Widget::text_input(TextInputWidget::new("guess").autofocus(true)).id("editor"),
+                Widget::text_input(TextInputWidget::builder().variable("guess").autofocus(true))
+                    .id("editor"),
             );
         }
         leaves(
@@ -1550,4 +1564,131 @@ async fn removing_a_slider_settles_its_pending_keyboard_edit_once() {
     let changes = changes.lock().unwrap();
     assert_eq!(changes.iter().filter(|change| change.settled).count(), 1);
     assert!(!app.state().kept_keys().focused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn controlled_text_preserves_optimistic_edits_and_accepts_a_reset() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let field = |value: &str, revision: u64| {
+        Chart::builder(WidgetNode::new(
+            Widget::text_input(
+                TextInputWidget::builder()
+                    .value(value)
+                    .placeholder(format!("hint {revision}")),
+            )
+            .id("line"),
+        ))
+        .edit_revision(revision)
+        .build()
+        .unwrap()
+    };
+    let (mut app, updates, changes) = app(field("Start", 1000)).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    send(
+        &mut app,
+        [
+            keypress(Tab),
+            Paste("a".into()),
+            Paste("bc".into()),
+            keypress(Shift),
+            keypress(ArrowLeft),
+            key(Shift, ElementState::Released),
+        ],
+    )
+    .await;
+    let edits: Vec<_> = app
+        .state_mut()
+        .take_events()
+        .into_iter()
+        .filter(|e| e.ty == "input")
+        .collect();
+    assert_eq!(edits.len(), 2);
+    let (a, b) = (edits[0].edit_revision, edits[1].edit_revision);
+    assert!(b > a && a > 1000);
+    updates.send(field("a", a));
+    refresh_until(&mut app, |app| {
+        app.state().chart().message().edit_revision == a
+    })
+    .await;
+    assert_eq!(app.copy_text(), "c");
+    updates.send(field("abc", b));
+    refresh_until(&mut app, |app| {
+        app.state().chart().message().edit_revision == b
+    })
+    .await;
+    assert_eq!(app.copy_text(), "c");
+    updates.send(field("a", b + 1));
+    updates.send(field("abc", b));
+    refresh_until(&mut app, |app| {
+        app.state().chart().message().edit_revision == b + 1
+    })
+    .await;
+    send(&mut app, [keypress(Enter)]).await;
+    let rows = app.state_mut().take_events();
+    let submitted = rows.iter().find(|e| e.ty == "submit").unwrap();
+    let mut repeat = keypress(Enter);
+    if let WindowEvent::KeyboardInput(k) = &mut repeat {
+        k.repeat = true;
+    }
+    send(&mut app, [repeat]).await;
+    assert!(app
+        .state_mut()
+        .take_events()
+        .iter()
+        .all(|e| e.ty != "submit"));
+    assert!(submitted.edit_revision > b + 1);
+    assert_eq!(submitted.key_texts, [Some("a".into())]);
+    assert!(changes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_close_receipt_cannot_dismiss_a_later_opening() {
+    use avenger_eventstream::window::NamedKey::*;
+    let form = |receipt: &str| {
+        let panel = Layout::builder()
+            .classes(["popup-panel"])
+            .children([TextBox::new("Body")]);
+        Chart::builder(
+            Layout::builder()
+                .id("menu")
+                .interactive(true)
+                .role("popup")
+                .action(Action::builder().popup(true).close_session(receipt))
+                .children([NodeBuilder::from(TextBox::new("Show")), panel.into()]),
+        )
+        .build()
+        .unwrap()
+    };
+    let (mut app, updates, _) = app(form("")).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    send(
+        &mut app,
+        [
+            keypress(Tab),
+            keypress(Enter),
+            keypress(Escape),
+            keypress(Enter),
+        ],
+    )
+    .await;
+    let sessions: Vec<_> = app
+        .state_mut()
+        .take_events()
+        .into_iter()
+        .filter(|e| e.ty == "popup_open")
+        .map(|e| e.popup_session.unwrap())
+        .collect();
+    assert_eq!(sessions.len(), 2);
+    assert_ne!(sessions[0], sessions[1]);
+    updates.send(form("intermediate"));
+    let late = form(&sessions[0]);
+    updates.send(late.clone());
+    refresh_until(&mut app, |app| app.state().chart() == &late).await;
+    assert!(app.state().popup_bounds().is_some());
+    updates.send(form(&sessions[1]));
+    refresh_until(&mut app, |app| app.state().popup_bounds().is_none()).await;
+    let rows = app.state_mut().take_events();
+    assert_eq!(rows.iter().filter(|e| e.ty == "popup_close").count(), 1);
 }

@@ -144,9 +144,30 @@ fn dismiss(state: &mut ChartAppState, time: i64, restore: bool) {
         }
     }
 }
+/// An acknowledgement can arrive after the user has already dismissed
+/// this opening and started a new draft in the same form.
+pub(crate) fn acknowledge(state: &mut ChartAppState, time: i64) {
+    let Some(open) = &state.form.open else { return };
+    let tree = state.chart().tree();
+    let accepted = tree.boxes.iter().any(|item| {
+        let avenger_chart::proto::node::Node::Layout(layout) = item.node else {
+            return false;
+        };
+        layout
+            .action
+            .as_ref()
+            .and_then(|a| a.close_session.as_ref())
+            == Some(&open.ticket)
+            && item.action_owner(&tree).as_ref() == Some(&open.trigger)
+    });
+    if accepted {
+        dismiss(state, time, true);
+    }
+}
+
 fn activate(state: &mut ChartAppState, id: Instance, time: i64) {
     let Some(b) = action(state, &id) else { return };
-    if !b.action.is_some_and(|a| a.popup) {
+    if !b.action.as_ref().is_some_and(|a| a.popup) {
         state
             .capture
             .action(&id, types::ACTIVATE, state.form.session(), time);

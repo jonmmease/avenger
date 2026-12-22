@@ -203,7 +203,7 @@ message WidgetSummaryDomain {
 
 // A single-line string editor. The draft belongs to the mounted control.
 message TextInputWidget {
-  string variable = 1 [(avenger.chart.v1.required) = true];
+  string variable = 1;
   // Optional variable that counts Enter presses.
   optional string submissions = 2;
   // Plain text to show when the field is empty.
@@ -216,6 +216,8 @@ message TextInputWidget {
   optional string initial_text = 6;
   // Focus and select all when added to a focused chart with no focused widget. Defaults to false.
   optional bool autofocus = 7;
+  // SQL owns the text. Mutually exclusive with the variable and submission bindings.
+  optional string value = 8;
 }
 
 // When a text field publishes a value.

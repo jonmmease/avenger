@@ -608,7 +608,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         Function::scalar(name, summary(spec.doc))
             .family(Family::Component)
             .note(
-                "The native editor handles keyboard input. Size its component with CSS or item().",
+                "Use &target for direct binding or value for a SQL-owned draft. Size the editor with CSS or item().",
             )
     } else {
         Function::aggregate(name, summary(spec.doc))
@@ -635,7 +635,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         ..arg(
             TARGET,
             Accept::Value(if editor { Ty::String } else { Ty::Any }),
-            true,
+            !editor,
         )
     };
     let mut args = vec![target];
@@ -678,6 +678,14 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             ..arg(param.name, accept, false)
         });
     }
+    let value_index = args.len();
+    if editor {
+        function = function.param("value", "Single-line STRING displayed instead of a variable binding. Listen for input and submit with keys.<id>.text.");
+        args.push(FormArg {
+            named_only: true,
+            ..arg("value", Accept::Value(Ty::String), false)
+        });
+    }
     let signature = Signature {
         args,
         result: Ty::Chart,
@@ -690,10 +698,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             .then(|| call.value(1 + spec.outputs().len()))
             .flatten()
             .filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
-        let Some(Target { name: variable, value }) = call.value(0).and_then(target_of) else {
-            return Err(call.error_at(0, format!("{name} requires a variable target")));
-        };
-        let declared = &call.type_of(&value)?;
         // An option is a constant, which the rows don't give.
         for (index, param) in params.iter().enumerate() {
             let reads = (call.value(index + spec.options_start()))
@@ -735,11 +739,25 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 }
             }
         }
-        if spec.kind == WidgetKind::TextInput {
-            if spec.kind.domain_type(declared).is_none() {
-                return Err(
-                    call.error_at(0, "text_input requires a STRING variable with a DEFAULT")
-                );
+        if editor {
+            let controlled = call.value(value_index);
+            if call.value(0).is_some() == controlled.is_some() {
+                return Err(call.error_at(0, "text_input requires exactly one of &target or value"));
+            }
+            if let Some(text) = controlled {
+                if text.any_column_refs() {
+                    return Err(call.error_at(value_index, "value of text_input cannot read the rows"));
+                }
+                if call.value(1).is_some() || given("initial_text").is_some() || given("clear_on_submit").is_some() {
+                    return Err(call.error_at(value_index, "value cannot be combined with submissions, initial_text or clear_on_submit"));
+                }
+            } else {
+                let Some(target) = call.value(0).and_then(target_of) else {
+                    return Err(call.error_at(0, "text_input requires a variable target"));
+                };
+                if spec.kind.domain_type(&call.type_of(&target.value)?).is_none() {
+                    return Err(call.error_at(0, "text_input requires a STRING variable with a DEFAULT"));
+                }
             }
             let mode = match given("update") {
                 None => Some("input"),
@@ -748,6 +766,9 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 }
                 Some(_) => None,
             };
+            if controlled.is_some() && mode == Some("submit") {
+                return Err(call.error_at(at("update"), "value cannot be combined with update => 'submit'"));
+            }
             if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
                 return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
             }
@@ -770,8 +791,9 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             }
             // Placement, classes and the public id live on the enclosing component.
             let mut args = vec![
-                call.arg(0),
+                call.value(0).cloned().unwrap_or_else(null),
                 call.value(1).cloned().unwrap_or_else(null),
+                controlled.cloned().unwrap_or_else(null),
             ];
             args.extend(spec.params.iter().map(|p| match p.name {
                 "classes" | "id" | "orient" | "width" => null(),
@@ -779,6 +801,10 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             }));
             return Ok(Planned::Scalar(crate::functions::text_input::udf().call(args)));
         }
+        let Some(Target { name: variable, value }) = call.value(0).and_then(target_of) else {
+            return Err(call.error_at(0, format!("{name} requires a variable target")));
+        };
+        let declared = &call.type_of(&value)?;
         let listed = given("domain")
             .and_then(|domain| call.type_of(domain).ok())
             .and_then(|ty| match ty {
@@ -1241,6 +1267,14 @@ fn action(popup: bool) -> Function {
             named_only: true,
             ..arg("mode", Accept::Value(Ty::String), false)
         });
+        f = f.param(
+            "close_session",
+            "Dismiss a form when this STRING matches its popup_open event's popup_session.",
+        );
+        args.push(FormArg {
+            named_only: true,
+            ..arg("close_session", Accept::Value(Ty::String), false)
+        });
     }
     f = f
         .param("id", "Local name in events.")
@@ -1259,6 +1293,11 @@ fn action(popup: bool) -> Function {
             vars: Vec::new(),
         },
         move |call| {
+            if popup && call.value(3).is_some()
+                && matches!(call.value(2), Some(Expr::Literal(s, _)) if s.try_as_str().flatten() == Some("select"))
+            {
+                return Err(call.error_at(3, "close_session requires a form popup"));
+            }
             Ok(udf.call(
                 call.values()
                     .into_iter()

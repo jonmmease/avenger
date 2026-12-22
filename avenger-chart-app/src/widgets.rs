@@ -18,6 +18,7 @@ pub(crate) struct WidgetControls {
     unsettled: Option<String>,
     drag_start: Option<(String, arrow::array::ArrayRef)>,
     editors: crate::updates::Editors,
+    drafts: std::collections::HashMap<String, (u64, String)>,
     pub(crate) pending: Option<crate::updates::Editors>,
 }
 
@@ -45,6 +46,11 @@ impl WidgetControls {
                 .as_ref()
                 .is_some_and(|old| old.generation(id) != self.editors.generation(id))
         };
+        self.drafts.retain(|id, (revision, _)| {
+            !appeared(id)
+                && widgets.iter().any(|w| &w.id == id)
+                && *revision > self.editors.revision()
+        });
         let unchanged = self.widgets.len() == widgets.len()
             && self.widgets.iter().zip(&widgets).all(|(a, b)| {
                 a.id == b.id
@@ -107,6 +113,16 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
         },
         move |state: &mut ChartAppState, value| state.write_widget(index, value, true),
     );
+    let control = match control {
+        Control::TextInput(input, _) if widget.editor.is_some() => Control::TextInput(
+            input,
+            Some(Box::new(move |state: &ChartAppState| {
+                let line = state.widgets()[index].editor.expect("mounted editor");
+                state.interaction.editor(line)
+            })),
+        ),
+        other => other,
+    };
     let Some(name) = widget.variable() else {
         return control;
     };
@@ -130,13 +146,6 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
         Rebuild::none()
     };
     match control {
-        Control::TextInput(input, _) if widget.editor.is_some() => Control::TextInput(
-            input,
-            Some(Box::new(move |state: &ChartAppState| {
-                let line = state.widgets()[index].editor.expect("mounted editor");
-                state.interaction.editor(line)
-            })),
-        ),
         Control::Slider(slider) => Control::Slider(slider.drag_restore(save, restore)),
         Control::Range(slider) => Control::Range(slider.drag_restore(save, restore)),
         other => other,
@@ -150,6 +159,7 @@ impl ChartAppState {
         // Resolve the old index before replacing the list.
         let previous = self.keyboard.as_ref().and_then(|f| f.owner(self)).cloned();
         let old_editors = self.controls.set(widgets, &mut self.keyboard);
+        self.capture.observe_edit(self.controls.editors.revision());
         let stops = crate::focus::stops(self);
         let next = self.keyboard.clone().filter(|focus| {
             let Some(next) = stops.iter().find(|s| s.focus.same(focus)) else {
@@ -216,7 +226,11 @@ impl ChartAppState {
 
     /// The value of the widget `index`, from its variable, or the chart's modes.
     fn widget_value(&self, index: usize) -> WidgetValue {
-        self.evaluator.widget_value(&self.controls.widgets[index])
+        let widget = &self.controls.widgets[index];
+        if let Some((_, text)) = self.controls.drafts.get(&widget.id) {
+            return WidgetValue::Text(text.clone());
+        }
+        self.evaluator.widget_value(widget)
     }
 
     /// Update variables or modes and report whether the gesture has settled.
@@ -229,6 +243,31 @@ impl ChartAppState {
                 .current_editor(&widget.id, &self.controls.editors)
         {
             return None;
+        }
+        if widget.target == avenger_chart_eval::WidgetTarget::Controlled {
+            use avenger_chart::events::{types, Event};
+            let (ty, text, edit_revision) = match value {
+                WidgetValue::Text(text) => {
+                    let revision = self.capture.next_edit();
+                    self.controls
+                        .drafts
+                        .insert(widget.id, (revision, text.clone()));
+                    (types::INPUT, text, revision)
+                }
+                WidgetValue::Submit(text) => (types::SUBMIT, text, self.capture.next_edit()),
+                _ => return None,
+            };
+            self.capture.edits.push(Event {
+                ty: ty.into(),
+                mark_id: Some(widget.occurrence.id),
+                panel: widget.occurrence.panel,
+                key_texts: vec![Some(text)],
+                popup_session: widget.in_panel.then(|| self.form.session()).flatten(),
+                tool_recipients: Some(vec![]),
+                edit_revision,
+                ..Default::default()
+            });
+            return Some(Rebuild::none());
         }
         let on = |state: &Self| -> Vec<String> {
             state.modes().into_iter().map(str::to_string).collect()

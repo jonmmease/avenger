@@ -71,6 +71,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                     state.install(*update).map_err(app_error)?;
                     // A widget-only build can install the chart before its next layout.
                     state.controls.pending = Some(editors);
+                    crate::surface::acknowledge(state, scenes.time());
                 }
                 Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
                 Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),

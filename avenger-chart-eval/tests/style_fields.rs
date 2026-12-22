@@ -41,6 +41,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "height",
             "modes",
             "variables",
+            "edit_revision",
         ],
     ),
     ("Fragment", &["version", "type", "message", "values"]),
@@ -72,6 +73,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "clear_on_submit",
             "initial_text",
             "autofocus",
+            "value",
         ],
     ),
     ("Variable", &["name", "initial"]),
@@ -147,7 +149,10 @@ const CONTENT: &[(&str, &[&str])] = &[
             "listbox",
         ],
     ),
-    ("Action", &["popup", "disabled", "select_mode"]),
+    (
+        "Action",
+        &["popup", "disabled", "select_mode", "close_session"],
+    ),
     (
         "ListBox",
         &[

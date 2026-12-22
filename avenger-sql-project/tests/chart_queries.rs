@@ -9892,3 +9892,109 @@ FROM UNNEST([1,2]) AS v |> EXTEND v AS k
         assert_eq!(labels, ["Count 1", "Count 0"]);
     }
 }
+
+#[tokio::test]
+async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(CHART, include_str!("../../examples/popups/title.av.sql"))
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        let row = |kind: &str, part: &str, session: &str, text: Option<&str>| Event {
+            ty: kind.into(),
+            mark_id: Some(format!("editor.{part}")),
+            popup_session: Some(session.into()),
+            key_texts: text.into_iter().map(|s| Some(s.to_owned())).collect(),
+            edit_revision: if text.is_some() { 42 } else { 0 },
+            tool_recipients: Some(vec![]),
+            ..Default::default()
+        };
+        let open = |s| row(types::POPUP_OPEN, "menu", s, None);
+        let apply = |s| row(types::ACTIVATE, "apply", s, None);
+        let edit = |s, line| row(types::INPUT, "field", s, Some(line));
+        let close = |s| row(types::POPUP_CLOSE, "menu", s, None);
+        deliver_input(&graph, frame(&[open("A"), edit("A", "   "), apply("A")]))
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "caption").to_string(), "Orders");
+        assert_eq!(scheduled(&graph, "editor.active").to_string(), "A");
+        deliver_input(
+            &graph,
+            frame(&[
+                edit("A", "  Net  "),
+                apply("A"),
+                row(types::ACTIVATE, "clear", "A", None),
+                close("A"),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "caption").to_string(), "Net");
+        assert_eq!(scheduled(&graph, "editor.finished").to_string(), "A");
+        let mut output = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let batches = output.remove(0);
+        let mut bytes = chart_bytes(&batches);
+        avenger_chart::results::attach_edit_revision(&batches[0], &mut bytes);
+        let web = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let native =
+            avenger_chart::results::QueryResult::new(batches[0].schema(), batches).unwrap();
+        assert_eq!(native.chart(0, 0), Some(&web));
+        assert_eq!(web.message().edit_revision, 42);
+        assert!(web.variables().is_empty());
+        deliver_input(
+            &graph,
+            frame(&[open("B"), edit("B", "Discard"), apply("A"), close("A")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "editor.active").to_string(), "B");
+        deliver_input(
+            &graph,
+            frame(&[row(types::ACTIVATE, "cancel", "B", None), open("C")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "editor.draft").to_string(), "Net");
+        deliver_input(&graph, frame(&[apply("C")])).await.unwrap();
+        assert_eq!(scheduled(&graph, "editor.finished").to_string(), "C");
+    }
+}
+
+#[tokio::test]
+async fn hsv_color_conversions_survive_baking() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "DECLARE swatch STRING;
+        SET swatch = (FROM NEW_EVENTS(avenger.events)
+          |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1
+          |> EXTEND COLOR_TO_HSV(mark_id) AS c
+          |> SELECT CONCAT(COLOR_HEX(mark_id), '/', COLOR_FROM_HSV(c.h,c.s,c.v,c.a)));
+        FROM one_row |> SELECT text_box(swatch) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (name, expected) in [
+            ("blue", Some("#0000ff/#0000ff")),
+            ("#abc8", Some("#aabbcc88/#aabbcc88")),
+            ("bad!", None),
+        ] {
+            deliver_input(
+                &graph,
+                frame(&[Event {
+                    ty: types::ACTIVATE.into(),
+                    mark_id: Some(name.into()),
+                    ..Default::default()
+                }]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(scheduled(&graph, "swatch").try_as_str().flatten(), expected);
+        }
+    }
+}

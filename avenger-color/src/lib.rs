@@ -1,5 +1,6 @@
 pub mod contrast;
 pub mod convert;
+pub mod hsv;
 pub mod interpolate;
 pub mod mix;
 pub mod model;

@@ -378,7 +378,9 @@ impl RunInputs {
                 let batch = batches.iter().find(|batch| batch.num_rows() > 0)?;
                 let schema = batch.schema();
                 let column = (schema.fields().iter()).position(|field| is_chart_field(field))?;
-                chart_bytes(batch.column(column).as_ref())
+                let mut bytes = chart_bytes(batch.column(column).as_ref())?;
+                avenger_chart::results::attach_edit_revision(batch, &mut bytes);
+                Some(bytes)
             })
             .collect();
         Ok(PageRun {

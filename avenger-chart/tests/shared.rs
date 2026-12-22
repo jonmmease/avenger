@@ -1297,7 +1297,7 @@ mod panels {
 
     /// A text input of the variable `name`, in a leaf.
     fn leaf(name: &str) -> NodeBuilder {
-        let widget = Widget::text_input(TextInputWidget::new(name));
+        let widget = Widget::text_input(TextInputWidget::builder().variable(name));
         NodeBuilder::from(WidgetNode::new(widget))
     }
 

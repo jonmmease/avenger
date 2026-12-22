@@ -57,13 +57,13 @@ impl ScalarUDFImpl for ActionView {
         let [children @ .., id, disabled] = arrays.as_slice() else {
             return plan_err!("expected action arguments");
         };
-        let (children, mode) = if self.popup {
-            let Some((mode, children)) = children.split_last() else {
-                return plan_err!("missing popup mode");
+        let (children, mode, receipt) = if self.popup {
+            let [children @ .., mode, receipt] = children else {
+                return plan_err!("missing popup options");
             };
-            (children, Some(mode))
+            (children, Some(mode), Some(receipt))
         } else {
-            (children, None)
+            (children, None, None)
         };
         let mut rows = vec![Vec::new(); n];
         for child in children {
@@ -105,6 +105,16 @@ impl ScalarUDFImpl for ActionView {
                         .into(),
                 );
             }
+            let mut action = Action::builder()
+                .popup(self.popup)
+                .disabled(disabled)
+                .select_mode(select);
+            if let Some(receipt) = receipt {
+                let value = ScalarValue::try_from_array(receipt, i)?;
+                if let Some(s) = value.try_as_str().flatten() {
+                    action = action.close_session(s);
+                }
+            }
             let layout = Layout::builder()
                 .classes([if select {
                     "popup-select"
@@ -116,12 +126,7 @@ impl ScalarUDFImpl for ActionView {
                 .id(name)
                 .interactive(true)
                 .role(if self.popup { "popup" } else { "button" })
-                .action(
-                    Action::builder()
-                        .popup(self.popup)
-                        .disabled(disabled)
-                        .select_mode(select),
-                )
+                .action(action)
                 .children(children);
             let bytes = Chart::builder(layout)
                 .build()

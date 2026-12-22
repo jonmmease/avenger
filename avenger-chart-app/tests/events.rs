@@ -1829,7 +1829,7 @@ async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
     use avenger_color::ColorOrGradient::Color;
     use avenger_scenegraph::marks::mark::SceneMark;
     use ElementState::*;
-    let line = Widget::text_input(TextInputWidget::new("value")).id("line");
+    let line = Widget::text_input(TextInputWidget::builder().variable("value")).id("line");
     let frame = Layout::builder()
         .id("editor")
         .flex_direction(FlexDirection::Column)

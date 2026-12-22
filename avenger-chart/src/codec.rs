@@ -94,6 +94,7 @@ impl Chart {
             padding_left: message.padding_left.take(),
             modes: std::mem::take(&mut message.modes),
             variables: std::mem::take(&mut message.variables),
+            edit_revision: message.edit_revision,
             ..Default::default()
         };
 

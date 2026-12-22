@@ -170,6 +170,8 @@ message Chart {
   // The variables of the chart, keyed by name, which its widgets set and its host reads, as
   // `Variable` describes. Empty, the chart has no variables.
   repeated Variable variables = 15;
+  // Latest controlled edit processed by the graph that delivered this view.
+  uint64 edit_revision = 16;
 }
 
 // A message of the format outside a chart, with the values that its references refer to: the
@@ -649,6 +651,8 @@ message Action {
   bool popup = 1;
   bool disabled = 2;
   bool select_mode = 3;
+  // A form closes only when this matches its current opening.
+  optional string close_session = 4;
 }
 
 message ListOption {

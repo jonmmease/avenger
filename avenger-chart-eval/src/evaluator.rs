@@ -1737,7 +1737,7 @@ impl ChartEvaluator {
                 self.set_mode(mode.clone(), *on);
                 None
             }
-            (WidgetTarget::Modes, _, _) => None,
+            (WidgetTarget::Controlled | WidgetTarget::Modes, _, _) => None,
         }
     }
 

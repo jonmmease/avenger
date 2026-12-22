@@ -48,6 +48,7 @@ pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
 pub(crate) mod codec;
+mod color;
 pub(crate) mod conditional;
 pub mod context;
 mod datetime;
@@ -1911,6 +1912,7 @@ impl Library {
             .chain(error::functions())
             .chain(datetime::functions())
             .chain(match_recognize::functions())
+            .chain(color::functions())
             .chain(math::functions())
             .chain([replace::function()])
             .chain(string::functions())

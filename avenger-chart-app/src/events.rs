@@ -3,6 +3,7 @@
 //! [`ChartAppState::take_events`] and gives them to the log of its document.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow::{
     array::{Array, ArrayRef, AsArray},
@@ -43,12 +44,19 @@ struct ActivePress {
     session: Option<String>,
 }
 
+// One graph can acknowledge events from several chart views together.
+static LAST_EDIT: AtomicU64 = AtomicU64::new(0);
+
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
 #[derive(Default)]
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
     pub(crate) composing: bool,
+    // Editor callbacks precede dispatch. Stamp their rows with the window
+    // input time before processing subsequent activations.
+    pub(crate) edits: Vec<Event>,
+    edited: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
@@ -163,6 +171,18 @@ impl Capture {
     ) {
         self.semantic(id, kind, session, None, ts)
     }
+    pub(crate) fn observe_edit(&mut self, revision: u64) {
+        if revision != 0 {
+            LAST_EDIT.fetch_max(revision, Ordering::Relaxed);
+            self.edited = true;
+        }
+    }
+
+    pub(crate) fn next_edit(&mut self) -> u64 {
+        self.edited = true;
+        LAST_EDIT.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    }
+
     fn semantic(
         &mut self,
         id: &crate::focus::Instance,
@@ -172,7 +192,11 @@ impl Capture {
         ts: i64,
     ) {
         if self.on {
+            // A button can replace a draft with the very same text as an
+            // older edit. Order its result independently of the text.
+            let edit_revision = if self.edited { self.next_edit() } else { 0 };
             self.push(Event {
+                edit_revision,
                 ts,
                 ty: kind.to_owned(),
                 mark_id: Some(id.id.clone()),
@@ -222,6 +246,17 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     // Native dispatch precedes capture. Its focus request belongs to this window input
     // only, including when an IME consumes the key or a blur first cancels a press.
     let mut pending = state.capture.widget.take();
+    for mut edit in std::mem::take(&mut state.capture.edits) {
+        if edit.ty == types::SUBMIT && inputs.inputs.iter().any(|input| {
+            matches!(&input.event, SceneGraphEvent::KeyPress(p) if p.key == Key::Named(NamedKey::Enter) && p.repeat)
+        }) {
+            continue;
+        }
+        if state.capture.on {
+            edit.ts = inputs.time;
+            state.capture.push(edit);
+        }
+    }
     let (Some(scene), Some(tree)) = (inputs.scene(CHART_SCENE), inputs.tree(CHART_SCENE)) else {
         return;
     };
@@ -926,6 +961,17 @@ pub(super) fn key_name(key: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_views_share_the_edit_sequence() {
+        let mut left = Capture::default();
+        let mut right = Capture::default();
+        let restored = left.next_edit() + 100;
+        left.observe_edit(restored);
+        right.observe_edit(restored);
+        let first = left.next_edit();
+        assert!(first > restored && right.next_edit() > first);
+    }
 
     #[test]
     fn wheel_travel_stays_with_its_plot_even_without_a_panel_key() {

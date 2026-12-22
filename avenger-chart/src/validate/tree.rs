@@ -221,6 +221,9 @@ impl Checker<'_> {
                             "popup mode 'select' requires one direct listbox as its content",
                         ));
                     }
+                    if action.close_session.is_some() && (!action.popup || action.select_mode) {
+                        return Err(fail(path, "close_session requires a form popup"));
+                    }
                     if action.popup && scope.in_popup {
                         return Err(fail(path, "a popup cannot contain another popup"));
                     }
