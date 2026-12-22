@@ -7,7 +7,7 @@ repeat 6
   key Space
   wait 100ms
 end
-show query FROM bullets |> SELECT ROUND(x, 1) AS x, ROUND(y, 1) AS y, ROUND(vy, 1) AS vy, ROUND(age, 2) AS age
+show query FROM bullets |> SELECT ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y, ROUND(vel.y, 1) AS vy, ROUND(age, 2) AS age
 shot fire.png
 wait 400ms
 show query FROM bullets |> AGGREGATE COUNT(*) AS bullets

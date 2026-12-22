@@ -909,9 +909,6 @@ FROM (
             interactive => FALSE,
         ),
        ) AS words
-) CROSS JOIN (
-    FROM one_row
-    |> SELECT checkbox(&show_cut_guide, label => 'Cut guide') AS cut_toggle
 )
 |> SELECT layer(
     bed,
@@ -924,5 +921,5 @@ FROM (
     words,
     width => 1440,
     height => 810,
-    controls => [cut_toggle],
+    controls => [checkbox(&show_cut_guide, label => 'Cut guide')],
    ) AS chart

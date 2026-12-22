@@ -7,7 +7,7 @@ wait 500ms
 keyup ArrowRight
 show query FROM ship
 wait 250ms
-show query FROM ship |> SELECT angle
+show query FROM ship |> SELECT pos.angle AS angle
 keydown ArrowUp
 wait 1s
 shot thrust.png

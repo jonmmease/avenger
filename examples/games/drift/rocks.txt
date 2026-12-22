@@ -1,6 +1,6 @@
 # A wave of rocks starts away from the ship, and each rock drifts, turns, and wraps.
-show query FROM rocks CROSS JOIN ship |> SELECT rocks.id, ROUND(SQRT(POW(rocks.x - ship.x, 2) + POW(rocks.y - ship.y, 2)), 1) AS from_ship, ROUND(rocks.x, 1) AS x, ROUND(rocks.y, 1) AS y, ROUND(rocks.angle, 2) AS angle |> ORDER BY id
+show query FROM rocks CROSS JOIN ship |> SELECT rocks.id, ROUND(SQRT(POW(rocks.pos.x - ship.pos.x, 2) + POW(rocks.pos.y - ship.pos.y, 2)), 1) AS from_ship, ROUND(rocks.pos.x, 1) AS x, ROUND(rocks.pos.y, 1) AS y, ROUND(rocks.pos.angle, 2) AS angle |> ORDER BY id
 shot wave.png
 wait 5s
-show query FROM rocks |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, ROUND(angle, 2) AS angle |> ORDER BY id
+show query FROM rocks |> SELECT id, ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y, ROUND(pos.angle, 2) AS angle |> ORDER BY id
 shot later.png
