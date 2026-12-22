@@ -23,15 +23,34 @@ impl fmt::Display for LiveError {
 
 impl std::error::Error for LiveError {}
 
-pub struct Live {
+#[derive(Clone)]
+pub struct LiveProgram {
     program: Program,
-    place: Option<usize>,
+    can_continue: Vec<bool>,
+}
+
+pub struct LiveScratch {
     seen: Vec<u32>,
     epoch: u32,
     stack: Vec<usize>,
 }
 
-impl Live {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveState {
+    place: Option<usize>,
+}
+
+impl LiveState {
+    pub fn is_idle(&self) -> bool {
+        self.place.is_none()
+    }
+
+    pub fn reset(&mut self) {
+        self.place = None;
+    }
+}
+
+impl LiveProgram {
     pub fn new(pattern: &Pattern) -> Result<Self, LiveError> {
         resume::validate(pattern).map_err(LiveError::Invalid)?;
         let program = Program::compile(pattern).map_err(LiveError::Invalid)?;
@@ -73,60 +92,170 @@ impl Live {
                 return Err(LiveError::NotPrefixClosed(v));
             }
         }
+        let can_continue = compute_can_continue(&program);
         Ok(Self {
             program,
-            place: None,
-            seen: vec![0; n],
-            epoch: 0,
-            stack: Vec::new(),
+            can_continue,
         })
     }
 
-    fn step(&mut self, start_pc: usize, met: &impl Fn(usize) -> bool) -> Option<(usize, usize)> {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.seen.fill(0);
-            self.epoch = 1;
+    pub fn scratch(&self) -> LiveScratch {
+        LiveScratch {
+            seen: vec![0; self.program.insts.len()],
+            epoch: 0,
+            stack: Vec::new(),
         }
-        self.stack.clear();
-        self.stack.push(start_pc);
-        while let Some(pc) = self.stack.pop() {
-            if self.seen[pc] == self.epoch {
-                continue;
+    }
+
+    fn step(
+        &self,
+        scratch: &mut LiveScratch,
+        start_pc: usize,
+        met: &impl Fn(usize) -> bool,
+    ) -> Option<(usize, usize)> {
+        step_program(&self.program, scratch, start_pc, met)
+    }
+
+    /// Feeds one row for `state` and returns `(variable, started_new_match)` when kept.
+    pub fn feed(
+        &self,
+        state: &mut LiveState,
+        scratch: &mut LiveScratch,
+        met: impl Fn(usize) -> bool,
+    ) -> Option<(usize, bool)> {
+        if let Some(pc) = state.place {
+            if let Some((v, next_pc)) = self.step(scratch, pc, &met) {
+                state.place = self.can_continue[next_pc].then_some(next_pc);
+                return Some((v, false));
             }
-            self.seen[pc] = self.epoch;
-            match self.program.insts[pc] {
-                Inst::Jump(target) => self.stack.push(target),
-                Inst::Split(first, second) => {
-                    self.stack.push(second);
-                    self.stack.push(first);
-                }
-                Inst::Match => return None,
-                Inst::Label(v) => {
-                    if met(v) {
-                        return Some((v, pc + 1));
-                    }
-                }
-                Inst::Anchor(_) => unreachable!("anchors failed validation"),
-            }
+            state.place = None;
+        }
+        if let Some((v, next_pc)) = self.step(scratch, 0, &met) {
+            state.place = self.can_continue[next_pc].then_some(next_pc);
+            return Some((v, true));
         }
         None
+    }
+}
+
+fn step_program(
+    program: &Program,
+    scratch: &mut LiveScratch,
+    start_pc: usize,
+    met: &impl Fn(usize) -> bool,
+) -> Option<(usize, usize)> {
+    scratch.epoch = scratch.epoch.wrapping_add(1);
+    if scratch.epoch == 0 {
+        scratch.seen.fill(0);
+        scratch.epoch = 1;
+    }
+    scratch.stack.clear();
+    scratch.stack.push(start_pc);
+    while let Some(pc) = scratch.stack.pop() {
+        if scratch.seen[pc] == scratch.epoch {
+            continue;
+        }
+        scratch.seen[pc] = scratch.epoch;
+        match program.insts[pc] {
+            Inst::Jump(target) => scratch.stack.push(target),
+            Inst::Split(first, second) => {
+                scratch.stack.push(second);
+                scratch.stack.push(first);
+            }
+            Inst::Match => return None,
+            Inst::Label(v) => {
+                if met(v) {
+                    return Some((v, pc + 1));
+                }
+            }
+            Inst::Anchor(_) => unreachable!("anchors failed validation"),
+        }
+    }
+    None
+}
+
+fn compute_can_continue(program: &Program) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Memo {
+        Unvisited,
+        OnPath,
+        Cycle,
+        Done(bool),
+    }
+
+    let n = program.insts.len();
+    let mut memo = vec![Memo::Unvisited; n];
+    let mut can_continue = vec![false; n];
+    let mut path = Vec::new();
+    let mut scratch = LiveScratch {
+        seen: vec![0; n],
+        epoch: 0,
+        stack: Vec::new(),
+    };
+
+    for start in 0..n {
+        if let Memo::Done(res) = memo[start] {
+            can_continue[start] = res;
+            continue;
+        }
+        path.clear();
+        let mut cur = start;
+        let resolved = loop {
+            match memo[cur] {
+                Memo::Done(res) => break Some(res),
+                Memo::OnPath | Memo::Cycle => break None,
+                Memo::Unvisited => {
+                    memo[cur] = Memo::OnPath;
+                    path.push(cur);
+                    match program.insts[cur] {
+                        Inst::Jump(target) => cur = target,
+                        Inst::Split(first, _) => cur = first,
+                        Inst::Label(_) => break Some(true),
+                        Inst::Match => break Some(false),
+                        Inst::Anchor(_) => unreachable!("anchors failed validation"),
+                    }
+                }
+            }
+        };
+        if let Some(res) = resolved {
+            for &pc in &path {
+                memo[pc] = Memo::Done(res);
+                can_continue[pc] = res;
+            }
+        } else {
+            for &pc in &path {
+                memo[pc] = Memo::Cycle;
+            }
+            can_continue[start] = step_program(program, &mut scratch, start, &|_| true).is_some();
+        }
+    }
+    can_continue
+}
+
+pub struct Live {
+    program: LiveProgram,
+    scratch: LiveScratch,
+    state: LiveState,
+}
+
+impl Live {
+    pub fn new(pattern: &Pattern) -> Result<Self, LiveError> {
+        let program = LiveProgram::new(pattern)?;
+        let scratch = program.scratch();
+        Ok(Self {
+            program,
+            scratch,
+            state: LiveState::default(),
+        })
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.state.is_idle()
     }
 
     /// Feeds one row and returns `(variable, started_new_match)` when kept.
     pub fn feed(&mut self, met: impl Fn(usize) -> bool) -> Option<(usize, bool)> {
-        if let Some(pc) = self.place {
-            if let Some((v, next_pc)) = self.step(pc, &met) {
-                self.place = Some(next_pc);
-                return Some((v, false));
-            }
-            self.place = None;
-        }
-        if let Some((v, next_pc)) = self.step(0, &met) {
-            self.place = Some(next_pc);
-            return Some((v, true));
-        }
-        None
+        self.program.feed(&mut self.state, &mut self.scratch, met)
     }
 }
 
@@ -382,5 +511,90 @@ mod tests {
             opt(Concat(vec![Variable(1), Variable(2)])),
         ]);
         assert_eq!(Live::new(&p).err(), Some(LiveError::NotPrefixClosed(1)));
+    }
+
+    #[test]
+    fn shared_program_eager_idle_and_large_reluctant_chain() {
+        use Pattern::*;
+
+        // press repeat* release?: active after press/repeat, immediately idle after release.
+        let hold = Concat(vec![Variable(0), star(Variable(1)), opt(Variable(2))]);
+        let prog = LiveProgram::new(&hold).unwrap();
+        let mut scratch = prog.scratch();
+        let mut a = LiveState::default();
+        let b = LiveState::default();
+        assert!(a.is_idle() && b.is_idle());
+        assert_eq!(prog.feed(&mut a, &mut scratch, |v| v == 0), Some((0, true)));
+        assert!(!a.is_idle());
+        assert!(b.is_idle());
+        assert_eq!(
+            prog.feed(&mut a, &mut scratch, |v| v == 1),
+            Some((1, false))
+        );
+        assert!(!a.is_idle());
+        assert_eq!(
+            prog.feed(&mut a, &mut scratch, |v| v == 2),
+            Some((2, false))
+        );
+        assert!(a.is_idle());
+
+        // Single-row pattern `a`: idle immediately after every match.
+        let single = LiveProgram::new(&Variable(0)).unwrap();
+        let mut s_scratch = single.scratch();
+        let mut s_state = LiveState::default();
+        assert_eq!(
+            single.feed(&mut s_state, &mut s_scratch, |v| v == 0),
+            Some((0, true))
+        );
+        assert!(s_state.is_idle());
+
+        // Reluctant `a b*?`: Match wins immediately over b, so idle right after `a`.
+        let reluctant = Concat(vec![
+            Variable(0),
+            Repeat {
+                body: Box::new(Variable(1)),
+                min: 0,
+                max: None,
+                greedy: false,
+            },
+        ]);
+        let r_prog = LiveProgram::new(&reluctant).unwrap();
+        let mut r_scratch = r_prog.scratch();
+        let mut r_state = LiveState::default();
+        assert_eq!(
+            r_prog.feed(&mut r_state, &mut r_scratch, |v| v == 0),
+            Some((0, true))
+        );
+        assert!(r_state.is_idle());
+
+        // Greedy `a b*`: stays active after `a` until a non-`b` arrives.
+        let greedy = Concat(vec![Variable(0), star(Variable(1))]);
+        let g_prog = LiveProgram::new(&greedy).unwrap();
+        let mut g_scratch = g_prog.scratch();
+        let mut g_state = LiveState::default();
+        assert_eq!(
+            g_prog.feed(&mut g_state, &mut g_scratch, |v| v == 0),
+            Some((0, true))
+        );
+        assert!(!g_state.is_idle());
+        assert_eq!(g_prog.feed(&mut g_state, &mut g_scratch, |_| false), None);
+        assert!(g_state.is_idle());
+
+        // Large chain of 10,000 reluctant optionals compiles in O(n) without stack overflow.
+        let mut parts = vec![Variable(0)];
+        parts.extend((0..10_000).map(|_| Repeat {
+            body: Box::new(Variable(1)),
+            min: 0,
+            max: Some(1),
+            greedy: false,
+        }));
+        let big = LiveProgram::new(&Concat(parts)).unwrap();
+        let mut big_scratch = big.scratch();
+        let mut big_state = LiveState::default();
+        assert_eq!(
+            big.feed(&mut big_state, &mut big_scratch, |v| v == 0),
+            Some((0, true))
+        );
+        assert!(big_state.is_idle());
     }
 }

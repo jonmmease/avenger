@@ -40,7 +40,8 @@ use datafusion::{
     logical_expr::{
         expr::{AggregateFunction, NullTreatment},
         utils::{find_aggregate_exprs, find_window_exprs},
-        Case, Cast, Expr, LogicalPlan, LogicalPlanBuilder, SortExpr, WindowFunctionDefinition,
+        Case, Cast, Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder, SortExpr,
+        WindowFunctionDefinition,
     },
 };
 
@@ -143,11 +144,13 @@ struct MatchColumns {
     number: Column,
     position: Column,
     classifier: Column,
+    settlement: Option<Column>,
 }
 
 impl MatchColumns {
     fn contains(&self, column: &Column) -> bool {
         [&self.number, &self.position, &self.classifier].contains(&column)
+            || self.settlement.as_ref() == Some(column)
     }
 }
 
@@ -503,13 +506,16 @@ impl Pass<'_> {
             self.error(clause.row_pattern()?.syntax().text_range(), e);
             return None;
         }
+        let partition_syntax: Vec<ast::Expr> = (clause.partition_by().into_iter())
+            .flat_map(|p| p.exprs().collect::<Vec<_>>())
+            .collect();
         let depth = self.outers.len();
         self.match_recognize.push(Frame {
             depth,
-            clause: Clause::Define,
+            clause: Clause::Keys,
             stream: true,
             live: false,
-            name: DEFINE_CLAUSE,
+            name: PARTITION_CLAUSE,
             variables: variables.clone(),
             copies: vec![],
             groups: vec![],
@@ -517,12 +523,55 @@ impl Pass<'_> {
             value_fields: vec![],
             modifiers: vec![],
         });
-        let (flags, ok) = self.mr_conditions(&rows, &conditions, &[], &[], true);
+        let (partition, _, keys_ok) = self.mr_keys(&rows, clause, &partition_syntax);
+        let (flags, cond_ok) = self.mr_conditions(&rows, &conditions, &[], &[], true);
         self.match_recognize.pop();
-        if !ok {
+        if !keys_ok || !cond_ok {
             return None;
         }
         let input = rows.plan.clone()?;
+        let mut chart_err = false;
+        for (planned, expr) in partition.iter().zip(&partition_syntax) {
+            if planned
+                .to_field(input.schema())
+                .ok()
+                .and_then(|(_, field)| crate::library::form::Ty::of_field(&field))
+                .is_some_and(|ty| super::generic::has_chart(&ty))
+            {
+                self.error(
+                    expr.syntax().text_range(),
+                    "PARTITION BY does not support CHART values",
+                );
+                chart_err = true;
+            }
+        }
+        if chart_err {
+            return None;
+        }
+        let partition_plan = if partition.is_empty() {
+            None
+        } else {
+            let part_exprs = partition
+                .iter()
+                .enumerate()
+                .map(|(i, e)| e.clone().alias(format!("$part{i}")))
+                .collect::<Vec<_>>();
+            let plan = stream_table(&input, vec![])
+                .and_then(|plan| LogicalPlanBuilder::from(plan).project(part_exprs)?.build())
+                .map_err(|e| self.datafusion_error(range, e))
+                .ok()?;
+            if let Err(e) = super::streams::check_ops(&plan) {
+                self.error(
+                    clause
+                        .partition_by()
+                        .map(|p| p.syntax().text_range())
+                        .unwrap_or(range),
+                    e,
+                );
+                return None;
+            }
+            Some(plan)
+        };
         let mut previous: Vec<(usize, usize)> = vec![];
         let mut previous_fields: Vec<String> = vec![];
         let mut extra: Vec<Field> = vec![];
@@ -676,6 +725,7 @@ impl Pass<'_> {
                             number: Column::from_name(number),
                             position: Column::from_name(position),
                             classifier: Column::from_name(classifier),
+                            settlement: None,
                         },
                         output_names: &output_names,
                     };
@@ -710,6 +760,7 @@ impl Pass<'_> {
                 after,
                 Recognition {
                     input,
+                    partition: partition_plan,
                     defined,
                     previous,
                     names,
@@ -719,20 +770,60 @@ impl Pass<'_> {
             ));
         }
         let measures = clause.measures()?.measures().collect::<Vec<_>>();
-        let output_names = self.mr_output_names(&[], &measures);
-        let position = unused_name(input.schema(), "$position");
-        let number = unused_name(input.schema(), MATCH_NUMBER);
-        let classifier = unused_name(input.schema(), CLASSIFIER);
-        let plan = stream_table(
-            &input,
-            vec![
-                Field::new(&position, DataType::Int64, false),
-                Field::new(&number, DataType::Int64, false),
-                Field::new(&classifier, DataType::Utf8, false),
-            ],
-        )
-        .map_err(|e| self.datafusion_error(range, e))
-        .ok()?;
+        let output_names = self.mr_output_names(&partition_syntax, &measures);
+        if partition_plan.is_some() {
+            let part_names: Vec<&str> = output_names
+                .iter()
+                .take(partition_syntax.len())
+                .map(|c| c.name.as_str())
+                .filter(|n| !n.is_empty())
+                .collect();
+            let mut seen_measure_names = std::collections::HashSet::new();
+            for measure in &measures {
+                let name_node = measure.name()?;
+                let label = name_node.text()?;
+                let at = name_node.syntax().text_range();
+                if part_names.iter().any(|p| p.eq_ignore_ascii_case(&label)) {
+                    self.error(
+                        at,
+                        format!(
+                            "Measure `{label}` has the same name as a PARTITION BY column. Give it a fresh name."
+                        ),
+                    );
+                    return None;
+                }
+                if !seen_measure_names.insert(label.to_ascii_lowercase()) {
+                    self.error(at, format!("Duplicate measure name `{label}`."));
+                    return None;
+                }
+            }
+        }
+        let mut extra: Vec<Field> = vec![];
+        let mut partition_columns: Vec<Column> = vec![];
+        if let Some(part_plan) = &partition_plan {
+            for (i, field) in part_plan.schema().fields().iter().enumerate() {
+                let base = format!("$part{i}");
+                let name = unused_name_with_extra(input.schema(), &extra, &base);
+                partition_columns.push(Column::from_name(name.clone()));
+                extra.push(field.as_ref().clone().with_name(&name));
+            }
+        }
+        let position = unused_name_with_extra(input.schema(), &extra, "$position");
+        extra.push(Field::new(&position, DataType::Int64, false));
+        let number = unused_name_with_extra(input.schema(), &extra, MATCH_NUMBER);
+        extra.push(Field::new(&number, DataType::Int64, false));
+        let classifier = unused_name_with_extra(input.schema(), &extra, CLASSIFIER);
+        extra.push(Field::new(&classifier, DataType::Utf8, false));
+        let settlement = if partition_plan.is_some() {
+            let name = unused_name_with_extra(input.schema(), &extra, "$settlement");
+            extra.push(Field::new(&name, DataType::Int64, false));
+            Some(Column::from_name(name))
+        } else {
+            None
+        };
+        let plan = stream_table(&input, extra)
+            .map_err(|e| self.datafusion_error(range, e))
+            .ok()?;
         let (plan, copies) = self
             .mr_copies(plan, &rows, &variables)
             .map_err(|e| self.datafusion_error(range, e))
@@ -741,13 +832,14 @@ impl Pass<'_> {
             depth,
             variables: &variables,
             copies,
-            partition: &[],
-            partition_columns: vec![],
-            partition_syntax: &[],
+            partition: &partition,
+            partition_columns,
+            partition_syntax: &partition_syntax,
             columns: MatchColumns {
                 number: Column::from_name(number),
                 position: Column::from_name(position),
                 classifier: Column::from_name(classifier),
+                settlement,
             },
             output_names: &output_names,
         };
@@ -786,6 +878,7 @@ impl Pass<'_> {
             output,
             Recognition {
                 input,
+                partition: partition_plan,
                 defined,
                 previous,
                 names,
@@ -936,6 +1029,7 @@ impl Pass<'_> {
                 number: Column::from_name(match_number),
                 position: defined.position,
                 classifier: Column::from_name(classifier),
+                settlement: None,
             },
             output_names: &output_names,
         };
@@ -1294,9 +1388,15 @@ impl Pass<'_> {
         // position and classifier so bare `MATCH_ROW_NUMBER()` and `CLASSIFIER()` stay non-null
         // without creating accumulators.
         let mut groups: Vec<Expr> = Vec::new();
-        let match_groups: &[&Column] = match mode {
-            StreamMeasures::Live => &[&columns.number, &columns.position, &columns.classifier],
-            StreamMeasures::Batch | StreamMeasures::Completed => &[&columns.number],
+        let match_groups: Vec<&Column> = match mode {
+            StreamMeasures::Live => vec![&columns.number, &columns.position, &columns.classifier],
+            StreamMeasures::Batch | StreamMeasures::Completed => {
+                let mut g = vec![&columns.number];
+                if let Some(settlement) = &columns.settlement {
+                    g.push(settlement);
+                }
+                g
+            }
         };
         for column in matched
             .partition_columns
@@ -1401,6 +1501,9 @@ impl Pass<'_> {
                                         "Use immutable expressions in stream measures"
                                     );
                                 }
+                                Expr::Placeholder(p)
+                                    if p.id.starts_with("$__avenger_panel")
+                                        || p.id.starts_with("$__avenger_event_variable:") => {}
                                 Expr::Placeholder(_)
                                 | Expr::ScalarVariable(..)
                                 | Expr::ScalarSubquery(_)
@@ -1525,9 +1628,14 @@ impl Pass<'_> {
             });
         }
         if mode == StreamMeasures::Completed {
+            let ordinal = columns.settlement.as_ref().unwrap_or(&columns.number);
+            let ordinal_idx = groups
+                .iter()
+                .position(|group| *group == Expr::Column(ordinal.clone()))
+                .expect("the group of the stream ordinal");
             projection.push(Item::Compute {
                 name: "$stream_ordinal".into(),
-                expr: Expr::Column(output[0].clone()),
+                expr: Expr::Column(output[ordinal_idx].clone()),
                 definition: None,
             });
         }

@@ -186,9 +186,16 @@ impl Panel {
         bound.plan = self.plan(&stream.plan)?;
         if let Some(m) = &mut bound.recognition {
             m.input = self.plan(&m.input)?;
+            if let Some(partition) = &mut m.partition {
+                *partition = self.plan(partition)?;
+            }
             m.defined = self.plan(&m.defined)?;
-            if let avenger_streaming::declaration::MatchOutput::Completed(plan) = &mut m.output {
-                *plan = self.plan(plan)?;
+            match &mut m.output {
+                avenger_streaming::declaration::MatchOutput::Completed(plan)
+                | avenger_streaming::declaration::MatchOutput::Live(Some(plan)) => {
+                    *plan = self.plan(plan)?;
+                }
+                avenger_streaming::declaration::MatchOutput::Live(None) => {}
             }
         }
         Ok(Arc::new(bound))

@@ -269,14 +269,21 @@ impl Pass<'_> {
                             PipeWhere(_) => "WHERE",
                             PipeSelect(_) => "SELECT",
                             PipeExtend(_) => "EXTEND",
-                            PipeMatchRecognize(_) => {
-                                match stream.recognition.as_ref().map(|m| &m.output) {
-                                    Some(MatchOutput::Live(_)) => "MATCH_RECOGNIZE (live)",
-                                    _ => {
+                            PipeMatchRecognize(_) => match stream.recognition.as_ref() {
+                                Some(m) => match (&m.output, m.partition.is_some()) {
+                                    (MatchOutput::Live(_), true) => {
+                                        "MATCH_RECOGNIZE (live, partitioned)"
+                                    }
+                                    (MatchOutput::Live(_), false) => "MATCH_RECOGNIZE (live)",
+                                    (MatchOutput::Completed(_), true) => {
+                                        "MATCH_RECOGNIZE (partitioned, keeps pending rows until a match closes)"
+                                    }
+                                    (MatchOutput::Completed(_), false) => {
                                         "MATCH_RECOGNIZE (keeps pending rows until a match closes)"
                                     }
-                                }
-                            }
+                                },
+                                None => "MATCH_RECOGNIZE (keeps pending rows until a match closes)",
+                            },
                             _ => continue,
                         });
                     }
@@ -301,6 +308,7 @@ impl Pass<'_> {
         } = self.stream_input(query)?;
         let at = query.syntax().text_range();
         let mut recognition = None;
+        let mut partition_range = None;
         for op in query.pipe_operators() {
             use ast::PipeOperator::*;
             let range = op.syntax().text_range();
@@ -314,10 +322,15 @@ impl Pass<'_> {
                             order.syntax().text_range(),
                             "Stream matches follow seq. Remove ORDER BY.",
                         );
-                    } else if let Some(node) = c.syntax().children().find(|n| {
-                        matches!(n.kind(), K::PARTITION_BY | K::AFTER_MATCH_SKIP | K::OPTIONS)
-                    }) {
-                        self.error(node.text_range(),"Remove this clause. Stream matches use a single partition and fixed match priority.");
+                    } else if let Some(node) = c
+                        .syntax()
+                        .children()
+                        .find(|n| matches!(n.kind(), K::AFTER_MATCH_SKIP | K::OPTIONS))
+                    {
+                        self.error(
+                            node.text_range(),
+                            "Remove this clause. Stream matches use fixed match priority and skip past last row.",
+                        );
                     } else {
                         if recognition.is_some() {
                             self.error(
@@ -337,6 +350,7 @@ impl Pass<'_> {
                             );
                             return None;
                         }
+                        partition_range = c.partition_by().map(|p| p.syntax().text_range());
                         let (after, spec) = self.stream_match(rows, &c, range)?;
                         rows = after;
                         recognition = Some(spec);
@@ -373,7 +387,18 @@ impl Pass<'_> {
         let mut exprs = vec![];
         let mut fields = vec![Field::new("seq", DataType::Int64, false)];
         for col in rows.columns {
-            if col.name.is_empty() || !names.insert(col.name.to_ascii_lowercase()) {
+            if col.name.is_empty() {
+                let from_partition = partition_range
+                    .is_some_and(|r| col.definition.is_some_and(|d| r.contains_range(d)));
+                let message = if from_partition {
+                    "Unnamed PARTITION BY expression cannot be an event field. Name it with EXTEND before MATCH_RECOGNIZE or drop it with SELECT afterward."
+                } else {
+                    "Each event field needs a distinct name. Use AS to name the field."
+                };
+                self.error(col.definition.unwrap_or(at), message);
+                return None;
+            }
+            if !names.insert(col.name.to_ascii_lowercase()) {
                 self.error(
                     col.definition.unwrap_or(at),
                     "Each event field needs a distinct name. Use AS to name the field.",

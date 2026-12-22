@@ -229,3 +229,80 @@ fn one_source_per_statement() {
         assert!(diagnostics.iter().any(|d|d.message.contains(expected)),"{body}: {diagnostics:?}");
     }
 }
+
+#[test]
+fn partition_by_in_event_streams_accepted_and_rejected() {
+    for body in [
+        // Live without MEASURES
+        "FROM presses |> MATCH_RECOGNIZE(PARTITION BY key ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)",
+        // Live with MEASURES, expression key, multi-column key, and PREV
+        "FROM presses |> MATCH_RECOGNIZE(PARTITION BY LOWER(key), MOD(source_seq, 2) MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS m, MATCH_ROW_NUMBER() AS r, FIRST(source_seq) AS f ALL ROWS PER MATCH PATTERN (a b*) DEFINE a AS key = PREV(key, 2) OR PREV(key, 1) IS NULL, b AS key = PREV(key, 1))",
+        // Completed with bare partition key, unaggregated key use in MEASURES, and internal name collision resilience
+        "FROM presses |> SELECT key, source_seq, 1 AS `$part0`, 2 AS `$settlement` |> MATCH_RECOGNIZE(PARTITION BY key MEASURES UPPER(key) AS up_key, MATCH_NUMBER() AS m, COUNT(*) AS cnt PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
+        // Completed with multi-column keys and struct field key
+        "FROM presses |> EXTEND STRUCT(key AS k) AS s |> MATCH_RECOGNIZE(PARTITION BY s.k, MOD(source_seq, 2) MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE) |> SELECT k, cnt",
+        // Completed with unnamed PARTITION BY expression dropped by trailing SELECT
+        "FROM presses |> MATCH_RECOGNIZE(PARTITION BY LOWER(key) MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE) |> SELECT cnt",
+        // Completed with PARTITION BY seq dropped by trailing SELECT
+        "FROM presses |> MATCH_RECOGNIZE(PARTITION BY seq MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE) |> SELECT cnt",
+    ] {
+        let sql = format!(
+            "{START} CREATE EVENT STREAM actions AS ({body});
+            SET n = (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(seq));"
+        );
+        let diagnostics = pass::analysis(&sql).diagnostics;
+        assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
+    }
+
+    let helpers = "
+        CREATE FUNCTION volatile_key() AS (RAND());
+        CREATE FUNCTION subq_key() AS ((FROM UNNEST([1]) |> SELECT 1));
+    ";
+    for (body, expected) in [
+        // Integer ordinal
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY 1 ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "Ordinals are not allowed"),
+        // Mixed/general INTERVAL (top-level and nested in STRUCT / ARRAY)
+        ("FROM presses |> EXTEND IF(source_seq = 1, INTERVAL 1 MONTH, INTERVAL 1 DAY) AS span |> MATCH_RECOGNIZE(PARTITION BY span ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "INTERVAL"),
+        ("FROM presses |> EXTEND STRUCT(IF(source_seq = 1, INTERVAL 1 MONTH, INTERVAL 1 DAY) AS span) AS s |> MATCH_RECOGNIZE(PARTITION BY s ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "INTERVAL"),
+        ("FROM presses |> EXTEND [IF(source_seq = 1, INTERVAL 1 MONTH, INTERVAL 1 DAY)] AS arr |> MATCH_RECOGNIZE(PARTITION BY arr ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "INTERVAL"),
+        // CHART keys (top-level and nested in STRUCT / ARRAY)
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY CAST(NULL AS CHART) ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "CHART"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY STRUCT(CAST(NULL AS CHART) AS c) ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "CHART"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY [CAST(NULL AS CHART)] ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "CHART"),
+        // Runtime DECLARE variable in PARTITION BY
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY n ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "input fields and immutable values"),
+        // Volatile function (direct and via CREATE FUNCTION)
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY RAND() ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "input fields and immutable values"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY volatile_key() ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "input fields and immutable values"),
+        // Subquery (direct and via CREATE FUNCTION) and window
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY (FROM UNNEST([1]) |> SELECT 1) ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "subqueries or windows"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY subq_key() ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "input fields and immutable values"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY COUNT(*) OVER () ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "subqueries or windows"),
+        // Still-rejected clauses with updated diagnostics
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key ORDER BY seq ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "Remove ORDER BY"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key MEASURES COUNT(*) AS c AFTER MATCH SKIP TO NEXT ROW PATTERN (a) DEFINE a AS TRUE)", "fixed match priority"),
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key MEASURES COUNT(*) AS c PATTERN (a) DEFINE a AS TRUE OPTIONS (use_longest_match = TRUE))", "fixed match priority"),
+        // Unaggregated partition key remains disallowed in Live MEASURES
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key MEASURES UPPER(key) AS u ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "neither grouped nor aggregated"),
+        // Unnamed Completed PARTITION BY expression reaching stream end gets targeted message
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY LOWER(key) MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE)", "Unnamed PARTITION BY expression"),
+        // Unrelated unnamed trailing SELECT expression keeps generic message (not the PARTITION BY message)
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY LOWER(key) MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE) |> SELECT cnt + 1", "Use AS to name the field"),
+        // Measure colliding with named partition column or struct-field partition column
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key MEASURES COUNT(*) AS key PATTERN (a) DEFINE a AS TRUE)", "same name as a PARTITION BY column"),
+        ("FROM presses |> EXTEND STRUCT(key AS k) AS s |> MATCH_RECOGNIZE(PARTITION BY s.k MEASURES COUNT(*) AS K PATTERN (a) DEFINE a AS TRUE)", "same name as a PARTITION BY column"),
+        // Duplicate measure names in partitioned Completed mode
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key MEASURES COUNT(*) AS c, SUM(source_seq) AS C PATTERN (a) DEFINE a AS TRUE)", "Duplicate measure name"),
+        // Repeated partition column reaching stream end
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY key, key MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE)", "distinct name"),
+        // PARTITION BY seq reaching stream end in Completed mode
+        ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY seq MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
+    ] {
+        let sql = format!("{START}{helpers} CREATE EVENT STREAM actions AS ({body});");
+        let diagnostics = pass::analysis(&sql).diagnostics;
+        assert!(
+            diagnostics.iter().any(|d| d.message.contains(expected)),
+            "{body}: {diagnostics:?}"
+        );
+    }
+}

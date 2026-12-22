@@ -3273,7 +3273,53 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('l:', fc, '->', c) AS label, total + mean + CAST(starts AS FLOAT64) AS v
          );
-         CREATE EVENT STREAM click_measures AS (FROM MERGE_EVENTS(completed_clicks, live_clicks));
+         CREATE EVENT STREAM part_completed_clicks AS (
+             FROM avenger.events
+             |> WHERE type IN ('mouse_down', 'mouse_up')
+             |> EXTEND MOD(CAST(px AS INT64), 20) AS bucket
+             |> SELECT type, px, bucket
+             |> MATCH_RECOGNIZE(
+                 PARTITION BY bucket
+                 MEASURES
+                     SUM(px) AS total,
+                     MATCH_NUMBER() AS m,
+                     COUNT(*) AS n
+                 PATTERN (press release)
+                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+             )
+             |> SELECT CONCAT('pc:', CAST(bucket AS STRING), ':', CAST(m AS STRING)) AS label, total + CAST(n AS FLOAT64) AS v
+         );
+         CREATE EVENT STREAM part_expr_completed_clicks AS (
+             FROM avenger.events
+             |> WHERE type IN ('mouse_down', 'mouse_up')
+             |> SELECT type, px
+             |> MATCH_RECOGNIZE(
+                 PARTITION BY MOD(CAST(px AS INT64), 20)
+                 MEASURES
+                     MATCH_NUMBER() AS m,
+                     SUM(px) AS total
+                 PATTERN (press release)
+                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+             )
+             |> SELECT CONCAT('pe:', CAST(m AS STRING)) AS label, total AS v
+         );
+         CREATE EVENT STREAM part_live_clicks AS (
+             FROM avenger.events
+             |> WHERE type IN ('mouse_down', 'mouse_up')
+             |> SELECT type, px
+             |> MATCH_RECOGNIZE(
+                 PARTITION BY MOD(CAST(px AS INT64), 20)
+                 MEASURES
+                     CLASSIFIER() AS c,
+                     MATCH_NUMBER() AS m,
+                     SUM(px) AS total
+                 ALL ROWS PER MATCH
+                 PATTERN (press release?)
+                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+             )
+             |> SELECT CONCAT('pl:', CAST(MOD(CAST(px AS INT64), 20) AS STRING), ':', CAST(m AS STRING), ':', c) AS label, total AS v
+         );
+         CREATE EVENT STREAM click_measures AS (FROM MERGE_EVENTS(completed_clicks, live_clicks, part_completed_clicks, part_expr_completed_clicks, part_live_clicks));
          CREATE TABLE click_totals (label STRING, v FLOAT64) AS (
              FROM avenger.previous.click_totals
              |> UNION ALL (FROM NEW_EVENTS(click_measures) |> SELECT label, v)
@@ -8342,6 +8388,781 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
         first_rows(&graph).await,
         table("mismatches,settled", &["0,3"])
     );
+}
+
+#[tokio::test]
+async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_complex_keys() {
+    use avenger_chart::events::{frame, types, Event};
+
+    let measures = "
+        MATCH_NUMBER() AS m,
+        FIRST(CLASSIFIER()) AS fc,
+        LAST(CLASSIFIER()) AS lc,
+        MIN(MATCH_ROW_NUMBER()) AS r0,
+        MAX(MATCH_ROW_NUMBER()) AS r1,
+        FIRST(x) AS fx,
+        LAST(x) AS lx,
+        COUNT(*) AS n,
+        COUNT(move.x) AS nmx,
+        COUNTIF(CLASSIFIER() = 'move') AS nm,
+        MIN(x) AS lo,
+        MAX(move.x) AS hi,
+        SUM(x) AS total,
+        CAST(ROUND(AVG(x) * 100) AS INT64) AS avg100";
+
+    // 1. Multi-column + expression + NULL + STRUCT + ARRAY + finite/NaN FLOAT64 keys,
+    //    plus PREV(x, 1) and PREV(x, 3) zero cross-partition bleed, compared directly
+    //    against batch MATCH_RECOGNIZE on the exact same recorded event rows.
+    let text = format!(
+        "CREATE EVENT STREAM completed AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> EXTEND
+                LOWER(key) AS lk,
+                CAST(py AS INT64) AS g,
+                CAST(px AS INT64) AS x
+            |> SELECT type, lk, g, x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY lk, g
+                MEASURES {measures}, IFNULL(UPPER(lk), '<null>') AS up_k
+                PATTERN (press move* (release | cancel)?)
+                DEFINE
+                    press AS type = 'mouse_down',
+                    move AS type = 'cursor_moved' AND (PREV(x, 1) IS NULL OR x >= PREV(x, 1) OR x = PREV(x, 3)),
+                    release AS type = 'mouse_up',
+                    cancel AS type = 'mouse_cancel'
+            )
+        );
+        CREATE EVENT STREAM live AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+            |> EXTEND
+                CAST(py AS INT64) AS g,
+                CAST(px AS INT64) AS x
+            |> SELECT type, key, g, x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY LOWER(key), g
+                MEASURES {measures}
+                ALL ROWS PER MATCH
+                PATTERN (press move* (release | cancel)?)
+                DEFINE
+                    press AS type = 'mouse_down',
+                    move AS type = 'cursor_moved' AND (PREV(x, 1) IS NULL OR x >= PREV(x, 1) OR x = PREV(x, 3)),
+                    release AS type = 'mouse_up',
+                    cancel AS type = 'mouse_cancel'
+            )
+            |> EXTEND LOWER(key) AS lk
+        );
+        CREATE EVENT STREAM struct_part AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'mouse_up')
+            |> EXTEND STRUCT(LOWER(key) AS k, CAST(py AS INT64) AS g) AS sk, CAST(px AS INT64) AS x
+            |> SELECT type, sk, x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY sk
+                MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
+                PATTERN (press release)
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+            )
+        );
+        CREATE EVENT STREAM array_part AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'mouse_up')
+            |> EXTEND [LOWER(key)] AS ak, CAST(px AS INT64) AS x
+            |> SELECT type, ak, x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY ak
+                MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
+                PATTERN (press release)
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+            )
+        );
+        CREATE TABLE raw_events (id INT64, lk STRING, g INT64, type STRING, x INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.raw_events
+            |> UNION ALL (
+                FROM NEW_EVENTS(avenger.events)
+                |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
+                |> SELECT seq, LOWER(key), CAST(py AS INT64), type, CAST(px AS INT64)
+            )
+        );
+        CREATE TABLE comp_rows (
+            lk STRING, g INT64, m INT64, fc STRING, lc STRING, r0 INT64, r1 INT64,
+            fx INT64, lx INT64, n INT64, nmx INT64, nm INT64,
+            lo INT64, hi INT64, total INT64, avg100 INT64, up_k STRING
+        ) OPTIONS(every='frame') AS (
+            FROM avenger.previous.comp_rows
+            |> UNION ALL (
+                FROM NEW_EVENTS(completed)
+                |> SELECT lk, g, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, up_k
+            )
+        );
+        CREATE TABLE live_rows (
+            id INT64, lk STRING, g INT64, m INT64, fc STRING, lc STRING, r0 INT64, r1 INT64,
+            fx INT64, lx INT64, n INT64, nmx INT64, nm INT64,
+            lo INT64, hi INT64, total INT64, avg100 INT64
+        ) OPTIONS(every='frame') AS (
+            FROM avenger.previous.live_rows
+            |> UNION ALL (
+                FROM NEW_EVENTS(live)
+                |> SELECT seq, lk, g, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100
+            )
+        );
+        CREATE TABLE struct_rows (k STRING, g INT64, m INT64, total INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.struct_rows
+            |> UNION ALL (FROM NEW_EVENTS(struct_part) |> SELECT sk.k, sk.g, m, total)
+        );
+        CREATE TABLE array_rows (m INT64, total INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.array_rows
+            |> UNION ALL (FROM NEW_EVENTS(array_part) |> SELECT m, total)
+        );
+        FROM one_row
+        |> WITH batch_mr AS (
+            FROM raw_events
+            |> MATCH_RECOGNIZE(
+                PARTITION BY lk, g
+                ORDER BY id
+                MEASURES {measures}, IFNULL(UPPER(lk), '<null>') AS up_k
+                PATTERN (press move* (release | cancel)?)
+                DEFINE
+                    press AS type = 'mouse_down',
+                    move AS type = 'cursor_moved' AND (PREV(x, 1) IS NULL OR x >= PREV(x, 1) OR x = PREV(x, 3)),
+                    release AS type = 'mouse_up',
+                    cancel AS type = 'mouse_cancel'
+            )
+        ),
+        live_last AS (
+            FROM live_rows
+            |> EXTEND ROW_NUMBER() OVER (PARTITION BY lk, g, m ORDER BY id DESC) AS rn
+            |> WHERE rn = 1
+        ),
+        comp_diff AS (
+            FROM batch_mr AS b
+            |> FULL OUTER JOIN comp_rows AS c
+               ON b.lk IS NOT DISTINCT FROM c.lk AND b.g IS NOT DISTINCT FROM c.g AND b.m = c.m
+            |> WHERE b.m IS NULL OR c.m IS NULL
+               OR b.fc IS DISTINCT FROM c.fc OR b.lc IS DISTINCT FROM c.lc
+               OR b.r0 IS DISTINCT FROM c.r0 OR b.r1 IS DISTINCT FROM c.r1
+               OR b.fx IS DISTINCT FROM c.fx OR b.lx IS DISTINCT FROM c.lx
+               OR b.n IS DISTINCT FROM c.n OR b.nmx IS DISTINCT FROM c.nmx OR b.nm IS DISTINCT FROM c.nm
+               OR b.lo IS DISTINCT FROM c.lo OR b.hi IS DISTINCT FROM c.hi
+               OR b.total IS DISTINCT FROM c.total OR b.avg100 IS DISTINCT FROM c.avg100
+               OR b.up_k IS DISTINCT FROM c.up_k
+            |> AGGREGATE COUNT(*) AS n
+        ),
+        live_diff AS (
+            FROM batch_mr AS b
+            |> FULL OUTER JOIN live_last AS l
+               ON b.lk IS NOT DISTINCT FROM l.lk AND b.g IS NOT DISTINCT FROM l.g AND b.m = l.m
+            |> WHERE b.m IS NULL OR l.m IS NULL
+               OR b.fc IS DISTINCT FROM l.fc OR b.lc IS DISTINCT FROM l.lc
+               OR b.r0 IS DISTINCT FROM l.r0 OR b.r1 IS DISTINCT FROM l.r1
+               OR b.fx IS DISTINCT FROM l.fx OR b.lx IS DISTINCT FROM l.lx
+               OR b.n IS DISTINCT FROM l.n OR b.nmx IS DISTINCT FROM l.nmx OR b.nm IS DISTINCT FROM l.nm
+               OR b.lo IS DISTINCT FROM l.lo OR b.hi IS DISTINCT FROM l.hi
+               OR b.total IS DISTINCT FROM l.total OR b.avg100 IS DISTINCT FROM l.avg100
+            |> AGGREGATE COUNT(*) AS n
+        )
+        |> SELECT
+            (FROM comp_diff |> SELECT n) AS comp_mismatches,
+            (FROM live_diff |> SELECT n) AS live_mismatches,
+            (FROM comp_rows |> AGGREGATE COUNT(*)) AS settled,
+            (FROM struct_rows |> AGGREGATE COUNT(*)) AS struct_matches,
+            (FROM array_rows |> AGGREGATE COUNT(*)) AS array_matches"
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let mk = |key: Option<&str>, g: Option<f64>, ty: &str, px: Option<f64>| Event {
+        ty: ty.into(),
+        key: key.map(str::to_owned),
+        px,
+        py: g,
+        ..Event::default()
+    };
+    // Interleaved partitions: ('a', 1) [mixed case 'A'/'a'], ('a', 2), ('b', 1), (NULL, NULL).
+    // Include dropped moves (where x < PREV(x, 1) and != PREV(x, 3)) and an echo matching PREV(x, 3).
+    let batches = [
+        vec![
+            mk(Some("A"), Some(1.0), types::MOUSE_DOWN, Some(10.0)),
+            mk(None, None, types::MOUSE_DOWN, None),
+            mk(Some("b"), Some(1.0), types::MOUSE_DOWN, Some(50.0)),
+            mk(Some("a"), Some(1.0), types::CURSOR_MOVED, Some(20.0)),
+            mk(Some("A"), Some(2.0), types::MOUSE_DOWN, Some(100.0)),
+        ],
+        vec![
+            mk(None, None, types::CURSOR_MOVED, Some(5.0)),
+            mk(Some("a"), Some(1.0), types::CURSOR_MOVED, Some(30.0)),
+            // For ('a', 1): PREV(x,1)=30, PREV(x,3)=10 -> x=10 matches PREV(x,3)!
+            mk(Some("A"), Some(1.0), types::CURSOR_MOVED, Some(10.0)),
+            // For ('b', 1): x=1 < PREV(x,1)=50 -> move fails, aborts open match!
+            mk(Some("b"), Some(1.0), types::CURSOR_MOVED, Some(1.0)),
+            mk(Some("a"), Some(1.0), types::MOUSE_UP, Some(40.0)),
+        ],
+        vec![
+            mk(None, None, types::MOUSE_UP, Some(15.0)),
+            mk(Some("A"), Some(2.0), types::MOUSE_CANCEL, Some(110.0)),
+            mk(Some("a"), Some(1.0), types::MOUSE_DOWN, Some(7.0)),
+            mk(Some("a"), Some(1.0), types::MOUSE_UP, Some(9.0)),
+            mk(Some("b"), Some(1.0), types::MOUSE_DOWN, Some(3.0)),
+            mk(Some("b"), Some(1.0), types::MOUSE_UP, Some(6.0)),
+        ],
+    ];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        for (i, batch) in batches.iter().enumerate() {
+            graph
+                .update(
+                    vec![frame(batch)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            tick(&graph, i as u64 + 1).await;
+        }
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            table(
+                "comp_mismatches,live_mismatches,settled,struct_matches,array_matches",
+                &["0,0,6,4,4"]
+            )
+        );
+    }
+
+    // 2. PREV(x, 16) isolation across two interleaved partitions + FLOAT64 NaN / -0.0 / +0.0 keys.
+    let prev16_and_float = "
+        CREATE EVENT STREAM prev16 AS (
+            FROM avenger.events
+            |> WHERE type = 'cursor_moved'
+            |> SELECT key, CAST(px AS INT64) AS x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES MATCH_NUMBER() AS m, MATCH_ROW_NUMBER() AS r
+                ALL ROWS PER MATCH
+                PATTERN (echo)
+                DEFINE echo AS x = PREV(x, 16)
+            )
+        );
+        CREATE EVENT STREAM float_live AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'mouse_up')
+            |> SELECT type, px, CAST(py AS INT64) AS y
+            |> MATCH_RECOGNIZE(
+                PARTITION BY px
+                MEASURES CLASSIFIER() AS c, MATCH_NUMBER() AS m, SUM(y) AS total
+                ALL ROWS PER MATCH
+                PATTERN (press release?)
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+            )
+        );
+        CREATE EVENT STREAM float_comp AS (
+            FROM avenger.events
+            |> WHERE type IN ('mouse_down', 'mouse_up')
+            |> SELECT type, px, CAST(py AS INT64) AS y
+            |> MATCH_RECOGNIZE(
+                PARTITION BY px
+                MEASURES MATCH_NUMBER() AS m, SUM(y) AS total
+                PATTERN (press release)
+                DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+            )
+        );
+        CREATE TABLE prev_hits (k STRING, x INT64, m INT64, r INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.prev_hits
+            |> UNION ALL (FROM NEW_EVENTS(prev16) |> SELECT key, x, m, r)
+        );
+        CREATE TABLE fl_live (id INT64, c STRING, m INT64, total INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.fl_live
+            |> UNION ALL (FROM NEW_EVENTS(float_live) |> SELECT seq, c, m, total)
+        );
+        CREATE TABLE fl_comp (id INT64, m INT64, total INT64) OPTIONS(every='frame') AS (
+            FROM avenger.previous.fl_comp
+            |> UNION ALL (FROM NEW_EVENTS(float_comp) |> SELECT seq, m, total)
+        );
+        FROM one_row
+        |> SELECT
+            (FROM prev_hits |> AGGREGATE STRING_AGG(CONCAT(k, ':', CAST(x AS STRING), '@', CAST(r AS STRING)), '|' ORDER BY k, r)) AS p16,
+            (FROM fl_live |> WHERE c = 'release' |> AGGREGATE STRING_AGG(CONCAT(CAST(m AS STRING), ':', CAST(total AS STRING)), '|' ORDER BY id)) AS fl,
+            (FROM fl_comp |> AGGREGATE STRING_AGG(CONCAT(CAST(m AS STRING), ':', CAST(total AS STRING)), '|' ORDER BY id)) AS fc";
+    let queries2 = [project.run_chart(CHART, prev16_and_float).await.unwrap()];
+    let mut evs = Vec::new();
+    // Feed 17 interleaved cursor_moved rows for A (vals 100..115, then 100 -> matches PREV(x,16))
+    // and B (vals 100..115 shifted by 1000 except B[0]=100 to catch any cross-partition bleed).
+    for i in 0..17 {
+        let a_val = if i == 16 { 100 } else { 100 + i };
+        let b_val = if i == 16 { 200 } else { 200 + i };
+        evs.push(Event {
+            ty: types::CURSOR_MOVED.into(),
+            key: Some("A".into()),
+            px: Some(a_val as f64),
+            ..Event::default()
+        });
+        evs.push(Event {
+            ty: types::CURSOR_MOVED.into(),
+            key: Some("B".into()),
+            px: Some(b_val as f64),
+            ..Event::default()
+        });
+    }
+    // Float64 keys: +0.0, -0.0, NaN, and NULL — each opens then closes independently (all m=1).
+    let fmk = |ty: &str, px: Option<f64>, py: f64| Event {
+        ty: ty.into(),
+        px,
+        py: Some(py),
+        ..Event::default()
+    };
+    evs.extend([
+        fmk(types::MOUSE_DOWN, Some(0.0_f64), 10.0),
+        fmk(types::MOUSE_DOWN, Some(-0.0_f64), 20.0),
+        fmk(types::MOUSE_DOWN, Some(f64::NAN), 30.0),
+        fmk(types::MOUSE_DOWN, None, 40.0),
+        fmk(types::MOUSE_UP, Some(-0.0_f64), 2.0),
+        fmk(types::MOUSE_UP, Some(0.0_f64), 1.0),
+        fmk(types::MOUSE_UP, Some(f64::NAN), 3.0),
+        fmk(types::MOUSE_UP, None, 4.0),
+    ]);
+    for graph in three_graphs(&queries2).await {
+        tick(&graph, 0).await;
+        graph
+            .update(
+                vec![frame(&evs)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        tick(&graph, 1).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            "\
++-------------------+---------------------+---------------------+
+| p16               | fl                  | fc                  |
++-------------------+---------------------+---------------------+
+| A:100@17|B:200@17 | 1:22|1:11|1:33|1:44 | 1:22|1:11|1:33|1:44 |
++-------------------+---------------------+---------------------+"
+        );
+    }
+}
+
+#[tokio::test]
+async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "
+        CREATE EVENT STREAM live_order AS (
+            FROM avenger.events
+            |> WHERE type IN ('key_press', 'key_release')
+            |> SELECT key, type
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS m
+                ALL ROWS PER MATCH
+                PATTERN (press release?)
+                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+            )
+        );
+        CREATE EVENT STREAM comp_order AS (
+            FROM avenger.events
+            |> WHERE type IN ('key_press', 'key_release')
+            |> SELECT key, type, CAST(px AS INT64) AS x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES MATCH_NUMBER() AS m, SUM(x) AS total
+                PATTERN (press release)
+                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+            )
+        );
+        CREATE EVENT STREAM multi_settle AS (
+            FROM avenger.events
+            |> WHERE type = 'cursor_moved'
+            |> SELECT key, CAST(px AS INT64) AS x
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES MATCH_NUMBER() AS m, FIRST(x) AS fx
+                PATTERN (a b c | a)
+                DEFINE a AS x > 0, b AS x = -1, c AS x = -2
+            )
+        );
+        CREATE TABLE live_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
+            FROM avenger.previous.live_seen
+            |> UNION ALL (FROM NEW_EVENTS(live_order) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
+        );
+        CREATE TABLE comp_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
+            FROM avenger.previous.comp_seen
+            |> UNION ALL (FROM NEW_EVENTS(comp_order) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(total AS STRING)))
+        );
+        CREATE TABLE ms_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
+            FROM avenger.previous.ms_seen
+            |> UNION ALL (FROM NEW_EVENTS(multi_settle) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(fx AS STRING)))
+        );
+        FROM one_row
+        |> SELECT
+            (FROM live_seen |> AGGREGATE STRING_AGG(s, '|' ORDER BY id)) AS live_seq,
+            (FROM comp_seen |> AGGREGATE STRING_AGG(s, '|' ORDER BY id)) AS comp_seq,
+            (FROM ms_seen |> AGGREGATE STRING_AGG(s, '|' ORDER BY id)) AS ms_seq";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mk = |key: &str, ty: &str, px: f64| Event {
+        ty: ty.into(),
+        key: Some(key.into()),
+        px: Some(px),
+        ..Event::default()
+    };
+    // Key sequence:
+    // 1. A completes match #1 (1+2=3)
+    // 2. A opens match #2 (10), B opens match #1 (100)
+    // 3. A settles match #2 (10+20=30) BEFORE B settles match #1 (100+200=300)
+    // Multi-settle sequence:
+    // P: x=10, x=20, x=0 -> row x=0 settles BOTH P#1=10 and P#2=20 on the same row!
+    let all_events = vec![
+        mk("A", types::KEY_PRESS, 1.0),
+        mk("A", types::KEY_RELEASE, 2.0),
+        mk("A", types::KEY_PRESS, 10.0),
+        mk("B", types::KEY_PRESS, 100.0),
+        mk("A", types::KEY_RELEASE, 20.0),
+        mk("B", types::KEY_RELEASE, 200.0),
+        mk("P", types::CURSOR_MOVED, 10.0),
+        mk("Q", types::CURSOR_MOVED, 50.0),
+        mk("P", types::CURSOR_MOVED, 20.0),
+        mk("P", types::CURSOR_MOVED, 0.0),
+        mk("Q", types::CURSOR_MOVED, 0.0),
+    ];
+    let expected = "\
++-------------------------------------------------------------------+----------------------+----------------------+
+| live_seq                                                          | comp_seq             | ms_seq               |
++-------------------------------------------------------------------+----------------------+----------------------+
+| A:press#1|A:release#1|A:press#2|B:press#1|A:release#2|B:release#1 | A#1=3|A#2=30|B#1=300 | P#1=10|P#2=20|Q#1=50 |
++-------------------------------------------------------------------+----------------------+----------------------+";
+    for chunk_size in [1usize, 2, all_events.len()] {
+        for graph in three_graphs(&queries).await {
+            tick(&graph, 0).await;
+            for (i, chunk) in all_events.chunks(chunk_size).enumerate() {
+                graph
+                    .update(
+                        vec![frame(chunk)],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
+                    .await
+                    .unwrap();
+                tick(&graph, i as u64 + 1).await;
+            }
+            assert!(
+                graph.stream_errors().is_empty(),
+                "{:?}",
+                graph.stream_errors()
+            );
+            assert_eq!(
+                first_rows(&graph).await,
+                expected,
+                "chunk_size={chunk_size}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn event_stream_partition_by_reload_resets_all_partitions() {
+    use avenger_chart::events::{frame, types, Event};
+    let script = "
+        CREATE EVENT STREAM live_holds AS (
+            FROM avenger.events
+            |> WHERE type IN ('key_press', 'key_release')
+            |> SELECT key, type
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES CLASSIFIER() AS phase, MATCH_NUMBER() AS m
+                ALL ROWS PER MATCH
+                PATTERN (press release?)
+                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+            )
+        );
+        CREATE EVENT STREAM comp_holds AS (
+            FROM avenger.events
+            |> WHERE type IN ('key_press', 'key_release')
+            |> SELECT key, type
+            |> MATCH_RECOGNIZE(
+                PARTITION BY key
+                MEASURES MATCH_NUMBER() AS m
+                PATTERN (press release)
+                DEFINE press AS type = 'key_press', release AS type = 'key_release'
+            )
+        );
+        CREATE TABLE live_out (id INT64, s STRING) OPTIONS(every='frame') AS (
+            FROM avenger.previous.live_out
+            |> UNION ALL (FROM NEW_EVENTS(live_holds) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
+        );
+        CREATE TABLE comp_out (id INT64, s STRING) OPTIONS(every='frame') AS (
+            FROM avenger.previous.comp_out
+            |> UNION ALL (FROM NEW_EVENTS(comp_holds) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING)))
+        );
+        FROM one_row
+        |> SELECT
+            (FROM live_out |> AGGREGATE STRING_AGG(s, '|' ORDER BY id)) AS l,
+            (FROM comp_out |> AGGREGATE STRING_AGG(s, '|' ORDER BY id)) AS c";
+    let (_root, project) = one_partition().await;
+    let mk = |key: &str, ty: &str| Event {
+        ty: ty.into(),
+        key: Some(key.into()),
+        ..Event::default()
+    };
+    let old =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, script).await.unwrap()]).unwrap();
+    tick(&old, 0).await;
+    // Complete A#1, leave A#2 and B#1 open before reload.
+    deliver_input(
+        &old,
+        frame(&[
+            mk("A", types::KEY_PRESS),
+            mk("A", types::KEY_RELEASE),
+            mk("A", types::KEY_PRESS),
+            mk("B", types::KEY_PRESS),
+        ]),
+    )
+    .await
+    .unwrap();
+    tick(&old, 1).await;
+
+    let edit = format!("{script} |> WHERE TRUE");
+    let next =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, &edit).await.unwrap()]).unwrap();
+    reload_graph(&old, &next).await;
+
+    // Releases for pre-reload open holds do not match; fresh presses restart at #1 per partition.
+    deliver_input(
+        &next,
+        frame(&[
+            mk("A", types::KEY_RELEASE),
+            mk("B", types::KEY_RELEASE),
+            mk("A", types::KEY_PRESS),
+            mk("B", types::KEY_PRESS),
+            mk("A", types::KEY_RELEASE),
+            mk("B", types::KEY_RELEASE),
+        ]),
+    )
+    .await
+    .unwrap();
+    tick(&next, 2).await;
+    assert!(
+        next.stream_errors().is_empty(),
+        "{:?}",
+        next.stream_errors()
+    );
+    assert_eq!(
+        first_rows(&next).await,
+        "\
++---------------------------------------------------------------------------------------+-------------+
+| l                                                                                     | c           |
++---------------------------------------------------------------------------------------+-------------+
+| A:press#1|A:release#1|A:press#2|B:press#1|A:press#1|B:press#1|A:release#1|B:release#1 | A#1|A#1|B#1 |
++---------------------------------------------------------------------------------------+-------------+"
+    );
+}
+
+#[tokio::test]
+async fn event_stream_partition_by_keyboard_mvi_controls() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "
+        CREATE EVENT STREAM key_holds AS (
+            FROM avenger.events
+            |> WHERE type IN ('key_press', 'key_release')
+            |> EXTEND
+                CASE
+                    WHEN key IN ('ArrowLeft', 'a', 'A') THEN 'left'
+                    WHEN key IN ('ArrowRight', 'd', 'D') THEN 'right'
+                    WHEN key IN ('Space', 'ArrowUp', 'w', 'W') THEN 'jump'
+                    WHEN key IN ('r', 'R') THEN 'reset'
+                END AS action
+            |> WHERE action IS NOT NULL
+            |> MATCH_RECOGNIZE(
+                PARTITION BY action
+                MEASURES
+                    CLASSIFIER() AS phase,
+                    MATCH_NUMBER() AS hold_id,
+                    FIRST(ts) AS pressed_at,
+                    timestamp_diff(LAST(ts), FIRST(ts), MILLISECOND) AS held_ms
+                ALL ROWS PER MATCH
+                PATTERN (press repeat* release?)
+                DEFINE
+                    press AS type = 'key_press',
+                    repeat AS type = 'key_press',
+                    release AS type = 'key_release'
+            )
+        );
+        CREATE TABLE intents (
+            id INT64, action STRING, phase STRING, hold_id INT64, held_ms INT64
+        ) OPTIONS(every='frame') AS (
+            FROM avenger.previous.intents
+            |> UNION ALL (
+                FROM NEW_EVENTS(key_holds)
+                |> SELECT seq, action, phase, hold_id, held_ms
+            )
+        );
+        FROM intents |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let kev = |ms: i64, key: &str, ty: &str| Event {
+        ts: ms * 1_000,
+        ty: ty.into(),
+        key: Some(key.into()),
+        ..Event::default()
+    };
+    let deliveries = [
+        vec![
+            kev(1000, "ArrowRight", types::KEY_PRESS),
+            kev(1050, "ArrowRight", types::KEY_PRESS),
+            kev(1060, "Space", types::KEY_PRESS),
+        ],
+        vec![
+            kev(1120, "ArrowRight", types::KEY_PRESS),
+            kev(1140, "Space", types::KEY_RELEASE),
+            kev(1200, "ArrowRight", types::KEY_RELEASE),
+            kev(1300, "d", types::KEY_PRESS),
+            kev(1310, "r", types::KEY_PRESS),
+        ],
+    ];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        for (i, batch) in deliveries.iter().enumerate() {
+            graph
+                .update(
+                    vec![frame(batch)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            tick(&graph, i as u64 + 1).await;
+        }
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            "\
++----+--------+---------+---------+---------+
+| id | action | phase   | hold_id | held_ms |
++----+--------+---------+---------+---------+
+| 1  | right  | press   | 1       | 0       |
+| 2  | right  | repeat  | 1       | 50      |
+| 3  | jump   | press   | 1       | 0       |
+| 4  | right  | repeat  | 1       | 120     |
+| 5  | jump   | release | 1       | 80      |
+| 6  | right  | release | 1       | 200     |
+| 7  | right  | press   | 2       | 0       |
+| 8  | reset  | press   | 1       | 0       |
++----+--------+---------+---------+---------+"
+        );
+    }
+}
+
+#[tokio::test]
+async fn event_stream_partition_by_inside_grouped_component_panel() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "IMPORT MODULE fixture.*;
+        CREATE COMPONENT key_panel(v INT64) BEGIN
+            CREATE EVENT STREAM holds AS (
+                FROM avenger.events
+                |> WHERE type IN ('mouse_down', 'mouse_up')
+                |> SELECT type, mark_id
+                |> MATCH_RECOGNIZE(
+                    PARTITION BY CASE WHEN mark_id = 'box' THEN 'hit' ELSE 'other' END
+                    MEASURES
+                        CONCAT(CLASSIFIER(), '#', CAST(MATCH_NUMBER() AS STRING)) AS note
+                    ALL ROWS PER MATCH
+                    PATTERN (press release?)
+                    DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+                )
+            );
+            CREATE EVENT STREAM comp_holds AS (
+                FROM avenger.events
+                |> WHERE type IN ('mouse_down', 'mouse_up')
+                |> EXTEND CASE WHEN mark_id = 'box' THEN 'hit' ELSE 'other' END AS bucket
+                |> SELECT type, bucket
+                |> MATCH_RECOGNIZE(
+                    PARTITION BY bucket
+                    MEASURES
+                        CONCAT(bucket, ':done#', CAST(MATCH_NUMBER() AS STRING)) AS done_note
+                    PATTERN (press release)
+                    DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+                )
+            );
+            DECLARE last_note STRING DEFAULT 'idle';
+            DECLARE last_done STRING DEFAULT 'none';
+            SET last_note = IFNULL((
+                FROM NEW_EVENTS(holds)
+                |> ORDER BY seq DESC
+                |> LIMIT 1
+                |> SELECT note
+            ), last_note);
+            SET last_done = IFNULL((
+                FROM NEW_EVENTS(comp_holds)
+                |> ORDER BY seq DESC
+                |> LIMIT 1
+                |> SELECT done_note
+            ), last_done);
+            FROM GROUP ROWS
+            |> AGGREGATE SUM(v) AS total
+            |> SELECT CONCAT(CAST(total AS STRING), ':', last_note, '|', last_done) AS label
+            |> AGGREGATE mark_text(text => label, id => 'box') AS chart;
+        END;
+        FROM host
+        |> AGGREGATE key_panel(v, id => 'kp') AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart, k) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mev = |mark_id: Option<&str>, ty: &str| Event {
+        ty: ty.into(),
+        mark_id: mark_id.map(str::to_owned),
+        ..Event::default()
+    };
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        deliver_input(
+            &graph,
+            frame(&[mev(None, types::MOUSE_DOWN), mev(None, types::MOUSE_UP)]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        let chart = avenger_chart::Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let values = chart
+            .tables()
+            .iter()
+            .map(|t| {
+                pretty_format_batches(std::slice::from_ref(t))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            values.contains("4:release#1|other:done#1")
+                && values.contains("2:release#1|other:done#1"),
+            "{values}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -21,7 +21,10 @@ use std::{
 };
 
 mod merge;
+mod partitions;
 mod recognition;
+
+pub use partitions::{DEFAULT_MAX_PARTITIONS, partition_key_converter};
 
 pub(super) type Scalar = Arc<dyn PhysicalExpr>;
 enum Stage {
@@ -78,7 +81,7 @@ impl Program {
         Ok(Self(stages))
     }
 
-    pub(super) fn compile_projections(plan: &LogicalPlan) -> Result<Self> {
+    pub(super) fn compile_projections(plan: &LogicalPlan, context: &str) -> Result<Self> {
         let mut stages = vec![];
         let mut cursor = plan;
         loop {
@@ -95,7 +98,7 @@ impl Program {
                 }
                 _ => {
                     return plan_err!(
-                        "Live stream measure inputs allow projections only, found: {}",
+                        "{context} allow projections only, found: {}",
                         cursor.display()
                     );
                 }
@@ -170,7 +173,7 @@ impl Program {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Rows {
     batch: RecordBatch,
     host: Int64Array,

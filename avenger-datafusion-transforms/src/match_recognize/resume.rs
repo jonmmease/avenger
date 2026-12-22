@@ -2,7 +2,7 @@
 //! An unfinished preferred path always outranks a later alternative. Reaching
 //! the end of a delivery therefore suspends the interpreter, never settles it.
 use super::{Match, Pattern, Program, pattern::Inst};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 pub fn validate(pattern: &Pattern) -> Result<(), String> {
     fn walk(p: &Pattern) -> Result<(), String> {
@@ -32,10 +32,21 @@ struct Row {
     label: usize,
 }
 
+/// A validated, compiled stream pattern shared across partitions.
+#[derive(Clone)]
+pub struct ResumeProgram(Arc<Program>);
+
+impl ResumeProgram {
+    pub fn compile(pattern: &Pattern) -> Result<Self, String> {
+        validate(pattern)?;
+        Ok(Self(Arc::new(Program::compile(pattern)?)))
+    }
+}
+
 /// Offsets returned by this interpreter are absolute within the filtered
 /// input. The caller owns payloads and may drop everything before `start`.
 pub struct Resume {
-    program: Program,
+    program: ResumeProgram,
     rows: VecDeque<Row>,
     start: usize,
     pc: usize,
@@ -47,9 +58,12 @@ pub struct Resume {
 
 impl Resume {
     pub fn new(pattern: &Pattern) -> Result<Self, String> {
-        validate(pattern)?;
-        Ok(Self {
-            program: Program::compile(pattern)?,
+        Ok(Self::from_program(ResumeProgram::compile(pattern)?))
+    }
+
+    pub fn from_program(program: ResumeProgram) -> Self {
+        Self {
+            program,
             rows: VecDeque::new(),
             start: 0,
             pc: 0,
@@ -57,8 +71,13 @@ impl Resume {
             alternatives: vec![],
             count: 0,
             words: 0,
-        })
+        }
     }
+
+    pub fn is_idle(&self) -> bool {
+        self.rows.len() <= 1
+    }
+
     pub fn start(&self) -> usize {
         self.start
     }
@@ -107,7 +126,7 @@ impl Resume {
             if self.retained_bytes() > limit {
                 return Err("Stream matcher exceeded its memory budget");
             }
-            let inst = self.program.insts[self.pc];
+            let inst = self.program.0.insts[self.pc];
             if matches!(inst, Inst::Label(_)) && self.offset + 1 == self.rows.len() {
                 return Ok(());
             }
@@ -240,5 +259,42 @@ mod tests {
             m.feed(vec![true; 130], &mut out, usize::MAX).unwrap()
         }
         assert_eq!(out[0].variables, (0..130).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn shared_program_and_idle_detection() {
+        let pattern = Pattern::Concat(vec![Pattern::Variable(0), Pattern::Variable(1)]);
+        let shared = ResumeProgram::compile(&pattern).unwrap();
+        let mut a = Resume::from_program(shared.clone());
+        let mut b = Resume::from_program(shared);
+        assert!(a.is_idle());
+        assert!(b.is_idle());
+
+        let mut out_a = vec![];
+        let mut out_b = vec![];
+        // Unmatched row settles immediately -> stays idle.
+        a.feed(vec![false, false], &mut out_a, usize::MAX).unwrap();
+        assert!(a.is_idle());
+        assert!(out_a.is_empty());
+
+        // Start match in `a`, leaving `b` idle.
+        a.feed(vec![true, false], &mut out_a, usize::MAX).unwrap();
+        assert!(!a.is_idle());
+        assert!(b.is_idle());
+
+        // Close match in `a` -> back to idle.
+        a.feed(vec![false, true], &mut out_a, usize::MAX).unwrap();
+        assert!(a.is_idle());
+        assert_eq!(out_a.len(), 1);
+        assert_eq!(out_a[0].variables, vec![0, 1]);
+
+        // Separate partition `b` stays independent.
+        b.feed(vec![true, false], &mut out_b, usize::MAX).unwrap();
+        assert!(!b.is_idle());
+        assert!(out_b.is_empty());
+        b.feed(vec![false, true], &mut out_b, usize::MAX).unwrap();
+        assert!(b.is_idle());
+        assert_eq!(out_b.len(), 1);
+        assert_eq!(out_b[0].number, 1);
     }
 }
