@@ -962,6 +962,66 @@ async fn columns_default_list_any_struct_and_generic_open_struct() {
     ";
     let text = pass::table_text(table_fn_value_param).await;
     assert!(text.contains("| 15 | keep |"), "{text}");
+
+    // Chained table functions and qualified subqueries reading struct fields under LIMIT / UNION ALL
+    // (guards against DataFusion leaf-expression pushdown dropping qualified column aliases).
+    let chained_struct_pipeline = "
+        CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+        CREATE TABLE FUNCTION age_and_prune(
+            src ANY TABLE,
+            life FLOAT64,
+            step FLOAT64,
+            age COLUMN<FLOAT64> OF src DEFAULT age
+        ) AS (
+            FROM src |> SET COLUMN(age) = age + step |> WHERE age < life
+        );
+        CREATE TABLE FUNCTION integrate(
+            src ANY TABLE,
+            step FLOAT64,
+            pos COLUMN<STRUCT<Vec2.*, ...>> OF src DEFAULT pos,
+            vel COLUMN<STRUCT<Vec2.*, ...>> OF src DEFAULT vel
+        ) AS (
+            FROM src
+            |> SET
+                COLUMN(pos).x = pos.x + vel.x * step,
+                COLUMN(pos).y = pos.y + vel.y * step
+        );
+        FROM one
+        |> WITH
+            hits AS (FROM one |> SELECT 2 AS bullet_id),
+            bullets AS (
+                FROM one
+                |> SELECT
+                    1 AS id,
+                    NEW Vec2 { x: 1.0, y: 2.0 } AS pos,
+                    NEW Vec2 { x: 0.0, y: 0.0 } AS prev_pos,
+                    NEW Vec2 { x: 3.0, y: 4.0 } AS vel,
+                    0.1 AS age
+            )
+        |> JOIN bullets ON TRUE
+        |> SELECT bullets.*
+        |> CALL age_and_prune(1.0, 0.1)
+        |> WHERE NOT EXISTS (FROM hits |> WHERE hits.bullet_id = id)
+        |> CALL integrate(0.1)
+        |> SET prev_pos.x = pos.x - vel.x * 0.1
+        |> UNION ALL (
+            FROM one
+            |> SELECT
+                2 AS id,
+                NEW Vec2 { x: 5.0, y: 6.0 } AS pos,
+                NEW Vec2 { x: 4.0, y: 5.0 } AS prev_pos,
+                NEW Vec2 { x: 0.0, y: 0.0 } AS vel,
+                0.0 AS age
+        )
+        |> SELECT id, pos.x AS px, prev_pos.x AS fx
+        |> ORDER BY id
+        |> LIMIT 10
+    ";
+    let text = pass::table_text(chained_struct_pipeline).await;
+    assert!(
+        text.contains("| 1  | 1.3 | 1.0 |") && text.contains("| 2  | 5.0 | 4.0 |"),
+        "{text}"
+    );
 }
 
 #[test]
