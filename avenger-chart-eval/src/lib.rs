@@ -9,9 +9,11 @@
 mod bins;
 mod boxes;
 mod listbox;
+mod primitive;
 mod text_input;
 pub use boxes::EvaluatedBox;
 pub use listbox::Select;
+pub use primitive::PrimitiveKind;
 pub use text_input::{ShownLine, TextField, TextFieldPaint};
 pub mod change;
 mod convert;
