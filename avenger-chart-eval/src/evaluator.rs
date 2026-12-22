@@ -1150,7 +1150,33 @@ impl ChartEvaluator {
             let evaluated = &prepared_widget.evaluated;
             let value = self.widget_value(evaluated);
             let in_box = prepared.lowered.order.contains_key(&SlabId::Leaf(widget));
-            let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot, in_box)?;
+            // The frame takes hits across its border and padding. Both renderers
+            // shape and scroll the text within the solved child slot.
+            let mut slot = slot;
+            let mut editor = None;
+            let mut bounds = None;
+            if let Some(path) = evaluated.leaf.as_deref().filter(|_| evaluated.delegated) {
+                let owner = crate::style::tree::owner_path(&self.nodes.nodes, path);
+                let node = self.nodes.nodes[owner].plot;
+                if let Some(frame) = prepared
+                    .lowered
+                    .nodes
+                    .get(owner)
+                    .and_then(|id| solution.region(id))
+                {
+                    let r = frame.boxed;
+                    bounds = Some([r.x, r.y, r.width, r.height]);
+                    let height = prepared_widget.preferred[1].min(slot[3]);
+                    slot[1] += (slot[3] - height) / 2.;
+                    slot[3] = height;
+                    editor = Some(crate::EditorLine::new(
+                        avenger_layout::Rect::new(slot[0], slot[1], slot[2], slot[3]),
+                        node,
+                        styles,
+                    ));
+                }
+            }
+            let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot, in_box, editor)?;
             let id = if in_box {
                 SlabId::Leaf(widget)
             } else {
@@ -1168,7 +1194,8 @@ impl ChartEvaluator {
                 ));
             }
             widgets.push(EvaluatedWidget {
-                rect,
+                editor,
+                rect: bounds.unwrap_or(rect),
                 clip: prepared.lowered.clip(id, &resolved, &solution),
                 ..evaluated.clone()
             });

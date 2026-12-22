@@ -1823,6 +1823,100 @@ async fn css_hover_preserves_variant_opacity_and_restores_the_previous_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
+    use avenger_chart::proto::{FlexDirection, Focus, Layout, Scope, ScopeKind, TextBox};
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
+    let line = Widget::text_input(TextInputWidget::new("value")).id("line");
+    let frame = Layout::builder()
+        .id("editor")
+        .flex_direction(FlexDirection::Column)
+        .children([WidgetNode::new(line)]);
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_direction(FlexDirection::Column)
+            .children([NodeBuilder::from(TextBox::new("Search")), frame.into()]),
+    )
+    .variables([Variable::new("value", "abc")])
+    .build()
+    .unwrap()
+    .with_instance_scope(
+        ScopeKind::Component,
+        &Scope {
+            id: "search".into(),
+            focus: Focus::Delegated as i32,
+            type_name: "text_input".into(),
+            module: Some("avenger.controls".into()),
+            classes: vec!["filter".into()],
+            ..Default::default()
+        },
+    );
+    use avenger_chart::proto::{LayoutItem, Side};
+    let hosted = chart
+        .as_guide(Side::Bottom)
+        .unwrap()
+        .with_control_item(LayoutItem {
+            position: "absolute".into(),
+            position_area: "center".into(),
+            top: "8px".into(),
+            left: "10px".into(),
+            width: Some(210.),
+            ..Default::default()
+        })
+        .unwrap();
+    let chart = Chart::builder(Plot::cartesian([points(cars())]).overlay([hosted]))
+        .build()
+        .unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    updates.send(ChartUpdate::styles(cascade_with(
+        "component.filter { font-size: 16px; }
+         #editor { border: 2px solid black; padding: 4px 12px 6px 18px; background: white; }
+         component:hover #editor { background: red; }
+         component #editor:hover { background: blue; }
+         component:active #editor { background: lime; }",
+    )));
+    a.refresh().await;
+    let field = &a.state().widgets()[0];
+    let [x, y, w, h] = field.rect;
+    assert_eq!(field.style.label.font_size, 16.);
+    let has_fill = |a: &AvengerApp<ChartAppState>, color| {
+        fn has(marks: &[SceneMark], color: [f32; 4]) -> bool {
+            marks.iter().any(|m| match m {
+                SceneMark::Rect(r) => {
+                    r.name.ends_with(".layout/item") && r.fill.first() == Some(&Color(color))
+                }
+                SceneMark::Group(g) => has(&g.marks, color),
+                _ => false,
+            })
+        }
+        has(&a.scene(CHART_SCENE).unwrap().marks, color)
+    };
+    send(&mut a, [moved([x + 4., y - 5.])]).await;
+    assert!(has_fill(&a, [1., 0., 0., 1.]));
+    send(&mut a, [moved([x + w / 2., y + h / 2.])]).await;
+    assert!(has_fill(&a, [0., 0., 1., 1.]));
+    send(&mut a, [moved([x + 3., y + h / 2.]), mouse(Pressed)]).await;
+    assert!(has_fill(&a, [0., 1., 0., 1.]));
+    let rows = events(&mut a);
+    let down = rows.iter().find(|r| r.ty == types::MOUSE_DOWN).unwrap();
+    assert!(
+        down.consumed && down.mark_id.is_none() && down.inverted_texts.is_empty(),
+        "{down:?}"
+    );
+    let caret = a.text_entry().unwrap();
+    assert!(
+        (caret[0] - x - 20.).abs() < 1. && (caret[1] - y - 6.).abs() < 1.,
+        "{caret:?} in {:?}",
+        a.state().widgets()[0].rect
+    );
+    send(&mut a, [moved([x + w + 30., y]), mouse(Released)]).await;
+    assert!(!has_fill(&a, [0., 1., 0., 1.]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn css_passive_layout_can_highlight_without_a_dispatch_target() {
     use avenger_chart::proto::{Focus, Layout, Scope, ScopeKind};
     use avenger_chart_app::{ChartUpdate, CHART_SCENE};

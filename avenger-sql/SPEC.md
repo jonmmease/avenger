@@ -759,7 +759,7 @@ FROM penguins
 
 ### Text input
 
-`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to the variable name. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. The component ID identifies the field in focus events.
+`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to the variable name. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. The component ID identifies the field in focus events. Style the whole control with `component[type=text_input]` and use `layout#editor` inside it for the field background, border and padding. See the [CSS example](../avenger-style/README.md#text-input).
 
 Use `FROM one_row |> SELECT` for a single field independent of the rows being filtered. A scalar call follows the query's row count. A field in the `controls` of a mark stays available when a filter removes every row from the aggregate.
 
