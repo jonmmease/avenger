@@ -346,6 +346,7 @@ impl Pass<'_> {
                 definition: col.definition,
                 description: description(index),
                 record: records[index],
+                open_bound: col.open_bound.clone(),
             })
             .collect();
         let order = match ordered {

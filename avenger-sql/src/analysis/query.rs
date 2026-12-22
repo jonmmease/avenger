@@ -725,6 +725,7 @@ impl Pass<'_> {
                             definition: Some(path_range),
                             description: described(options),
                             record: self.column_record(options, path_range),
+                            open_bound: None,
                         }
                     })
                     .collect();
@@ -812,6 +813,7 @@ impl Pass<'_> {
             definition: Some(path_range),
             description: None,
             record: None,
+            open_bound: None,
         };
         let mut columns: Vec<Col> = names.map(col).collect();
         let mut exprs: Vec<Expr> = (columns.iter())
@@ -1198,6 +1200,7 @@ impl Pass<'_> {
                     definition: Some(path_range),
                     description: described(options),
                     record: self.column_record(options, path_range),
+                    open_bound: None,
                 }
             })
             .collect();
@@ -1263,6 +1266,7 @@ impl Pass<'_> {
                 definition: col.definition,
                 description: col.description.clone(),
                 record: col.record,
+                open_bound: col.open_bound.clone(),
             });
         }
         let fields = columns.split_off(inner.columns.len());
@@ -1671,6 +1675,7 @@ impl Pass<'_> {
         // The record that the value of an item carries, by the item's place.
         let mut records: Vec<(usize, usize)> = Vec::new();
         let mut selected_origins = Vec::new();
+        let mut projected_bounds: Vec<(usize, crate::library::Ty)> = Vec::new();
         let mut local_names = Vec::new();
         let scope = Scope::of(&rows, clause).windows();
         self.place(range, PlaceKind::SelectItem, &scope, None);
@@ -1688,12 +1693,16 @@ impl Pass<'_> {
                             ok = false;
                             continue;
                         };
+                        let selector_bound = self.expr_open_bound(e, scope);
                         for (input, expr) in selected {
                             let (name, definition) = if item.alias().is_some() {
                                 self.result_name(item.alias(), Some(e))
                             } else {
                                 (input, Some(e.range()))
                             };
+                            if let Some(bound) = &selector_bound {
+                                projected_bounds.push((items.len(), bound.clone()));
+                            }
                             let source = match &expr {
                                 Expr::Cast(c) => &*c.expr,
                                 other => other,
@@ -1738,6 +1747,12 @@ impl Pass<'_> {
                     }
                     let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
                     records.extend(record.map(|record| (items.len(), record)));
+                    if let Some(bound) = expr
+                        .as_ref()
+                        .and_then(|expr| self.expr_open_bound(expr, scope))
+                    {
+                        projected_bounds.push((items.len(), bound));
+                    }
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
                     items.push(match planned {
                         Some(Expr::Column(column)) if column.name == name => Item::Carry(Col {
@@ -1753,6 +1768,11 @@ impl Pass<'_> {
                                 &Expr::Column(column.clone()),
                             ),
                             record: None,
+                            open_bound: rows
+                                .columns
+                                .iter()
+                                .find(|c| c.column == column)
+                                .and_then(|c| c.open_bound.clone()),
                             name,
                             column,
                             definition,
@@ -1815,6 +1835,11 @@ impl Pass<'_> {
                 col.record.get_or_insert(record);
             }
         }
+        for (place, bound) in projected_bounds {
+            if let Some(col) = rows.columns.get_mut(place) {
+                col.open_bound = Some(bound);
+            }
+        }
         rows
     }
 
@@ -1829,6 +1854,16 @@ impl Pass<'_> {
         let items: Vec<Item> = match (wildcard.expr(), wildcard.path()) {
             // `expression.*` of a struct.
             (Some(expr), _) => {
+                if let Some(bound) = self
+                    .expr_open_bound(&expr, scope)
+                    .filter(|b| matches!(b, crate::library::Ty::OpenStruct(_)))
+                {
+                    self.error(
+                        expr.syntax().text_range(),
+                        format!("Dot-star is not supported on open struct bound {bound}"),
+                    );
+                    return None;
+                }
                 let base = self.expr(&expr, scope)?;
                 self.struct_items(base, expr.syntax().text_range(), range, scope)?
             }
@@ -2167,12 +2202,13 @@ impl Pass<'_> {
                     ty: entry.root_ty.clone(),
                 });
                 let parts: Vec<ast::NameRef> = field_path.name_refs().collect();
+                let bound = ty.as_ref().or(rows.columns[index].open_bound.as_ref());
                 let Some((resolved_path, field_ty)) = self.resolve_replace_path(
                     &entry.root_ty,
                     field_path.range(),
                     &parts,
                     &entry.paths,
-                    ty.as_ref(),
+                    bound,
                     "pipe SET",
                 ) else {
                     ok = false;
@@ -2236,7 +2272,11 @@ impl Pass<'_> {
         if !ok {
             return rows.fail();
         }
+        let mut assigned_bounds: Vec<(usize, crate::library::Ty)> = Vec::new();
         for (index, updates) in field_updates {
+            if let Some(bound) = rows.columns[index].open_bound.clone() {
+                assigned_bounds.push((index, bound));
+            }
             assigned_origins.push((
                 index,
                 if updates.is_selector {
@@ -2256,6 +2296,11 @@ impl Pass<'_> {
         for (index, origins) in assigned_origins {
             if let Some(col) = rows.columns.get_mut(index) {
                 col.origins = origins;
+            }
+        }
+        for (index, bound) in assigned_bounds {
+            if let Some(col) = rows.columns.get_mut(index) {
+                col.open_bound = Some(bound);
             }
         }
         rows
@@ -3043,6 +3088,7 @@ impl Pass<'_> {
                 definition: output.definition,
                 description: None,
                 record: None,
+                open_bound: None,
             })
             .collect();
         let failed = || Rows::failed(names.clone(), Vec::new());
@@ -3276,6 +3322,7 @@ impl Pass<'_> {
                 definition: group.definition,
                 description: group_descriptions[number].clone(),
                 record: group_records[number],
+                open_bound: None,
             };
             keys.push(key.clone());
             projection.push(match expr {

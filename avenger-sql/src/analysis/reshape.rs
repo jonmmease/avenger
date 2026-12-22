@@ -325,6 +325,7 @@ impl Pass<'_> {
             definition: None,
             description: None,
             record: None,
+            open_bound: None,
         }
     }
 

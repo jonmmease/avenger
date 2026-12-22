@@ -37,7 +37,7 @@ FROM penguins
 - `CREATE VIEW v AS (query)` expands the query at each read. The optimizer can push a filter into a view. A materialized table holds all its rows outside the evictable query cache and stops that pushdown. Each table or view needs a distinct name. A view takes neither a column list nor a timer.
 - `CREATE TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
 - `CREATE EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO}` name a table of files for the statements that follow. An import may precede a `DECLARE` so its default can read an imported table.
-- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE` or a table function selector or output name. A table function's body is a query. Pass a relation with `TABLE name` or `(FROM ...)`, or use `|> CALL` to bind the first table parameter. Use `ANY TABLE` for every relation argument. Declare a selector for each field or group of fields the function reads. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
+- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE` or a table function selector or output name. SQL input parameters (scalar, aggregate, window, table-function values and selectors, and component or tool `IN` parameters) also accept open struct bounds `STRUCT<field TYPE, ...>` or `STRUCT<...>` matching any `STRUCT` with at least those named fields; reads, `REPLACE_FIELDS`, and dotted pipe `SET` inside the body are restricted to the declared fields while preserving extra caller fields, and open-struct parameters accept only `DEFAULT NULL`. A table function's body is a query. Pass a relation with `TABLE name` or `(FROM ...)`, or use `|> CALL` to bind the first table parameter. Use `ANY TABLE` for every relation argument. Declare a selector for each field or group of fields the function reads. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
 - `CREATE FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
@@ -1636,6 +1636,17 @@ FROM UNNEST([
 ```
 
 ```sql
+CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+
+CREATE FUNCTION nudge_x(p STRUCT<x FLOAT64, ...>, dx FLOAT64) AS (
+    REPLACE_FIELDS(p, p.x + dx AS x)
+);
+
+FROM UNNEST([NEW Body { x: 1.0, y: 2.0, r: 5.0 }]) AS b
+|> SELECT nudge_x(b, 3.0) AS moved;
+```
+
+```sql
 IMPORT MODULE fixture.*;
 CREATE TABLE FUNCTION annotate(src ANY TABLE, flag COLUMN NAME DEFAULT NULL)
 RETURNS TABLE<src.*, COLUMN(flag) BOOL> AS (
@@ -2080,7 +2091,24 @@ such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In 
 or assignment, name the constructor explicitly.
 
 A type alias can stand anywhere its expansion can, including in a table schema, a generic
-bound or the right side of a type test. A parameter declared `p Vec2` accepts a
+bound or the right side of a type test. Inside `STRUCT<...>`, `Alias.*` expands all fields
+of a struct type alias, `Alias.* EXCEPT (a, b)` expands all fields except those listed, and
+`Alias.field` (or `Alias.nested.field`) projects a single field's type (and inherits the
+field's name when unnamed inside `STRUCT<...>`). All three compose with open struct bounds
+such as `STRUCT<Body.* EXCEPT (r), ...>`.
+
+```sql
+CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+CREATE TYPE Body AS STRUCT<Vec2.*, r FLOAT64>;
+CREATE TYPE Point3D AS STRUCT<Body.* EXCEPT (r), z FLOAT64>;
+CREATE TYPE OnlyX AS STRUCT<Body.x, label STRING>;
+
+FROM one_row |> SELECT
+    NEW Point3D { x: 1.0, y: 2.0, z: 3.0 } AS p,
+    NEW OnlyX { x: 4.0, label: 'ok' } AS ox;
+```
+
+A parameter declared `p Vec2` accepts a
 struct with integer coordinates by ordinary coercion. A bound `T: Vec2 | Vec3` can widen
 integer coordinates to the matching shape. Use `NEW Vec2` to supply the type explicitly. `T IS Vec2` also matches a separately named alias of the same
 shape. Field names match without regard to case and field order matters. Two equivalent

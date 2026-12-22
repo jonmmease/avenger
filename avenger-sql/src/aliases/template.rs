@@ -315,6 +315,145 @@ impl Compiler<'_, '_> {
         work: &mut Expansion,
         depth: usize,
     ) -> Result<Shape> {
+        Ok(self.expand_with_name(ty, slots, default, work, depth)?.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_struct_entries(
+        &mut self,
+        entries: impl Iterator<Item = ast::StructEntry>,
+        is_open: bool,
+        allow_open: bool,
+        range: TextRange,
+        slots: &Slots,
+        default: bool,
+        work: &mut Expansion,
+        depth: usize,
+    ) -> Result<Kind> {
+        let mut siblings = 0usize;
+        let mut fields: Vec<(String, Shape)> = Vec::new();
+        let mut check_duplicates = is_open;
+        let mut push_field = |name: String, shape: Shape, at: TextRange| -> Result<()> {
+            if is_open && name.is_empty() {
+                return Err(TypeError::new(
+                    at,
+                    "Every field in an open STRUCT<..., ...> bound must have a name",
+                ));
+            }
+            siblings += shape.0.size;
+            if siblings > MAX_TYPE_NODES {
+                return Err(limit(range));
+            }
+            fields.push((name, shape));
+            Ok(())
+        };
+        for entry in entries {
+            match entry {
+                ast::StructEntry::StructField(f) => {
+                    let child_ty = f
+                        .ty()
+                        .ok_or_else(|| TypeError::new(f.range(), "Expected a type"))?;
+                    let prev = std::mem::replace(&mut self.allow_open, allow_open);
+                    let expanded =
+                        self.expand_with_name(&child_ty, slots, default, work, depth + 1);
+                    self.allow_open = prev;
+                    let (shape, projected) = expanded?;
+                    let explicit = f.name().and_then(|n| n.text()).filter(|n| !n.is_empty());
+                    let name = match (explicit, projected) {
+                        (Some(name), _) => name,
+                        (None, Some(name)) => {
+                            check_duplicates = true;
+                            name
+                        }
+                        (None, None) => String::new(),
+                    };
+                    push_field(name, shape, f.range())?;
+                }
+                ast::StructEntry::StructSpread(spread) => {
+                    check_duplicates = true;
+                    let spread_ty = spread
+                        .ty()
+                        .ok_or_else(|| TypeError::new(spread.range(), "Expected a struct type"))?;
+                    let prev = std::mem::replace(&mut self.allow_open, false);
+                    let target = self.expand(&spread_ty, slots, default, work, depth + 1);
+                    self.allow_open = prev;
+                    let target = target?;
+                    let source_fields = match &target.0.kind {
+                        Kind::Struct(fs) => fs,
+                        Kind::Slot(_) => {
+                            return Err(TypeError::new(
+                                spread.range(),
+                                "Cannot expand fields of a type parameter",
+                            ));
+                        }
+                        _ => {
+                            return Err(TypeError::new(
+                                spread.range(),
+                                "Cannot expand fields of a non-STRUCT type",
+                            ));
+                        }
+                    };
+                    let mut except = std::collections::HashSet::new();
+                    if let Some(list) = spread.name_list() {
+                        for name_ref in list.name_refs() {
+                            let Some(name) = name_ref.text() else {
+                                continue;
+                            };
+                            let key = name.to_ascii_lowercase();
+                            if !except.insert(key) {
+                                return Err(TypeError::new(
+                                    name_ref.range(),
+                                    format!("Duplicate field {name} in EXCEPT"),
+                                ));
+                            }
+                            if !source_fields
+                                .iter()
+                                .any(|(fn_, _)| fn_.eq_ignore_ascii_case(&name))
+                            {
+                                return Err(TypeError::new(
+                                    name_ref.range(),
+                                    format!("Struct has no field named {name}"),
+                                ));
+                            }
+                        }
+                    }
+                    for (name, shape) in source_fields {
+                        if !name.is_empty() && except.contains(&name.to_ascii_lowercase()) {
+                            continue;
+                        }
+                        push_field(name.clone(), shape.clone(), spread.range())?;
+                    }
+                }
+            }
+        }
+        if check_duplicates {
+            let mut seen = std::collections::HashSet::new();
+            for (name, _) in &fields {
+                if !name.is_empty() && !seen.insert(name.to_ascii_lowercase()) {
+                    let message = if is_open {
+                        format!("Duplicate field {name} in open STRUCT bound")
+                    } else {
+                        format!("Duplicate field {name} in STRUCT")
+                    };
+                    return Err(TypeError::new(range, message));
+                }
+            }
+        }
+        Ok(if is_open {
+            Kind::OpenStruct(fields)
+        } else {
+            Kind::Struct(fields)
+        })
+    }
+
+    fn expand_with_name(
+        &mut self,
+        ty: &ast::Type,
+        slots: &Slots,
+        default: bool,
+        work: &mut Expansion,
+        depth: usize,
+    ) -> Result<(Shape, Option<String>)> {
         if depth > MAX_TYPE_DEPTH {
             return Err(limit(ty.range()));
         }
@@ -337,44 +476,27 @@ impl Compiler<'_, '_> {
         let kind = match ty {
             ast::Type::ArrayType(a) => Kind::Array(child(a.ty(), false)?),
             ast::Type::StructType(s) => {
-                if let Some(rest) = s.struct_rest() {
+                let is_open = if let Some(rest) = s.struct_rest() {
                     if !allow_open {
                         return Err(TypeError::new(
                             rest.range(),
-                            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
                         ));
                     }
-                    let mut seen = std::collections::HashSet::new();
-                    let mut fields = Vec::new();
-                    for f in s.struct_fields() {
-                        let Some(name) = f.name().and_then(|n| n.text()).filter(|n| !n.is_empty())
-                        else {
-                            return Err(TypeError::new(
-                                f.range(),
-                                "Every field in an open STRUCT<..., ...> bound must have a name",
-                            ));
-                        };
-                        if !seen.insert(name.to_ascii_lowercase()) {
-                            return Err(TypeError::new(
-                                f.range(),
-                                format!("Duplicate field {name} in open STRUCT bound"),
-                            ));
-                        }
-                        fields.push((name, child(f.ty(), allow_open)?));
-                    }
-                    Kind::OpenStruct(fields)
+                    true
                 } else {
-                    Kind::Struct(
-                        s.struct_fields()
-                            .map(|f| {
-                                Ok((
-                                    f.name().and_then(|n| n.text()).unwrap_or_default(),
-                                    child(f.ty(), allow_open)?,
-                                ))
-                            })
-                            .collect::<Result<_>>()?,
-                    )
-                }
+                    false
+                };
+                self.expand_struct_entries(
+                    s.struct_entries(),
+                    is_open,
+                    allow_open,
+                    s.range(),
+                    slots,
+                    default,
+                    work,
+                    depth,
+                )?
             }
             ast::Type::RangeType(_) => {
                 return Err(TypeError::new(
@@ -383,20 +505,25 @@ impl Compiler<'_, '_> {
                 ))
             }
             ast::Type::NamedType(n) => {
-                let name = n
-                    .name_ref()
-                    .and_then(|r| r.text())
-                    .map(|s| s.to_ascii_uppercase());
+                let parts: Vec<_> = n.name_refs().filter_map(|r| r.text()).collect();
+                let first_upper = parts.first().map(|s| s.to_ascii_uppercase());
+                let single = parts.len() == 1 && n.field_path().is_none();
                 if n.type_params().is_some()
                     || n.interval_kw().is_some()
-                    || name.as_deref().is_some_and(reserved)
+                    || (single && first_upper.as_deref().is_some_and(reserved))
                 {
                     let field = types::named_type(n)?;
                     Kind::Leaf(
                         Ty::of_field(&field)
                             .ok_or_else(|| TypeError::new(n.range(), "Unsupported SQL type"))?,
                     )
-                } else if let Some(slot) = name.as_ref().and_then(|key| slots.get(key)) {
+                } else if single
+                    && first_upper
+                        .as_ref()
+                        .and_then(|key| slots.get(key))
+                        .is_some()
+                {
+                    let slot = slots[first_upper.as_ref().unwrap()];
                     if default {
                         return Err(TypeError::new(
                             n.range(),
@@ -409,7 +536,7 @@ impl Compiler<'_, '_> {
                             "A type parameter cannot take type arguments",
                         ));
                     }
-                    Kind::Slot(*slot)
+                    Kind::Slot(slot)
                 } else {
                     let args = n
                         .type_args()
@@ -417,7 +544,28 @@ impl Compiler<'_, '_> {
                         .flat_map(|list| list.types())
                         .map(|t| child(Some(t), false))
                         .collect::<Result<Vec<_>>>()?;
-                    let binding = self.aliases.binding(n)?;
+                    let resolved = match self.aliases.resolve_named(n) {
+                        Ok(resolved) => resolved,
+                        Err(_)
+                            if !single
+                                && (parts.len() == 1 || n.type_args().is_none())
+                                && first_upper
+                                    .as_ref()
+                                    .is_some_and(|key| slots.contains_key(key)) =>
+                        {
+                            return Err(TypeError::new(
+                                n.range(),
+                                format!(
+                                    "Cannot access field on type parameter {}",
+                                    parts.first().map(String::as_str).unwrap_or_default()
+                                ),
+                            ));
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    let binding = resolved.binding;
+                    let prefix_len = resolved.prefix_len;
+                    let field_path = resolved.fields;
                     let template = self.dependency(&binding.decl, depth + 1).map_err(|mut e| {
                         if let Some(module) = &binding.module {
                             e.message = format!(
@@ -436,11 +584,7 @@ impl Compiler<'_, '_> {
                     let max = template.used.len();
                     let at = n.type_args().map_or(n.range(), |args| args.range());
                     if !(min..=max).contains(&args.len()) {
-                        let path = n
-                            .name_refs()
-                            .filter_map(|r| r.text())
-                            .collect::<Vec<_>>()
-                            .join(".");
+                        let path = parts[..prefix_len].join(".");
                         let expected = if min == max {
                             min.to_string()
                         } else {
@@ -454,11 +598,38 @@ impl Compiler<'_, '_> {
                             ),
                         ));
                     }
-                    return template.instantiate(args, at, work);
+                    let mut shape = template.instantiate(args, at, work)?;
+                    let mut projected_name = None;
+                    for (field_name, field_range) in field_path {
+                        let Kind::Struct(fields) = &shape.0.kind else {
+                            return Err(TypeError::new(
+                                field_range,
+                                format!("Cannot access field {field_name} on non-STRUCT type"),
+                            ));
+                        };
+                        let mut matches = fields
+                            .iter()
+                            .filter(|(fn_, _)| fn_.eq_ignore_ascii_case(&field_name));
+                        let Some((canonical, next)) = matches.next() else {
+                            return Err(TypeError::new(
+                                field_range,
+                                format!("Struct has no field named {field_name}"),
+                            ));
+                        };
+                        if matches.next().is_some() {
+                            return Err(TypeError::new(
+                                field_range,
+                                format!("Field name {field_name} is ambiguous"),
+                            ));
+                        }
+                        projected_name = Some(canonical.clone());
+                        shape = next.clone();
+                    }
+                    return Ok((shape, projected_name));
                 }
             }
         };
-        Shape::new(kind, ty.range())
+        Ok((Shape::new(kind, ty.range())?, None))
     }
 }
 
@@ -478,11 +649,37 @@ impl Resolver<'_> {
         self.pattern_with_open(ty, names, false)
     }
 
-    pub(crate) fn selector_pattern(
+    pub(crate) fn struct_entries_pattern(
         &self,
-        ty: &ast::Type,
+        entries: impl Iterator<Item = ast::StructEntry>,
+        range: TextRange,
         names: &[&String],
     ) -> Result<(Ty, Vec<Ty>)> {
+        let slots = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.to_ascii_uppercase(), i))
+            .collect();
+        let mut expansion = Expansion::default();
+        let mut compiler = self.compiler();
+        let kind = compiler.expand_struct_entries(
+            entries,
+            false,
+            false,
+            range,
+            &slots,
+            false,
+            &mut expansion,
+            0,
+        )?;
+        let shape = Shape::new(kind, range)?;
+        Ok((
+            shape.lower(names),
+            expansion.checks.iter().map(|t| t.lower(names)).collect(),
+        ))
+    }
+
+    pub(crate) fn open_pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
         self.pattern_with_open(ty, names, true)
     }
 

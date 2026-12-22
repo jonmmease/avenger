@@ -615,3 +615,154 @@ async fn geometry_defaults_and_explicit_arguments() {
         .unwrap()
         .value(0));
 }
+
+#[tokio::test]
+async fn struct_type_expand_except_and_field_projection() {
+    let query = "
+        CREATE TYPE Vec2<T = FLOAT64> AS STRUCT<x T, y T>;
+        CREATE TYPE Body AS STRUCT<Vec2.*, r FLOAT64>;
+        CREATE TYPE RockBody AS STRUCT<Body.*, angle FLOAT64>;
+        CREATE TYPE Point3D AS STRUCT<Body.* EXCEPT (r), z FLOAT64>;
+        CREATE TYPE JustPos AS STRUCT<Body.x, Body.y, z FLOAT64>;
+        CREATE TYPE Renamed AS STRUCT<px Body.x, py Vec2<INT64>.y>;
+        CREATE TYPE Ship AS STRUCT<pos Body, tag STRING>;
+        CREATE TYPE ShipX AS STRUCT<Ship.pos.x, Ship.tag>;
+        CREATE TYPE Circle<T = FLOAT64> AS STRUCT<Vec2<T>.*, r T>;
+
+        DECLARE dx Body.x DEFAULT 2.5;
+        DECLARE xs ARRAY<Body.x> DEFAULT [CAST(1 AS Body.x), dx];
+
+        CREATE FUNCTION get_x(p STRUCT<Body.* EXCEPT (r), ...>) RETURNS Body.x AS (p.x);
+        CREATE FUNCTION only_x(p STRUCT<Body.x, ...>) RETURNS FLOAT64 AS (p.x);
+
+        CREATE TABLE FUNCTION step_pos(
+            src ANY TABLE,
+            step FLOAT64,
+            pos COLUMN<STRUCT<Vec2.*, ...>> OF src DEFAULT pos
+        ) AS (
+            FROM src
+            |> SET COLUMN(pos).x = pos.x + step
+        );
+
+        FROM one_row
+        |> SELECT
+            NEW RockBody { x: 1.0, y: 2.0, r: 5.0, angle: 0.25 } AS rock,
+            NEW Point3D { x: 3.0, y: 4.0, z: 5.0 } AS p3,
+            NEW JustPos { x: 6.0, y: 7.0, z: 8.0 } AS jp,
+            NEW Renamed { px: dx, py: 9 } AS ren,
+            NEW ShipX { x: 10.0, tag: 'ok' } AS sx,
+            NEW Circle<INT64> { x: 2, y: 3, r: 4 } AS ci,
+            STRUCT<Body.* EXCEPT (r), z FLOAT64>(11.0, 12.0, 13.0) AS ctor,
+            STRUCT<Body.x, z FLOAT64> { z: 15.0, x: 14.0 } AS braced
+        |> CALL step_pos(dx, pos => rock)
+        |> SELECT
+            get_x(rock) AS rx,
+            only_x(p3) AS px3,
+            rock.angle AS angle,
+            jp.z AS jz,
+            ren.py AS rpy,
+            sx.tag AS stag,
+            ci.r AS cir,
+            xs[OFFSET(0)] AS x0,
+            ctor.z AS cz,
+            braced.x AS bx
+    ";
+    let text = pass::table_text(query).await;
+    assert!(
+        text.contains("| 3.5 | 3.0 | 0.25  | 8.0 | 9   | ok   | 4   | 1.0 | 13.0 | 14.0 |"),
+        "{text}"
+    );
+
+    // Module-qualified struct expansion and field projection (alongside unchanged module.Type).
+    let catalog = pass::catalog().with_module(&["geometry"], GEOMETRY);
+    let mod_sql = "
+        IMPORT MODULE geometry;
+        CREATE TYPE Circle AS STRUCT<geometry.Vec2.*, r FLOAT64>;
+        CREATE TYPE OnlyX AS STRUCT<geometry.Vec2.x, label STRING>;
+        CREATE TYPE Wrapped AS STRUCT<geometry.Vec2>;
+        FROM one_row
+        |> SELECT
+            NEW Circle { x: 1.0, y: 2.0, r: 3.0 } AS c,
+            NEW OnlyX { x: 4.0, label: 'hi' } AS ox,
+            STRUCT<geometry.Vec2>(NEW geometry.Vec2 { x: 5.0, y: 6.0 }) AS w
+        |> SELECT c.r AS r, ox.x AS ox, ox.label AS label
+    ";
+    let batches = pass::run_in(&pass::session(), &catalog, mod_sql)
+        .await
+        .unwrap();
+    assert_eq!(batches[0].num_columns(), 3);
+}
+
+#[test]
+fn struct_type_expand_and_projection_errors() {
+    for (query, expected) in [
+        (
+            "CREATE TYPE Scalar AS FLOAT64; CREATE TYPE Bad AS STRUCT<Scalar.*, z FLOAT64>;",
+            "Cannot expand fields of a non-STRUCT type",
+        ),
+        (
+            "CREATE TYPE Wrap<T> AS STRUCT<T.*, id INT64>;",
+            "Cannot expand fields of a type parameter",
+        ),
+        (
+            "CREATE TYPE Bad<T> AS STRUCT<T.x, id INT64>;",
+            "Cannot access field on type parameter T",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE TYPE Bad AS STRUCT<Body.* EXCEPT (missing)>;",
+            "Struct has no field named missing",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE TYPE Bad AS STRUCT<Body.* EXCEPT (y, y)>;",
+            "Duplicate field y in EXCEPT",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE TYPE Bad AS STRUCT<Body.*, x INT64>;",
+            "Duplicate field x in STRUCT",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE TYPE Bad AS STRUCT<Body.x, Body.x>;",
+            "Duplicate field x in STRUCT",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE TYPE Bad AS STRUCT<Body.missing>;",
+            "Struct has no field named missing",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             CREATE FUNCTION f(p STRUCT<Body.*, x INT64, ...>) AS (p.x);",
+            "Duplicate field x in open STRUCT bound",
+        ),
+        (
+            "CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64>;
+             FROM one_row |> SELECT STRUCT<Body.*, ...>(1.0, 2.0);",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+
+    // Ambiguity between `module.Type` and local `Type.field`.
+    let catalog = pass::catalog().with_module(&["geometry"], GEOMETRY);
+    let ambig = "
+        IMPORT MODULE geometry;
+        CREATE TYPE geometry AS STRUCT<Vec2 FLOAT64>;
+        CREATE TYPE Bad AS STRUCT<geometry.Vec2>;
+    ";
+    let errors = pass::analysis_in(&catalog, ambig).diagnostics;
+    assert!(
+        errors.iter().any(|e| e
+            .message
+            .contains("Ambiguous type or struct field reference geometry.Vec2")),
+        "expected ambiguity error in {errors:?}"
+    );
+}

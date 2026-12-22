@@ -137,7 +137,7 @@ impl Pass<'_> {
         };
         let many = selector.columns_kw().is_some();
         let ty = if let Some(ty) = selector.ty() {
-            Some(generics.selector_pattern(self, &ty)?)
+            Some(generics.open_pattern(self, &ty)?)
         } else {
             None
         };
@@ -741,34 +741,70 @@ impl Pass<'_> {
         Some((expr, field.ty))
     }
 
-    /// Look up the open-struct bound of a selector expression (such as `pos`, `COLUMN(pos)`,
-    /// `pos.sub`, or `COLUMN(pos).sub`) if it is constrained by `Ty::OpenStruct` directly or
-    /// through a nested field.
-    pub(crate) fn selector_open_bound(&self, expr: &ast::Expr) -> Option<Ty> {
+    /// Look up the open-struct bound of an expression (such as `pos`, `COLUMN(pos)`, `p`,
+    /// `body`, `g.body`, `pos.sub`, `(pos)`, or `REPLACE_FIELDS(p, ...)`) if it is constrained
+    /// by `Ty::OpenStruct` directly or through a nested field.
+    pub(crate) fn expr_open_bound(&self, expr: &ast::Expr, scope: Scope) -> Option<Ty> {
         match expr {
-            ast::Expr::ParenExpr(paren) => self.selector_open_bound(&paren.expr()?),
+            ast::Expr::ParenExpr(paren) => self.expr_open_bound(&paren.expr()?, scope),
             ast::Expr::FieldExpr(field) => {
-                let parent = self.selector_open_bound(&field.expr()?)?;
+                let parent = self.expr_open_bound(&field.expr()?, scope)?;
                 let name = field.name_ref()?.text()?;
                 let child = open_bound_child(&parent, &name)?;
                 child.contains_open_struct().then(|| child.clone())
             }
-            ast::Expr::PathExpr(path) => {
-                let names = path.path()?.names()?;
-                let first = names.first()?;
-                let Binding::Columns {
-                    many: false,
-                    fields,
-                    ..
-                } = self.table_columns.lookup(first)?
+            ast::Expr::CallExpr(call) => {
+                if call.path().and_then(|p| p.names()).is_some_and(|names| {
+                    names.len() == 1 && names[0].eq_ignore_ascii_case("replace_fields")
+                }) {
+                    let first = call.arg_list()?.arguments().next()?;
+                    let ast::Argument::Arg(arg) = first else {
+                        return None;
+                    };
+                    return self.expr_open_bound(&arg.expr()?, scope);
+                }
+                let (
+                    Binding::Columns {
+                        many: false,
+                        fields,
+                        ..
+                    },
+                    _,
+                ) = self.table_columns.read(expr)?
                 else {
                     return None;
                 };
-                let mut cur = fields.first()?.ty.as_ref()?;
+                let ty = fields.first()?.ty.as_ref()?;
+                ty.contains_open_struct().then(|| ty.clone())
+            }
+            ast::Expr::PathExpr(path) => {
+                let names = path.path()?.names()?;
+                let first = names.first()?;
+                let (base, rest) = if !self.group_rows_param(first) {
+                    if let Some(bound) = self.param_bound(first) {
+                        (bound, 1)
+                    } else if let Some(Binding::Columns {
+                        many: false,
+                        fields,
+                        ..
+                    }) = self.table_columns.lookup(first)
+                    {
+                        let ty = fields.first()?.ty.as_ref()?;
+                        if !ty.contains_open_struct() {
+                            return None;
+                        }
+                        (ty.clone(), 1)
+                    } else {
+                        self.scope_column_open_bound(&names, scope)?
+                    }
+                } else {
+                    self.scope_column_open_bound(&names, scope)?
+                };
+                let mut cur = &base;
                 if !cur.contains_open_struct() {
                     return None;
                 }
-                for seg in &names[1..] {
+                for seg in &names[rest..] {
                     cur = open_bound_child(cur, seg)?;
                 }
                 cur.contains_open_struct().then(|| cur.clone())
@@ -789,6 +825,47 @@ impl Pass<'_> {
                 ty.contains_open_struct().then(|| ty.clone())
             }
         }
+    }
+
+    fn scope_column_open_bound(&self, names: &[String], scope: Scope) -> Option<(Ty, usize)> {
+        let first = names.first()?;
+        let outers = self.outers.iter().rev();
+        let levels = std::iter::once((scope.columns, scope.vars))
+            .chain(outers.map(|outer| (outer.columns.as_slice(), outer.vars.as_slice())));
+        for (columns, vars) in levels {
+            if let Some(var) = vars
+                .iter()
+                .find(|var| !var.name.is_empty() && var.name.eq_ignore_ascii_case(first))
+            {
+                let second = names.get(1)?;
+                let mut found = var.columns.iter().filter(|col| col.named(second));
+                let col = found.next()?;
+                if found.next().is_some() {
+                    return None;
+                }
+                return Some((col.open_bound.clone()?, 2));
+            }
+            let named = |col: &&Col| !col.name.is_empty() && col.named(first);
+            let mut found = columns.iter().filter(named);
+            if let Some(col) = found.next() {
+                if found.next().is_some() {
+                    return None;
+                }
+                return Some((col.open_bound.clone()?, 1));
+            }
+            let mut value_found = vars
+                .iter()
+                .filter(|var| var.value.is_some())
+                .flat_map(|var| var.columns.iter())
+                .filter(named);
+            if let Some(col) = value_found.next() {
+                if value_found.next().is_some() {
+                    return None;
+                }
+                return Some((col.open_bound.clone()?, 1));
+            }
+        }
+        None
     }
 
     /// Check that `field` is declared in `bound` when `bound` is an open struct, returning
@@ -1089,6 +1166,7 @@ impl Pass<'_> {
                         definition: Some(field.range),
                         description: None,
                         record: None,
+                        open_bound: None,
                     },
                 ),
             };

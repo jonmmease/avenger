@@ -350,7 +350,7 @@ Type =
 
 /// A type by its name, such as `INT64` or `STRING(10)`, or `INTERVAL`.
 NamedType =
-  (NameRef ('.' NameRef)* | 'interval') (TypeParams | TypeArgs)?
+  (NameRef ('.' NameRef)* | 'interval') (TypeParams | TypeArgs FieldPath?)?
 
 /// `(parameter, ...)` of a type: literals or `MAX`.
 TypeParams =
@@ -362,7 +362,15 @@ ArrayType =
 
 /// `STRUCT<[name] type, ...>` or open bound `STRUCT<name type, ...>`
 StructType =
-  'struct' '<' ((StructField (',' StructField)* (',' StructRest)? ','?) | StructRest)? '>'
+  'struct' '<' ((StructEntry (',' StructEntry)* (',' StructRest)? ','?) | StructRest)? '>'
+
+StructEntry =
+  StructField
+| StructSpread
+
+/// `Body.* [EXCEPT (field, ...)]`
+StructSpread =
+  Type '.' '*' ('except' NameList)?
 
 /// Trailing `...` of an open struct bound.
 StructRest =
@@ -1055,7 +1063,7 @@ ArrayExpr =
 
 /// `STRUCT[<fields>](values)`
 StructExpr =
-  'struct' ('<' (StructField (',' StructField)* ','?)? '>')? ('(' (AliasedExpr (',' AliasedExpr)* ','?)? ')' | BracedFields)
+  'struct' ('<' (StructEntry (',' StructEntry)* ','?)? '>')? ('(' (AliasedExpr (',' AliasedExpr)* ','?)? ')' | BracedFields)
 
 BracedExpr = ('new' NamedType)? BracedFields
 BracedFields = '{' (BracedField (',' BracedField)* ','?)? '}'

@@ -646,6 +646,7 @@ impl Pass<'_> {
                 definition: Some(at),
                 description: None,
                 record: None,
+                open_bound: None,
             });
         }
         self.record_enum_options("impute", &args);

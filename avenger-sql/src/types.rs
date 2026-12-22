@@ -138,21 +138,27 @@ pub(crate) fn resolve(
             if let Some(rest) = structure.struct_rest() {
                 return Err(TypeError::new(
                     rest.range(),
-                    "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                    "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
                 ));
             }
             let fields = structure
-                .struct_fields()
-                .map(|field| {
-                    // A field without a name is anonymous, as in GoogleSQL.
-                    let name = field
-                        .name()
-                        .and_then(|name| name.text())
-                        .unwrap_or_default();
-                    let Some(ty) = field.ty() else {
-                        return Err(TypeError::new(field.range(), "a field needs a type"));
-                    };
-                    Ok(resolve(&ty, lookup)?.with_name(name))
+                .struct_entries()
+                .map(|entry| match entry {
+                    ast::StructEntry::StructField(field) => {
+                        // A field without a name is anonymous, as in GoogleSQL.
+                        let name = field
+                            .name()
+                            .and_then(|name| name.text())
+                            .unwrap_or_default();
+                        let Some(ty) = field.ty() else {
+                            return Err(TypeError::new(field.range(), "a field needs a type"));
+                        };
+                        Ok(resolve(&ty, lookup)?.with_name(name))
+                    }
+                    ast::StructEntry::StructSpread(spread) => Err(TypeError::new(
+                        spread.range(),
+                        "Struct field expansion requires a resolved type alias",
+                    )),
                 })
                 .collect::<Result<Fields, _>>()?;
             Ok(plain(DataType::Struct(fields)))

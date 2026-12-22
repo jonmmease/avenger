@@ -243,6 +243,7 @@ impl Pass<'_> {
                 definition: col.definition,
                 description: None,
                 record: None,
+                open_bound: col.open_bound.clone(),
             })
             .collect();
         let scan = (base_plan.as_ref()).map(|plan| work_table(work.table(), data_schema(plan)));
@@ -321,6 +322,7 @@ impl Pass<'_> {
                 definition: col.definition,
                 description: None,
                 record: None,
+                open_bound: col.open_bound.clone(),
             })
             .collect();
         let failed = || named(Rows::failed(output.clone(), Vec::new()), alias.as_ref());

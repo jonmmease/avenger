@@ -1443,7 +1443,8 @@ impl Parser<'_> {
         if !self.name_ref(NameRole::Type) {
             return false;
         }
-        while self.eat(DOT) {
+        while self.current() == DOT && self.nth(1) != STAR {
+            self.bump();
             if !self.name_ref(NameRole::Type) {
                 return false;
             }
@@ -1465,6 +1466,14 @@ impl Parser<'_> {
         }
         self.expect(GT, "`>`");
         list.complete(self, TYPE_ARGS);
+        if self.current() == DOT && self.nth(1) != STAR {
+            let path = self.start();
+            while self.current() == DOT && self.nth(1) != STAR {
+                self.bump();
+                self.name_ref(NameRole::Field);
+            }
+            path.complete(self, FIELD_PATH);
+        }
         false
     }
 
@@ -1535,7 +1544,16 @@ impl Parser<'_> {
                 self.name(NameRole::Field);
             }
             self.ty();
-            marker.complete(self, STRUCT_FIELD);
+            if !named && self.current() == DOT && self.nth(1) == STAR {
+                self.bump();
+                self.bump();
+                if self.eat_keyword("EXCEPT") {
+                    self.name_list(NameRole::Field);
+                }
+                marker.complete(self, STRUCT_SPREAD);
+            } else {
+                marker.complete(self, STRUCT_FIELD);
+            }
             if !self.eat(COMMA) || self.at_list_close() {
                 break;
             }

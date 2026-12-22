@@ -726,3 +726,146 @@ fn lambda_forms_match_google_sql() {
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
 }
+
+#[tokio::test]
+async fn open_struct_bounds_in_scalar_window_and_aggregate_functions() {
+    let query = "
+        CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+        CREATE TYPE CircleBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+        CREATE TYPE RockBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, angle FLOAT64>;
+
+        CREATE FUNCTION dist_sq(
+            a STRUCT<x FLOAT64, y FLOAT64, ...>,
+            b STRUCT<x FLOAT64, y FLOAT64, ...>
+        ) RETURNS FLOAT64 AS (
+            (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)
+        );
+
+        CREATE FUNCTION nudge_x<T: INT64 | FLOAT64>(
+            p STRUCT<x T, ...>,
+            dx T
+        ) AS (
+            REPLACE_FIELDS(p, p.x + dx AS x)
+        );
+
+        CREATE FUNCTION x_or_zero(p STRUCT<x FLOAT64, ...> DEFAULT NULL) RETURNS FLOAT64 AS (
+            IF(p IS NULL, 0.0, p.x)
+        );
+
+        CREATE FUNCTION forward_nudge(
+            b STRUCT<x FLOAT64, y FLOAT64, ...>,
+            dx FLOAT64
+        ) AS (
+            nudge_x(b, dx)
+        );
+
+        CREATE FUNCTION delta_x(p STRUCT<x FLOAT64, ...>) OVER w RETURNS FLOAT64 AS (
+            p.x - IFNULL(LAG(p.x) OVER w, 0.0)
+        );
+
+        CREATE AGGREGATE FUNCTION sum_x(p STRUCT<x FLOAT64, ...>) RETURNS FLOAT64 AS (
+            SUM(p.x)
+        );
+
+        CREATE AGGREGATE FUNCTION max_x_via_rows(p STRUCT<x FLOAT64, ...>) RETURNS FLOAT64 AS (
+            (FROM GROUP ROWS |> AGGREGATE MAX(p.x))
+        );
+
+        FROM UNNEST([
+            STRUCT(
+                1 AS id,
+                NEW CircleBody { x: 1.0, y: 2.0, r: 4.0 } AS c,
+                NEW RockBody { x: 4.0, y: 6.0, r: 10.0, angle: 0.5 } AS rock
+            ),
+            STRUCT(
+                2 AS id,
+                NEW CircleBody { x: 5.0, y: 2.0, r: 4.0 } AS c,
+                NEW RockBody { x: 8.0, y: 6.0, r: 10.0, angle: 1.5 } AS rock
+            )
+        ]) AS row
+        |> SELECT row.*
+        |> EXTEND
+            dist_sq(c, rock) AS d2,
+            forward_nudge(rock, 2.0) AS moved,
+            x_or_zero() AS z0,
+            x_or_zero(c) AS zc,
+            delta_x(c) OVER (ORDER BY id) AS dx
+        |> AGGREGATE
+            MIN(d2) AS d2,
+            MAX(moved.x) AS mx,
+            MAX(moved.angle) AS ma,
+            MIN(z0) AS z0,
+            MAX(zc) AS zc,
+            MAX(dx) AS dx,
+            sum_x(c) AS sx,
+            max_x_via_rows(rock) AS mr
+    ";
+    let text = pass::table_text(query).await;
+    assert!(
+        text.contains("| 25.0 | 10.0 | 1.5 | 0.0 | 5.0 | 4.0 | 6.0 | 8.0 |"),
+        "{text}"
+    );
+}
+
+#[test]
+fn open_struct_function_errors() {
+    for (query, expected) in [
+        (
+            "CREATE FUNCTION bad_read(p STRUCT<x FLOAT64, ...>) AS (p.r);
+            FROM one |> SELECT bad_read(STRUCT(1.0 AS x, 5.0 AS r))",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE FUNCTION bad_paren(p STRUCT<x FLOAT64, ...>) AS ((p).r);
+            FROM one |> SELECT bad_paren(STRUCT(1.0 AS x, 5.0 AS r))",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE FUNCTION bad_replace(p STRUCT<x FLOAT64, ...>) AS (REPLACE_FIELDS(p, 0.0 AS r));
+            FROM one |> SELECT bad_replace(STRUCT(1.0 AS x, 5.0 AS r))",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE FUNCTION bad_after_replace(p STRUCT<x FLOAT64, ...>) AS (REPLACE_FIELDS(p, p.x + 1.0 AS x).r);
+            FROM one |> SELECT bad_after_replace(STRUCT(1.0 AS x, 5.0 AS r))",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE FUNCTION need_r(p STRUCT<x FLOAT64, r FLOAT64, ...>) AS (p.r);
+            CREATE FUNCTION only_x(p STRUCT<x FLOAT64, ...>) AS (need_r(p));
+            FROM one |> SELECT only_x(STRUCT(1.0 AS x, 5.0 AS r))",
+            "unable to coerce type STRUCT<x FLOAT64, ...> to expected type STRUCT<x FLOAT64, r FLOAT64, ...>",
+        ),
+        (
+            "CREATE FUNCTION closed_xr(p STRUCT<x FLOAT64, r FLOAT64>) AS (p.r);
+            CREATE FUNCTION only_x(p STRUCT<x FLOAT64, ...>) AS (closed_xr(p));
+            FROM one |> SELECT only_x(STRUCT(1.0 AS x, 5.0 AS r))",
+            "unable to coerce type STRUCT<x FLOAT64, ...> to expected type STRUCT<x FLOAT64, r FLOAT64>",
+        ),
+        (
+            "CREATE AGGREGATE FUNCTION bad_group_rows(p STRUCT<x FLOAT64, ...>) AS (
+                (FROM GROUP ROWS |> AGGREGATE MAX(p.r))
+            );
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS s |> AGGREGATE bad_group_rows(s)",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE FUNCTION bad_default(p STRUCT<x FLOAT64, ...> DEFAULT STRUCT(1.0 AS x)) AS (p.x);",
+            "Open STRUCT<..., ...> parameters only accept DEFAULT NULL",
+        ),
+        (
+            "CREATE FUNCTION bad_returns(p STRUCT<x FLOAT64, ...>) RETURNS STRUCT<x FLOAT64, ...> AS (p);",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+        ),
+        (
+            "CREATE FUNCTION bad_js(p STRUCT<x FLOAT64, ...>) RETURNS FLOAT64 LANGUAGE js AS 'return p.x;';",
+            "Open STRUCT<..., ...> bounds are only valid in SQL input parameters",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+}

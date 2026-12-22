@@ -333,6 +333,7 @@ impl Pass<'_> {
             definition: None,
             description: None,
             record: self.param_record(name),
+            open_bound: self.param_bound(name),
         };
         let scan = schema.map(|schema| {
             node::leaf_schema(&schema, &columns).and_then(|data| node::leaf(&leaf, data))

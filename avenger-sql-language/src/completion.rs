@@ -3335,12 +3335,12 @@ fn constructor_shape(
     model: &avenger_sql::analysis::Model,
 ) -> Option<Vec<(String, String)>> {
     enum Shape {
-        Fields(Vec<ast::StructField>),
+        Fields(Vec<ast::StructEntry>),
         Data(DataType),
         Pattern(Ty),
     }
     let from_type = |ty: ast::Type| match ty {
-        ast::Type::StructType(s) => Some(Shape::Fields(s.struct_fields().collect())),
+        ast::Type::StructType(s) => Some(Shape::Fields(s.struct_entries().collect())),
         ast::Type::NamedType(n) => {
             let at = n.name_refs().last()?.range();
             model.names.iter().find_map(|u| match &u.definition {
@@ -3359,7 +3359,7 @@ fn constructor_shape(
     let mut shape = loop {
         if let Some(s) = ast::StructExpr::cast(node.clone()) {
             s.lt()?;
-            break Shape::Fields(s.struct_fields().collect());
+            break Shape::Fields(s.struct_entries().collect());
         }
         let b = ast::BracedExpr::cast(node.clone())?;
         if let Some(named) = b.named_type() {
@@ -3391,24 +3391,102 @@ fn constructor_shape(
                     .data_type()
                     .clone(),
             ),
-            Shape::Fields(fs) => from_type(
-                fs.into_iter()
-                    .find(|f| {
-                        f.name()
-                            .and_then(|n| n.text())
-                            .is_some_and(|key| key.eq_ignore_ascii_case(&name))
-                    })?
-                    .ty()?,
-            )?,
+            Shape::Fields(fs) => {
+                let mut matched = None;
+                for entry in fs {
+                    match entry {
+                        ast::StructEntry::StructField(f) => {
+                            if f.name()
+                                .and_then(|n| n.text())
+                                .is_some_and(|key| key.eq_ignore_ascii_case(&name))
+                            {
+                                matched = from_type(f.ty()?);
+                                break;
+                            }
+                        }
+                        ast::StructEntry::StructSpread(spread) => {
+                            let except: Vec<String> = spread
+                                .name_list()
+                                .into_iter()
+                                .flat_map(|l| l.name_refs())
+                                .filter_map(|r| r.text())
+                                .collect();
+                            if except.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
+                                continue;
+                            }
+                            if let Some(s) = spread.ty().and_then(&from_type) {
+                                matched = match s {
+                                    Shape::Pattern(Ty::Struct(inner)) => inner
+                                        .into_iter()
+                                        .find(|(k, _)| k.eq_ignore_ascii_case(&name))
+                                        .map(|(_, t)| Shape::Pattern(t)),
+                                    Shape::Data(DataType::Struct(inner)) => inner
+                                        .iter()
+                                        .find(|f| f.name().eq_ignore_ascii_case(&name))
+                                        .map(|f| Shape::Data(f.data_type().clone())),
+                                    _ => None,
+                                };
+                                if matched.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                matched?
+            }
             _ => return None,
         };
     }
     match shape {
-        Shape::Fields(fs) => Some(
-            fs.into_iter()
-                .filter_map(|f| Some((f.name()?.text()?, f.ty()?.syntax().to_string())))
-                .collect(),
-        ),
+        Shape::Fields(fs) => {
+            let mut out = Vec::new();
+            for entry in fs {
+                match entry {
+                    ast::StructEntry::StructField(f) => {
+                        if let (Some(name), Some(ty)) = (f.name().and_then(|n| n.text()), f.ty()) {
+                            out.push((name, ty.syntax().to_string()));
+                        } else if let Some(ast::Type::NamedType(n)) = f.ty() {
+                            if let Some(name) = n
+                                .field_path()
+                                .and_then(|fp| fp.name_refs().last()?.text())
+                                .or_else(|| {
+                                    (n.name_refs().count() >= 2)
+                                        .then(|| n.name_refs().last()?.text())
+                                        .flatten()
+                                })
+                            {
+                                out.push((name, n.syntax().to_string()));
+                            }
+                        }
+                    }
+                    ast::StructEntry::StructSpread(spread) => {
+                        let except: Vec<String> = spread
+                            .name_list()
+                            .into_iter()
+                            .flat_map(|l| l.name_refs())
+                            .filter_map(|r| r.text())
+                            .collect();
+                        if let Some(s) = spread.ty().and_then(&from_type) {
+                            let expanded = match s {
+                                Shape::Pattern(Ty::Struct(inner)) => inner
+                                    .into_iter()
+                                    .map(|(k, t)| (k, t.to_string()))
+                                    .collect::<Vec<_>>(),
+                                Shape::Data(ty) => struct_fields(&ty).unwrap_or_default(),
+                                _ => Vec::new(),
+                            };
+                            for (k, t) in expanded {
+                                if !except.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
+                                    out.push((k, t));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(out)
+        }
         Shape::Pattern(Ty::Struct(fs)) => valid_fields(fs.iter().map(|(k, _)| k))
             .then(|| fs.into_iter().map(|(k, t)| (k, t.to_string())).collect()),
         Shape::Pattern(_) => None,
@@ -3420,16 +3498,34 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
     match ty {
         ast::Type::ArrayType(a) => return Some(Ty::Array(Box::new(pattern(doc, &a.ty()?)?))),
         ast::Type::StructType(s) => {
-            return Some(Ty::Struct(
-                s.struct_fields()
-                    .map(|f| {
-                        Some((
+            let mut fields = Vec::new();
+            for entry in s.struct_entries() {
+                match entry {
+                    ast::StructEntry::StructField(f) => {
+                        fields.push((
                             f.name().and_then(|n| n.text()).unwrap_or_default(),
                             pattern(doc, &f.ty()?)?,
-                        ))
-                    })
-                    .collect::<Option<Vec<_>>>()?,
-            ))
+                        ));
+                    }
+                    ast::StructEntry::StructSpread(spread) => {
+                        let Ty::Struct(inner) = pattern(doc, &spread.ty()?)? else {
+                            return None;
+                        };
+                        let except: Vec<String> = spread
+                            .name_list()
+                            .into_iter()
+                            .flat_map(|l| l.name_refs())
+                            .filter_map(|r| r.text())
+                            .collect();
+                        for (k, t) in inner {
+                            if !except.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
+                                fields.push((k, t));
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(Ty::Struct(fields));
         }
         ast::Type::NamedType(n) => {
             if let Some(usage) = doc.model().name_at(n.name_refs().last()?.range().start()) {
