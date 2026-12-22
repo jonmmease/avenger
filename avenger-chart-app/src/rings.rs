@@ -37,7 +37,7 @@ impl Tool<ChartAppState> for Rings {
     type State = Drawn;
 
     fn install(&self, tool: &mut ToolInstall<'_, ChartAppState, Drawn>) {
-        tool.scene(RING_SCENE, 4);
+        tool.scene(RING_SCENE, 5);
         // The capture of the events moves the focus after the handlers, and the scene draws
         // the focus after the capture.
         let moves = EventStreamConfig {

@@ -352,7 +352,8 @@ impl BoxRef<'_> {
             .action
             .as_ref()
             .map(|a| a.disabled)
-            .or_else(|| layout.listbox.as_ref().map(|l| l.disabled))?
+            .or_else(|| layout.listbox.as_ref().map(|l| l.disabled))
+            .or_else(|| layout.text_input.as_ref().map(|t| t.disabled))?
         {
             return None;
         }

@@ -51,7 +51,7 @@ static LAST_EDIT: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
-    on: bool,
+    pub(crate) on: bool,
     pub(crate) composing: bool,
     // Editor callbacks precede dispatch. Stamp their rows with the window
     // input time before processing subsequent activations.
@@ -210,7 +210,7 @@ impl Capture {
     }
 
     /// Combine adjacent moves or wheel inputs before the host takes them.
-    fn push(&mut self, mut row: Event) {
+    pub(crate) fn push(&mut self, mut row: Event) {
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
                 && last.panel == row.panel
@@ -302,6 +302,14 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             continue;
         }
         if crate::listbox::input(state, &input.event, inputs.time, claimed) {
+            continue;
+        }
+        let text_claimed =
+            input.consumed && inputs.scene(crate::text_input::SCENE) == Some(input.lowest);
+        if crate::text_input::input(state, &input.event, inputs.time, text_claimed) {
+            state
+                .interaction
+                .input(&input.event, tree, false, state.keyboard.as_ref());
             continue;
         }
         let before = state.keyboard.as_ref();
@@ -487,6 +495,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             .any(|i| matches!(&i.event,SceneGraphEvent::KeyPress(k) if k.traverses_focus())),
     );
     crate::listbox::sync(state, inputs.time);
+    crate::text_input::sync_focus(state);
     if released {
         state.capture.press = None;
     }

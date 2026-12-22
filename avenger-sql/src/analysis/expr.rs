@@ -4590,7 +4590,14 @@ impl Pass<'_> {
                             let chart_call = chart_call_name(&inner);
                             let inline = matches!(
                                 chart_call.as_deref(),
-                                Some("layout" | "text_box" | "popup" | "button" | "listbox")
+                                Some(
+                                    "layout"
+                                        | "text_box"
+                                        | "popup"
+                                        | "button"
+                                        | "listbox"
+                                        | "text_field"
+                                )
                             );
                             if let Some(name) = chart_call.filter(|_| !inline && !is_component) {
                                 self.report(
@@ -4917,13 +4924,16 @@ impl Pass<'_> {
                 true => Owner::Layer,
                 false => Owner::Composition,
             };
-            let action = matches!(function.name.as_str(), "popup" | "button" | "listbox");
+            let action = matches!(
+                function.name.as_str(),
+                "popup" | "button" | "listbox" | "text_field"
+            );
             let generated = (action && super::selection::named(list.as_ref(), "id").is_none())
                 .then(|| self.next_id(fname, range));
             self.owner_id(list.as_ref(), generated.as_deref(), owner, range);
-            if function.name == "listbox" {
+            if matches!(function.name.as_str(), "listbox" | "text_field") {
                 self.event_mark(
-                    "listbox",
+                    &function.name,
                     list.as_ref(),
                     generated.as_deref(),
                     &[],

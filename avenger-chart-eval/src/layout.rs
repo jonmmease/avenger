@@ -1152,6 +1152,24 @@ impl Lowering<'_> {
                 if style.is_hidden() {
                     return Leaf::new().into();
                 }
+                if p.text_input.is_some() {
+                    let size = crate::text_input::intrinsic_size(style);
+                    return boxed!(
+                        Leaf::new()
+                            .padding(padding(style))
+                            .border(border(style))
+                            .id(ids.node(&path))
+                            .min_width(
+                                style
+                                    .number(Property::MinWidth)
+                                    .unwrap_or(size.width)
+                                    .min(size.width),
+                            )
+                            .min_height(size.height)
+                            .max_content(size),
+                        [Direction::Horizontal, Direction::Vertical]
+                    );
+                }
                 let justify = |default| match style.keyword(Property::JustifyContent) {
                     Some("start") => Distribute::Start,
                     Some("center") => Distribute::Center,

@@ -34,6 +34,7 @@ mod scene;
 mod selections;
 mod state;
 mod surface;
+mod text_input;
 mod tools;
 mod updates;
 mod widgets;

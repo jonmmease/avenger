@@ -247,7 +247,7 @@ pub(super) fn written_ids(
                     Some(Family::Composition)
                         if matches!(
                             name.to_ascii_lowercase().as_str(),
-                            "layout" | "layout_agg" | "listbox"
+                            "layout" | "layout_agg" | "listbox" | "text_field"
                         ) =>
                     {
                         Some(Part::Mark)
@@ -481,7 +481,9 @@ impl Pass<'_> {
             .collect();
         let keys = if function.eq_ignore_ascii_case("listbox") {
             vec![("token".into(), DataType::Utf8)]
-        } else if function.eq_ignore_ascii_case("text_input") {
+        } else if function.eq_ignore_ascii_case("text_input")
+            || function.eq_ignore_ascii_case("text_field")
+        {
             vec![("text".into(), DataType::Utf8)]
         } else {
             keys

@@ -151,7 +151,7 @@ pub(super) fn functions() -> Vec<Function> {
         }));
     }
     functions.push(text_box());
-    functions.extend([action(false), action(true), listbox()]);
+    functions.extend([action(false), action(true), listbox(), text_field()]);
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -990,6 +990,58 @@ fn listbox() -> Function {
         });
     }
     let udf = crate::functions::listbox::udf();
+    f.with_signature(
+        Signature {
+            args,
+            result: Ty::Chart,
+            vars: Vec::new(),
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
+fn text_field() -> Function {
+    let mut f = Function::scalar(
+        "text_field",
+        "Show a controlled single-line text editor. Edits and Enter expose text in `keys`.",
+    )
+    .family(Family::Composition)
+    .param("value", "Current single-line text owned by SQL.");
+    let mut args = vec![arg("value", Accept::Value(Ty::String), true)];
+    for (name, ty, doc) in [
+        ("id", Ty::String, "Local source of input and submit events."),
+        ("placeholder", Ty::String, "Plain text shown when empty."),
+        (
+            "update",
+            Ty::String,
+            "When to publish edits: 'input' (default) or 'submit'.",
+        ),
+        (
+            "clear_on_submit",
+            Ty::Bool,
+            "Clear the draft after Enter in submit mode.",
+        ),
+        (
+            "autofocus",
+            Ty::Bool,
+            "Focus and select all when added to a focused chart.",
+        ),
+        ("disabled", Ty::Bool, "Disable editing and keyboard focus."),
+    ] {
+        f = f.param(name, doc);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(name, Accept::Value(ty), false)
+        });
+    }
+    let udf = crate::functions::text_field::udf();
     f.with_signature(
         Signature {
             args,
