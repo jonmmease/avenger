@@ -71,6 +71,59 @@ CREATE PRIVATE AGGREGATE FUNCTION choice_list<T>(
   END
 );
 
+CREATE PUBLIC COMPONENT dropdown<T>(
+  INOUT target T OPTIONS (description = 'Variable that holds the selected value. A clear item writes NULL.'),
+  col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Explicit choices in display order, overriding the fitted choices.'),
+  sort STRING DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  clear_label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Label of the optional first item that clears the variable.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain text above the choices. Defaults to the variable name. An empty string hides it.')
+)
+OPTIONS (
+  focusable = TRUE,
+  description = 'Choose a value from a popup list. Use dropdown(&kind, species) or dropdown(&kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
+)
+BEGIN
+  DECLARE choices ARRAY<T>;
+  SET choices = ARRAY_CONCAT(
+    IF(clear_label IS NULL, ARRAY<T>[], ARRAY<T>[NULL]),
+    (FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))
+  );
+
+  CREATE EVENT STREAM actions AS (
+    FROM avenger.events
+    |> WHERE type = 'choose'
+    |> SELECT instance AS idx, key AS token
+  );
+
+  SET target = ARRAY(
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq
+    |> SELECT STRUCT(idx, token)
+  ).ARRAY_REDUCE(target, (held, action) ->
+    IF(action.idx < ARRAY_LENGTH(choices)
+       AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)]) = action.token,
+       choices[SAFE_OFFSET(action.idx)], held));
+
+  FROM one_row
+  |> SELECT layout(
+    IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
+       text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain', id => 'caption'), NULL),
+    __dropdown_view(ARRAY(
+      FROM UNNEST(choices) AS v WITH OFFSET AS pos
+      |> ORDER BY pos
+      |> SELECT STRUCT(FORMAT('%T', v) AS token, IFNULL(CAST(v AS STRING), clear_label) AS label,
+                       '' AS section, FALSE AS locked)
+    ), FORMAT('%T', target), IFNULL(CAST(target AS STRING), ''), 'Choose…', 'No options',
+       COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(target)), FALSE),
+    flex_direction => 'column', gap => 4
+  ) AS chart;
+END;
+
 CREATE PUBLIC COMPONENT radio<T>(
   INOUT target T OPTIONS (description = 'Variable that holds the selected value. A clear item writes NULL.'),
   col T DEFAULT NULL OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),

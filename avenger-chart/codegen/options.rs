@@ -49,7 +49,10 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 5] = [
     ),
     ("Concat", &["direction", "children", "partition"]),
     ("Wrap", &["children", "partition"]),
-    ("Layout", &["children", "partition", "key_values"]),
+    (
+        "Layout",
+        &["children", "partition", "key_values", "dropdown"],
+    ),
     ("TextBox", &["value", "measure_over", "partition"]),
 ];
 

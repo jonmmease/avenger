@@ -1904,6 +1904,10 @@ fn todo_keeps_the_last_submission_during_idle_frames_and_inspection() {
 }
 
 fn replay(sql: &str, steps: &str) -> Vec<Value> {
+    replay_at(sql, steps, &[])
+}
+
+fn replay_at(sql: &str, steps: &str, options: &[&str]) -> Vec<Value> {
     let dir = project();
     let target = dir.path().join("trace.av.sql");
     let script = dir.path().join("trace.txt");
@@ -1911,6 +1915,7 @@ fn replay(sql: &str, steps: &str) -> Vec<Value> {
     fs::write(&script, steps).unwrap();
     let out = interact()
         .arg(target)
+        .args(options)
         .args(["--offline", "--json", "--script"])
         .arg(script)
         .output()
@@ -2921,4 +2926,37 @@ fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
         .map(|v| (v["a"].as_bool().unwrap(), v["b"].as_bool().unwrap()))
         .collect::<Vec<_>>();
     assert_eq!(states, [(false, true), (true, true)], "{trace:?}");
+}
+
+#[test]
+fn dropdown_previews_cancel_and_clicks_over_an_editor_belong_to_the_popup() {
+    let trace = replay_at(
+        include_str!("../../examples/dropdown/filters.av.sql"),
+        "key Tab
+key ArrowDown
+key Home
+key Escape
+show variable market
+click 40 26
+click 70 106
+show variable market
+key Space
+key ArrowDown
+key Enter
+show variable market
+key Home
+key Enter
+show variable market",
+        &["--size", "430x300"],
+    );
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|vars| vars.get("market").expect("market").clone())
+        .collect();
+    assert_eq!(
+        serde_json::json!(values),
+        serde_json::json!(["Pacific", "Atlantic", "Central", null]),
+        "{trace:?}"
+    );
 }

@@ -146,6 +146,26 @@ impl Capture {
 
     /// Combine adjacent moves or wheel inputs before the host takes them. Keep the latest
     /// hit and position. Tools have already handled each input separately.
+    pub(crate) fn choose(
+        &mut self,
+        owner: &crate::focus::Instance,
+        index: usize,
+        token: String,
+        ts: i64,
+    ) {
+        if self.on {
+            self.push(Event {
+                ts,
+                ty: types::CHOOSE.into(),
+                mark_id: Some(owner.id.clone()),
+                panel: owner.panel.clone(),
+                instance: Some(index as i64),
+                key: Some(token),
+                tool_recipients: Some(vec![]),
+                ..Default::default()
+            });
+        }
+    }
     fn push(&mut self, mut row: Event) {
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
@@ -198,6 +218,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     let mut released = false;
     let mut ordered = others.chain(inputs.inputs.iter().filter(click)).peekable();
     while let Some(input) = ordered.next() {
+        let claimed = input.consumed && inputs.scene(crate::dropdown::SCENE) == Some(input.lowest);
+        if crate::dropdown::input(state, &input.event, inputs.time, claimed) {
+            continue;
+        }
         let before = state.keyboard.as_ref();
         match &input.event {
             SceneGraphEvent::CursorLeft => state.capture.over = false,

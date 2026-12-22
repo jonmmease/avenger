@@ -165,6 +165,22 @@ impl Checker<'_> {
             Some(Node::Layout(p)) => {
                 let path = &format!("{path}.layout");
                 p.check_options(path)?;
+                if let Some(menu) = &p.dropdown {
+                    let mut keys = std::collections::HashSet::new();
+                    if !p.interactive()
+                        || p.id.is_empty()
+                        || menu.options.iter().any(|o| {
+                            o.token.is_empty()
+                                || o.label.trim().is_empty()
+                                || !keys.insert(&o.token)
+                        })
+                    {
+                        return Err(fail(
+                            path,
+                            "a dropdown requires a named trigger and distinct, labeled choices",
+                        ));
+                    }
+                }
                 self.values.partition(&p.partition, path)?;
                 self.values.partition(&p.key_values, path)?;
                 if p.keys.len() != p.key_values.len()

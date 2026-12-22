@@ -3616,6 +3616,14 @@ impl Pass<'_> {
         let names = path.names()?;
         let library = self.library;
         let path_range = path.syntax().text_range();
+        if names == ["__dropdown_view"] && self.in_dropdown() {
+            let values = self
+                .positional_values(call, "__dropdown_view")?
+                .iter()
+                .map(|e| self.expr(e, scope))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(crate::functions::dropdown::udf().call(values));
+        }
         // A constructor of a chart's option, by the name that the parameter of its argument gives
         // it, before a temporary function and the library's functions. Standard-module tools
         // (`avenger.tools`: `tooltip`, `navigate`, `select`) are not resolved contextually without

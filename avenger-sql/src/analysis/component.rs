@@ -1864,6 +1864,24 @@ impl super::Pass<'_> {
         Some((component, param))
     }
 
+    /// Match the declaration, independent of the import alias and the instance id.
+    pub(super) fn in_dropdown(&self) -> bool {
+        let Some(def) = self
+            .instance
+            .and_then(|i| self.instances[i].definition.as_ref())
+        else {
+            return false;
+        };
+        def.name.eq_ignore_ascii_case("dropdown")
+            && def
+                .body
+                .syntax()
+                .ancestors()
+                .find_map(ast::Module::cast)
+                .and_then(|m| m.module_stmt()?.path()?.names())
+                .is_some_and(|path| path.join(".").eq_ignore_ascii_case("avenger.controls"))
+    }
+
     /// The component or tool of `instance`, which its head finds: one that the script defines
     /// above its defining call, or one of an imported module.
     pub(super) fn instance_component(&self, instance: usize) -> Option<Component> {

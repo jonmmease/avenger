@@ -137,6 +137,15 @@ component[module="avenger.controls"][type=text_input] layout#editor {
 component[module="avenger.controls"][type=text_input]:hover layout#editor { border-color: env(accent, #4c78a8); }
 component[module="avenger.controls"][type=text_input]:active layout#editor { border-color: env(foreground, contrast-color(env(background, white))); }
 
+component[module="avenger.controls"][type=dropdown] layout#trigger {
+  width: 180px;
+  min-height: 30px;
+  background: env(background, white);
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 40%, env(background, white));
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+
 /* The SQL checkbox is a compact row, including its label and gap. */
 component[module="avenger.controls"][type=checkbox] { align-self: start; }
 component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box],
