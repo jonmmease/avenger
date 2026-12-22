@@ -156,16 +156,16 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
     assert_eq!(rows(&queries[2]).await, rows(&queries[3]).await);
     let live = ChartQuery::chart_graph_of(&queries).unwrap();
     let empty = Map::new();
-    let run = live.run_candidate(&empty, &Map::new(), None).await.unwrap();
+    let run = live.run_candidate(&empty, None).await.unwrap();
     assert_eq!(run.batches[2], rows(&queries[2]).await);
     assert_eq!(run.batches[2], run.batches[3]);
     assert_eq!(run.selections()["picked"][0].owner, "mass");
     assert!(live.accept(&run));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     let (baked, decoded) = round_trip(&live).await;
-    let first = baked.run(&empty, &Map::new(), None).await.unwrap();
+    let first = baked.run(&empty, None).await.unwrap();
     assert_eq!(first[2], first[3]);
-    assert_eq!(first, decoded.run(&empty, &Map::new(), None).await.unwrap());
+    assert_eq!(first, decoded.run(&empty, None).await.unwrap());
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
@@ -188,7 +188,7 @@ async fn clear_empty_and_bounds_match_sql() {
         let initial = ids(&project, &text).await;
         assert_eq!(initial, want, "{predicate}");
         for graph in graphs(&project, &text).await {
-            let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            let rows = graph.run(&Map::new(), None).await.unwrap();
             assert_eq!(result_ids(&rows[0]), initial, "{predicate}");
         }
     }
@@ -276,7 +276,7 @@ async fn a_stale_sql_clause_from_a_removed_panel_cannot_become_a_native_brush() 
         assert!(graph.gesture(1, "b", incoming.clone(), &mut native));
         assert_eq!(native.len(), 1);
         assert_eq!(native[0].owner, "native");
-        let rows = graph.run(&snapshot, &Map::new(), None).await.unwrap();
+        let rows = graph.run(&snapshot, None).await.unwrap();
         assert_eq!(result_ids(&rows[0]), [1, 2]);
     }
 }
@@ -311,7 +311,7 @@ async fn native_snapshots_preserve_changed_writers_and_global_takeover() {
 
         for graph in graphs(&project, &text).await {
             for (state, expected) in [(&clear, &[2][..]), (&edits, &first), (&clear, &after)] {
-                let rows = graph.run(state, &Map::new(), None).await.unwrap();
+                let rows = graph.run(state, None).await.unwrap();
                 assert_eq!(result_ids(&rows[0]), expected, "{mode}");
             }
         }
@@ -462,10 +462,7 @@ async fn writer_graphs_keep_operands_lazy_and_merge_consecutive_contributions() 
         SET b = IF(FALSE, x = CAST('bad' AS INT64),NULL);
         SET b = x > 1 AND x < 3 OPTIONS (id='span')";
     for graph in graphs(&p, text).await {
-        let rows = graph
-            .run_candidate(&Map::new(), &Map::new(), None)
-            .await
-            .unwrap();
+        let rows = graph.run_candidate(&Map::new(), None).await.unwrap();
         assert_eq!(result_ids(&rows.batches[0]), [2]);
         assert_eq!(
             rows.selections()["b"]
@@ -500,7 +497,6 @@ async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     .unwrap();
     for graph in graphs {
         let empty = Map::new();
-        let vars = Map::new();
         let set_least = |graph: &ChartGraph, n: i64| {
             let graph = graph.clone();
             async move {
@@ -513,32 +509,31 @@ async fn stale_candidates_and_native_takeover_across_writer_graphs() {
                         None,
                         false,
                         &Map::new(),
-                        &Map::new(),
                     )
                     .await
                     .unwrap();
             }
         };
         set_least(&graph, 2).await;
-        let r = graph.run_candidate(&empty, &vars, None).await.unwrap();
+        let r = graph.run_candidate(&empty, None).await.unwrap();
         assert_eq!(result_ids(&r.batches[1]), [2, 3]);
         assert!(graph.accept(&r));
         let native = Map::from([("b".to_string(), vec![brush("native", "x", 1)])]);
         set_least(&graph, 3).await;
-        let stale = graph.run_candidate(&native, &vars, None).await.unwrap();
+        let stale = graph.run_candidate(&native, None).await.unwrap();
         assert_eq!(result_ids(&stale.batches[1]), [3]);
         graph.invalidate();
         assert!(!graph.accept(&stale));
         set_least(&graph, 2).await;
-        let current = graph.run_candidate(&native, &vars, None).await.unwrap();
+        let current = graph.run_candidate(&native, None).await.unwrap();
         assert_eq!(result_ids(&current.batches[1]), [1]);
         assert!(graph.accept(&current));
-        let clear = graph.run_candidate(&empty, &vars, None).await.unwrap();
+        let clear = graph.run_candidate(&empty, None).await.unwrap();
         assert_eq!(result_ids(&clear.batches[1]), [1, 2, 3]);
         assert!(graph.accept(&clear));
         set_least(&graph, 4).await;
         assert_eq!(
-            result_ids(&graph.run(&empty, &vars, None).await.unwrap()[1]),
+            result_ids(&graph.run(&empty, None).await.unwrap()[1]),
             Vec::<i64>::new()
         );
     }
@@ -554,7 +549,7 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
         SET b = x >= a AND x <= n OPTIONS (id='bounds');
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     for graph in graphs(&p, text).await {
-        let (c, v) = (Map::new(), Map::new());
+        let c = Map::new();
         let focus = avenger_selection::Focus {
             selection: "b".into(),
             owner: "bounds".into(),
@@ -564,7 +559,7 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
             }],
         };
         graph.warm_focus(&focus).await.unwrap();
-        let first = graph.run_candidate(&c, &v, None).await.unwrap();
+        let first = graph.run_candidate(&c, None).await.unwrap();
         let chart = avenger_chart::charts_from_arrow(
             first.batches[0][0].column(0).as_ref(),
             avenger_chart::Decode::Auto,
@@ -574,12 +569,12 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
         assert_eq!(selection.external_owners, ["bounds"]);
         assert!(selection.initial.is_empty());
         assert!(graph.accept(&first));
-        assert!(graph.tick(Duration::ZERO, &c, &v).await.unwrap());
+        assert!(graph.tick(Duration::ZERO, &c).await.unwrap());
         graph.warm_focus(&focus).await.unwrap();
-        let stale = graph.run_candidate(&c, &v, None).await.unwrap();
-        assert!(graph.tick(Duration::from_millis(1), &c, &v).await.unwrap());
+        let stale = graph.run_candidate(&c, None).await.unwrap();
+        assert!(graph.tick(Duration::from_millis(1), &c).await.unwrap());
         assert!(!graph.accept(&stale));
-        let current = graph.run_candidate(&c, &v, None).await.unwrap();
+        let current = graph.run_candidate(&c, None).await.unwrap();
         assert_eq!(first.batches, current.batches);
         let avenger_selection::Condition::Range { ends, .. } =
             &current.selections()["b"][0].conditions[0]
@@ -589,11 +584,11 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
         assert_eq!(ends.as_primitive::<Int64Type>().values().as_ref(), [4, 5]);
         assert!(graph.accept(&current));
         let (a, b) = tokio::join!(
-            graph.tick(Duration::from_millis(2), &c, &v),
-            graph.tick(Duration::from_millis(2), &c, &v),
+            graph.tick(Duration::from_millis(2), &c),
+            graph.tick(Duration::from_millis(2), &c),
         );
         assert!(a.unwrap() && b.unwrap());
-        let next = graph.run_candidate(&c, &v, Some(&focus)).await.unwrap();
+        let next = graph.run_candidate(&c, Some(&focus)).await.unwrap();
         let avenger_selection::Condition::Range { ends, .. } =
             &next.selections()["b"][0].conditions[0]
         else {
@@ -615,7 +610,7 @@ async fn an_operand_only_table_tracks_an_independent_selection() {
         assert!(graph.reads().contains("native"));
         for v in [2, 1, 3] {
             let changes = Map::from([("native".to_owned(), vec![brush("plot", "v", v)])]);
-            let result = graph.run(&changes, &Map::new(), None).await.unwrap();
+            let result = graph.run(&changes, None).await.unwrap();
             assert_eq!(result_ids(&result[0]), [v]);
         }
     }
@@ -633,36 +628,31 @@ async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
         FROM one_row |> SELECT text_input(divisor, &divisor, id => 'div') AS widget;
         FROM UNNEST([1,2,3]) AS x |> WHERE picked |> SELECT x, CAST(IF(divisor='0','bad','1') AS INT64) AS checked";
     for graph in graphs(&p, text).await {
-        let (empty, vars) = (Map::new(), Map::new());
+        let empty = Map::new();
         graph
             .update(
                 vec![avenger_chart::events::frame(&[text_edit("div", "0")])],
                 None,
                 false,
                 &empty,
-                &vars,
             )
             .await
             .unwrap();
-        assert!(graph.run_candidate(&empty, &vars, None).await.is_err());
+        assert!(graph.run_candidate(&empty, None).await.is_err());
         graph
             .update(
                 vec![avenger_chart::events::frame(&[text_edit("div", "1")])],
                 None,
                 false,
                 &empty,
-                &vars,
             )
             .await
             .unwrap();
-        let retry = graph.run_candidate(&empty, &vars, None).await.unwrap();
+        let retry = graph.run_candidate(&empty, None).await.unwrap();
         assert_eq!(result_ids(&retry.batches[1]), [1]);
         assert!(graph.accept(&retry));
-        assert!(graph.tick(Duration::ZERO, &empty, &vars).await.unwrap());
-        assert_eq!(
-            result_ids(&graph.run(&empty, &vars, None).await.unwrap()[1]),
-            [2]
-        );
+        assert!(graph.tick(Duration::ZERO, &empty).await.unwrap());
+        assert_eq!(result_ids(&graph.run(&empty, None).await.unwrap()[1]), [2]);
     }
 }
 
@@ -677,34 +667,23 @@ async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     for graph in graphs(&p, text).await {
         let native = Map::new();
-        let vars = Map::new();
-        let first = graph.run(&native, &vars, None).await.unwrap();
+        let first = graph.run(&native, None).await.unwrap();
         assert!(graph
             .update(
                 vec![avenger_chart::events::frame(&[text_edit("n", "2")])],
                 Some(Duration::from_millis(0)),
                 false,
                 &native,
-                &vars,
             )
             .await
             .unwrap());
-        assert!(graph
-            .tick(Duration::from_millis(1), &native, &vars)
-            .await
-            .unwrap());
-        let result = graph.run_candidate(&native, &vars, None).await.unwrap();
+        assert!(graph.tick(Duration::from_millis(1), &native).await.unwrap());
+        let result = graph.run_candidate(&native, None).await.unwrap();
         assert_eq!(result.batches[1], first[1]);
-        assert!(graph
-            .tick(Duration::from_millis(2), &native, &vars)
-            .await
-            .unwrap());
+        assert!(graph.tick(Duration::from_millis(2), &native).await.unwrap());
         assert!(graph.accept(&result));
-        let unchanged = graph.run_candidate(&native, &vars, None).await.unwrap();
-        assert!(!graph
-            .tick(Duration::from_millis(2), &native, &vars)
-            .await
-            .unwrap());
+        let unchanged = graph.run_candidate(&native, None).await.unwrap();
+        assert!(!graph.tick(Duration::from_millis(2), &native).await.unwrap());
         assert!(graph.accept(&unchanged));
     }
 }
@@ -723,7 +702,7 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     let queries = outputs(&p, text).await.unwrap();
     let first = rows(&queries[1]).await;
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    let live = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+    let live = graph.run(&Map::new(), None).await.unwrap();
     assert_eq!(first[0].column(0), live[1][0].column(0));
     let (baked, decoded) = round_trip(&graph).await;
     for g in [graph, baked, decoded] {
@@ -732,14 +711,10 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
             None,
             false,
             &Map::new(),
-            &Map::new(),
         )
         .await
         .unwrap();
-        let pass = g
-            .run_candidate(&Map::new(), &Map::new(), None)
-            .await
-            .unwrap();
+        let pass = g.run_candidate(&Map::new(), None).await.unwrap();
         let avenger_selection::Condition::Set { values, .. } =
             &pass.selections()["b"][0].conditions[0]
         else {
@@ -758,10 +733,7 @@ async fn a_volatile_operand_runs_again_on_identical_inputs() {
     for graph in graphs(&p, text).await {
         let mut samples = std::collections::HashSet::new();
         for _ in 0..3 {
-            let run = graph
-                .run_candidate(&Map::new(), &Map::new(), None)
-                .await
-                .unwrap();
+            let run = graph.run_candidate(&Map::new(), None).await.unwrap();
             samples.insert(run.selections()["b"][0].fingerprint());
             assert!(graph.accept(&run));
         }
@@ -857,11 +829,10 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
                         None,
                         false,
                         &Map::new(),
-                        &Map::new(),
                     )
                     .await
                     .unwrap();
-                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+                let rows = graph.run(&Map::new(), None).await.unwrap();
                 assert_eq!(
                     rows[rows.len() - 3..]
                         .iter()
@@ -889,11 +860,10 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
                 None,
                 false,
                 &Map::new(),
-                &Map::new(),
             )
             .await;
         let run = match updated {
-            Ok(_) => graph.run(&Map::new(), &Map::new(), None).await,
+            Ok(_) => graph.run(&Map::new(), None).await,
             Err(err) => Err(err),
         };
         assert_eq!(run.is_err(), step == 4);
@@ -947,7 +917,7 @@ async fn writer_only_hosts_link_to_their_readers_in_either_order() {
         let live = ChartQuery::chart_graph_of(&queries[..2]).unwrap();
         let (baked, decoded) = round_trip(&live).await;
         for graph in [live, baked, decoded] {
-            let outputs = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            let outputs = graph.run(&Map::new(), None).await.unwrap();
             assert_eq!(result_ids(&outputs[detail]), [2, 3]);
         }
     }
@@ -983,7 +953,7 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
     let all: &[i64] = &[1, 2, 3, 4];
     for graph in graphs(&p, &sql).await {
         assert!(graph.reads_events());
-        graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+        graph.run(&Map::new(), None).await.unwrap();
         for (seq, (ty, owner, x, want)) in [
             ("mouse_down", "mass", 3500., all),
             ("cursor_moved", "mass", 3600., &[1][..]),
@@ -1013,16 +983,10 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
                 ..Default::default()
             };
             graph
-                .update(
-                    vec![frame(&[event])],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame(&[event])], None, false, &Default::default())
                 .await
                 .unwrap();
-            let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            let rows = graph.run(&Map::new(), None).await.unwrap();
             assert_eq!(result_ids(&rows[2]), want, "{seq} {ty}");
         }
         assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
@@ -1045,7 +1009,7 @@ async fn reload_ends_a_brush_drag_and_keeps_its_visible_range() {
         ..Default::default()
     };
     let old = build().await;
-    old.run(&Map::new(), &Map::new(), None).await.unwrap();
+    old.run(&Map::new(), None).await.unwrap();
     let mut over = pointer(types::CURSOR_MOVED, 3900.);
     over.mark_id = Some("mass.edge".into());
     old.update(
@@ -1053,11 +1017,10 @@ async fn reload_ends_a_brush_drag_and_keeps_its_visible_range() {
         None,
         false,
         &Map::new(),
-        &Map::new(),
     )
     .await
     .unwrap();
-    let rows = old.run(&Map::new(), &Map::new(), None).await.unwrap();
+    let rows = old.run(&Map::new(), None).await.unwrap();
     assert_eq!(result_ids(&rows[1]), [2]);
 
     let check = |graph: &ChartGraph, active: bool| {
@@ -1081,10 +1044,10 @@ async fn reload_ends_a_brush_drag_and_keeps_its_visible_range() {
         ..Default::default()
     };
     for event in [reload, pointer(types::MOUSE_UP, 3300.)] {
-        next.update(vec![frame(&[event])], None, false, &Map::new(), &Map::new())
+        next.update(vec![frame(&[event])], None, false, &Map::new())
             .await
             .unwrap();
-        let rows = next.run(&Map::new(), &Map::new(), None).await.unwrap();
+        let rows = next.run(&Map::new(), None).await.unwrap();
         assert_eq!(result_ids(&rows[1]), [2]);
         check(&next, false);
     }
@@ -1133,9 +1096,8 @@ async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
         include_str!("../../../examples/selection-set/charts/categories.av.sql")
     );
     for graph in graphs(&p, &sql).await {
-        let vars = Map::new();
         let input = Map::new();
-        graph.run(&input, &vars, None).await.unwrap();
+        graph.run(&input, None).await.unwrap();
         for (i, (owner, key, want)) in [
             ("species", "Adelie", &[1, 2][..]),
             ("island", "Dream", &[2]),
@@ -1159,16 +1121,10 @@ async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
                 ..Default::default()
             };
             assert!(graph
-                .update(
-                    vec![frame(&[click])],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default()
-                )
+                .update(vec![frame(&[click])], None, false, &Default::default())
                 .await
                 .unwrap());
-            let result = graph.run(&input, &vars, None).await.unwrap();
+            let result = graph.run(&input, None).await.unwrap();
             assert_eq!(result_ids(&result[3]), want, "{owner} {key}");
         }
     }
@@ -1220,7 +1176,7 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
         FROM birds |> WHERE selected(picked,exclude_partition=>'mass.brush') |> SELECT bird |> ORDER BY bird";
     for (script, probe) in [(FACETED, "mass.probe"), (nested, "mass.brush.probe")] {
         for graph in graphs(&p, script).await {
-            let first = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            let first = graph.run(&Map::new(), None).await.unwrap();
             let all = &[1, 2, 3, 4][..];
             assert_eq!(result_ids(&first[1]), all);
             for (seq, (island, ty, x, detail, panels)) in [
@@ -1274,11 +1230,10 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
                         None,
                         false,
                         &Default::default(),
-                        &Default::default(),
                     )
                     .await
                     .unwrap();
-                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+                let rows = graph.run(&Map::new(), None).await.unwrap();
                 assert_eq!(result_ids(&rows[1]), detail, "detail {seq}");
                 assert_eq!(result_ids(&rows[2]), panels, "panels {seq}");
             }
@@ -1320,7 +1275,7 @@ async fn grouped_range_cost() {
         for (dense, reader) in [(false, false), (false, true), (true, true)] {
             let start = Instant::now();
             let (graph, _) = ChartQuery::window_graph(&queries[1..], usize::from(reader)).unwrap();
-            graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            graph.run(&Map::new(), None).await.unwrap();
             let cold = start.elapsed();
             let mut times = Vec::new();
             for i in 0..=40 {
@@ -1347,16 +1302,10 @@ async fn grouped_range_cost() {
                     .collect::<Vec<_>>();
                 let start = Instant::now();
                 graph
-                    .update(
-                        vec![frame(&events)],
-                        None,
-                        false,
-                        &Default::default(),
-                        &Default::default(),
-                    )
+                    .update(vec![frame(&events)], None, false, &Default::default())
                     .await
                     .unwrap();
-                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+                let rows = graph.run(&Map::new(), None).await.unwrap();
                 if i > 0 {
                     times.push(start.elapsed());
                 }
@@ -1377,7 +1326,7 @@ async fn grouped_range_cost() {
         for i in 0..=40 {
             let start = Instant::now();
             graph
-                .tick(Duration::from_millis(i * 16), &Map::new(), &Map::new())
+                .tick(Duration::from_millis(i * 16), &Map::new())
                 .await
                 .unwrap();
             if i > 0 {
@@ -1409,9 +1358,9 @@ async fn grouped_interval_counters_keep_one_state_per_key() {
         let source = counters(initial);
         let reordered = counters(next);
         for graph in graphs(&p, &source).await {
-            graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            graph.run(&Map::new(), None).await.unwrap();
             graph
-                .tick(Duration::from_millis(1), &Map::new(), &Map::new())
+                .tick(Duration::from_millis(1), &Map::new())
                 .await
                 .unwrap();
             let original = graph.scheduled().await;
@@ -1420,7 +1369,7 @@ async fn grouped_interval_counters_keep_one_state_per_key() {
             let reloaded = ChartQuery::chart_graph_of(&next).unwrap();
             reloaded.set_scheduled(&original).await;
             reloaded
-                .tick(Duration::from_millis(2), &Map::new(), &Map::new())
+                .tick(Duration::from_millis(2), &Map::new())
                 .await
                 .unwrap();
             let current = reloaded.scheduled().await;
@@ -1441,11 +1390,9 @@ async fn grouped_counters_restore_only_surviving_panels_on_reload() {
     let (_, p) = project().await;
     let [live, _, decoded] = graphs(&p, &counters("1,2")).await;
     for g in [&live, &decoded] {
-        g.run(&Map::new(), &Map::new(), None).await.unwrap();
+        g.run(&Map::new(), None).await.unwrap();
         for i in 1..=2 {
-            g.tick(Duration::from_millis(i), &Map::new(), &Map::new())
-                .await
-                .unwrap();
+            g.tick(Duration::from_millis(i), &Map::new()).await.unwrap();
         }
         let old = g.scheduled().await;
         assert_eq!(old.rows.len(), 2);
@@ -1453,7 +1400,7 @@ async fn grouped_counters_restore_only_surviving_panels_on_reload() {
         let reloaded = ChartQuery::chart_graph_of(&next).unwrap();
         reloaded.set_scheduled(&old).await;
         reloaded
-            .tick(Duration::from_millis(3), &Map::new(), &Map::new())
+            .tick(Duration::from_millis(3), &Map::new())
             .await
             .unwrap();
         let now = reloaded.scheduled().await;
@@ -1506,7 +1453,7 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
             {source} |> SELECT grams |> WHERE picked |> SELECT CAST(grams AS INT64) AS bird |> ORDER BY bird;
             {source} |> WHERE selected(picked,exclude=>'mass') |> SELECT i");
         for graph in graphs(&p, &sql).await {
-            let run = || async { graph.run(&Map::new(), &Map::new(), None).await.unwrap() };
+            let run = || async { graph.run(&Map::new(), None).await.unwrap() };
             run().await;
             for (seq, (island, ty, x)) in [
                 (Some(1), "mouse_down", 0),
@@ -1543,7 +1490,6 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
                         }])],
                         None,
                         false,
-                        &Default::default(),
                         &Default::default(),
                     )
                     .await
@@ -1593,19 +1539,15 @@ async fn input_state_survives_a_rejected_writer_candidate() {
         SET b = x >= cutoff OPTIONS (id='cutoff');
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x";
     for graph in graphs(&p, text).await {
-        let empty = Map::new();
-        let first = graph
-            .run_candidate(&Map::new(), &empty, None)
-            .await
-            .unwrap();
+        let first = graph.run_candidate(&Map::new(), None).await.unwrap();
         assert!(graph.accept(&first));
         assert_eq!(result_ids(&first.batches[0]), [3]);
         let inputs = Map::from([("native".to_owned(), vec![brush("plot", "v", 2)])]);
-        graph.advance(None, true, &inputs, &empty).await.unwrap();
-        let stale = graph.run_candidate(&inputs, &empty, None).await.unwrap();
+        graph.advance(None, true, &inputs).await.unwrap();
+        let stale = graph.run_candidate(&inputs, None).await.unwrap();
         graph.invalidate();
         assert!(!graph.accept(&stale));
-        let current = graph.run_candidate(&inputs, &empty, None).await.unwrap();
+        let current = graph.run_candidate(&inputs, None).await.unwrap();
         assert!(graph.accept(&current));
         assert_eq!(result_ids(&current.batches[0]), [2, 3]);
         assert_eq!(graph.scheduled_values()["runs"], ScalarValue::from(2_i64));
@@ -1627,9 +1569,8 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
         cells[1]
     );
     for (index, graph) in graphs(&p, &text).await.into_iter().enumerate() {
-        let vars = Map::new();
         use avenger_chart::events::{frame, Event};
-        graph.run(&Map::new(), &vars, None).await.unwrap();
+        graph.run(&Map::new(), None).await.unwrap();
         // Price spans 10 to 100. Each PageUp advances the low end by 9.
         // Choices are ordered Europe, Japan, USA.
         for (gates, price_keys, keys, expected, owners) in [
@@ -1708,14 +1649,14 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
                 events.extend([event("key_press"), event("key_release")]);
             }
             graph
-                .update(vec![frame(&events)], None, false, &Map::new(), &vars)
+                .update(vec![frame(&events)], None, false, &Map::new())
                 .await
                 .unwrap();
-            let run = graph.run_candidate(&Map::new(), &vars, None).await.unwrap();
+            let run = graph.run_candidate(&Map::new(), None).await.unwrap();
             assert_eq!(
                 result_ids(&run.batches[2]),
                 expected,
-                "graph {index} with {vars:?} and {:?}",
+                "graph {index} with {:?}",
                 run.selections()
             );
             let mut actual = run
@@ -1747,7 +1688,7 @@ async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
     FROM UNNEST([400,500,600]) AS x |> WHERE picked |> SELECT x,unrelated |> ORDER BY x";
     for graph in graphs(&p, text).await {
         let native = Map::from([("picked".to_string(), vec![brush("native", "x", 400)])]);
-        let (empty, vars) = (Map::new(), Map::new());
+        let empty = Map::new();
         for (input, minimum, other, winner, expected) in [
             (&empty, 500, 1, "cutoff", vec![500, 600]),
             (&native, 500, 1, "native", vec![400]),
@@ -1763,11 +1704,10 @@ async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
                     None,
                     false,
                     input,
-                    &vars,
                 )
                 .await
                 .unwrap();
-            let run = graph.run_candidate(input, &vars, None).await.unwrap();
+            let run = graph.run_candidate(input, None).await.unwrap();
             assert_eq!(result_ids(&run.batches[1]), expected);
             assert_eq!(run.selections()["picked"][0].owner, winner);
             assert!(graph.accept(&run));

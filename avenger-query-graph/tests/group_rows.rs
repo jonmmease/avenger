@@ -11,11 +11,8 @@ use std::collections::BTreeMap;
 use avenger_datafusion_group_rows::{
     group_rows, leaf_provider, leaf_schema, GroupSubquery, SubqueryKind,
 };
-use avenger_query_graph::{
-    chart_graph::{ChartGraph, ChartVariable},
-    SourceOptions,
-};
-use common::{context, inputs, plan, rows, store, uncut};
+use avenger_query_graph::{chart_graph::ChartGraph, SourceOptions};
+use common::{context, input_batch, input_values, inputs, plan, rows, store, uncut};
 use datafusion::{
     arrow::datatypes::SchemaRef,
     common::ParamValues,
@@ -128,16 +125,19 @@ async fn the_graph_cuts_the_input_and_the_scans_of_sources_in_the_subqueries() {
 async fn a_graph_with_group_rows_follows_a_variable_live_baked_and_from_its_file() {
     let ctx = session();
     let plans = vec![grouped(&ctx).await];
-    let variable = ChartVariable {
-        name: "least".to_string(),
-        placeholder: "least".to_string(),
-        value: ScalarValue::from(0.0_f64),
-    };
+    let (log, values) = input_values(&ctx, &[("least", ScalarValue::from(0.0_f64))]).await;
     let year = ParamValues::from(vec![("year", ScalarValue::from(2023_i64))]);
-    let live = ChartGraph::new(&store(), &ctx.state(), plans.clone(), year, vec![], None)
-        .unwrap()
-        .with_variables(vec![variable], vec![])
-        .unwrap();
+    let live = ChartGraph::new(
+        &store(),
+        &ctx.state(),
+        plans.clone(),
+        year,
+        vec![],
+        Some(&log),
+    )
+    .unwrap()
+    .with_values(values)
+    .unwrap();
     let runner = avenger_sql::bake::baked_session().unwrap();
     let baked = live.bake(&runner.state()).await.unwrap();
     let encoded = baked.encode().await.unwrap();
@@ -151,8 +151,12 @@ async fn a_graph_with_group_rows_follows_a_variable_live_baked_and_from_its_file
             ];
             let expected = uncut(&ctx, &plans[0], &inputs(&params, &[])).await;
             assert!(!expected.is_empty());
-            let values = BTreeMap::from([("least".to_string(), ScalarValue::from(least))]);
-            let ran = graph.run(&BTreeMap::new(), &values, None).await.unwrap();
+            let batch = input_batch(&[("least", ScalarValue::from(least))]);
+            graph
+                .update(vec![batch], None, true, &BTreeMap::new())
+                .await
+                .unwrap();
+            let ran = graph.run(&BTreeMap::new(), None).await.unwrap();
             assert_eq!(rows(&ran[0]), expected, "{kind} for {least}");
         }
         assert!(graph.fallbacks().is_empty(), "{kind}");

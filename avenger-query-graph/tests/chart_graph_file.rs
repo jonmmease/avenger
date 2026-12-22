@@ -37,11 +37,8 @@ fn chart(batches: &[RecordBatch]) -> Vec<u8> {
 async fn a_checked_in_file_runs() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(FILE, &session.state()).unwrap();
-    let empty = graph
-        .run(&BTreeMap::new(), &BTreeMap::new(), None)
-        .await
-        .unwrap();
-    let brushed = graph.run(&brushed(), &BTreeMap::new(), None).await.unwrap();
+    let empty = graph.run(&BTreeMap::new(), None).await.unwrap();
+    let brushed = graph.run(&brushed(), None).await.unwrap();
     assert_eq!(chart(&brushed[0]), BRUSHED);
     assert_ne!(chart(&empty[0]), BRUSHED);
 }

@@ -308,13 +308,7 @@ impl Tick {
     /// statement with `immediate`, and starts the periods.
     pub async fn run(self) -> Result<bool, RunError> {
         (self.graph)
-            .update(
-                self.frames,
-                self.at,
-                self.input,
-                &self.clauses,
-                &BTreeMap::new(),
-            )
+            .update(self.frames, self.at, self.input, &self.clauses)
             .await
             .map_err(RunError::from)
     }
@@ -329,7 +323,7 @@ impl RunInputs {
         let outputs = if self.graph.has_writers() {
             let mut run = self
                 .graph
-                .run_candidate(&self.clauses, &BTreeMap::new(), self.focus.as_ref())
+                .run_candidate(&self.clauses, self.focus.as_ref())
                 .await?;
             let change = ChartChange {
                 selections: run
@@ -345,9 +339,7 @@ impl RunInputs {
             candidate = Some(run);
             outputs
         } else {
-            self.graph
-                .run(&self.clauses, &BTreeMap::new(), self.focus.as_ref())
-                .await?
+            self.graph.run(&self.clauses, self.focus.as_ref()).await?
         };
         let charts = outputs
             .iter()
@@ -377,9 +369,7 @@ impl RunInputs {
             if self.graph.has_writers() {
                 self.graph.warm_focus(focus).await?;
             } else {
-                self.graph
-                    .run(&self.clauses, &BTreeMap::new(), Some(focus))
-                    .await?;
+                self.graph.run(&self.clauses, Some(focus)).await?;
             }
         }
         Ok(())

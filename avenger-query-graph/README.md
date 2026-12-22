@@ -130,14 +130,13 @@ The focus changes how a run computes its results while it preserves the query's 
 
 ## A document's charts
 
-`ChartGraph` runs the plans of one document's charts as one graph: `run` takes the clauses of the document's selections and the values of the variables that its widgets set, each by its name, and returns each chart's rows. `ChartGraph::new` compiles the plans over their sources with `ResultStore::compile`, with the values of their parameters and the document's selections, and its graph is live.
+`ChartGraph` runs the plans of one document's charts as one graph: `run` takes the clauses of the document's selections by name and returns each chart's rows. `ChartGraph::new` compiles the plans over their sources with `ResultStore::compile`, with the values of their parameters and the document's selections, and its graph is live.
 
-`ChartGraph::with_variables` gives a live graph the variables that the document's widgets set and the values that the document computes from them:
+`ChartGraph::with_values` gives a live graph the values that the document computes:
 
-- A `ChartVariable` is a variable that a widget sets: its name, the placeholder by which the plans read it, and its first value, which gives its type. A run takes its value by its name, as it takes the clauses of a selection. A variable that a run does not name has its first value. So has a variable whose value is of another type than the variable: `avenger_chart_datafusion::functions::variable_value` checks the type, no run casts a value, and the run does not fail.
-- A `ChartValue` is a value that the document computes from its variables, as the `SET` of a script variable does: the name of the variable that takes it, its placeholder, and its plan, of one row and one column. A run computes the values in their order, each on a graph of its own in the graph's store, and binds each for the values and the charts after it, so a value is computed again only when a variable that it reads changes.
+- A `ChartValue` is a value that the document computes, as the `SET` of a script variable does: the name of the variable that takes it, its placeholder, and its plan, of one row and one column. A run computes the values in DAG order, each on a graph of its own in the graph's store, and binds each for the values and the charts after it.
 
-`ChartGraph::reads` names the selections and `ChartGraph::variable_reads` the variables that the charts read, directly or through a value, so a host runs the graph when one of them changes.
+`ChartGraph::reads` names the selections that the charts read, directly or through a value, so a host runs the graph when one of them changes.
 
 A `ChartValue` with a `ChartSchedule` is the value of a statement on a schedule, as a `SET` of avenger-sql with `OPTIONS (every = ...)` is: the position of its statement among the document's statements on a schedule, its `Period`, a number of milliseconds, each frame of the host, or the plan of an expression of milliseconds, the plan `enabled` of its condition, whether it is `immediate`, and the value of its variable before the first run. The graph holds the value between the runs of the statement, and the plan reads it by the value's own placeholder, so a counter reads its count.
 
@@ -187,7 +186,7 @@ A baked graph compiles its plans with `ResultStore::compile` on a store of its o
 
 A file has four layers, each in the format of the code that reads it:
 
-- The file's messages, which hold the rest. They are the messages of package `avenger.graph.v1`, which `proto/avenger/graph/v1/graph.proto` defines and documents, and which the `proto` module exports as prost types: `ChartGraphFile`, with a `TableFile` for each table, a `ChartFile` for each chart, a `SelectionFile` for each selection, a `VariableFile` for each variable, and a `ValueFile` for each value. The file records its own version, which `ChartGraphFile::from_bytes` checks, and the version of DataFusion whose messages it holds.
+- The file's messages, which hold the rest. They are the messages of package `avenger.graph.v1`, which `proto/avenger/graph/v1/graph.proto` defines and documents, and which the `proto` module exports as prost types: `ChartGraphFile`, with a `TableFile` for each table, a `ChartFile` for each chart, a `SelectionFile` for each selection, and a `ValueFile` for each value. The file records its own version, which `ChartGraphFile::from_bytes` checks, and the version of DataFusion whose messages it holds.
 - The rows of a table and of a chart, each an Arrow IPC stream in a `ResultFile`, and the first value of a variable and of a value, each an Arrow IPC stream of one column and one row.
 - The plan of a chart or of a value, an encoded `datafusion.LogicalPlanNode`, which is DataFusion's message of a logical plan. A schema is DataFusion's message too, an encoded `datafusion_common.Schema`.
 - The payloads inside a plan: what avenger-chart-datafusion's codec writes for a scan of one of the file's tables, for a scan of the log of the events, for the state of a function, and for a node of a host. The codec and its hosts define these bytes.

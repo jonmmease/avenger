@@ -498,9 +498,8 @@ impl ChartGraph {
         let [plan] = plans.as_slice() else {
             return plan_err!("expected one live output");
         };
-        let variables = BTreeMap::new();
-        graph.start(clauses, &variables, None).await?;
-        let (inputs, _) = graph.inputs(clauses, &variables).await?;
+        graph.start(clauses, None).await?;
+        let (inputs, _) = graph.inputs(clauses).await?;
         Self::bind_inputs(plan.clone(), &inputs)
     }
 
@@ -759,12 +758,11 @@ impl ChartGraph {
     pub async fn run_candidate(
         &self,
         clauses: &Clauses,
-        variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<ChartRun> {
         let generation = self.invalidate();
-        let _pass = self.draw_lane(clauses, variables).await?;
-        let (inputs, history) = self.inputs(clauses, variables).await?;
+        let _pass = self.draw_lane(clauses).await?;
+        let (inputs, history) = self.inputs(clauses).await?;
         let mut batches = self.render(inputs, focus).await?;
         if self.has_writers() {
             self.declare_writers(&mut batches)?;

@@ -68,7 +68,6 @@ fn activate_event(mark_id: &str) -> Event {
 
 async fn step(graph: &ChartGraph, events: &[Event], tick: u64) -> Vec<Vec<RecordBatch>> {
     let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
-    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
     let frames = if events.is_empty() {
         Vec::new()
     } else {
@@ -80,11 +79,10 @@ async fn step(graph: &ChartGraph, events: &[Event], tick: u64) -> Vec<Vec<Record
             Some(Duration::from_millis(tick * 16)),
             true,
             &clauses,
-            &vars,
         )
         .await
         .unwrap();
-    graph.run(&clauses, &vars, None).await.unwrap()
+    graph.run(&clauses, None).await.unwrap()
 }
 
 fn first_i64(batches: &[RecordBatch]) -> i64 {

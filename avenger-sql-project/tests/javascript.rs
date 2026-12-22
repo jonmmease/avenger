@@ -173,7 +173,7 @@ async fn dropping_a_running_query_interrupts_the_guest() {
 async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
     use std::{collections::BTreeMap, time::Duration};
     let p = project(authorized()).await;
-    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
         DECLARE factor INT64;
         IMPORT MODULE avenger.controls.text_input;
         SET factor = CAST(factor_text AS INT64);
@@ -181,25 +181,35 @@ async fn a_dropped_run_of_a_live_graph_leaves_its_next_run_working() {
         FROM UNNEST([1,2,3]) AS x
         |> EXTEND spin(x*factor) AS y
         |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-            controls=>[text_input(&factor_text)]) AS chart"#;
+            controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#;
     let live = p
         .run_chart("live", sql)
         .await
         .unwrap()
         .chart_graph()
         .unwrap();
-    let factor = |value: i64| -> BTreeMap<String, datafusion::common::ScalarValue> {
-        [("factor_text".to_owned(), value.to_string().into())].into()
+    let set_factor = |value: i64| {
+        avenger_chart::events::frame(&[avenger_chart::events::Event {
+            ty: avenger_chart::events::types::INPUT.into(),
+            mark_id: Some("f.editor".into()),
+            key_texts: vec![Some(value.to_string())],
+            ..Default::default()
+        }])
     };
-    let first = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
-    let start = std::time::Instant::now();
-    let slow = factor(200);
     let clauses = BTreeMap::new();
-    let spinning = live.run(&clauses, &slow, None);
+    let first = live.run(&clauses, None).await.unwrap();
+    let start = std::time::Instant::now();
+    live.update(vec![set_factor(200)], None, true, &clauses)
+        .await
+        .unwrap();
+    let spinning = live.run(&clauses, None);
     assert!(tokio::time::timeout(Duration::from_millis(100), spinning)
         .await
         .is_err());
-    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    live.update(vec![set_factor(2)], None, true, &clauses)
+        .await
+        .unwrap();
+    let again = live.run(&clauses, None).await.unwrap();
     assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(first, again);
     assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
@@ -393,7 +403,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     use std::collections::BTreeMap;
     let p = project(authorized()).await;
     let sql = format!(
-        r#"DECLARE factor_text STRING DEFAULT '2'; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {WEIGHTED}
+        r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {WEIGHTED}
       CREATE FUNCTION bump(x INT64) RETURNS INT64 LANGUAGE js AS 'return x+17n';
       CREATE FUNCTION echo_js(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return xs.toArray()';
 
@@ -402,7 +412,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
       |> EXTEND echo_js(product) OVER (ORDER BY x) AS result
       |> AGGREGATE weighted(result,1) AS y GROUP BY x
       |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-            controls=>[text_input(&factor_text)]) AS chart"#
+            controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#
     );
     let live = p
         .run_chart("publication", &sql)
@@ -429,17 +439,23 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     )
     .unwrap();
     let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
-    let run = decoded
-        .run(
-            &BTreeMap::new(),
-            &BTreeMap::from([(
-                "factor_text".to_string(),
-                datafusion::common::ScalarValue::from("4"),
-            )]),
+    decoded
+        .update(
+            vec![avenger_chart::events::frame(&[
+                avenger_chart::events::Event {
+                    ty: avenger_chart::events::types::INPUT.into(),
+                    mark_id: Some("f.editor".into()),
+                    key_texts: vec![Some("4".into())],
+                    ..Default::default()
+                },
+            ])],
             None,
+            true,
+            &BTreeMap::new(),
         )
         .await
         .unwrap();
+    let run = decoded.run(&BTreeMap::new(), None).await.unwrap();
     assert_eq!(run.len(), 1);
     let mut stale = file.bytes;
     stale.extend([120, 1]); // Valid unknown protobuf field, different digest.
@@ -983,9 +999,9 @@ async fn same_module_at_different_widths_and_types() {
     // All three readers must survive publication under a single definition ID.
     use avenger_query_graph::{chart_graph::ChartGraph, javascript};
     let reactive = format!(
-        "DECLARE factor_text STRING DEFAULT '1'; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {}
+        "DECLARE factor_text STRING DEFAULT '1' WITH STREAM; DECLARE factor INT64; IMPORT MODULE avenger.controls.text_input; SET factor = CAST(factor_text AS INT64); {}
         |> AGGREGATE mark_symbol(x=>description,y=>factor,
-             controls=>[text_input(&factor_text)]) AS chart",
+             controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart",
         sql.replace("[1,NULL]", "[factor,NULL]")
     );
     let live = p
@@ -1010,12 +1026,23 @@ async fn same_module_at_different_widths_and_types() {
     )
     .unwrap();
     let graph = ChartGraph::decode(&file.bytes, &state).unwrap();
-    let vars = [(
-        "factor_text".to_owned(),
-        datafusion::common::ScalarValue::from("3"),
-    )]
-    .into();
-    let outputs = graph.run(&Default::default(), &vars, None).await.unwrap();
+    graph
+        .update(
+            vec![avenger_chart::events::frame(&[
+                avenger_chart::events::Event {
+                    ty: avenger_chart::events::types::INPUT.into(),
+                    mark_id: Some("f.editor".into()),
+                    key_texts: vec![Some("3".into())],
+                    ..Default::default()
+                },
+            ])],
+            None,
+            true,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    let outputs = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(outputs.len(), 1);
 }
 

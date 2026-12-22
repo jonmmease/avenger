@@ -1168,7 +1168,7 @@ impl ChartQuery {
             Some(log),
         )?
         .with_streams(resolved_streams)
-        .with_variables(Vec::new(), values)?
+        .with_values(values)?
         .with_tables(tables)?
         .with_inserts(chart_inserts)?
         .with_changes(chart_changes)?

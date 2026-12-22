@@ -7,10 +7,11 @@ use crate::{
     ResultStore, StoreConfig,
 };
 use avenger_selection::{Clause, ClauseRecipe, ClauseTerm, ClauseTest, Condition, Resolution};
+use avenger_streaming::EventQueue;
 use datafusion::{
     arrow::{
         array::{ArrayRef, AsArray, Int64Array, RecordBatch},
-        datatypes::{DataType, Int64Type},
+        datatypes::{DataType, Field, Int64Type, Schema},
     },
     common::{ParamValues, ScalarValue},
     prelude::{SessionConfig, SessionContext},
@@ -20,6 +21,11 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+fn scalar_batch(name: &str, value: &ScalarValue) -> RecordBatch {
+    let schema = Arc::new(Schema::new(vec![Field::new(name, value.data_type(), true)]));
+    RecordBatch::try_new(schema, vec![value.to_array().unwrap()]).unwrap()
+}
 
 async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
     let mut ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
@@ -37,6 +43,12 @@ async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
         budget: 64 << 20,
         max_result: 16 << 20,
     });
+    let log = EventQueue::new(Arc::new(Schema::new(vec![Field::new(
+        "lo",
+        DataType::Int64,
+        true,
+    )])))
+    .unwrap();
     let g = ChartGraph::new(
         &store,
         &ctx.state(),
@@ -48,7 +60,7 @@ async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
             resolution: Resolution::Intersect,
             fields: Some(vec!["x".into()]),
         }],
-        None,
+        Some(&log),
     )
     .unwrap();
     let Some(lower) = lower else { return g };
@@ -65,14 +77,25 @@ async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
         slots: i..i + 1,
     })
     .collect();
-    g.with_variables(
-        vec![ChartVariable {
-            name: "lo".into(),
-            placeholder: "lo".into(),
-            value: ScalarValue::from(0i64),
-        }],
-        vec![],
-    )
+    let ev = NewEvents::new(&log).unwrap();
+    ctx.register_table("__in_lo", ev.table()).unwrap();
+    let lo_plan = plan("SELECT lo FROM __in_lo ORDER BY seq DESC LIMIT 1").await;
+    g.with_values(vec![ChartValue {
+        name: "lo".into(),
+        placeholder: "lo".into(),
+        plan: lo_plan,
+        schedule: Some(ChartSchedule {
+            statement: 0,
+            period: Period::Input,
+            enabled: None,
+            immediate: false,
+            first: ScalarValue::from(0i64),
+            events: false,
+            previous: Some("__prev_lo".into()),
+            new_events: Some(ev),
+            skip_initial_if_empty: true,
+        }),
+    }])
     .unwrap()
     .with_writers(
         vec![ChartWriter {
@@ -113,8 +136,15 @@ async fn a_conditional_bound_reuses_its_expression() {
     .await;
     let (_, counts) = measure_work(async {
         for lo in [0i64, 2] {
-            let vars = BTreeMap::from([("lo".into(), ScalarValue::from(lo))]);
-            let rows = g.run(&BTreeMap::new(), &vars, None).await.unwrap();
+            g.update(
+                vec![scalar_batch("lo", &ScalarValue::from(lo))],
+                None,
+                true,
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+            let rows = g.run(&BTreeMap::new(), None).await.unwrap();
             assert_eq!(
                 rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
                 if lo == 0 { 999 } else { 1000 }
@@ -130,7 +160,7 @@ async fn a_conditional_bound_reuses_its_expression() {
 async fn a_literal_is_a_scalar_but_a_table_aggregate_needs_a_graph() {
     for (lower, expected) in [("SELECT 0", 0), ("SELECT MIN(x) FROM points", 1)] {
         let g = graph(Some(lower), true).await;
-        let (rows, counts) = measure_work(g.run(&BTreeMap::new(), &BTreeMap::new(), None)).await;
+        let (rows, counts) = measure_work(g.run(&BTreeMap::new(), None)).await;
         let rows = rows.unwrap();
         assert_eq!(
             rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
@@ -148,18 +178,20 @@ async fn run_brush(script: bool, linked: bool) -> (Duration, Vec<Duration>) {
     for i in 0..=300 {
         let lo = i * 313;
         let now = Instant::now();
-        let (clauses, vars) = if script {
-            (
-                BTreeMap::new(),
-                BTreeMap::from([("lo".into(), ScalarValue::from(lo))]),
+        let clauses = if script {
+            g.update(
+                vec![scalar_batch("lo", &ScalarValue::from(lo))],
+                None,
+                true,
+                &BTreeMap::new(),
             )
+            .await
+            .unwrap();
+            BTreeMap::new()
         } else {
-            (
-                BTreeMap::from([("brush".into(), vec![exact(lo)])]),
-                BTreeMap::new(),
-            )
+            BTreeMap::from([("brush".into(), vec![exact(lo)])])
         };
-        let run = g.run_candidate(&clauses, &vars, None).await.unwrap();
+        let run = g.run_candidate(&clauses, None).await.unwrap();
         assert!(g.accept(&run));
         if i == 0 {
             cold = start.elapsed();
@@ -179,8 +211,7 @@ async fn run_brush(script: bool, linked: bool) -> (Duration, Vec<Duration>) {
     }
     // An idle redraw must reuse both expressions.
     if script {
-        let vars = BTreeMap::from([("lo".into(), ScalarValue::from(300i64 * 313))]);
-        g.run(&BTreeMap::new(), &vars, None).await.unwrap();
+        g.run(&BTreeMap::new(), None).await.unwrap();
     }
     let fallbacks = g.fallbacks();
     assert!(fallbacks.is_empty(), "{fallbacks:?}");
@@ -235,9 +266,8 @@ async fn range_tool_trace() {
         let start = Instant::now();
         let g = ChartGraph::decode(&bytes, &state).unwrap();
         let empty = BTreeMap::new();
-        let vars = BTreeMap::new();
         assert!(g.reads_events());
-        g.run(&empty, &vars, None).await.unwrap();
+        g.run(&empty, None).await.unwrap();
         let sample = async |i: i64| {
             let x = 3250.0 + 7.0 * i as f64;
             let event = Event {
@@ -258,16 +288,10 @@ async fn range_tool_trace() {
                 ..Event::default()
             };
             let now = Instant::now();
-            g.update(
-                vec![frame(&[event])],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
-            .await
-            .unwrap();
-            let run = g.run_candidate(&empty, &vars, None).await.unwrap();
+            g.update(vec![frame(&[event])], None, false, &Default::default())
+                .await
+                .unwrap();
+            let run = g.run_candidate(&empty, None).await.unwrap();
             assert!(g.accept(&run));
             let elapsed = now.elapsed();
             if i == 0 {
@@ -305,7 +329,7 @@ async fn range_tool_trace() {
         })
         .await;
         times.sort();
-        let (result, idle) = measure_work(g.run(&empty, &vars, None)).await;
+        let (result, idle) = measure_work(g.run(&empty, None)).await;
         result.unwrap();
         eprintln!(
             "range {name} cold={cold:?} median={:?} p95={:?} warm={counts:?} idle={idle:?} fallbacks={:?}",
@@ -367,23 +391,47 @@ async fn mark_graph(text: &str) -> (SessionContext, ChartGraph) {
         budget: 1 << 20,
         max_result: 1 << 20,
     });
+    let log = EventQueue::new(Arc::new(Schema::new(vec![Field::new(
+        &cutoff.name,
+        cutoff.value.data_type(),
+        true,
+    )])))
+    .unwrap();
+    let ev = NewEvents::new(&log).unwrap();
+    ctx.register_table("__in_cutoff", ev.table()).unwrap();
+    let cutoff_plan = ctx
+        .sql(&format!(
+            "SELECT {} FROM __in_cutoff ORDER BY seq DESC LIMIT 1",
+            cutoff.name
+        ))
+        .await
+        .unwrap()
+        .into_unoptimized_plan();
     let live = ChartGraph::new(
         &store,
         &ctx.state(),
         vec![plan],
         ParamValues::Map(HashMap::new()),
         vec![],
-        None,
+        Some(&log),
     )
     .unwrap()
-    .with_variables(
-        vec![ChartVariable {
-            name: cutoff.name.clone(),
-            placeholder,
-            value: cutoff.value.clone(),
-        }],
-        vec![],
-    )
+    .with_values(vec![ChartValue {
+        name: cutoff.name.clone(),
+        placeholder,
+        plan: cutoff_plan,
+        schedule: Some(ChartSchedule {
+            statement: 0,
+            period: Period::Input,
+            enabled: None,
+            immediate: false,
+            first: cutoff.value.clone(),
+            events: false,
+            previous: Some(format!("__prev_{}", cutoff.name)),
+            new_events: Some(ev),
+            skip_initial_if_empty: true,
+        }),
+    }])
     .unwrap();
     (ctx, live)
 }
@@ -403,8 +451,15 @@ async fn a_mark_filter_does_not_disable_an_upstream_guard() {
         );
         let (_, graph) = mark_graph(&sql).await;
         let run = async |n: i64| {
-            let vars = BTreeMap::from([("cutoff".into(), ScalarValue::from(n))]);
-            graph.run(&BTreeMap::new(), &vars, None).await
+            graph
+                .update(
+                    vec![scalar_batch("cutoff", &ScalarValue::from(n))],
+                    None,
+                    true,
+                    &BTreeMap::new(),
+                )
+                .await?;
+            graph.run(&BTreeMap::new(), None).await
         };
         run(0).await.unwrap();
         let err = run(1).await.unwrap_err().to_string();
@@ -422,12 +477,14 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
          |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff.max_id ORDER BY i) AS chart;";
     // Component state often changes as a whole struct, including a typed NULL.
     let cutoff = |id: i64| ScalarValue::from(vec![("max_id", ScalarValue::from(id))]);
-    let variables = |n: Option<i64>| {
+    let cutoff_type =
+        DataType::Struct(vec![Arc::new(Field::new("max_id", DataType::Int64, true))].into());
+    let batch_for = |n: Option<i64>| {
         let value = match n {
-            Some(id) => cutoff(id),
-            None => ScalarValue::try_from(&cutoff(0).data_type()).unwrap(),
+            Some(id) => cutoff(id).cast_to(&cutoff_type).unwrap(),
+            None => ScalarValue::try_from(&cutoff_type).unwrap(),
         };
-        BTreeMap::from([("cutoff".into(), value)])
+        scalar_batch("cutoff", &value)
     };
     let (ctx, live) = mark_graph(sql).await;
     let baked = live.bake(&ctx.state()).await.unwrap();
@@ -435,28 +492,38 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
     for (name, graph) in [("live", &live), ("baked", &baked), ("decoded", &decoded)] {
         let empty = BTreeMap::new();
         // Use a fresh input so the warmup cannot hit cached initial results.
-        graph.run(&empty, &variables(Some(-1)), None).await.unwrap();
-        let (_, work) = measure_work(async {
-            for n in [Some(1), Some(10), Some(300), None] {
-                let rows = graph.run(&empty, &variables(n), None).await.unwrap();
-                let column = rows[0][0].column(0);
-                let charts =
-                    avenger_chart::charts_from_arrow(column, avenger_chart::Decode::Auto).unwrap();
-                let chart = charts[0].as_ref().unwrap();
-                let ids = chart.tables()[0].column(0).as_primitive::<Int64Type>();
-                assert!(
-                    ids.iter().eq((1..=n.unwrap_or_default()).map(Some)),
-                    "{name}, cutoff {n:?}"
-                );
-            }
-        })
-        .await;
+        graph
+            .update(vec![batch_for(Some(-1))], None, true, &empty)
+            .await
+            .unwrap();
+        graph.run(&empty, None).await.unwrap();
+        let mut total = Counts::default();
+        for n in [Some(1), Some(10), Some(300), None] {
+            graph
+                .update(vec![batch_for(n)], None, true, &empty)
+                .await
+                .unwrap();
+            let (rows, work) = measure_work(graph.run(&empty, None)).await;
+            let rows = rows.unwrap();
+            total.execute += work.execute;
+            total.prepare += work.prepare;
+            total.physical += work.physical;
+            let column = rows[0][0].column(0);
+            let charts =
+                avenger_chart::charts_from_arrow(column, avenger_chart::Decode::Auto).unwrap();
+            let chart = charts[0].as_ref().unwrap();
+            let ids = chart.tables()[0].column(0).as_primitive::<Int64Type>();
+            assert!(
+                ids.iter().eq((1..=n.unwrap_or_default()).map(Some)),
+                "{name}, cutoff {n:?}"
+            );
+        }
         assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
-        assert_eq!(work.execute, 4, "{name}: {work:?}");
-        assert_eq!(work.prepare, 0, "{name}: {work:?}");
+        assert_eq!(total.execute, 4, "{name}: {total:?}");
+        assert_eq!(total.prepare, 0, "{name}: {total:?}");
         // Retained tables can require a physical rebuild in baked graphs.
         if name == "live" {
-            assert_eq!(work.physical, 0, "{work:?}");
+            assert_eq!(total.physical, 0, "{total:?}");
         }
     }
 }

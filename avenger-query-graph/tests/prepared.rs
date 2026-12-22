@@ -12,10 +12,13 @@ use std::{
 };
 
 use avenger_query_graph::{
-    chart_graph::{ChartGraph, ChartValue, ChartVariable},
+    chart_graph::{ChartGraph, ChartValue},
     Inputs, QueryGraph, ResultStore, Run,
 };
-use common::{context, exact, flights, inputs, outcomes, plan, rows, state, store, uncut};
+use common::{
+    context, exact, flights, input_batch, input_values, inputs, outcomes, plan, rows, state, store,
+    uncut,
+};
 use datafusion::{
     arrow::{
         array::AsArray,
@@ -333,17 +336,13 @@ async fn a_value_of_a_document_prepares_its_plan() {
     let sql = "SELECT carrier, count(*) AS n FROM flights WHERE distance >= $far \
                GROUP BY carrier ORDER BY carrier";
     let chart = plan(&ctx, sql).await;
-    let variable = ChartVariable {
-        name: "least".to_string(),
-        placeholder: "least".to_string(),
-        value: ScalarValue::from(0.0_f64),
-    };
-    let value = ChartValue {
+    let (log, mut values) = input_values(&ctx, &[("least", ScalarValue::from(0.0_f64))]).await;
+    values.push(ChartValue {
         name: "far".to_string(),
         placeholder: "far".to_string(),
         plan: plan(&ctx, "SELECT CAST($least AS DOUBLE) * 20.0 + 500.0 AS far").await,
         schedule: None,
-    };
+    });
     let none = ParamValues::List(Vec::new());
     let graph = ChartGraph::new(
         &store(),
@@ -351,16 +350,20 @@ async fn a_value_of_a_document_prepares_its_plan() {
         vec![chart.clone()],
         none,
         Vec::new(),
-        None,
+        Some(&log),
     )
     .unwrap()
-    .with_variables(vec![variable], vec![value])
+    .with_values(values)
     .unwrap();
     let mut passes = Vec::new();
     for least in [10.0, 40.0, 70.0] {
-        let values = BTreeMap::from([("least".to_string(), ScalarValue::from(least))]);
+        let batch = input_batch(&[("least", ScalarValue::from(least))]);
         let before = counted.0.load(Ordering::SeqCst);
-        let ran = graph.run(&BTreeMap::new(), &values, None).await.unwrap();
+        graph
+            .update(vec![batch], None, true, &BTreeMap::new())
+            .await
+            .unwrap();
+        let ran = graph.run(&BTreeMap::new(), None).await.unwrap();
         passes.push(counted.0.load(Ordering::SeqCst) - before);
         let far = ("far", ScalarValue::from(least * 20.0 + 500.0));
         let expected = uncut(&ctx, &chart, &inputs(&[far], &[])).await;
@@ -407,25 +410,22 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
         None,
     )
     .unwrap()
-    .with_variables(Vec::new(), vec![value])
+    .with_values(vec![value])
     .unwrap();
-    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let clauses = BTreeMap::new();
     let second = |seconds: i64| std::time::Duration::from_secs(seconds as u64);
     let mut passes = Vec::new();
     for far in 1..=4_i64 {
         let before = counted.0.load(Ordering::SeqCst);
         if far == 2 {
             // The period starts at the first tick, which runs nothing after the start.
-            assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+            assert!(!graph.tick(second(0), &clauses).await.unwrap());
         }
         if far > 1 {
-            assert!(graph
-                .tick(second(far - 1), &clauses, &values)
-                .await
-                .unwrap());
+            assert!(graph.tick(second(far - 1), &clauses).await.unwrap());
         }
-        let ran = graph.run(&clauses, &values, None).await.unwrap();
-        let again = graph.run(&clauses, &values, None).await.unwrap();
+        let ran = graph.run(&clauses, None).await.unwrap();
+        let again = graph.run(&clauses, None).await.unwrap();
         passes.push(counted.0.load(Ordering::SeqCst) - before);
         assert_eq!(graph.scheduled_values()["far"], ScalarValue::from(far));
         let far = ("far", ScalarValue::from(far));
@@ -445,11 +445,7 @@ async fn a_node_of_a_baked_graph_prepares_its_plan() {
     let sql = "SELECT carrier, count(*) AS n FROM flights WHERE delay >= $least \
                GROUP BY carrier ORDER BY carrier";
     let plan = plan(&ctx, sql).await;
-    let variable = ChartVariable {
-        name: "least".to_string(),
-        placeholder: "least".to_string(),
-        value: ScalarValue::from(0.0_f64),
-    };
+    let (log, values) = input_values(&ctx, &[("least", ScalarValue::from(0.0_f64))]).await;
     let none = ParamValues::List(Vec::new());
     let live = ChartGraph::new(
         &store(),
@@ -457,10 +453,10 @@ async fn a_node_of_a_baked_graph_prepares_its_plan() {
         vec![plan.clone()],
         none,
         Vec::new(),
-        None,
+        Some(&log),
     )
     .unwrap()
-    .with_variables(vec![variable], Vec::new())
+    .with_values(values)
     .unwrap();
     let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
     let (baked_ctx, counted) = counting(SessionContext::new_with_config(config));
@@ -468,9 +464,13 @@ async fn a_node_of_a_baked_graph_prepares_its_plan() {
     let mut passes = Vec::new();
     for least in [40.0, 80.0, 100.0] {
         let value = ScalarValue::from(least);
-        let values = BTreeMap::from([("least".to_string(), value.clone())]);
+        let batch = input_batch(&[("least", value.clone())]);
         let before = counted.0.load(Ordering::SeqCst);
-        let ran = baked.run(&BTreeMap::new(), &values, None).await.unwrap();
+        baked
+            .update(vec![batch], None, true, &BTreeMap::new())
+            .await
+            .unwrap();
+        let ran = baked.run(&BTreeMap::new(), None).await.unwrap();
         passes.push(counted.0.load(Ordering::SeqCst) - before);
         let expected = uncut(&ctx, &plan, &inputs(&[("least", value)], &[])).await;
         assert_eq!(rows(&ran[0]), expected);

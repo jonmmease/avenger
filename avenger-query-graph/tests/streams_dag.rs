@@ -60,12 +60,11 @@ async fn deliver_and_run(
     at: Duration,
 ) -> Vec<Vec<RecordBatch>> {
     let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
-    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
     graph
-        .update(frames, Some(at), true, &clauses, &vars)
+        .update(frames, Some(at), true, &clauses)
         .await
         .unwrap();
-    graph.run(&clauses, &vars, None).await.unwrap()
+    graph.run(&clauses, None).await.unwrap()
 }
 
 /// Multiple `INSERT INTO` writers reading `STREAM_NEW(avenger.events)` with `__avenger_origin`
@@ -145,25 +144,22 @@ async fn multi_writer_provenance_ordering_and_idle_tick_no_op() {
     )
     .unwrap()
     .with_streams(vec![actions.clone()])
-    .with_variables(
-        vec![],
-        vec![ChartValue {
-            name: "wakes".into(),
-            placeholder: "wakes".into(),
-            plan: wakes_plan,
-            schedule: Some(ChartSchedule {
-                statement: 10,
-                period: Period::Input,
-                enabled: None,
-                immediate: false,
-                first: ScalarValue::Int64(Some(0)),
-                events: false,
-                previous: Some("prev_wakes".into()),
-                new_events: Some(wakes_ev),
-                skip_initial_if_empty: true,
-            }),
-        }],
-    )
+    .with_values(vec![ChartValue {
+        name: "wakes".into(),
+        placeholder: "wakes".into(),
+        plan: wakes_plan,
+        schedule: Some(ChartSchedule {
+            statement: 10,
+            period: Period::Input,
+            enabled: None,
+            immediate: false,
+            first: ScalarValue::Int64(Some(0)),
+            events: false,
+            previous: Some("prev_wakes".into()),
+            new_events: Some(wakes_ev),
+            skip_initial_if_empty: true,
+        }),
+    }])
     .unwrap()
     .with_tables(vec![ChartTable {
         name: "hist".into(),
@@ -216,9 +212,8 @@ async fn multi_writer_provenance_ordering_and_idle_tick_no_op() {
         .unwrap();
 
     let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
-    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
     // Tick 0: no events -> skip_initial_if_empty keeps wakes at 0 and hist empty.
-    let out0 = graph.run(&clauses, &vars, None).await.unwrap();
+    let out0 = graph.run(&clauses, None).await.unwrap();
     assert_eq!(rows(&out0[0]), Vec::<String>::new());
     assert_eq!(rows(&out0[1]), vec!["0"]);
 
@@ -324,25 +319,22 @@ async fn interleaved_dag_stream_changes_and_bake_roundtrip() {
     )
     .unwrap()
     .with_streams(vec![edits.clone(), changes.clone()])
-    .with_variables(
-        vec![],
-        vec![ChartValue {
-            name: "level".into(),
-            placeholder: "level".into(),
-            plan: level_plan,
-            schedule: Some(ChartSchedule {
-                statement: 2,
-                period: Period::Input,
-                enabled: None,
-                immediate: false,
-                first: ScalarValue::Int64(Some(10)),
-                events: false,
-                previous: Some("prev_level".into()),
-                new_events: Some(edits_ev),
-                skip_initial_if_empty: true,
-            }),
-        }],
-    )
+    .with_values(vec![ChartValue {
+        name: "level".into(),
+        placeholder: "level".into(),
+        plan: level_plan,
+        schedule: Some(ChartSchedule {
+            statement: 2,
+            period: Period::Input,
+            enabled: None,
+            immediate: false,
+            first: ScalarValue::Int64(Some(10)),
+            events: false,
+            previous: Some("prev_level".into()),
+            new_events: Some(edits_ev),
+            skip_initial_if_empty: true,
+        }),
+    }])
     .unwrap()
     .with_tables(vec![ChartTable {
         name: "buf".into(),
@@ -392,10 +384,9 @@ async fn interleaved_dag_stream_changes_and_bake_roundtrip() {
     let decoded = ChartGraph::decode(&encoded.bytes, &baked_session().state()).unwrap();
 
     let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
-    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
     for (label, graph) in [("live", &live), ("baked", &baked), ("decoded", &decoded)] {
         // Tick 0: level = 10, STREAM_CHANGES initializes prev=10 and emits 0 rows!
-        let out0 = graph.run(&clauses, &vars, None).await.unwrap();
+        let out0 = graph.run(&clauses, None).await.unwrap();
         assert_eq!(rows(&out0[0]), vec!["10"], "{label} tick 0 level");
         assert_eq!(rows(&out0[1]), Vec::<String>::new(), "{label} tick 0 buf");
 
@@ -496,9 +487,8 @@ async fn live_reload_preserves_tick_id_and_named_sequences() {
     }
 
     let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
-    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
     let g1 = build_graph().await;
-    g1.run(&clauses, &vars, None).await.unwrap();
+    g1.run(&clauses, None).await.unwrap();
     let out1 = deliver_and_run(
         &g1,
         vec![event_batch(&[100, 200])],
