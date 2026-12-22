@@ -189,3 +189,106 @@ async fn disabled_text_input_is_not_focusable() {
     send(&mut app, [text_key('a')]).await;
     assert!(semantic_events(&mut app).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_dismiss_emits_no_stale_text_input_before_or_after_next_session() {
+    use avenger_chart::proto::{Action, NodeBuilder, TextBox};
+
+    let field = Layout::builder()
+        .id("field")
+        .classes(["text-input"])
+        .interactive(true)
+        .text_input(TextInput {
+            value: "old".into(),
+            placeholder: "".into(),
+            submit: false,
+            clear_on_submit: false,
+            autofocus: true,
+            disabled: false,
+        });
+    let popup = Layout::builder()
+        .id("editor")
+        .interactive(true)
+        .action(Action {
+            popup: true,
+            disabled: false,
+            select_mode: false,
+            close_session: None,
+        })
+        .children([
+            NodeBuilder::from(TextBox::new("Edit")),
+            NodeBuilder::from(field),
+        ]);
+    let chart = Chart::builder(popup).build().unwrap();
+    let mut app = capturing(chart).await;
+
+    // Focus trigger and open popup session S1.
+    send(
+        &mut app,
+        [
+            WindowEvent::WindowFocused(true),
+            named_key(NamedKey::Tab, false),
+            named_key(NamedKey::Enter, false),
+        ],
+    )
+    .await;
+    let opened_1 = app.state_mut().take_events();
+    let s1 = opened_1
+        .iter()
+        .find(|e| e.ty == types::POPUP_OPEN)
+        .and_then(|e| e.popup_session.clone())
+        .expect("expected popup_open for S1");
+
+    // Type inside S1, then dismiss S1 with Escape, then immediately send stale keys/paste/Enter.
+    send(
+        &mut app,
+        [
+            text_key('a'),
+            named_key(NamedKey::Escape, false),
+            text_key('z'),
+            WindowEvent::Paste("stale".into()),
+        ],
+    )
+    .await;
+    let first_batch = app.state_mut().take_events();
+    let close_idx = first_batch
+        .iter()
+        .position(|e| e.ty == types::POPUP_CLOSE && e.popup_session.as_deref() == Some(&s1))
+        .expect("expected popup_close for S1");
+    // No input/submit from S1 may appear after popup_close(S1).
+    assert!(
+        first_batch[close_idx + 1..]
+            .iter()
+            .all(|e| !matches!(e.ty.as_str(), types::INPUT | types::SUBMIT)),
+        "stale text event after popup_close(S1): {first_batch:?}"
+    );
+
+    // Re-open popup as session S2 and type 'b'.
+    send(&mut app, [named_key(NamedKey::Enter, false)]).await;
+    send(&mut app, [text_key('b')]).await;
+    let second_batch = app.state_mut().take_events();
+    let open2_idx = second_batch
+        .iter()
+        .position(|e| e.ty == types::POPUP_OPEN)
+        .expect("expected popup_open for S2");
+    let s2 = second_batch[open2_idx]
+        .popup_session
+        .clone()
+        .expect("expected session id for S2");
+    assert_ne!(s1, s2);
+    // Every input/submit after popup_open(S2) must belong to S2, never S1.
+    let s2_inputs: Vec<_> = second_batch[open2_idx + 1..]
+        .iter()
+        .filter(|e| matches!(e.ty.as_str(), types::INPUT | types::SUBMIT))
+        .collect();
+    assert!(
+        !s2_inputs.is_empty(),
+        "expected input in S2: {second_batch:?}"
+    );
+    assert!(
+        s2_inputs
+            .iter()
+            .all(|e| e.popup_session.as_deref() == Some(&s2)),
+        "stale session id in S2 inputs: {s2_inputs:?}"
+    );
+}
