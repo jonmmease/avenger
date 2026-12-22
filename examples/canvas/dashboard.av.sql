@@ -23,7 +23,7 @@ FROM UNNEST([
      layout(
        checkbox(&enabled, label => 'Filter by origin'),
        checkboxes(&origins, origin, title => 'Origin'),
-       flex_direction => 'column'
+       flex_direction => 'column', gap => 10
      ),
      mark_symbol(
        title => 'Fuel economy',

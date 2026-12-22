@@ -665,16 +665,21 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
 }
 
 #[test]
-fn a_radio_requires_choices_even_when_the_title_is_given() {
-    let sql = "IMPORT MODULE avenger.controls.radio; DECLARE picked INT64;
-        FROM one_row |> AGGREGATE radio(&picked, title => 'Pick') AS chart";
-    let errors = pass::errors(sql);
-    assert!(
-        errors
-            .iter()
-            .any(|(message, _)| message.contains("radio requires at least one of `col`, `domain`")),
-        "{errors:?}"
-    );
+fn choice_controls_require_choices_even_when_the_title_is_given() {
+    for (control, ty) in [("radio", "INT64"), ("checkboxes", "ARRAY<INT64>")] {
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.{control}; DECLARE picked {ty};
+             FROM one_row |> AGGREGATE {control}(&picked, title => 'Pick') AS chart"
+        );
+        let errors = pass::errors(&sql);
+        let expected = format!("{control} requires at least one of `col`, `domain`");
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains(&expected)),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]

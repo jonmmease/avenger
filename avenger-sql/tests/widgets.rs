@@ -1,4 +1,4 @@
-//! Widgets: `slider`, `range_slider`, `checkboxes`, aggregates that
+//! Widgets: `slider`, `range_slider` and `text_input` are aggregates that
 //! build the chart of a widget that edits a variable.
 
 use pass::common::mounted;
@@ -100,8 +100,6 @@ fn domain(widget: &proto::Widget) -> &widget_domain::Domain {
     let domain = match widget.kind.as_ref().expect("a kind") {
         widget::Kind::Slider(slider) => slider.domain.as_ref(),
         widget::Kind::RangeSlider(slider) => slider.domain.as_ref(),
-        widget::Kind::Radio(radio) => radio.domain.as_ref(),
-        widget::Kind::Checkboxes(checkboxes) => checkboxes.domain.as_ref(),
         other => panic!("a kind with a domain, not {other:?}"),
     };
     domain.and_then(|domain| domain.domain.as_ref()).unwrap()
@@ -216,35 +214,6 @@ FROM penguins
         summary(widget).nice,
         Some(widget_summary_domain::Nice::Enabled(true))
     );
-
-    // The items of an explicit domain keep their order.
-    let chart = self::chart(
-        "DECLARE f ARRAY<STRING>;
-FROM penguins
-|> AGGREGATE checkboxes(&f, domain => ['Gentoo', 'Adelie']) AS chart",
-    )
-    .await;
-    assert_eq!(explicit_values(&chart, leaf(&chart)), ["Gentoo", "Adelie"]);
-}
-
-#[tokio::test]
-async fn the_items_of_a_widget_are_the_distinct_values_of_its_column() {
-    // A list of the items that come first is the preferred order, and the rows without a value
-    // give no item.
-    let chart = self::chart(
-        "DECLARE f ARRAY<STRING>;
-FROM penguins
-|> AGGREGATE checkboxes(&f, sex, sort => ['MALE'], id => 'sexes') AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "sexes");
-    assert!(matches!(widget.kind, Some(widget::Kind::Checkboxes(_))));
-    let Some(widget_summary_domain::Sort::Preferred(preferred)) = &summary(widget).sort else {
-        panic!("a preferred order")
-    };
-    assert_eq!(texts(&chart.list_elements(preferred)), ["MALE"]);
-    assert_eq!(summary_values(&chart, widget), ["FEMALE", "MALE"]);
 }
 
 #[tokio::test]
@@ -282,7 +251,7 @@ FROM penguins
 async fn generated_ids_count_the_marks_and_the_widgets_of_the_script() {
     // A mark with a select tool, a widget, a widget with an id, which takes no number, and a
     // widget.
-    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>; DECLARE brush SELECTION; DECLARE place STRING DEFAULT '';
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64; DECLARE brush SELECTION; DECLARE place STRING DEFAULT '';
 CREATE TABLE a AS (
   FROM penguins
   |> AGGREGATE mark_symbol(
@@ -295,7 +264,7 @@ CREATE TABLE b AS (
   FROM penguins |> AGGREGATE range_slider(&f, body_mass_g) AS chart
 );
 CREATE TABLE c AS (
-  FROM penguins |> AGGREGATE checkboxes(&items, species, id => 'kinds') AS chart
+  FROM penguins |> AGGREGATE slider(&depth, bill_depth_mm, id => 'depth') AS chart
 );
 FROM penguins |> AGGREGATE text_input(&place) AS chart";
     let input = chart(text).await;
@@ -313,14 +282,14 @@ FROM penguins |> AGGREGATE text_input(&place) AS chart";
 }
 
 /// A mark whose channels aggregate, with two widgets attached as controls.
-const LIFTED: &str = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+const LIFTED: &str = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
     controls => [
         range_slider(&f, body_mass_g),
-        checkboxes(&items, island),
+        slider(&depth, bill_depth_mm),
     ],
    ) AS chart";
 
@@ -355,15 +324,11 @@ FROM penguins
     let chart = chart(LIFTED).await;
     let widgets = plot_widgets(&chart);
     let keys: Vec<&str> = widgets.iter().map(|widget| widget.id.as_str()).collect();
-    assert_eq!(keys, ["range_slider_1", "checkboxes_2"]);
+    assert_eq!(keys, ["range_slider_1", "slider_2"]);
     assert_eq!(summary_values(&chart, widgets[0]), ["2700.0", "6300.0"]);
-    assert_eq!(
-        summary_values(&chart, widgets[1]),
-        ["Biscoe", "Dream", "Torgersen"]
-    );
+    assert_eq!(summary_values(&chart, widgets[1]), ["13.1", "21.5"]);
     // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
-    let lifted_on_mark_sql =
-        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+    let lifted_on_mark_sql = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_bar(
@@ -371,7 +336,7 @@ FROM penguins
     y => COUNT(*),
     controls => [
         range_slider(&f, body_mass_g),
-        checkboxes(&items, island),
+        slider(&depth, bill_depth_mm),
     ],
    ) AS chart";
     let lifted_on_mark = self::chart(lifted_on_mark_sql).await;
@@ -386,7 +351,7 @@ FROM penguins
     let lifted = mounted::lift(&pass::session(), LIFTED).await.unwrap();
     assert!(
         lifted.text.contains(
-            "|> AGGREGATE range_slider(&f, body_mass_g) AS __item_0_0, checkboxes(&items, island) AS \
+            "|> AGGREGATE range_slider(&f, body_mass_g) AS __item_0_0, slider(&depth, bill_depth_mm) AS \
              __item_0_1"
         ),
         "{}",
@@ -421,10 +386,10 @@ async fn lifting_a_mark_keeps_the_inline_layout_and_its_aggregates() {
 
 #[tokio::test]
 async fn a_layer_of_widgets_alone_has_no_plot() {
-    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
-|> AGGREGATE layer(range_slider(&f, body_mass_g), checkboxes(&items, species)) AS chart";
+|> AGGREGATE layer(range_slider(&f, body_mass_g), slider(&depth, bill_depth_mm)) AS chart";
     let errors = pass::errors(text);
     assert_eq!(
         errors,
@@ -434,31 +399,31 @@ FROM penguins
                 "range_slider(&f, body_mass_g)".to_string(),
             ),
             (
-                "`checkboxes(...)` is a control, not a layer of a plot, so it does not go as a positional argument of `layer`".to_string(),
-                "checkboxes(&items, species)".to_string(),
+                "`slider(...)` is a control, not a layer of a plot, so it does not go as a positional argument of `layer`".to_string(),
+                "slider(&depth, bill_depth_mm)".to_string(),
             ),
         ]
     );
-    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
-|> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), checkboxes(&items, species)]) AS chart";
+|> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), slider(&depth, bill_depth_mm)]) AS chart";
     let errors = pass::errors(text);
     assert!(
         errors.iter().any(|(message, at)| message
             .contains("a `layer` with only `tools` or `controls` has no plot that holds them")
-            && at == "layer(controls => [range_slider(&f, body_mass_g), checkboxes(&items, species)])"),
+            && at == "layer(controls => [range_slider(&f, body_mass_g), slider(&depth, bill_depth_mm)])"),
         "{errors:?}"
     );
     // Duplicate `controls => [...]` is rejected.
-    let dup = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+    let dup = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
     y => bill_depth_mm,
     controls => [range_slider(&f, body_mass_g, id => 'a')],
-    controls => [checkboxes(&items, species, id => 'b')],
+    controls => [slider(&depth, bill_depth_mm, id => 'b')],
    ) AS chart";
     let errors = pass::errors(dup);
     assert!(
@@ -495,11 +460,11 @@ FROM penguins
 #[tokio::test]
 async fn a_concat_places_each_widget_in_a_cell() {
     let chart = chart(
-        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>;
+        "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE depth FLOAT64;
 FROM penguins
 |> AGGREGATE vconcat(
     range_slider(&f, body_mass_g, id => 'mass'),
-    checkboxes(&items, species, id => 'kinds'),
+    slider(&depth, bill_depth_mm, id => 'depth'),
    ) AS chart",
     )
     .await;
@@ -513,15 +478,15 @@ FROM penguins
             other => panic!("a widget leaf, not {other:?}"),
         })
         .collect();
-    assert_eq!(keys, ["mass", "kinds"]);
+    assert_eq!(keys, ["mass", "depth"]);
     assert_eq!(chart.resolve().widgets.len(), 2);
 
     // A widget stands beside a plot.
     let chart = self::chart(
-        "DECLARE f ARRAY<STRING>;
+        "DECLARE f FLOAT64;
 FROM penguins
 |> AGGREGATE hconcat(
-    checkboxes(&f, species),
+    slider(&f, bill_depth_mm),
     mark_symbol(x => bill_length_mm, y => bill_depth_mm),
    ) AS chart",
     )
@@ -538,15 +503,15 @@ async fn a_widget_draws_in_one_place_of_its_chart() {
     let twice = "a widget draws in one place of its chart";
     // The charts of the groups each hold the widget in a cell.
     let error = run_error(
-        "DECLARE f ARRAY<STRING>;
+        "DECLARE f FLOAT64;
 FROM penguins
-|> AGGREGATE checkboxes(&f, island, id => 'islands') AS chart GROUP BY species
+|> AGGREGATE slider(&f, bill_depth_mm, id => 'depth') AS chart GROUP BY species
 |> AGGREGATE vconcat_agg(chart ORDER BY species) AS chart",
     )
     .await;
     assert!(
         error.contains("vconcat_agg()")
-            && error.contains("the widget `islands`")
+            && error.contains("the widget `depth`")
             && error.contains(twice),
         "{error}"
     );
@@ -583,9 +548,9 @@ FROM penguins
 #[tokio::test]
 async fn a_facet_of_widgets_is_an_error() {
     let error = run_error(
-        "DECLARE f ARRAY<STRING>;
+        "DECLARE f FLOAT64;
 FROM penguins
-|> AGGREGATE checkboxes(&f, island) AS chart GROUP BY species
+|> AGGREGATE slider(&f, bill_depth_mm) AS chart GROUP BY species
 |> AGGREGATE facet_column(chart, species) AS chart",
     )
     .await;
@@ -598,7 +563,7 @@ FROM penguins
 
 #[test]
 fn widgets_accept_only_variables_and_reject_obsolete_options() {
-    for name in ["slider", "range_slider", "text_input", "checkboxes"] {
+    for name in ["slider", "range_slider", "text_input"] {
         let text = with_imports(&format!(
             "DECLARE f SELECTION; FROM penguins |> AGGREGATE {name}(&f) AS chart"
         ));
@@ -770,25 +735,6 @@ async fn each_kind_sets_a_variable_of_the_type_of_its_value() {
         [("power".to_string(), "{low: 3000, high: 5000}".to_string())]
     );
 
-    // A check box list sets the list of its checked items.
-    let chart = self::chart(&format!(
-        "DECLARE shown ARRAY<STRING> DEFAULT ['Dream', 'Biscoe'];
-{CARS}
-|> AGGREGATE checkboxes(&shown, domain => ['Biscoe', 'Dream', 'Torgersen'], id => 'islands') AS chart"
-    ))
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "islands");
-    assert_eq!(widget.variable(), Some("shown"));
-    assert_eq!(
-        explicit_values(&chart, widget),
-        ["Biscoe", "Dream", "Torgersen"]
-    );
-    assert_eq!(
-        variables(&chart),
-        [("shown".to_string(), "[Dream, Biscoe]".to_string())]
-    );
-
     // A slider runs over dates, and a domain of whole numbers takes the type of a `FLOAT64`
     // variable, as a literal does.
     let chart = self::chart(&format!(
@@ -919,13 +865,6 @@ FROM penguins |> AGGREGATE range_slider(&v, body_mass_g) AS chart",
             "v",
         ),
         (
-            "DECLARE v STRING DEFAULT 'a';
-FROM penguins |> AGGREGATE checkboxes(&v, island) AS chart",
-            "checkboxes sets its variable to an `ARRAY<T>` of its checked items, and `v` is of \
-             type STRING: declare it as `DECLARE v ARRAY<STRING>`",
-            "v",
-        ),
-        (
             "DECLARE v INT64 DEFAULT 0;
 FROM penguins |> AGGREGATE slider(&v, body_mass_g) AS chart",
             "the variable `v` is of type INT64, and slider over a column of FLOAT64 values \
@@ -947,14 +886,6 @@ FROM penguins |> AGGREGATE slider(&v, domain => [0.5, 9.5]) AS chart",
              sets a value of type FLOAT64: declare `v` as that type, or write the domain in \
              that type",
             "domain => [0.5, 9.5]",
-        ),
-        (
-            "DECLARE v ARRAY<INT64> DEFAULT [1];
-FROM penguins |> AGGREGATE checkboxes(&v, domain => ['a', 'b']) AS chart",
-            "the variable `v` is of type ARRAY<INT64>, and checkboxes over a domain of STRING \
-             values sets a value of type ARRAY<STRING>: declare `v` as that type, or write \
-             the domain in that type",
-            "domain => ['a', 'b']",
         ),
         (
             "DECLARE v STRING DEFAULT 'a';
@@ -1308,59 +1239,59 @@ fn an_id_names_one_part() {
              tools => [select(&brush)], id => {id}) AS chart"
         )
     };
-    let boxes = "FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart";
+    let slider = "FROM penguins |> AGGREGATE slider(&f, bill_depth_mm, id => 'depth') AS chart";
     let cases = [
         // A mark, then a widget of its id in another statement.
         (
-            format!("DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{};\n{boxes}", mark("'kinds'")),
-            "the id `kinds` names a mark and this widget, and an id names one part of the \
+            format!("DECLARE f FLOAT64; DECLARE brush SELECTION;\n{};\n{slider}", mark("'depth'")),
+            "the id `depth` names a mark and this widget, and an id names one part of the \
              charts of a script: give this widget another `id`",
-            "'kinds'",
+            "'depth'",
             1,
         ),
         // A widget, then a mark of its id.
         (
-            format!("DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{boxes};\n{}", mark("'kinds'")),
-            "the id `kinds` names a widget and this mark, and an id names one part",
-            "'kinds'",
+            format!("DECLARE f FLOAT64; DECLARE brush SELECTION;\n{slider};\n{}", mark("'depth'")),
+            "the id `depth` names a widget and this mark, and an id names one part",
+            "'depth'",
             1,
         ),
         // A mark that selects nothing has its id too.
         (
             format!(
-                "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => \
-                 COUNT(*), id => 'kinds') AS chart;\n{boxes}"
+                "DECLARE f FLOAT64; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => \
+                 COUNT(*), id => 'depth') AS chart;\n{slider}"
             ),
-            "the id `kinds` names a mark and this widget",
-            "'kinds'",
+            "the id `depth` names a mark and this widget",
+            "'depth'",
             1,
         ),
         // The plot of a layer has the id of the layer, whose call starts before its widget's.
         (
-            "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;
+            "DECLARE f FLOAT64; DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
-    controls => [checkboxes(&f, island, id => 'kinds')],
-    id => 'kinds'
+    controls => [slider(&f, bill_depth_mm, id => 'depth')],
+    id => 'depth'
    ) AS chart"
                 .to_string(),
-            "the id `kinds` names a layer and this widget",
-            "'kinds'",
+            "the id `depth` names a layer and this widget",
+            "'depth'",
             0,
         ),
         // A concat has an id too, and its call starts before the call of its widget.
         (
-            "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;
+            "DECLARE f FLOAT64; DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE hconcat(
-    checkboxes(&f, island, id => 'kinds'),
+    slider(&f, bill_depth_mm, id => 'depth'),
     mark_bar(x => species, y => COUNT(*)),
-    id => 'kinds'
+    id => 'depth'
    ) AS chart"
                 .to_string(),
-            "the id `kinds` names a composition and this widget",
-            "'kinds'",
+            "the id `depth` names a composition and this widget",
+            "'depth'",
             0,
         ),
         // An id that a call writes can be the id that the pass generates for another call.
@@ -1394,7 +1325,7 @@ FROM penguins
     }
     // A mark and a widget of two ids.
     let text = format!(
-        "DECLARE f ARRAY<STRING>; DECLARE brush SELECTION;\n{IMPORTS}{};\n{boxes}",
+        "DECLARE f FLOAT64; DECLARE brush SELECTION;\n{IMPORTS}{};\n{slider}",
         mark("'points'")
     );
     assert_eq!(pass::errors(&text), [], "{text}");

@@ -935,7 +935,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
 }
 
 /// The value of each kind of widget, as a window's chart reports it, runs the chart with it: the
-/// struct of a range slider, and the list of a check box list.
+/// struct of a range slider and the number of a slider.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     use avenger_chart_eval::WidgetValue;
@@ -943,16 +943,16 @@ async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     let rows_of = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars";
     let text = format!(
         "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
-DECLARE origins ARRAY<STRING> DEFAULT ['Europe', 'Japan', 'USA'];
+DECLARE max_weight INT64 DEFAULT 10000;
 IMPORT MODULE avenger.controls.*;
 {rows_of}
 |> AGGREGATE vconcat(
     range_slider(&power, Horsepower, id => 'power'),
-    checkboxes(&origins, Origin, id => 'origins'),
+    slider(&max_weight, domain => [0, 10000], id => 'weight'),
    ) AS controls;
 FROM vega_datasets.cars
 |> WHERE Horsepower BETWEEN power.low AND power.high
-|> WHERE Origin IN UNNEST(origins)
+|> WHERE Weight_in_lbs <= max_weight
 |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 "
     );
@@ -981,7 +981,7 @@ FROM vega_datasets.cars
         }
     };
     let power = "Horsepower BETWEEN 100 AND 150";
-    let origin = "Origin IN ('Japan', 'USA')";
+    let weight = "Weight_in_lbs <= 3000";
     let (mut session, first) = Session::open_single(&path).await.unwrap();
     // A row without a horsepower is not between the ends, and every other row shows.
     assert_eq!(
@@ -990,14 +990,9 @@ FROM vega_datasets.cars
     );
     let (_, controls) = Session::open_single(&format!("{path}:4")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
-    // The items of a domain are in ascending order: Europe, Japan, USA.
     let steps = [
         ("power", WidgetValue::Range([100.0, 150.0]), vec![power]),
-        (
-            "origins",
-            WidgetValue::Items(vec![1, 2]),
-            vec![power, origin],
-        ),
+        ("weight", WidgetValue::Number(3000.0), vec![power, weight]),
     ];
     let mut counts = Vec::new();
     for (key, value, filters) in steps {

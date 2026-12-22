@@ -1061,20 +1061,25 @@ fn imported_alias_details_use_public_types_and_declared_parameter_case() {
 }
 
 #[test]
-fn imported_radio_completes_in_aggregates_and_hosted_controls() {
+fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
     let mut project = project();
     let options = &["domain", "sort", "clear_label", "title", "id"][..];
     for (prefix, suffix, names) in [
-        ("AGGREGATE ", " AS chart", &["radio"][..]),
+        ("AGGREGATE ", " AS chart", &["radio", "checkboxes"][..]),
         (
             "AGGREGATE mark_symbol(x => body_mass_g, controls => [",
             "]) AS chart",
-            &["radio"][..],
+            &["radio", "checkboxes"][..],
         ),
         ("AGGREGATE radio(&pick, ", ") AS chart", options),
+        (
+            "AGGREGATE checkboxes(&picks, ",
+            ") AS chart",
+            &["domain", "sort", "title", "id"][..],
+        ),
     ] {
         let text = format!(
-            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; FROM penguins |> {prefix}{suffix}"
+            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; DECLARE picks ARRAY<STRING>; FROM penguins |> {prefix}{suffix}"
         );
         project.add(TYPING, FileRole::Chart, &text);
         let cursor = at(&project, TYPING, prefix, 0, prefix.len());

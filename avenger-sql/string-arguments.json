@@ -30,19 +30,6 @@
     {
       "arguments": [
         {
-          "language": "avenger-format",
-          "name": "labels"
-        },
-        {
-          "language": "avenger-typst",
-          "name": "title"
-        }
-      ],
-      "function": "checkboxes"
-    },
-    {
-      "arguments": [
-        {
           "language": "avenger-typst",
           "name": "title"
         },
@@ -569,10 +556,6 @@
         },
         {
           "argument": "title",
-          "function": "checkboxes"
-        },
-        {
-          "argument": "title",
           "function": "facet"
         },
         {
@@ -850,10 +833,6 @@
         {
           "argument": "title",
           "function": "axis"
-        },
-        {
-          "argument": "title",
-          "function": "checkboxes"
         },
         {
           "argument": "legend",

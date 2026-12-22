@@ -1258,7 +1258,7 @@ fn rows_of(bytes: &[u8]) -> String {
 
 /// A page follows each kind of widget with the value that the widget reports. The values are
 /// those of the chart's evaluator, as a page's view reports them for a gesture: a number, a
-/// struct of two numbers, and a list of the checked items. For each, the
+/// struct of two numbers, or a choice made through the event stream. For each, the
 /// file of the document's graph builds the charts of a render of the document whose `DEFAULT`
 /// is that value.
 #[test]
@@ -1288,12 +1288,6 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     let gestures = [
         ("bins", WidgetValue::Number(30.0), 0, "30"),
         ("power", WidgetValue::Range([70.0, 150.0]), 1, "(70, 150)"),
-        (
-            "origins",
-            WidgetValue::Items(vec![0, 2]),
-            2,
-            "['Europe', 'USA']",
-        ),
     ];
     for (name, value, place, default) in gestures {
         let evaluated = evaluator.evaluate(&host).unwrap();
@@ -1325,19 +1319,31 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         );
     }
 
-    // Radio is a SQL component. Its keys reach the page through the event stream.
+    // SQL choice controls receive keyboard input through the event stream.
     use avenger_chart::events::{frame, types, Event};
-    for (id, place, default) in [("cyl", 3, "3"), ("by_origin", 4, "FALSE")] {
+    for (id, place, default) in [
+        ("cyl", 3, "3"),
+        ("by_origin", 4, "FALSE"),
+        ("origins", 2, "['Japan', 'USA']"),
+    ] {
         let graph = graph_of(&root, &widgets_document(first));
         block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-        let event = Event {
-            ty: types::KEY_PRESS.into(),
-            key: Some("ArrowRight".into()),
+        let key = |ty: &str, key: &str| Event {
+            ty: ty.into(),
+            key: Some(key.into()),
             focused: Some(id.into()),
             ..Default::default()
         };
+        let keys = if id == "origins" {
+            vec![
+                key(types::KEY_PRESS, "Space"),
+                key(types::KEY_RELEASE, "Space"),
+            ]
+        } else {
+            vec![key(types::KEY_PRESS, "ArrowRight")]
+        };
         assert!(block(graph.update(
-            vec![frame(&[event])],
+            vec![frame(&keys)],
             None,
             false,
             &Default::default(),

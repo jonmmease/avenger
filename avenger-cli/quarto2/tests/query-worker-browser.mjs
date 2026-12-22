@@ -242,24 +242,22 @@ async function report(name) {
     await checkTabOrder(page);
     // Choose Europe in Grid, then keep it selected through a column and back.
     const chart = page.locator("avenger-chart").first();
-    const selection = (variables = false) => chart.evaluate((el, variables) => Array.from(el.state({
-      selections: !variables, variables, views: false, modes: false,
-    })), variables);
-    const initial = await selection();
-    const unset = await selection(true);
-    await chart.locator("canvas").click({ position: { x: 20, y: 51 } });
-    await page.waitForFunction(() => changes && draws && posts === replies);
-    const selected = await selection();
+    // The SQL component writes a graph variable. The second output counts
+    // the matching origins, so a focus or hover repaint cannot pass this check.
+    const count = () => page.locator("avenger-chart").nth(1)
+      .evaluate(async el => Array.from(await el.chartBytes()));
+    const initial = await count();
+    await chart.locator("canvas").click({ position: { x: 22, y: 60 } });
+    await page.waitForFunction(() =>
+      document.querySelectorAll("avenger-chart")[1].updates > 0 && posts === replies);
+    const selected = await count();
     assert.notDeepEqual(selected, initial);
-    const variables = await selection(true);
-    assert.notDeepEqual(variables, unset);
     const before = await page.evaluate(() => posts);
     for (const width of [480, 1100]) {
       await page.setViewportSize({ width, height: 1200 });
       await page.waitForFunction(narrow =>
         (document.querySelector("avenger-chart canvas").width < 600) === narrow, width < 600);
-      assert.deepEqual(await selection(), selected);
-      assert.deepEqual(await selection(true), variables);
+      assert.deepEqual(await count(), selected);
       assert.equal(await page.evaluate(() => posts), before);
     }
   }

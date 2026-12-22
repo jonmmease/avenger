@@ -609,7 +609,7 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
 fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE origins ARRAY<STRING>;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(&origins, Origin, id => 'cars') AS controls\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&power, Horsepower, id => 'cars') AS controls\n```\n";
     std::fs::write(root.join("reports/ids.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/ids.av.qmd"]);
     assert_eq!(status, 1);
@@ -621,7 +621,7 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     };
     assert!(
         id.starts_with(
-            "reports/ids.av.qmd:9:73: error: the id `cars` names a mark and this widget, and an \
+            "reports/ids.av.qmd:9:71: error: the id `cars` names a mark and this widget, and an \
              id names one part"
         ),
         "{stdout}"

@@ -1835,7 +1835,7 @@ pub struct Library {
     index: HashMap<String, usize>,
     /// The operators, by their names in GoogleSQL's resolved tree, such as `$add`.
     operators: HashMap<String, Function>,
-    /// The Rust-implemented widget functions (`slider`, `range_slider`, `checkboxes`,
+    /// The Rust-implemented widget functions (`slider`, `range_slider`,
     /// `text_input`), exported by `avenger.controls` and reached only through an import, in
     /// declaration order.
     widgets: Vec<Function>,
@@ -2019,7 +2019,7 @@ impl Library {
             .map(|&i| &self.widgets[i])
     }
 
-    /// The Rust-implemented widget functions (`slider`, `range_slider`, `checkboxes`,
+    /// The Rust-implemented widget functions (`slider`, `range_slider`,
     /// `text_input`), in declaration order.
     pub fn widgets(&self) -> impl Iterator<Item = &Function> {
         self.widgets.iter()

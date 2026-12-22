@@ -639,7 +639,23 @@ Click a circle or label, or Tab to the group and use the arrow keys. Right and D
 
 The plain-text `title` defaults to the variable name. Use `title => ''` to hide it. Choices wrap to fit the available width. Size the group in its parent layout and style it with `component[module="avenger.controls"][type=radio]`. Each `layout.radio-option` contains a text box and marks with the roles `radio-ring` and, when selected, `radio-dot`.
 
-Native widgets such as `range_slider` and `checkboxes` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
+For multiple choices, use `checkboxes` with an array variable. Supply a column or an explicit `domain`. As with `radio`, the domain takes precedence if you supply both. Use `sort` to order choices from a column and `title` for a plain-text heading.
+
+```sql
+IMPORT MODULE avenger.controls.checkboxes;
+DECLARE origins ARRAY<STRING>;
+FROM one_row
+|> AGGREGATE checkboxes(&origins, domain => ['Europe', 'Japan', 'USA'],
+                         title => 'Origin') AS control
+```
+
+Click a box or label to toggle it. Tab visits the group once. Arrow keys move the indicator between items and wrap at either end. Release Space to toggle the indicated item. Pressing Escape or moving to another item cancels the press, even if Space repeats before you release it.
+
+A `NULL` array stays `NULL` until the first toggle. Each toggle writes the checked values in display order. Unchecking the last item writes `[]`. A change to the input rows leaves the variable alone. The next toggle writes only the checked values that are still visible.
+
+Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
+
+The native widgets `slider` and `range_slider` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -677,9 +693,9 @@ The range initially spans the fitted domain, but `mass` stays `NULL` until an ed
 An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration and specifying `DEFAULT NULL` have the same effect. A refit can move a thumb without assigning a value. Escape during a drag restores the original value, including `NULL`. Text input has separate initialization rules below.
 
 - Give sliders, radio groups and checkbox lists either a column expression to summarize or a `domain`. Checkboxes for a single Boolean and text inputs take neither.
-- The domain of a native widget follows the domain of a scale. Without `domain`, the widget fits its domain to the rows of its `AGGREGATE`: the least and the greatest value of its column for a slider or a range slider, and the distinct values of its column for a check box list. `zero`, `nice`, `pin`, and `domain_empty` change the fit of a slider, and `sort` the order of items, with the values and the constructors that they take in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
-- Fit controls over stable input rows. Filtering their input with the same variable can shrink their domain. Analysis warns about direct filters and filters through a selection written from that variable. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
-- Native widgets accept `title`, `width`, `orient` and `classes`. Sliders also take `step` and `readout`, and checkbox lists take `labels`. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
+- Without `domain`, sliders fit the minimum and maximum non-null values of their column. The options `zero`, `nice`, `pin` and `domain_empty` take the same values as in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
+- Fit controls over stable input rows. A choice component rejects input that depends on its own target. For sliders, analysis warns about direct filters and filters through a selection written from the target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The widget ID identifies the visual control.
+- Native widgets accept `title`, `width`, `orient` and `classes`. Sliders also take `step` and `readout`. A title and a readout take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - Use `id` to style a widget, for example `#mass_control`. An omitted ID is generated in script order, as for a mark.
 - Declare each widget ID once across the script, including its Quarto cells. To control two charts, put one slider in a sidebar or beside the plots in a `vconcat`. Both queries can read the variable it sets.
 - Use `IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)` for a checkbox list. After a user unchecks the last item, the empty array matches no rows. Selecting every known item still excludes unknown items. A radio clear item sets its variable to `NULL`.
