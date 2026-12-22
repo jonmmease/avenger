@@ -145,6 +145,8 @@ impl Driver {
                     None
                 };
                 events.push(WindowEvent::KeyboardInput(WindowKeyboardInput {
+                    physical: None,
+                    repeat: false,
                     key,
                     state: pressed(down),
                     text,

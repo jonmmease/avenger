@@ -361,7 +361,7 @@ impl LiveChart {
         self.resize(ui, rect, state, runtime);
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
-        let had_focus = self.app.state().kept_keys().focused;
+        let had_focus = self.app.state().has_focus();
         let frame = self.events(ui, rect, keyboard, on_top);
         let mut events = frame.events.iter().enumerate().peekable();
         for (at, cut) in frame.clipboard {
@@ -582,6 +582,8 @@ struct ChartInput {
     /// The buttons pressed over the chart and not yet released, which hold the pointer's events
     /// for the chart until their release.
     pressed: Vec<MouseButton>,
+    /// Keep the typed character until egui sends the matching key release.
+    typed: std::collections::HashMap<egui::Key, Key>,
     modifiers: egui::Modifiers,
 }
 
@@ -625,7 +627,11 @@ impl ChartInput {
         let mut tab_pressed = None;
         let mut clipboard = Vec::new();
         let local = |position: egui::Pos2| position - rect.min;
-        for event in raw {
+        if !keyboard {
+            self.typed.clear();
+        }
+        let mut raw = raw.into_iter().peekable();
+        while let Some(event) = raw.next() {
             match event {
                 egui::Event::PointerMoved(position) => {
                     let inside = rect.contains(position);
@@ -680,21 +686,61 @@ impl ChartInput {
                 }
                 egui::Event::Key {
                     key,
+                    physical_key,
                     pressed,
+                    repeat,
                     modifiers: at_input,
                     ..
                 } if keyboard => {
-                    // Character keys carry the modifiers of the Text event that follows.
                     self.sync(&mut events, at_input);
+                    let physical = physical_key.unwrap_or(key);
+                    let push_key = |events: &mut Vec<WindowEvent>, logical, text| {
+                        let mut event = input::keyboard(logical, pressed, text, repeat);
+                        if let (Some(code), WindowEvent::KeyboardInput(k)) =
+                            (physical_key, &mut event)
+                        {
+                            k.physical = Some(format!("{code:?}").into());
+                        }
+                        events.push(event);
+                    };
+                    if !pressed {
+                        if let Some(typed) = self.typed.remove(&physical) {
+                            push_key(&mut events, typed, None);
+                            continue;
+                        }
+                    }
+                    let named = input::named_key(key);
+                    if named == Some(NamedKey::Tab)
+                        && pressed
+                        && !(at_input.ctrl || at_input.mac_cmd || at_input.alt)
+                    {
+                        tab_pressed = Some(at_input.shift);
+                    }
+                    // egui sends the text after the key. Pair them so auto-repeat
+                    // cannot become a fresh press and release in another control.
+                    if pressed && (named.is_none() || named == Some(NamedKey::Space)) {
+                        if let Some(egui::Event::Text(text)) = raw.peek() {
+                            if let Some(c) =
+                                text.chars().next().filter(|c| c.len_utf8() == text.len())
+                            {
+                                let typed = if c == ' ' {
+                                    Key::Named(NamedKey::Space)
+                                } else {
+                                    Key::Character(c)
+                                };
+                                self.typed.insert(physical, typed);
+                                push_key(&mut events, typed, Some(text.clone()));
+                                raw.next();
+                                continue;
+                            }
+                        }
+                    }
                     if key == egui::Key::A && (at_input.mac_cmd || (at_input.ctrl && !at_input.alt))
                     {
-                        events.push(input::key_event(Key::Character('a'), pressed, None));
+                        push_key(&mut events, Key::Character('a'), None);
                     }
-                    if let Some(named) = input::named_key(key) {
-                        if pressed && named == NamedKey::Tab {
-                            tab_pressed = Some(at_input.shift);
-                        }
-                        events.push(input::key_event(Key::Named(named), pressed, None));
+                    if let Some(named) = named {
+                        push_key(&mut events, Key::Named(named), None);
                     }
                 }
                 egui::Event::Text(text) if keyboard => {
@@ -793,6 +839,46 @@ mod input_tests {
             pressed: true,
             repeat: false,
             modifiers: Modifiers::SHIFT,
+        }
+    }
+
+    #[test]
+    fn space_and_character_repeats_keep_their_real_release() {
+        for (egui_key, text, key) in [
+            (egui::Key::Space, " ", Key::Named(NamedKey::Space)),
+            (egui::Key::A, "a", Key::Character('a')),
+        ] {
+            let mut input = ChartInput::default();
+            let event = |pressed, repeat| Event::Key {
+                key: egui_key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: Modifiers::NONE,
+            };
+            let raw = vec![
+                event(true, false),
+                Event::Text(text.into()),
+                event(true, true),
+                Event::Text(text.into()),
+            ];
+            let frame = input.translate(raw, Modifiers::NONE, RECT, true, true, true);
+            assert_eq!(
+                frame.events,
+                [
+                    input::keyboard(key, true, Some(text.into()), false),
+                    input::keyboard(key, true, Some(text.into()), true)
+                ]
+            );
+            let release = input.translate(
+                vec![event(false, false)],
+                Modifiers::NONE,
+                RECT,
+                true,
+                true,
+                true,
+            );
+            assert_eq!(release.events, [input::key_event(key, false, None)]);
         }
     }
 

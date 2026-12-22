@@ -431,7 +431,7 @@ pub struct ChartAppState {
     /// was pressed while it had the focus.
     pub(crate) visible: bool,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
-    pub(crate) stops: Vec<crate::focus::Instance>,
+    pub(crate) stops: Arc<[crate::focus::Stop]>,
 }
 
 impl ChartAppState {
@@ -474,7 +474,7 @@ impl ChartAppState {
             host_focused: false,
             keyboard: None,
             visible: false,
-            stops: Vec::new(),
+            stops: Arc::default(),
         })
     }
 
@@ -542,6 +542,11 @@ impl ChartAppState {
     /// inputs or refreshing. Only a focused chart can autofocus a newly mounted field.
     pub fn set_host_focused(&mut self, focused: bool) {
         self.host_focused = focused;
+    }
+
+    /// Whether a control inside the chart owns keyboard focus.
+    pub fn has_focus(&self) -> bool {
+        self.keyboard.is_some()
     }
 
     /// The keys that the chart keeps from its page after its last inputs, as

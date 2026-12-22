@@ -9,7 +9,6 @@ use avenger_common::cursor::CursorIcon;
 use avenger_eventstream::manager::SceneTrees;
 use avenger_eventstream::scene::{SceneGraphEvent, SceneGraphEventType};
 use avenger_eventstream::stream::{Disposition, EventStreamConfig, Rebuild};
-use avenger_eventstream::window::{Key, NamedKey};
 use avenger_layout::Rect;
 use avenger_scenegraph::marks::group::SceneGroup;
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -208,11 +207,11 @@ impl WidgetsState {
         let current = focus.map(|focus| focus.widget);
         let mut stops = (0..self.entries.len()).filter(|&index| {
             let widget = widgets.widget(app, index);
-            self.entries[index]
-                .drawn
-                .as_ref()
-                .is_some_and(|drawn| drawn.clip.is_none_or(|clip| clip.overlaps(drawn.rect)))
-                && widget.focusable()
+            self.entries[index].drawn.as_ref().is_some_and(|drawn| {
+                drawn.rect.width > 0.
+                    && drawn.rect.height > 0.
+                    && drawn.clip.is_none_or(|clip| clip.overlaps(drawn.rect))
+            }) && widget.focusable()
                 && widget.enabled(app)
         });
         if forward {
@@ -234,19 +233,24 @@ impl WidgetsState {
     ) -> Route {
         use SceneGraphEvent::*;
         let widget_focus = focus.widget();
+        let held = match event {
+            KeyPress(p) if p.repeat && !p.traverses_focus() => Some(&p.id),
+            KeyRelease(p) => Some(&p.id),
+            _ => None,
+        };
+        if let (Some(key), Some(host)) = (held, &widgets.host) {
+            if host.canceled_key(app, key) {
+                return Route::Pass;
+            }
+        }
         match event {
-            KeyPress(press) if press.key == Key::Named(NamedKey::Tab) => {
+            KeyPress(press) if press.traverses_focus() => {
                 let forward = !press.modifiers.shift;
-                let elsewhere = match focus {
-                    HostFocus::Widget(_) => false,
-                    HostFocus::Nothing | HostFocus::Elsewhere => {
-                        (widgets.host.as_ref()).is_some_and(|host| host.tab_elsewhere(app, forward))
-                    }
+                let destination = match &widgets.host {
+                    Some(host) => host.tab_widget(app, forward),
+                    None => self.next_stop(widgets, app, forward, widget_focus),
                 };
-                if elsewhere {
-                    return Route::Pass;
-                }
-                match self.next_stop(widgets, app, forward, widget_focus) {
+                match destination {
                     Some(stop) => Route::Tab(stop),
                     None if widget_focus.is_some() => Route::Observe,
                     None => Route::Pass,
@@ -355,6 +359,16 @@ impl<State: Send + Sync + 'static> Router<State> {
         let SceneGraphEvent::KeyPress(press) = event else {
             return None;
         };
+        if press.repeat
+            && !press.traverses_focus()
+            && self
+                .widgets
+                .host
+                .as_ref()
+                .is_some_and(|h| h.canceled_key(app, &press.id))
+        {
+            return None;
+        }
         let focus = self.focus_of(app, own).filter(|focus| !focus.visible)?;
         shows_focus(&press.key).then_some(focus)
     }

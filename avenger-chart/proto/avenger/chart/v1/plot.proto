@@ -15,10 +15,19 @@ import "avenger/chart/v1/polar.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
 
+// Keyboard focus policy of one occurrence.
+enum Focus {
+  FOCUS_NONE = 0;
+  FOCUS_RING = 1;
+  FOCUS_OWN_RING = 2;
+}
+
 // One component occurrence, or an enclosing tool on a layer.
 message Scope {
   // The instance id of the component or tool: not empty, and holds no whitespace and no dot.
   string id = 1;
+  // Each occurrence can take focus independently of its enclosing scopes.
+  Focus focus = 2;
   // Facet columns that distinguish calls of this instance.
   repeated string panel_columns = 3;
   // SQL declaration name and defining module, independent of import aliases.
@@ -96,15 +105,6 @@ message CartesianLayer {
   // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
   // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
   optional bool interactive = 21;
-  // Whether the tool instance takes the keyboard focus: a press on its marks gives it
-  // the focus, the Tab key moves the focus through the focusable instances of the chart, and the
-  // events of the keys go to the instance that has the focus. Each layer of an instance has the
-  // same value.
-  bool focusable = 22;
-  // Whether the focusable tool draws its own focus ring, so the
-  // app draws no ring around the plots of the view while the instance has visible focus. Each
-  // layer of an instance has the same value.
-  bool own_focus_ring = 23;
 }
 
 // A canvas draws in logical units without position scales.
@@ -137,8 +137,6 @@ message CanvasLayer {
   }
   bool fits_no_scale = 20;
   optional bool interactive = 21;
-  bool focusable = 22;
-  bool own_focus_ring = 23;
 }
 
 // A polar plot: its options and its layers.
@@ -202,10 +200,6 @@ message PolarLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
-  // As for `CartesianLayer.focusable`.
-  bool focusable = 20;
-  // As for `CartesianLayer.own_focus_ring`.
-  bool own_focus_ring = 21;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -270,8 +264,4 @@ message GeoLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
-  // As for `CartesianLayer.focusable`.
-  bool focusable = 20;
-  // As for `CartesianLayer.own_focus_ring`.
-  bool own_focus_ring = 21;
 }

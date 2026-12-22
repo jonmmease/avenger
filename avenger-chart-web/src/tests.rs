@@ -133,6 +133,8 @@ fn dom_keys_and_buttons_name_window_keys_and_buttons() {
     assert_eq!(
         input::key("a", ElementState::Pressed),
         Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Character('a'),
             state: ElementState::Pressed,
             text: Some("a".to_string()),
@@ -141,6 +143,8 @@ fn dom_keys_and_buttons_name_window_keys_and_buttons() {
     assert_eq!(
         input::key("Escape", ElementState::Released),
         Some(WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Named(NamedKey::Escape),
             state: ElementState::Released,
             text: None,
@@ -222,7 +226,7 @@ fn a_cancel_of_a_dragging_finger_ends_the_drag() {
     let mut touches = Touches::default();
     touches.down(1, [0.0, 0.0]);
     touches.down(2, [100.0, 0.0]);
-    assert_eq!(touches.cancel(2), [left(ElementState::Released)]);
+    assert_eq!(touches.cancel(2), [WindowEvent::MouseCancel]);
 }
 
 /// A project of the stylesheets `files`, whose entry stylesheet is `chart.css`.

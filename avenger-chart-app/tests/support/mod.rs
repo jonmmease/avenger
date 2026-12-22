@@ -155,6 +155,8 @@ pub(crate) async fn refresh_until(
 pub(crate) fn shift_click(at: [f32; 2]) -> Vec<WindowEvent> {
     let key = |state| {
         WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Named(NamedKey::Shift),
             state,
             text: None,

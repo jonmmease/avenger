@@ -164,6 +164,8 @@ fn a_scenes_marks_stop_the_pointer_and_keys_fall_through() {
         );
         assert_eq!(rebuild.rebuild, Rebuild::scene("box"));
         let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Character('a'),
             state: ElementState::Pressed,
             text: None,
@@ -224,6 +226,8 @@ fn keys_reach_the_scenes_before_the_pointer_enters() {
         let log = Heard::default();
         let mut manager = manager(&[SceneGraphEventType::KeyPress], &log);
         let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Character('a'),
             state: ElementState::Pressed,
             text: None,
@@ -275,6 +279,8 @@ fn key_presses_pastes_and_compositions_carry_their_text_to_every_scene() {
         manager.register_handler(1, types, Arc::new(Typed(typed.clone())));
         let trees = trees();
         let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Character('e'),
             state: ElementState::Pressed,
             text: Some("é".to_string()),
@@ -750,6 +756,8 @@ fn a_dispatch_reports_its_inputs() {
         );
         // A key reaches the bottom scene, since no stream of a key consumes it.
         let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            physical: None,
+            repeat: false,
             key: Key::Character('a'),
             state: ElementState::Pressed,
             text: None,

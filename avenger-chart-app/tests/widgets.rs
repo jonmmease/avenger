@@ -837,6 +837,8 @@ async fn nulls_and_first_values_outside_a_domain_draw_without_a_value() {
 
 fn key(key: NamedKey, state: ElementState) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
+        repeat: false,
         key: Key::Named(key),
         state,
         text: None,
@@ -959,6 +961,8 @@ async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
 
 fn keypress(key: NamedKey) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
+        repeat: false,
         key: Key::Named(key),
         state: ElementState::Pressed,
         text: (key == NamedKey::Enter).then(|| "\n".into()),
@@ -1433,6 +1437,7 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
             keypress(Tab),
             preedit("漢"),
             keypress(Enter),
+            key(Enter, ElementState::Released),
             keypress(Escape),
             preedit(""),
             keypress(Escape),
@@ -1449,5 +1454,50 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
         .filter(|e| e.ty == "key_press" && e.focused.as_deref() == Some("editor"))
         .map(|e| e.key.as_deref())
         .collect();
-    assert_eq!(keys, [Some("Tab"), Some("Escape"), Some("Escape")]);
+    // Tab is logged before the editor receives focus.
+    assert_eq!(rows[0].key.as_deref(), Some("Tab"));
+    assert_eq!(rows[0].focused, None);
+    assert_eq!(keys, [Some("Escape"), Some("Escape")]);
+    // Releasing a key whose press was consumed by the IME stays canceled.
+    let enter_release = rows
+        .iter()
+        .find(|e| e.ty == "key_release" && e.key.as_deref() == Some("Enter"))
+        .expect("Enter release row");
+    assert!(enter_release.canceled_key);
+
+    // The IME consumes Enter after a pointer press. A visibility change from
+    // that key must not keep an index into the old list alive after removal.
+    let [x, y, w, h] = app.state().widgets()[0].rect;
+    send(
+        &mut app,
+        [
+            moved([x + w / 2., y + h / 2.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+            preedit("漢"),
+            keypress(Enter),
+        ],
+    )
+    .await;
+    updates.send(cars_with(cars(), vec![]));
+    refresh_until(&mut app, |a| a.state().widgets().is_empty()).await;
+    send(&mut app, [moved([0., 0.]), keypress(Enter)]).await;
+    assert!(!app.state().kept_keys().focused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_slider_settles_its_pending_keyboard_edit_once() {
+    let (mut app, updates, changes) = app(cars_with(cars(), vec![slider()])).await;
+    send(
+        &mut app,
+        [keypress(NamedKey::Tab), keypress(NamedKey::ArrowRight)],
+    )
+    .await;
+    assert!(!changes.lock().unwrap().last().unwrap().settled);
+    updates.send(cars_with(cars(), vec![]));
+    refresh_until(&mut app, |a| a.state().widgets().is_empty()).await;
+    app.refresh().await;
+    let changes = changes.lock().unwrap();
+    assert_eq!(changes.iter().filter(|change| change.settled).count(), 1);
+    assert!(!app.state().kept_keys().focused);
 }

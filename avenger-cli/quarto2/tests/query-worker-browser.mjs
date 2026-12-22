@@ -142,6 +142,41 @@ async function probe({ config, gzip }) {
   return results;
 }
 
+// The dashboard has two stops, the filter switch and the list of origins.
+// Exercise real page entry and exit as well as two keydowns in one JS turn.
+async function checkTabOrder(page) {
+  const canvas = page.locator("avenger-chart canvas").first();
+  await canvas.evaluate(el => {
+    const before = document.createElement("button");
+    const after = document.createElement("button");
+    before.id = "before-chart";
+    after.id = "after-chart";
+    el.before(before);
+    el.after(after);
+    before.focus();
+  });
+  for (const [key, end] of [["Tab", "after-chart"], ["Shift+Tab", "before-chart"]]) {
+    for (let stop = 0; stop < 2; stop++) {
+      await page.keyboard.press(key);
+      assert.ok(await canvas.evaluate(el => el === document.activeElement));
+    }
+    await page.keyboard.press(key);
+    assert.equal(await page.evaluate(() => document.activeElement.id), end);
+  }
+  await page.keyboard.press("Tab");
+  const kept = await canvas.evaluate(el => [1, 2].map(() => {
+    const init = { key: "Tab", code: "Tab", bubbles: true, cancelable: true };
+    const canceled = !el.dispatchEvent(new KeyboardEvent("keydown", init));
+    el.dispatchEvent(new KeyboardEvent("keyup", init));
+    return canceled;
+  }));
+  assert.deepEqual(kept, [true, false]);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Escape");
+  assert.ok(await canvas.evaluate(el => el === document.activeElement));
+  await page.locator("#before-chart, #after-chart").evaluateAll(nodes => nodes.forEach(n => n.remove()));
+}
+
 async function report(name) {
   const page = await browser.newPage({
     viewport: { width: 1100, height: 1200 },
@@ -204,6 +239,7 @@ async function report(name) {
   }
   assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
   if (name === "layout") {
+    await checkTabOrder(page);
     // Choose Europe in Grid, then keep it selected through a column and back.
     const chart = page.locator("avenger-chart").first();
     const selection = (variables = false) => chart.evaluate((el, variables) => Array.from(el.state({

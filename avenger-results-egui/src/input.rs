@@ -15,6 +15,7 @@ pub fn named_key(key: egui::Key) -> Option<NamedKey> {
     Some(match key {
         K::Escape => NamedKey::Escape,
         K::Enter => NamedKey::Enter,
+        K::Space => NamedKey::Space,
         K::Tab => NamedKey::Tab,
         K::Backspace => NamedKey::Backspace,
         K::Delete => NamedKey::Delete,
@@ -43,7 +44,13 @@ pub fn named_key(key: egui::Key) -> Option<NamedKey> {
 }
 
 pub fn key_event(key: Key, pressed: bool, text: Option<String>) -> WindowEvent {
+    keyboard(key, pressed, text, false)
+}
+
+pub fn keyboard(key: Key, pressed: bool, text: Option<String>, repeat: bool) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
+        physical: None,
+        repeat,
         key,
         state: if pressed {
             ElementState::Pressed

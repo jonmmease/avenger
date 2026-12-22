@@ -488,9 +488,8 @@ struct View {
     frame_requested: Cell<bool>,
     destroyed: Cell<bool>,
     touches: RefCell<Touches>,
-    /// The keys of the Tab key that moved the page's focus to the canvas, which the chart heard
-    /// pressed, and whose releases the canvas waits for.
-    entered: RefCell<Vec<&'static str>>,
+    /// Keyboard entry synthesizes a Tab press. Blur can precede its release.
+    entered: Cell<bool>,
     /// Whether a press is focusing the canvas, whose `focus` event is no entry of the Tab key.
     pressing: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
@@ -702,7 +701,7 @@ impl ChartView {
             frame_requested: Cell::new(false),
             destroyed: Cell::new(false),
             touches: RefCell::default(),
-            entered: RefCell::default(),
+            entered: Cell::new(false),
             pressing: Cell::new(false),
             listeners: RefCell::default(),
             observer: RefCell::default(),
@@ -1034,6 +1033,7 @@ fn push(view: &Rc<View>, input: Input) {
         if replaces {
             queue.pop_back();
         }
+        input.predict(&mut view.state.borrow_mut().keys);
         queue.push_back(input);
     }
     if !view.driving.replace(true) {
@@ -1090,7 +1090,13 @@ async fn drive(view: Rc<View>) {
                 view.events.borrow_mut().extend(rows);
             }
             let changed = install(&view, &mut core, changes);
-            *view.state.borrow_mut() = State::of(&core.app);
+            let mut state = State::of(&core.app);
+            // Browser defaults are synchronous. Include every Tab queued while
+            // the app awaited this input, even if two arrived in one frame.
+            for pending in view.queue.borrow().iter() {
+                pending.predict(&mut state.keys);
+            }
+            *view.state.borrow_mut() = state;
             // A resize that changes what the layout asks of the canvas draws in a frame of the
             // browser too: the page gives the canvas another size when it hears the layout,
             // which it cannot do in the step of a resize.
@@ -1462,8 +1468,8 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     })?;
     on("blur", true, |view, _| {
         // The keys of an entry that the canvas loses before their releases are released.
-        for name in view.entered.take().into_iter().rev() {
-            if let Some(event) = input::key(name, ElementState::Released) {
+        if view.entered.take() {
+            if let Some(event) = input::key("Tab", ElementState::Released) {
                 push(view, Input::Event(event));
             }
         }
@@ -1585,8 +1591,7 @@ fn pointer_cancel(view: &Rc<View>, event: Event) {
         view,
         &event,
         |touches, id, _| touches.cancel(id),
-        // A lost pointer cancels its press, as a lost focus does.
-        |_, _| vec![WindowEvent::WindowFocused(false)],
+        |_, _| vec![WindowEvent::MouseCancel],
     );
 }
 
@@ -1595,10 +1600,17 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         return;
     };
     let name = keyboard.key();
-    if state == ElementState::Released {
-        view.entered.borrow_mut().retain(|entered| *entered != name);
+    if state == ElementState::Released && name == "Tab" {
+        view.entered.set(false);
     }
-    let keys = view.state.borrow().keys;
+    let modifiers = ModifiersState {
+        shift: keyboard.shift_key(),
+        control: keyboard.ctrl_key(),
+        alt: keyboard.alt_key(),
+        meta: keyboard.meta_key(),
+    };
+    let snapshot = view.state.borrow();
+    let keys = &snapshot.keys;
     if keyboard.is_composing() {
         return;
     }
@@ -1614,8 +1626,12 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
     // last frame.
     if state == ElementState::Pressed {
         let kept = match name.as_str() {
-            "Escape" => keys.revert,
-            "Home" | "End" | "Backspace" | "Delete" => keys.text_input,
+            "Tab" if !modifiers.allows_tab() => false,
+            _ if !modifiers.allows_tab() && !keys.text_input => false,
+            "Escape" => keys.focused,
+            "Home" | "End" => keys.navigation || keys.text_input,
+            "PageUp" | "PageDown" => keys.navigation,
+            "Backspace" | "Delete" => keys.text_input,
             "a" | "A" if keyboard.meta_key() || (keyboard.ctrl_key() && !keyboard.alt_key()) => {
                 keys.text_input
             }
@@ -1628,18 +1644,16 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
             event.prevent_default();
         }
     }
-    if let Some(event) = input::key(&name, state) {
-        let modifiers = ModifiersState {
-            shift: keyboard.shift_key(),
-            control: keyboard.ctrl_key(),
-            alt: keyboard.alt_key(),
-            meta: keyboard.meta_key(),
-        };
+    drop(snapshot);
+    if let Some(mut event) = input::key(&name, state) {
+        if let WindowEvent::KeyboardInput(k) = &mut event {
+            k.repeat = keyboard.repeat();
+            let code = keyboard.code();
+            if !code.is_empty() && code != "Unidentified" {
+                k.physical = Some(code.into());
+            }
+        }
         push(view, Input::WithModifiers(event, modifiers));
-    }
-    // Escape gives the focus back to the page after the chart has the key.
-    if name == "Escape" && !keys.revert && state == ElementState::Pressed {
-        let _ = view.canvas.blur();
     }
 }
 
@@ -1660,16 +1674,36 @@ fn enter(view: &Rc<View>, event: &Event) {
     let back = from.is_some_and(|from| {
         view.canvas.compare_document_position(&from) & Node::DOCUMENT_POSITION_FOLLOWING != 0
     });
-    let keys: &[&'static str] = match back {
-        true => &["Shift", "Tab"],
-        false => &["Tab"],
-    };
-    for name in keys {
-        if let Some(event) = input::key(name, ElementState::Pressed) {
-            push(view, Input::Event(event));
+    if let Some(event) = input::key("Tab", ElementState::Pressed) {
+        push(
+            view,
+            Input::WithModifiers(
+                event,
+                ModifiersState {
+                    shift: back,
+                    ..Default::default()
+                },
+            ),
+        );
+        view.entered.set(true);
+    }
+}
+
+impl Input {
+    fn predict(&self, keys: &mut avenger_chart_app::KeptKeys) {
+        use avenger_eventstream::window::{Key, NamedKey};
+        match self {
+            Input::WithModifiers(WindowEvent::KeyboardInput(k), mods)
+                if k.key == Key::Named(NamedKey::Tab)
+                    && k.state == ElementState::Pressed
+                    && mods.allows_tab() =>
+            {
+                keys.advance(!mods.shift);
+            }
+            Input::Event(WindowEvent::WindowFocused(false)) => keys.blur(),
+            _ => {}
         }
     }
-    *view.entered.borrow_mut() = keys.to_vec();
 }
 
 /// The device pixels of the content box of an observer's entry, where the browser gives them.

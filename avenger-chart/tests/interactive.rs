@@ -69,3 +69,17 @@ fn a_chart_with_a_widget_of_a_plot_or_a_widget_leaf_is_interactive() {
     let row = Chart::builder(row).variables(filter()).build().unwrap();
     assert!(row.is_interactive());
 }
+
+#[test]
+fn a_passive_wrapper_keeps_a_keyboard_only_child_interactive() {
+    use avenger_chart::proto::ScopeKind::Component;
+    let child = chart(bars()).with_scope("child", Component);
+    assert!(!child
+        .clone()
+        .with_scope("outer", Component)
+        .is_interactive());
+    assert!(child
+        .focusable()
+        .with_scope("outer", Component)
+        .is_interactive());
+}

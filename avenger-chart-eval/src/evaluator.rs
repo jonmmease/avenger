@@ -82,6 +82,10 @@ pub struct EvaluatedChart {
 /// and its layers.
 #[derive(Clone, Debug)]
 pub struct EvaluatedPlot {
+    pub traversal: usize,
+    /// Panel of the enclosing repeated call, independent of inner facets.
+    pub panel: Option<Vec<u8>>,
+    pub focus_tools: Vec<FocusTool>,
     /// The structural path, including any enclosing layouts and positioned items.
     pub path: String,
     /// A positioned drawing with neither interactive layers nor tools.
@@ -137,6 +141,22 @@ impl EvaluatedPlot {
     }
 }
 
+/// A binding can change while its public id and panel stay the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FocusDefinition {
+    Component(Option<String>, String),
+    Tool(Option<String>, String),
+}
+
+/// A focusable tool on this plot. Its layers can also participate in nested tools.
+#[derive(Clone, Debug)]
+pub struct FocusTool {
+    pub definition: FocusDefinition,
+    pub owner: avenger_chart::resolve::Occurrence,
+    pub layers: Vec<usize>,
+    pub ring: Option<FocusRing>,
+}
+
 /// A layer of a plot of an evaluation: its path, the names of its marks, and its coordinates.
 #[derive(Clone, Debug)]
 pub struct EvaluatedLayer {
@@ -153,19 +173,6 @@ pub struct EvaluatedLayer {
     /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
     /// tree gives it.
     pub roles: Vec<String>,
-    /// The id of the instance of a component of the chart whose view holds the layer, or empty:
-    /// for a layer of a private part of an instance, the instance that holds it, which takes the
-    /// focus for its parts.
-    pub component: String,
-    /// Whether that instance takes the keyboard focus.
-    pub focusable: bool,
-    /// A repeated call owns a separate instance in each panel. A component
-    /// whose own view draws a facet keeps a single focus stop.
-    pub repeated: bool,
-    /// The ring that surrounds the layer's plot while that instance has visible focus, from the
-    /// outline of its `component`: `None` for a layer of no focusable instance, of a view that
-    /// draws its own ring, or with an outline of no width.
-    pub focus_ring: Option<FocusRing>,
     /// The coordinates of the plot with the scales of the layer's `x` and `y`, which differ from
     /// the plot's for a layer with an independent scale.
     pub coords: PlotCoords,
@@ -309,13 +316,17 @@ impl PreparedChart {
                     ));
                 }
             }
-            // Only the finished chart has its enclosing facets. Events carry
-            // the view's whole partition, which must match the instance key.
+            // Require the grouped columns, even on a view with no plots.
+            // Descendants may introduce additional facet columns.
             let layer_views = resolved.tree.plots.iter().flat_map(|plot| {
                 resolved.tree.layers[plot.layers.clone()]
                     .iter()
-                    .filter_map(move |layer| {
-                        Some((&plot.path, &plot.partition, layer.layer.scopes().first()?))
+                    .flat_map(move |layer| {
+                        layer
+                            .layer
+                            .scopes()
+                            .iter()
+                            .map(move |s| (&plot.path, &plot.partition, s))
                     })
             });
             let boxes = resolved.tree.boxes.iter().filter_map(|b| {
@@ -330,10 +341,7 @@ impl PreparedChart {
             });
             for (path, partition, scope) in layer_views.chain(boxes) {
                 let keys = &scope.panel_columns;
-                if !keys.is_empty()
-                    && (keys.len() != partition.len()
-                        || keys.iter().any(|key| !partition.contains_key(key)))
-                {
+                if keys.iter().any(|key| !partition.contains_key(key)) {
                     return Err(avenger_chart::ChartError::Invalid {
                             path: path.clone(),
                             reason: format!(
@@ -777,6 +785,9 @@ impl ChartEvaluator {
                     rect: [0.; 4],
                     coords: PlotCoords::cartesian([0., 0.], [None, None]),
                     layers: Vec::new(),
+                    traversal: plot_ref.traversal,
+                    panel: None,
+                    focus_tools: Vec::new(),
                     visible_tools: Vec::new(),
                     facets: plot_ref.facets(),
                     pass_through: false,
@@ -959,11 +970,6 @@ impl ChartEvaluator {
                         PlotCoords::new(Arc::new(cartesian), [x, y])
                     }
                 };
-                let instance = plot_ref
-                    .components
-                    .first()
-                    .copied()
-                    .or_else(|| layer.layer.scopes().first());
                 layers.push(EvaluatedLayer {
                     path: layer.path.clone(),
                     identity: layer.identity.clone(),
@@ -971,22 +977,6 @@ impl ChartEvaluator {
                     suppressed,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
-                    component: instance.map(|s| s.id.clone()).unwrap_or_default(),
-                    focusable: !suppressed
-                        && plot_ref.components.is_empty()
-                        && layer.layer.focusable(),
-                    repeated: instance.is_some_and(|s| !s.panel_columns.is_empty()),
-                    focus_ring: self.nodes.tools[index]
-                        .first()
-                        .copied()
-                        .filter(|_| {
-                            !suppressed
-                                && plot_ref.components.is_empty()
-                                && layer.layer.focusable()
-                                && !layer.layer.own_focus_ring()
-                        })
-                        .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))
-                        .filter(|ring| ring.width > 0.0),
                     coords,
                 });
             }
@@ -1045,6 +1035,30 @@ impl ChartEvaluator {
                 .into(),
             ));
             let order = prepared.lowered.order.get(&id).copied().unwrap_or_default();
+            let mut visible_tools = Vec::new();
+            let mut focus_tools = Vec::new();
+            for tool in &self.nodes.tool_keys[plot_index] {
+                if hidden_tool(&tool.chain) {
+                    continue;
+                }
+                visible_tools.push(avenger_chart::events::tool_key(
+                    &tool.owner.id,
+                    tool.owner.panel.as_deref(),
+                ));
+                if tool.focus == avenger_chart::proto::Focus::None {
+                    continue;
+                }
+                let node = *tool.chain.last().expect("a tool has a style node");
+                let ring = (tool.focus == avenger_chart::proto::Focus::Ring)
+                    .then(|| focus_ring(&styles[node], &own_widget_style(styles)))
+                    .filter(|r| r.width > 0.);
+                focus_tools.push(FocusTool {
+                    definition: tool.definition.clone(),
+                    owner: tool.owner.clone(),
+                    layers: tool.layers.clone(),
+                    ring,
+                });
+            }
             plots.push(EvaluatedPlot {
                 path: plot_ref.path.clone(),
                 pass_through: order > 0 && !interactive_plot,
@@ -1056,11 +1070,20 @@ impl ChartEvaluator {
                 rect: [rect.x, rect.y, rect.width, rect.height],
                 coords,
                 layers,
-                visible_tools: self.nodes.tool_keys[plot_index]
-                    .iter()
-                    .filter(|(_, chain)| !hidden_tool(chain))
-                    .map(|(key, _)| key.clone())
-                    .collect(),
+                traversal: plot_ref.traversal,
+                // The grouped call can be a tool attached directly to the plot.
+                // Its input key omits the extra facets inside that call.
+                panel: avenger_chart::resolve::scope_panel(
+                    plot_ref.components.iter().copied().chain(
+                        plot_ref
+                            .layers
+                            .clone()
+                            .flat_map(|i| resolved.tree.layers[i].layer.scopes()),
+                    ),
+                    &plot_ref.partition,
+                ),
+                visible_tools,
+                focus_tools,
                 facets: plot_ref.facets(),
             });
         }

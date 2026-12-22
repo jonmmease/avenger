@@ -10,6 +10,7 @@
 
 use super::generic::{self, Evidence, Generics, Types};
 use crate::library::{standard::component_options, Ty};
+use avenger_chart::proto::Focus;
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
 use datafusion::arrow::datatypes::{DataType, Field};
@@ -102,12 +103,8 @@ pub(crate) struct Component {
     /// An explicit default side from OPTIONS. If absent, CSS chooses the side.
     pub orient: Option<String>,
     pub inherit_scales: Vec<avenger_chart::proto::Channel>,
-    /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
-    /// so its body reads the rows of the keys while it has the focus.
-    pub focusable: bool,
-    /// Whether the app draws a focus ring around the plots of the view of a focused instance,
-    /// unless `OPTIONS (focus_ring = FALSE)` writes that the view draws its own.
-    pub focus_ring: bool,
+    /// Keyboard focus and who draws the ring for each instance.
+    pub focus: Focus,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     reads_rows: bool,
@@ -1038,7 +1035,11 @@ impl super::Pass<'_> {
             .help("add `focusable = TRUE`, or remove the `focus_ring`");
             return;
         }
-        let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
+        let focus = match (focusable, focus_ring) {
+            (false, _) => Focus::None,
+            (true, Some((false, _))) => Focus::OwnRing,
+            (true, _) => Focus::Ring,
+        };
 
         let Some(body) = create.component_body() else {
             return;
@@ -1274,8 +1275,7 @@ impl super::Pass<'_> {
             is_tool,
             orient,
             inherit_scales,
-            focusable,
-            focus_ring,
+            focus,
             params,
             body,
             definition,
@@ -2418,33 +2418,12 @@ impl super::Pass<'_> {
         plans
     }
 
-    /// The errors of `instance`, an instance of `component` in the view of the instance
-    /// `parent`: a focusable part of an instance that takes no focus, which would never read a
-    /// key, and an id that a mark of the view writes too, which the body of `parent` could not
-    /// tell apart in the `mark_id` of its events.
+    /// A part and a mark in the same view must have distinct event names.
     fn child_errors(&mut self, instance: usize, parent: usize, component: &Component) {
         let range = self.instances[instance].range();
         let Some(outer) = self.instances[parent].definition.clone() else {
             return;
         };
-        if component.focusable && !outer.focusable {
-            self.report(
-                range,
-                format!(
-                    "{} {} takes the keyboard focus, and reads the keys while {} {} has it, \
-                     which takes no focus",
-                    component.title(),
-                    component.name,
-                    outer.noun(),
-                    outer.name
-                ),
-            )
-            .help(format!(
-                "add `focusable = TRUE` to the OPTIONS of {} {}",
-                outer.noun(),
-                outer.name
-            ));
-        }
         let local = self.instances[instance].local.clone();
         let Some(view) = outer.view() else {
             return;
@@ -2918,7 +2897,7 @@ impl super::Pass<'_> {
             value?,
             Scope {
                 id: local,
-
+                focus: definition.focus as i32,
                 type_name: definition.name.to_ascii_lowercase(),
                 module,
                 classes: options.classes,
@@ -2927,7 +2906,6 @@ impl super::Pass<'_> {
             kind,
             placement.as_deref(),
             &definition.inherit_scales,
-            focus(&definition),
         ))
     }
 
@@ -3274,16 +3252,6 @@ impl super::Pass<'_> {
         self.instance = saved_instance;
         self.check_records(&made);
         value
-    }
-}
-
-/// The focus of the instances of `definition`, which the view of each instance carries.
-fn focus(definition: &Component) -> crate::library::subquery::Focus {
-    use crate::library::subquery::Focus;
-    match (definition.focusable, definition.focus_ring) {
-        (false, _) => Focus::None,
-        (true, true) => Focus::Ring,
-        (true, false) => Focus::OwnRing,
     }
 }
 

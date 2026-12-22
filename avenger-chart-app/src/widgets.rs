@@ -14,7 +14,8 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct WidgetControls {
     pub(crate) widgets: Vec<EvaluatedWidget>,
-    list: WidgetList<ChartAppState>,
+    pub(crate) list: WidgetList<ChartAppState>,
+    unsettled: Option<String>,
     drag_start: Option<(String, arrow::array::ArrayRef)>,
     editors: crate::updates::Editors,
     pub(crate) pending: Option<crate::updates::Editors>,
@@ -34,8 +35,7 @@ impl WidgetControls {
         &mut self,
         widgets: Vec<EvaluatedWidget>,
         keyboard: &mut Option<KeyboardFocus>,
-        host_focused: bool,
-    ) {
+    ) -> Option<crate::updates::Editors> {
         let old_editors = self
             .pending
             .take()
@@ -58,11 +58,7 @@ impl WidgetControls {
             });
         let old = std::mem::replace(&mut self.widgets, widgets);
         if unchanged {
-            if matches!(keyboard, Some(KeyboardFocus::Widget(focus)) if !crate::focus::visible_widget(&self.widgets[focus.widget]))
-            {
-                *keyboard = None;
-            }
-            return;
+            return None;
         }
 
         let mut list = WidgetList::default();
@@ -75,35 +71,14 @@ impl WidgetControls {
             }
         }
         if let Some(KeyboardFocus::Widget(focus)) = keyboard {
-            match list
-                .remap(&self.list, focus.widget)
-                .filter(|&i| crate::focus::visible_widget(&self.widgets[i]))
-            {
+            // Remapping a surviving widget changes its index, never the owner of a held key.
+            match list.remap(&self.list, focus.widget) {
                 Some(i) => focus.widget = i,
                 None => *keyboard = None,
             }
         }
         self.list = list;
-        if !host_focused || matches!(keyboard, Some(KeyboardFocus::Widget(_))) {
-            return;
-        }
-        if let Some(widget) = self.widgets.iter().position(|w| {
-            matches!(
-                w.spec,
-                avenger_chart_eval::WidgetSpec::TextInput {
-                    autofocus: true,
-                    ..
-                }
-            ) && w.rect[2] > 0.
-                && w.rect[3] > 0.
-                && crate::focus::visible_widget(w)
-                && appeared(&w.id)
-        }) {
-            *keyboard = Some(KeyboardFocus::Widget(avenger_widgets::WidgetFocus {
-                widget,
-                visible: true,
-            }));
-        }
+        old_editors
     }
 }
 
@@ -161,6 +136,57 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
 }
 
 impl ChartAppState {
+    /// Remap surviving bindings before considering a new editor for autofocus.
+    pub(crate) fn reconcile_controls(&mut self, widgets: Vec<EvaluatedWidget>, time: i64) {
+        let had_widget = matches!(self.keyboard, Some(KeyboardFocus::Widget(_)));
+        let old_editors = self.controls.set(widgets, &mut self.keyboard);
+        let stops = crate::focus::stops(self);
+        let next = self.keyboard.clone().filter(|focus| {
+            let Some(next) = stops.iter().find(|s| s.focus.same(focus)) else {
+                return false;
+            };
+            // Native bindings were already reconciled by controls.set above.
+            had_widget
+                || self
+                    .stops
+                    .iter()
+                    .any(|old| old.focus.same(focus) && old.definition == next.definition)
+        });
+        self.stops = stops;
+        if had_widget && next.is_none() {
+            // A retired widget no longer has a binding to notify on the next input.
+            self.capture.disarm();
+            if let Some(name) = self.controls.unsettled.take() {
+                self.touch_variable(&name);
+                self.report(ChartChange {
+                    settled: true,
+                    ..Default::default()
+                });
+            }
+        }
+        let next = next.or_else(|| {
+            let old = old_editors.filter(|_| self.host_focused)?;
+            self.stops
+                .iter()
+                .map(|s| &s.focus)
+                .find(|stop| {
+                    let KeyboardFocus::Widget(f) = stop else {
+                        return false;
+                    };
+                    let w = &self.widgets()[f.widget];
+                    matches!(
+                        w.spec,
+                        avenger_chart_eval::WidgetSpec::TextInput {
+                            autofocus: true,
+                            ..
+                        }
+                    ) && old.generation(&w.id) != self.controls.editors.generation(&w.id)
+                })
+                .cloned()
+        });
+        crate::events::move_focus(self, next, None, time);
+    }
+
     /// The widgets of the last evaluation, with the rectangles of their drawings.
     pub fn widgets(&self) -> &[EvaluatedWidget] {
         &self.controls.widgets
@@ -191,6 +217,11 @@ impl ChartAppState {
         // position here would replace a restored NULL with a concrete value.
         let written = if let (true, Some(name)) = (settled && slider, widget.variable()) {
             self.controls.drag_start = None;
+            // Reconciliation can finish a clipped slider before the tool has
+            // a chance to deliver its deferred blur.
+            if self.controls.unsettled.as_deref() != Some(name) {
+                return Some(Rebuild::none());
+            }
             Some(vec![name.to_owned()])
         } else {
             self.evaluator.write_widget(&widget, &value)
@@ -208,6 +239,9 @@ impl ChartAppState {
             None if matches!(value, WidgetValue::Submit(_) | WidgetValue::Text(_)) => return None,
             None => Some(on(self)).filter(|after| *after != before),
         };
+        if slider {
+            self.controls.unsettled = widget.variable().filter(|_| !settled).map(str::to_owned);
+        }
         let turned = modes.is_some();
         self.report(ChartChange {
             settled: settled || !slider,

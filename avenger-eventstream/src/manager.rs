@@ -376,6 +376,8 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             // Keys reach the scenes whether or not the pointer has entered the window.
             WindowEvent::KeyboardInput(e) => Some(if e.state == ElementState::Pressed {
                 SceneGraphEvent::KeyPress(SceneKeyPressEvent {
+                    id: e.id(),
+                    repeat: e.repeat,
                     position,
                     key: e.key,
                     text: e.text.clone(),
@@ -384,6 +386,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                 })
             } else {
                 SceneGraphEvent::KeyRelease(SceneKeyReleaseEvent {
+                    id: e.id(),
                     position,
                     key: e.key,
                     mark_instance: None,
@@ -414,6 +417,11 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             }
             WindowEvent::WindowResize(e) => Some(SceneGraphEvent::WindowResize(e.clone())),
             WindowEvent::WindowMoved(e) => Some(SceneGraphEvent::WindowMoved(e.clone())),
+            WindowEvent::MouseCancel => {
+                let cancel = self.press_cancel();
+                self.press = None;
+                cancel.map(SceneGraphEvent::MouseCancel)
+            }
             WindowEvent::WindowFocused(focused) => {
                 // Focus loss may prevent delivery of the release, so cancel the active press.
                 if let Some(cancel) = self.press_cancel().filter(|_| !*focused) {

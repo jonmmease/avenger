@@ -12,6 +12,8 @@ pub enum WindowEvent {
     WindowFocused(bool),
     WindowCloseRequested,
     MouseInput(WindowMouseInput),
+    /// The host canceled a pointer gesture without moving keyboard focus.
+    MouseCancel,
     CursorMoved(WindowCursorMoved),
     CursorEntered,
     CursorLeft,
@@ -40,7 +42,7 @@ impl WindowEvent {
     pub fn skip_if_render_pending(&self) -> bool {
         !matches!(
             self,
-            Self::MouseInput(_)
+            Self::MouseInput(_) | Self::MouseCancel
                 | Self::KeyboardInput(_)
                 | Self::Paste(_)
                 | Self::Composed(_)
@@ -93,11 +95,34 @@ pub struct WindowComposing {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowKeyboardInput {
+    /// Host key code, independent of modifiers and keyboard layout.
+    pub physical: Option<std::sync::Arc<str>>,
+    /// True only for a repeated keydown reported by the host.
+    pub repeat: bool,
     pub key: Key,
     pub state: ElementState,
     /// The text that a key press types, such as `é` after a dead key, or `None` for a key that
     /// types nothing, such as an arrow key, and for a release.
     pub text: Option<String>,
+}
+
+/// Match a repeat or release to its press without changing the key reported to SQL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeyId {
+    Physical(std::sync::Arc<str>),
+    Logical(Key),
+}
+
+impl WindowKeyboardInput {
+    pub(crate) fn id(&self) -> KeyId {
+        match &self.physical {
+            Some(code) => KeyId::Physical(code.clone()),
+            None => KeyId::Logical(match self.key {
+                Key::Character(c) => Key::Character(c.to_ascii_lowercase()),
+                other => other,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

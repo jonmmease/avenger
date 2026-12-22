@@ -583,6 +583,20 @@ impl Pass<'_> {
         name: &Named,
         qualifier: &TableReference,
     ) -> Option<(String, Expr)> {
+        // Quoting a relative path gives a parent access to its own parts.
+        // A script cannot use the qualified path to bypass the component boundary.
+        if self.instance.is_none() {
+            if let Some((root, _)) = name.id.split_once('.') {
+                if self
+                    .instances
+                    .iter()
+                    .any(|i| i.parent.is_none() && i.id.eq_ignore_ascii_case(root))
+                {
+                    self.error_once(name.at, format!("The script cannot read the private mark `{}`. Read it in the component body and expose the result through a target", name.id));
+                    return None;
+                }
+            }
+        }
         // The records of the statements above the read are of this round, and those of the
         // statements below it are of the round before, each of a statement without an error. A
         // statement holds no record of its own marks.

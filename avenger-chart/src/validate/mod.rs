@@ -647,6 +647,9 @@ pub fn valid_scope_id(id: &str) -> bool {
 /// Check the identity and class tokens of each layer or view scope.
 fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
     for (index, scope) in scopes.iter().enumerate() {
+        if proto::Focus::try_from(scope.focus).is_err() {
+            return Err(fail(path, "unknown scope focus policy"));
+        }
         if !valid_scope_id(&scope.id) {
             return Err(fail(
                 format!("{path}.scopes[{index}].id"),

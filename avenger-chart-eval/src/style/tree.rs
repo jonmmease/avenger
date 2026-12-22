@@ -50,6 +50,16 @@ pub(crate) struct NodeNodes {
     pub(crate) graticule: Option<GraticuleNodes>,
 }
 
+/// A tool occurrence and the local layer indices that contribute to it.
+#[derive(Clone, Debug)]
+pub(crate) struct ToolNode {
+    pub definition: crate::FocusDefinition,
+    pub owner: avenger_chart::resolve::Occurrence,
+    pub chain: Vec<NodeId>,
+    pub focus: proto::Focus,
+    pub layers: Vec<usize>,
+}
+
 /// The nodes of the style tree that stand for the parts of a chart.
 #[derive(Clone, Debug)]
 pub(crate) struct StyleNodes {
@@ -69,7 +79,7 @@ pub(crate) struct StyleNodes {
     /// Enclosing tools of each layer, outermost first. Shared by their marks.
     pub(crate) tools: Vec<Vec<NodeId>>,
     /// Each plot's unique tool instances, with their enclosing tool nodes.
-    pub(crate) tool_keys: Vec<Vec<(String, Vec<NodeId>)>>,
+    pub(crate) tool_keys: Vec<Vec<ToolNode>>,
     /// The variants of the `mark` of each layer, in the order of `Tree::layers`: an `other` where
     /// its encodings read a column of lumps, which styles the rows of the Other group, and a
     /// `null` where an encoding of a categorical scale reads a NULL category, which styles its
@@ -159,32 +169,31 @@ pub(crate) fn build(
         let mut parent = plot_node;
         let scopes = layer.layer.scopes();
         for (depth, scope) in scopes.iter().enumerate() {
-            parent = *scope_nodes
+            let (node, tool) = *scope_nodes
                 .entry((parent, scope.id.as_str()))
                 .or_insert_with(|| {
                     let node = tree.add(parent, Element::Tool);
                     identify_scope(&mut tree, node, scope);
                     let path = plot.components.iter().copied().chain(&scopes[..=depth]);
-                    // Facets inside a component do not add columns to its SQL instance key.
-                    let root = path.clone().next().unwrap();
-                    let panel = (!root.panel_columns.is_empty()).then(|| {
-                        let partition = root
-                            .panel_columns
-                            .iter()
-                            .filter_map(|col| {
-                                plot.partition
-                                    .get(col)
-                                    .map(|value| (col.clone(), value.clone()))
-                            })
-                            .collect();
-                        avenger_chart::resolve::Identity::given("", partition).panel_key()
-                    });
-                    let id = path.map(|s| s.id.as_str()).collect::<Vec<_>>().join(".");
-                    let key = avenger_chart::events::tool_key(&id, panel.as_deref());
+                    let owner = avenger_chart::resolve::Occurrence::of(path, &plot.partition);
                     let chain = ancestors.iter().copied().chain([node]).collect();
-                    tool_keys[layer.plot].push((key, chain));
-                    node
+                    let tool = tool_keys[layer.plot].len();
+                    tool_keys[layer.plot].push(ToolNode {
+                        definition: crate::FocusDefinition::Tool(
+                            scope.module.clone(),
+                            scope.type_name.clone(),
+                        ),
+                        owner,
+                        chain,
+                        focus: scope.focus(),
+                        layers: Vec::new(),
+                    });
+                    (node, tool)
                 });
+            tool_keys[layer.plot][tool]
+                .layers
+                .push(index - plot.layers.start);
+            parent = node;
             ancestors.push(parent);
         }
         tools.push(ancestors);
