@@ -9726,3 +9726,28 @@ async fn dropdown_only_delivers_current_choices_to_their_owner() {
         }
     }
 }
+
+#[tokio::test]
+async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identical_labels() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE avenger.controls.dropdown;
+        DECLARE n INT64 DEFAULT 9;
+        FROM UNNEST([1,2,2,3]) AS v
+        |> AGGREGATE dropdown(&n, v, label => 'Same', option_disabled => v=2, id => 'field') AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (i, n) in [(1, 9), (2, 3), (0, 1)] {
+            let event = Event {
+                ty: types::CHOOSE.into(),
+                instance: Some(i),
+                mark_id: Some("field".into()),
+                key: Some((i + 1).to_string()),
+                ..Default::default()
+            };
+            deliver_input(&graph, frame(&[event])).await.unwrap();
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(Some(n)));
+        }
+    }
+}

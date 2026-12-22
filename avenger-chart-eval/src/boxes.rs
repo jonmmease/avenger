@@ -119,6 +119,7 @@ impl EvaluatedBox {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
+    popup: Option<&crate::dropdown::OpenStyles>,
     chart: &Chart,
     resolved: &Resolved,
     labels: &Labels,
@@ -206,7 +207,14 @@ pub(crate) fn draw(
         let dropdown = target.and_then(|l| l.dropdown.as_ref()).map(|menu| {
             let owner =
                 avenger_chart::resolve::Occurrence::of(item.components.iter().copied(), partition);
-            let select = crate::Select::new(owner, menu, rect, &styles[nodes.nodes[path].plot]);
+            let select = crate::Select::new(
+                owner,
+                menu,
+                rect,
+                styles,
+                nodes.nodes[path].dropdown.as_ref().unwrap(),
+                popup.unwrap(),
+            );
             marks.extend(select.face(false).map(|mark| (*id, mark)));
             std::sync::Arc::new(select)
         });

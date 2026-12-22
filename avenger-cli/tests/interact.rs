@@ -2960,3 +2960,47 @@ show variable market",
         "{trace:?}"
     );
 }
+
+#[test]
+fn dropdown_pages_stop_at_the_last_enabled_choice() {
+    let trace = replay_at(
+        "IMPORT MODULE avenger.controls.dropdown;
+         DECLARE n INT64 DEFAULT 2;
+         FROM UNNEST([1,2,3,4,5]) AS v
+         |> AGGREGATE dropdown(&n, v, option_disabled => v IN (1,5)) AS chart",
+        "key Tab\nkey Enter\nkey PageDown\nkey Enter\nshow variable n\nkey Enter\nkey PageUp\nkey Enter\nshow variable n",
+        &["--size", "430x340"],
+    );
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| &v["n"])
+        .collect();
+    assert_eq!(serde_json::json!(values), serde_json::json!([4, 2]));
+}
+
+#[test]
+fn dropdown_navigates_grouped_labels_and_skips_disabled_rows() {
+    let trace = replay_at(
+        include_str!("../../examples/dropdown/destinations.av.sql"),
+        "key Tab
+key ArrowDown
+key ArrowDown
+key Enter
+show variable airport
+key b
+key Enter
+show variable airport",
+        &["--size", "430x340"],
+    );
+    let values: Vec<_> = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|vars| vars.get("airport").expect("airport").clone())
+        .collect();
+    assert_eq!(
+        serde_json::json!(values),
+        serde_json::json!([4, 1]),
+        "{trace:?}"
+    );
+}

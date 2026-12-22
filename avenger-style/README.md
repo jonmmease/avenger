@@ -163,7 +163,7 @@ The language supports these selectors:
 - The combinators ` `, `>`, `+`, and `~`
 - `:is()`, `:where()`, `:not()`, and `:has()`, with selector lists that are not forgiving: an invalid selector in the list makes the rule invalid
 - `:root`, `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, the `of S` argument of both, and the `-of-type` forms of each
-- `:hover`, `:active`, and `:focus-visible`
+- `:hover`, `:active`, `:focus-visible`, `:open`, `:disabled` and `:checked`
 - Nested rules, with `&` or without it
 
 A selector that names an element outside the style tree is an error, as is an attribute that the element does not have, or an attribute that no element has when the compound selector names no element. Element names and attribute names are case-sensitive. A class or an id that is not a CSS identifier needs CSS escapes, such as `#\31 st` for the id `1st`.
@@ -172,7 +172,7 @@ A selector that names an element outside the style tree is an error, as is an at
 
 The checks of elements, attributes, and focus apply to each alternative of `:is()` and `:where()` with the rest of its compound selector, and to a nested rule with its parent in place of `&`, so `title { &[type=bar] { ... } }` is an error, as `title[type=bar]` is, and so is `title { &:focus-visible { ... } }`.
 
-The language does not support pseudo-elements, `:empty`, `:focus`, `:link`, `:checked` or namespaces. Use `:focus-visible` for the focus outline.
+The language does not support pseudo-elements, `:empty`, `:focus`, `:link`, or namespaces. Use `:focus-visible` for the focus outline.
 
 ### Pointer and keyboard feedback
 
@@ -469,3 +469,24 @@ An `@palette` rule defines a palette, and of two rules with one name, the one wi
 ## Standard stylesheets
 
 `std:base.css` is the base stylesheet. It gives Avenger's default look on a white background with the font Lato, and many of its values, such as the palettes and the ranges of scales, come from Vega-Lite 6, and its `env()` names are `background`, `foreground`, `accent`, and `font-family`. It is in the user-agent origin whichever stylesheet imports it, so the host theme and the author stylesheets win over it, and it reads the `env()` values of the stylesheet that imports it. Its colors that mix the foreground with the background follow `env(background)` in either color scheme, and in the dark color scheme it gives the sphere of a geo plot a dark fill. It counts a plot without a size at 200 pixels each way, and a Cartesian plot that is alone in its chart at a height of 300, 375, or 450 pixels in a host box that is at least 450, 600, or 720 pixels wide, so such a plot is taller in a wider host that leaves its height free. Its import takes no layer. `std:reset.css` sets every property of every node to its inherited or initial value in the layer `avenger.reset`, so a document that imports it removes the normal declarations of the base stylesheet and the host theme. `std:vegalite.css` gives the looks of Vega-Lite 6 that the base stylesheet does not, such as hollow symbols and labels of a discrete x axis that always turn.
+
+## Dropdown fields
+
+Use the component ID to scope the field, for example `dropdown(&market, region, id => 'market')`.
+The popup keeps the component's ancestry when it draws above the rest of the chart.
+
+```css
+component#market layout#trigger { width: 220px; padding: 6px 10px; border-radius: 8px; }
+component#market:open layout#trigger { border-color: #155b83; }
+component#market layout#popup { max-height: 180px; padding: 4px; background: white; }
+component#market layout.dropdown-option { padding: 8px; }
+component#market layout.dropdown-option:checked { background: #d9f1ef; }
+component#market layout.dropdown-option:hover { background: #edf4fa; }
+component#market layout.dropdown-option:disabled text-box { color: gray; }
+```
+
+Use `text-box#caption` for the title. The field contains `text-box#value`, `text-box#placeholder` or `text-box#empty`.
+Use `text-box.dropdown-group` for section headings and `text-box.dropdown-label` for the rows. The clear row also matches `layout.dropdown-clear`.
+The indicator marks have roles `dropdown-chevron`, `dropdown-check`, `dropdown-cursor` and `dropdown-unavailable`. Set their `stroke`.
+Use `:disabled` for an unavailable field or row, `:open` for the expanded component and `:checked` for the committed option.
+Dynamic rules change paint only. Each option uses the same templates. Positional selectors do not identify individual values.

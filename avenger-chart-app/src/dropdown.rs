@@ -39,6 +39,7 @@ struct Open {
 enum Press {
     Trigger(Arc<Select>),
     Row(Arc<Select>, usize),
+    Scroll(f32),
     Dismiss,
 }
 fn contains([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
@@ -108,6 +109,7 @@ impl Popup {
 
 pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2]) {
     let next = focused(state);
+    let was = state.popup.size;
     let popup = &mut state.popup;
     popup.size = size;
     if let Some(Press::Trigger(old) | Press::Row(old, _)) = &popup.press {
@@ -126,7 +128,9 @@ pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2]) {
         popup.open = None;
         return;
     };
-    if next.menu.options != open.field.menu.options {
+    let resized = next.list(size) != open.field.list(was) || next.height != open.field.height;
+    let changed = next.menu.options != open.field.menu.options;
+    if changed {
         let token = &open.field.menu.options[open.cursor].token;
         let Some(i) = next
             .menu
@@ -141,7 +145,9 @@ pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2]) {
         open.hover = None;
     }
     open.field = next;
-    open.reveal(open.field.list(size)[3]);
+    if changed || resized {
+        open.reveal(open.field.list(size)[3]);
+    }
 }
 
 impl Open {
@@ -186,9 +192,14 @@ impl Open {
                 _ => return,
             };
             let i = if back {
-                (0..=from).rev().find(|&i| !rows[i].disabled)
+                (0..=from)
+                    .rev()
+                    .find(|&i| !rows[i].disabled)
+                    .or_else(|| (from..self.cursor).find(|&i| !rows[i].disabled))
             } else {
-                (from..rows.len()).find(|&i| !rows[i].disabled)
+                (from..rows.len())
+                    .find(|&i| !rows[i].disabled)
+                    .or_else(|| (self.cursor + 1..from).rev().find(|&i| !rows[i].disabled))
             };
             if let Some(i) = i {
                 self.cursor = i;
@@ -268,7 +279,20 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             if e.button == MouseButton::Left && list.is_some_and(|b| contains(b, pos)) {
                 let o = state.popup.open.as_mut().unwrap();
                 o.hover = o.field.hit(pos[1] - list.unwrap()[1] + o.scroll);
-                if let Some(i) = o.hover {
+                let [x, y, w, h] = list.unwrap();
+                if pos[0] >= x + w - 10. && o.field.extent > h {
+                    let thumb = h * h / o.field.extent;
+                    let offset = pos[1] - y - o.scroll * h / o.field.extent;
+                    let grab = if (0.0..=thumb).contains(&offset) {
+                        offset
+                    } else {
+                        thumb / 2.
+                    };
+                    o.scroll =
+                        ((pos[1] - y - grab) * o.field.extent / h).clamp(0., o.field.extent - h);
+                    press = Press::Scroll(grab);
+                    o.hover = None;
+                } else if let Some(i) = o.hover {
                     press = Press::Row(o.field.clone(), i);
                 }
             } else {
@@ -317,6 +341,11 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
         }
         E::CursorMoved(e) => {
             if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
+                if let Some(Press::Scroll(grab)) = state.popup.press {
+                    o.scroll = ((e.position[1] - b[1] - grab) * o.field.extent / b[3])
+                        .clamp(0., (o.field.extent - b[3]).max(0.));
+                    return true;
+                }
                 o.hover = if contains(b, e.position) {
                     o.field.hit(e.position[1] - b[1] + o.scroll)
                 } else {
