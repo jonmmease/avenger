@@ -859,7 +859,7 @@ OPTIONS (every = 'frame') AS (
     |> SELECT rp.poly_id, rp.geom, rp.fill, rp.op
 );
 
--- Subtle stage-matched roadside silhouettes + peripheral ground tufts + speed-reactive edge streaks.
+-- Subtle stage-matched roadside silhouettes + peripheral ground tufts in true 1/z perspective.
 CREATE TABLE scene_props (
     x FLOAT64,
     y FLOAT64,
@@ -915,23 +915,6 @@ OPTIONS (every = 'frame') AS (
                 pal.prop_hi AS fill,
                 least(e * 3.5, 0.38) AS op,
                 z AS z_ord,
-           )
-        |> UNION ALL (
-            FROM UNNEST([0, 1, 2]) AS i
-            |> CROSS JOIN UNNEST([0, 1]) AS side
-            |> WHERE player.speed > 175.0
-            |> EXTEND
-                (CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0))
-                    - floor(CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0)) AS p,
-                least((player.speed - 175.0) / 140.0, 1.0) AS intensity,
-            |> SELECT
-                if(side = 0, 10.0 + i * 7.0, field_width - 14.0 - i * 7.0) AS x,
-                horizon_y + p * (field_height - horizon_y - 40.0) AS y,
-                2.0 AS w,
-                22.0 + p * 38.0 AS h,
-                if(player.boost_t > 0.0, '#bae6fd', '#f8fafc') AS fill,
-                intensity * if(player.boost_t > 0.0, 0.42, 0.24) AS op,
-                0.0 AS z_ord,
            )
     ) AS pr
     |> ORDER BY pr.z_ord DESC
