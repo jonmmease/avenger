@@ -134,11 +134,6 @@ pub const BUILTINS: &[StandardBuiltin] = &[
     StandardBuiltin {
         module: &["avenger", "controls"],
         key: "#avenger.controls",
-        name: "radio",
-    },
-    StandardBuiltin {
-        module: &["avenger", "controls"],
-        key: "#avenger.controls",
         name: "checkboxes",
     },
     StandardBuiltin {
@@ -548,7 +543,24 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         args.push(format!("[{comma}{} => {}]", option.name, option.ty));
         function = function.param(option.name, option.doc);
     }
-    let declaration = format!("({}) -> CHART", args.concat());
+    let mut declaration = format!("({}) -> CHART", args.concat());
+    // A reference signature declares each SQL type parameter in its WHERE clause.
+    for (i, param) in create
+        .generic_list()
+        .iter()
+        .flat_map(|list| list.generic_params())
+        .enumerate()
+    {
+        declaration.push_str(if i == 0 { " where " } else { ", " });
+        declaration.push_str(&param.name()?.text()?);
+        declaration.push_str(": ");
+        let types: Vec<_> = param.types().map(|ty| type_text(ty.syntax())).collect();
+        if types.is_empty() {
+            declaration.push_str("ANY");
+        } else {
+            declaration.push_str(&types.join(" | "));
+        }
+    }
     let mut signature = Signature::parse(&declaration).ok()?;
     for (arg, is_target) in signature.args.iter_mut().zip(writes) {
         arg.writes = is_target;

@@ -1613,40 +1613,17 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "|> WHERE v BETWEEN span.low AND span.high",
     ),
     (
-        "DECLARE pick STRING{};",
-        " DEFAULT 'a'",
-        " DEFAULT 'b'",
-        "radio(&pick, k)",
-        "|> WHERE pick IS NULL OR k = pick",
-    ),
-    (
-        "DECLARE pick STRING{};",
-        " DEFAULT 'a'",
-        "",
-        "radio(&pick, k, clear_label => 'All')",
-        "|> WHERE pick IS NULL OR k = pick",
-    ),
-    (
         "DECLARE kinds ARRAY<STRING>{};",
         " DEFAULT ['a', 'b']",
         " DEFAULT ['c']",
         "checkboxes(&kinds, k)",
         "|> WHERE k IN UNNEST(kinds)",
     ),
-    (
-        "DECLARE every BOOL{};",
-        " DEFAULT TRUE",
-        " DEFAULT FALSE",
-        "radio(&every, domain => [FALSE, TRUE])",
-        "|> WHERE every OR v > 3",
-    ),
 ];
 
 /// The value of each kind of widget binds in a run of a graph: the scalar of a slider over
-/// numbers, dates, and timestamps, the struct of a range slider, the item of a radio group and
-/// its `NULL`, the list of a check box list, and a Boolean choice. The chart of the
-/// run with the value is the chart of the project's run of the script whose `DEFAULT` is the
-/// value: from the live graph, the graph baked, and the graph that the baked graph's file gives.
+/// numbers, dates, and timestamps, the struct of a range slider, and the list of a check box list.
+/// Compare the live, baked and reloaded graphs with a script that sets the same default.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
     let (_root, project) = one_partition().await;
@@ -1922,7 +1899,7 @@ const PLACES: &[Place] = &[
         "timeunit, unit",
         "DECLARE unit STRING",
         ["'month'", "'week'"],
-        "radio(&unit, domain => ['month', 'week'])",
+        "text_input(&unit)",
         "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(\
          x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1937,7 +1914,7 @@ const PLACES: &[Place] = &[
         "stack, offset",
         "DECLARE offset STRING",
         ["'zero'", "'normalize'"],
-        "radio(&offset, domain => ['zero', 'normalize'])",
+        "text_input(&offset)",
         "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(\
          x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
     ),
@@ -1970,7 +1947,7 @@ const PLACES: &[Place] = &[
         "a named constant of a mark",
         "DECLARE label STRING",
         ["'First'", "'Second'"],
-        "radio(&label, domain => ['First', 'Second'])",
+        "text_input(&label)",
         "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
     ),
     (
@@ -2051,10 +2028,10 @@ const PLACES: &[Place] = &[
     ),
     (
         "a Boolean choice, in a column that a mark reads",
-        "DECLARE split BOOL",
-        ["TRUE", "FALSE"],
-        "radio(&split, domain => [FALSE, TRUE])",
-        "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
+        "DECLARE split INT64",
+        ["1", "0"],
+        "slider(&split, domain => [0, 1])",
+        "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split = 1, zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
 ];
@@ -2132,12 +2109,12 @@ async fn place_differences(
             (&Default::default(), &started, first),
         ] {
             match graph.run(&Default::default(), values, None).await {
-                Ok(ran) => match chart_difference(&chart_bytes(&ran[position]), chart) {
-                    None => {}
-                    Some(what) => {
-                        wrong.push(format!("{label}: the {kind} graph for {value}: {what}"))
-                    }
-                },
+                Ok(ran) if &chart_bytes(&ran[position]) != chart => {
+                    wrong.push(format!(
+                        "{label}: the {kind} graph for {value}: another chart"
+                    ));
+                }
+                Ok(_) => {}
                 Err(error) => wrong.push(format!("{label}: the {kind} graph for {value}: {error}")),
             }
         }
@@ -2150,9 +2127,6 @@ async fn place_differences(
     wrong
 }
 
-/// What the tables of a chart say of nulls, when that is all that two charts differ in.
-const NULLS: &str = "what a column says of nulls";
-
 /// The text of the chart of `bytes` without the lines that tell whether a column can hold a
 /// null, and without the bytes of the streams of its tables, which hold the same schemas: the
 /// text has the columns and the rows of each table.
@@ -2163,18 +2137,6 @@ fn chart_text(bytes: &[u8]) -> String {
         .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// How the charts of the bytes `found` and `expected` differ: not at all, only in [`NULLS`],
-/// with equal rows, or in more.
-fn chart_difference(found: &[u8], expected: &[u8]) -> Option<&'static str> {
-    if found == expected {
-        return None;
-    }
-    match chart_text(found) == chart_text(expected) {
-        true => Some(NULLS),
-        false => Some("another chart"),
-    }
 }
 
 /// A page holds each place of a variable to the behavior of a window: for each place, the graph
@@ -2218,21 +2180,7 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             wrong.extend(differences);
         }
     }
-    // One difference stays, which no reader of a chart sees, where the radio is beside the
-    // chart. A graph plans a mark before a run binds the variables, where a window binds them
-    // first. So the column of `IF(split, zone, 'every zone')` can hold a null in the plan of a
-    // graph, as `zone` can, and holds none in the plan of a window for `split = FALSE`, where
-    // the `IF` is a constant. The chart of the graph says so of the column, with the rows of
-    // the window's chart. The chart of a radio in a cell of its own is the window's.
-    let (nulls, wrong): (Vec<_>, Vec<_>) =
-        wrong.into_iter().partition(|line| line.ends_with(NULLS));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    let place = "a Boolean choice, in a column that a mark reads, beside the chart";
-    assert!(
-        nulls.iter().all(|line| line.starts_with(place)),
-        "{nulls:#?}"
-    );
-    assert_eq!(nulls.len(), 3, "{nulls:#?}");
 }
 
 /// The part of `text` whose query starts with `starts`.
@@ -8728,24 +8676,20 @@ async fn reload_continues_raw_merge_and_output_sequences_independently() {
 #[tokio::test]
 async fn component_input_updates_choices_without_replaying_actions() {
     use avenger_chart::events::{frame, types, Event};
-    let sql = include_str!("../../examples/quarto-events/charts/species_radio.av.sql");
-    let definition = &sql[sql.find("CREATE COMPONENT").unwrap()..sql.find("END;").unwrap() + 4];
-    let text = format!(
-        "IMPORT MODULE fixture.*;
+    let text = "IMPORT MODULE fixture.*;
         IMPORT MODULE avenger.controls.*;
         DECLARE cutoff INT64 DEFAULT 4;
         DECLARE chosen STRING DEFAULT 'a';
-        {definition}
         FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
-        FROM host |> WHERE v<=cutoff |> AGGREGATE species_radio(&chosen,k,id=>'picker') AS chart"
-    );
+        FROM host |> WHERE v<=cutoff |> AGGREGATE radio(&chosen,k,id=>'picker') AS chart";
     let (_root, project, scans) = project().await;
-    let queries = [project.run_chart(CHART, &text).await.unwrap()];
-    let click = |value: &str| Event {
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let click = |pos: usize, value: &str| Event {
         ty: types::CLICK.into(),
         mark_id: Some("picker.option".into()),
+        button: Some("left".into()),
         instance: Some(0),
-        key_texts: vec![Some(value.into())],
+        key_texts: vec![Some(pos.to_string()), Some(format!(r#""{value}""#))],
         plot_marks: vec![Some("picker.option".into())],
         ..Default::default()
     };
@@ -8760,22 +8704,21 @@ async fn component_input_updates_choices_without_replaying_actions() {
     for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
         let warm = scans.load(Ordering::SeqCst);
-        for split in 0..=3 {
-            let burst = [click("c"), left(), left()];
+        let burst = [click(1, "b"), left(), left()];
+        for split in 0..burst.len() {
             for part in [&burst[..split], &burst[split..]] {
                 if !part.is_empty() {
                     deliver_input(&graph, frame(part)).await.unwrap();
                 }
             }
-            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
-            deliver_input(&graph, frame(&[left()])).await.unwrap();
             assert_eq!(scheduled(&graph, "chosen").to_string(), "c");
             deliver_input(&graph, frame(&[right()])).await.unwrap();
             assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
         }
         assert_eq!(scans.load(Ordering::SeqCst), warm);
         for (cutoff, actions, expected) in [
-            (2, vec![click("c")], "a"),
+            (2, vec![click(2, "c")], "a"),
+            (2, vec![click(1, "c")], "a"), // slot 1 now belongs to b
             (2, vec![left()], "b"),
             (0, vec![right()], "b"),
             (4, vec![], "b"),
@@ -9288,7 +9231,7 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
     use avenger_chart::{proto::Channel, resolve::ControlRef, Chart};
     let (_root, project) = one_partition().await;
     let text = "IMPORT MODULE avenger.controls.*;
-        DECLARE show BOOL DEFAULT TRUE;
+        DECLARE show STRING DEFAULT 'visible';
         DECLARE t FLOAT64 DEFAULT 0;
         CREATE COMPONENT badge()
         OPTIONS (inherit_scales = ['color','size'])
@@ -9298,7 +9241,7 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
         END;
         FROM UNNEST([STRUCT(0.0 AS year, 'a' AS name), STRUCT(5.0, 'b')])
         |> AGGREGATE mark_symbol(x => year, color => name,
-            controls => [badge(id => 'badge'), radio(&show, domain => [FALSE, TRUE], orient => 'bottom'),
+            controls => [badge(id => 'badge'), text_input(&show, orient => 'bottom'),
                          playback(&t, year, id => 'play')]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     for graph in three_graphs(&[query]).await {
@@ -9512,10 +9455,7 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
             let odd = Some(!initial.unwrap_or(false));
             for (batch, expected) in [
                 (vec![], initial),
-                (
-                    vec![&down, &escape, &up, &click, &press, &blur, &release],
-                    initial,
-                ),
+                (vec![&down, &escape, &up, &press, &blur, &release], initial),
                 // A held Space repeats in a later frame after Escape.
                 (vec![&press, &escape], initial),
                 (vec![&press, &release], initial),
@@ -9524,10 +9464,7 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                 (vec![&press, &press, &down], even),
                 (vec![&release, &release], odd),
                 (vec![&up, &click], even),
-                (
-                    vec![&press, &escape, &release, &down, &cancel, &up, &click],
-                    even,
-                ),
+                (vec![&press, &escape, &release, &down, &cancel, &up], even),
             ] {
                 let events: Vec<_> = batch.into_iter().cloned().collect();
                 if !events.is_empty() {
@@ -9543,6 +9480,36 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                     "{default}, {events:?}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn radio_preserves_explicit_order_and_clears_across_graph_round_trips() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE avenger.controls.radio;
+        DECLARE n INT64;
+        FROM one_row |> AGGREGATE radio(&n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level') AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let key = |key: &str| Event {
+        ty: types::KEY_PRESS.into(),
+        key: Some(key.into()),
+        focused: Some("level".into()),
+        ..Default::default()
+    };
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (keys, expected) in [
+            (vec!["ArrowDown"], Some(30)),
+            (vec!["ArrowRight", "ArrowDown"], Some(20)),
+            (vec!["ArrowRight"], None),
+            (vec!["ArrowUp"], Some(20)),
+            (vec!["ArrowLeft"], Some(10)),
+        ] {
+            let events = keys.into_iter().map(key).collect::<Vec<_>>();
+            deliver_input(&graph, frame(&events)).await.unwrap();
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(expected));
         }
     }
 }

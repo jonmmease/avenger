@@ -646,6 +646,66 @@ async fn the_view_of_a_component_reads_the_rows_of_its_call() {
     );
 }
 
+#[tokio::test]
+async fn omitted_row_arguments_supply_null_on_each_input_row() {
+    for (generics, ty) in [("", "INT64"), ("<T>", "T")] {
+        let script = format!(
+            "DECLARE result INT64;
+             CREATE COMPONENT count_missing{generics}(INOUT n {ty}, v {ty} DEFAULT NULL)
+             BEGIN
+               SET n = (FROM GROUP ROWS |> WHERE v IS NULL |> AGGREGATE COUNT(*));
+               FROM one_row |> SELECT text_box(CAST(n AS STRING)) AS chart;
+             END;
+             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(&result) AS chart;
+             FROM one_row |> SELECT result"
+        );
+        let result = pass::table_text(&script).await;
+        assert!(result.contains("| 3 "), "{result}");
+    }
+}
+
+#[test]
+fn a_radio_requires_choices_even_when_the_title_is_given() {
+    let sql = "IMPORT MODULE avenger.controls.radio; DECLARE picked INT64;
+        FROM one_row |> AGGREGATE radio(&picked, title => 'Pick') AS chart";
+    let errors = pass::errors(sql);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("radio requires at least one of `col`, `domain`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn argument_alternatives_name_distinct_optional_inputs() {
+    let script = |names: &str| {
+        format!(
+            "CREATE COMPONENT caption(
+                a STRING DEFAULT NULL NOT AGGREGATE,
+                b STRING DEFAULT NULL NOT AGGREGATE)
+             OPTIONS (at_least_one_of = {names})
+             BEGIN FROM one_row |> SELECT text_box(COALESCE(a, b)) AS chart; END;"
+        )
+    };
+    for names in ["['a']", "['a', 'A']", "['a', 'missing']", "['a', 1]"] {
+        let errors = pass::errors(&script(names));
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("at_least_one_of")),
+            "{names}: {errors:?}"
+        );
+    }
+    let definition = script("['A', 'b']");
+    for args in ["'first'", "b => 'second'", "'first', b => 'second'"] {
+        let errors = pass::errors(&format!(
+            "{definition} FROM one_row |> SELECT caption({args}) AS chart"
+        ));
+        assert!(errors.is_empty(), "{args}: {errors:?}");
+    }
+}
+
 #[test]
 fn the_errors_of_the_row_parameters_of_components() {
     let strip = |call: &str| format!("DECLARE a INT64;\n{STRIP}\n{call}");
@@ -671,8 +731,13 @@ fn the_errors_of_the_row_parameters_of_components() {
             "GROUP ROWS",
         ),
         (
+            "CREATE COMPONENT c(v INT64 DEFAULT NULL COLUMN) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "`v` is a row parameter of the component, a column of the rows of the call. Only a non-COLUMN row parameter can use DEFAULT NULL",
+            "NULL",
+        ),
+        (
             "CREATE COMPONENT c(v FLOAT64 DEFAULT 1) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
-            "`v` is a row parameter of the component, a column of the rows of the call, so it takes no DEFAULT",
+            "`v` is a row parameter of the component, a column of the rows of the call. Only a non-COLUMN row parameter can use DEFAULT NULL",
             "1",
         ),
         (
@@ -1589,10 +1654,10 @@ CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
     FROM one_row |> AGGREGATE text_input(&n, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
-    DECLARE flag BOOL DEFAULT FALSE;
+    DECLARE flag STRING DEFAULT 'off';
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [radio(&flag, domain => [FALSE, TRUE], id => 'same')],
+        controls => [text_input(&flag, id => 'same')],
     ) AS chart;
 END;
 "
@@ -3628,14 +3693,14 @@ async fn an_inline_box_only_disappears_when_all_its_children_do() {
 async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     use avenger_chart::resolve::ControlRef;
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE b BOOL DEFAULT TRUE;
-        DECLARE enabled BOOL DEFAULT TRUE;
+        DECLARE b STRING DEFAULT 'on';
+        DECLARE enabled STRING DEFAULT 'on';
         CREATE COMPONENT chip()
         OPTIONS (focusable = TRUE)
         BEGIN FROM one_row |> SELECT text_box('Go') AS chart; END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
-            layout(chip(id => 'inside'), radio(&b, domain => [FALSE, TRUE], id => 'leaf')),
-            radio(&enabled, domain => [FALSE, TRUE], id => 'sibling'),
+            layout(chip(id => 'inside'), text_input(&b, id => 'leaf')),
+            text_input(&enabled, id => 'sibling'),
             chip(id => 'outside')
         ]) AS chart";
     let result = chart(sql).await;
@@ -3684,10 +3749,10 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
             && check.type_name == "checkbox" && check.focusable()
     )));
 
-    let repeated = "IMPORT MODULE avenger.controls.radio;
-        DECLARE b BOOL DEFAULT TRUE;
+    let repeated = "IMPORT MODULE avenger.controls.text_input;
+        DECLARE b STRING DEFAULT 'on';
         FROM t |> EXTEND MOD(x,2) AS k
-        |> AGGREGATE mark_symbol(x => x, controls => [layout(radio(&b, domain => [FALSE, TRUE], id => 'leaf'))]) AS chart GROUP BY k
+        |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(&b, id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
     let error = pass::run(repeated).await.unwrap_err().join(" ");
     assert!(error.contains("would draw twice"), "{error}");
@@ -3696,12 +3761,12 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
 #[tokio::test]
 async fn each_panel_owns_the_widget_on_its_component_plot() {
     let cards = chart(
-        "IMPORT MODULE avenger.controls.radio;
+        "IMPORT MODULE avenger.controls.text_input;
         CREATE COMPONENT card(v INT64)
         BEGIN
-            DECLARE enabled BOOL DEFAULT TRUE;
+            DECLARE enabled STRING DEFAULT 'on';
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v, controls => [
-                radio(&enabled, domain => [FALSE, TRUE], id => 'switch')
+                text_input(&enabled, id => 'switch')
             ]) AS chart;
         END;
         FROM t |> EXTEND MOD(x, 2) AS k

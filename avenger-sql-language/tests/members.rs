@@ -1061,6 +1061,35 @@ fn imported_alias_details_use_public_types_and_declared_parameter_case() {
 }
 
 #[test]
+fn imported_radio_completes_in_aggregates_and_hosted_controls() {
+    let mut project = project();
+    let options = &["domain", "sort", "clear_label", "title", "id"][..];
+    for (prefix, suffix, names) in [
+        ("AGGREGATE ", " AS chart", &["radio"][..]),
+        (
+            "AGGREGATE mark_symbol(x => body_mass_g, controls => [",
+            "]) AS chart",
+            &["radio"][..],
+        ),
+        ("AGGREGATE radio(&pick, ", ") AS chart", options),
+    ] {
+        let text = format!(
+            "IMPORT MODULE avenger.controls.*; DECLARE pick STRING; FROM penguins |> {prefix}{suffix}"
+        );
+        project.add(TYPING, FileRole::Chart, &text);
+        let cursor = at(&project, TYPING, prefix, 0, prefix.len());
+        let items = project.completions(TYPING, cursor).items;
+        for name in names {
+            assert!(
+                items.iter().any(|item| item.label == *name),
+                "{prefix} lacks {name}: {:?}",
+                items.iter().map(|i| &i.label).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
 fn imported_checkbox_completes_component_options_and_plain_label() {
     let mut project = project();
     let text = "IMPORT MODULE avenger.controls.*;

@@ -137,6 +137,16 @@ component[module="avenger.controls"][type=checkbox]:hover mark[role=checkbox-che
 component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-box] { fill: color-mix(in srgb, env(accent, #4c78a8) 30%, transparent); }
 component[module="avenger.controls"][type=checkbox]:active mark[role=checkbox-checked] { fill: color-mix(in srgb, env(accent, #4c78a8) 80%, black); }
 
+/* Each option has its own hit area. The group owns keyboard focus. */
+component[module="avenger.controls"][type=radio] mark[role=radio-ring] {
+  stroke: env(foreground, contrast-color(env(background, white)));
+  stroke-width: 1.5;
+  fill: transparent;
+}
+component[module="avenger.controls"][type=radio] mark[role=radio-dot] { fill: env(accent, #4c78a8); stroke: none; }
+component[module="avenger.controls"][type=radio] layout.radio-option:hover mark[role=radio-ring] { stroke: env(accent, #4c78a8); }
+component[module="avenger.controls"][type=radio] layout.radio-option:active mark[role=radio-ring] { fill: color-mix(in srgb, env(accent, #4c78a8) 20%, transparent); }
+
 /* The playback control spans its host plot up to 480 pixels, centered, and adapts to light and
    dark color schemes. */
 plot[role=playback] > plot-area { max-width: 480; }
@@ -238,5 +248,7 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
   component[module="avenger.controls"][type=checkbox] mark[role=checkbox-box] { stroke: CanvasText !important; fill: Canvas !important; }
   component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checked] { stroke: CanvasText !important; fill: Highlight !important; }
   component[module="avenger.controls"][type=checkbox] mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
+  component[module="avenger.controls"][type=radio] mark[role=radio-ring] { stroke: CanvasText !important; fill: Canvas !important; }
+  component[module="avenger.controls"][type=radio] mark[role=radio-dot] { fill: Highlight !important; }
   :focus-visible { outline-color: Highlight !important; }
 }

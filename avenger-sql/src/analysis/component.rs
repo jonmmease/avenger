@@ -107,6 +107,8 @@ pub(crate) struct Component {
     pub focus: Focus,
     pub activation_keys: Vec<String>,
     pub params: Vec<ComponentParam>,
+    /// Indices of optional inputs of which the caller must supply at least one.
+    at_least_one_of: Vec<usize>,
     pub body: ast::ComponentBody,
     reads_rows: bool,
     nested_rows: bool,
@@ -923,6 +925,7 @@ impl super::Pass<'_> {
         let mut focusable = false;
         let mut activation_keys = Vec::new();
         let mut activation_at = None;
+        let mut alternatives = None;
         let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
@@ -966,6 +969,18 @@ impl super::Pass<'_> {
                     match option.eq_ignore_ascii_case("focusable") {
                         true => focusable = value,
                         false => focus_ring = Some((value, entry.syntax().text_range())),
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("at_least_one_of") {
+                    let range = entry.syntax().text_range();
+                    let Some(ast::Expr::ArrayExpr(array)) = entry.expr() else {
+                        self.error(range, "`at_least_one_of` takes an array of parameter names");
+                        return;
+                    };
+                    if alternatives.replace(array).is_some() {
+                        self.error(range, "duplicate option `at_least_one_of`");
+                        return;
                     }
                     continue;
                 }
@@ -1168,12 +1183,15 @@ impl super::Pass<'_> {
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`.
             let row = parameter.reads_rows();
-            if let Some(default) = parameter.expr().filter(|_| row) {
+            if let Some(default) = parameter.expr().filter(|expr| {
+                row && (parameter.column_kw().is_some()
+                    || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
+            }) {
                 self.report(
                     default.syntax().text_range(),
                     format!(
                         "`{param_name}` is a row parameter of the {noun}, a column of the rows \
-                         of the call, so it takes no DEFAULT"
+                         of the call. Only a non-COLUMN row parameter can use DEFAULT NULL"
                     ),
                 )
                 .help(format!(
@@ -1227,6 +1245,36 @@ impl super::Pass<'_> {
         }
         if !valid {
             return;
+        }
+        let mut at_least_one_of = Vec::new();
+        if let Some(array) = alternatives {
+            for expr in array.exprs() {
+                let Some(name) = super::expr::literal_string(&expr) else {
+                    self.error(expr.range(), "`at_least_one_of` requires string literals");
+                    return;
+                };
+                let Some(index) = params.iter().position(|p| {
+                    p.name.eq_ignore_ascii_case(&name) && p.mode == Mode::In && p.default.is_some()
+                }) else {
+                    self.error(expr.range(), format!("`at_least_one_of` requires an optional input parameter, found `{name}`"));
+                    return;
+                };
+                if at_least_one_of.contains(&index) {
+                    self.error(
+                        expr.range(),
+                        format!("duplicate parameter `{name}` in `at_least_one_of`"),
+                    );
+                    return;
+                }
+                at_least_one_of.push(index);
+            }
+            if at_least_one_of.len() < 2 {
+                self.error(
+                    array.syntax().text_range(),
+                    "`at_least_one_of` requires at least two parameter names",
+                );
+                return;
+            }
         }
         if generics
             .check_inputs(self, params.iter().filter_map(|p| p.pattern.as_ref()))
@@ -1327,6 +1375,7 @@ impl super::Pass<'_> {
             inherit_scales,
             focus,
             activation_keys,
+            at_least_one_of,
             params,
             body,
             definition,
@@ -2046,6 +2095,23 @@ impl super::Pass<'_> {
                     ok = false;
                 }
             }
+        }
+        let alternatives = &component.at_least_one_of;
+        if ok && !alternatives.is_empty() && alternatives.iter().all(|&i| args[i].is_none()) {
+            let names = alternatives
+                .iter()
+                .map(|&i| format!("`{}`", component.params[i].name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.error(
+                call.syntax().text_range(),
+                format!(
+                    "{} {} requires at least one of {names}",
+                    component.title(),
+                    component.name
+                ),
+            );
+            return None;
         }
         ok.then_some(args)
     }
@@ -2818,6 +2884,13 @@ impl super::Pass<'_> {
             );
             return None;
         };
+        // Completion and signature help need the resolved name even while arguments are missing.
+        if let (Some(path), Some(definition)) =
+            (call.path(), self.instances[instance].definition.as_ref())
+        {
+            let used = self.component_definition(definition);
+            self.use_name(path.syntax().text_range(), used);
+        }
         // The head reported the errors of the instance, whose calls then take no check, nor do
         // the markers of their arguments.
         if self.bindings[instance].is_none() {
@@ -2829,10 +2902,6 @@ impl super::Pass<'_> {
             return None;
         }
         let definition = self.instance_component(instance)?;
-        if let Some(path) = call.path() {
-            let used = self.component_definition(&definition);
-            self.use_name(path.syntax().text_range(), used);
-        }
         let panel_columns = self
             .panels
             .iter()
@@ -3136,25 +3205,36 @@ impl super::Pass<'_> {
                 }
                 continue;
             }
-            // The head reported a row parameter that the call leaves out.
-            let (value, _) = arg.as_ref()?;
-            let planned = self.expr(value, arg_scope)?;
-            let source = if param.column {
-                Some(self.column_source(&param.name, value, &planned, arg_scope)?)
+            let (planned, record, source) = if let Some((value, _)) = arg {
+                let planned = self.expr(value, arg_scope)?;
+                let source = if param.column {
+                    Some(self.column_source(&param.name, value, &planned, arg_scope)?)
+                } else {
+                    None
+                };
+                let first = self.records.len();
+                let (planned, record) =
+                    self.argument_record(&definition.name, value, planned, arg_scope)?;
+                made.extend((record >= first).then_some(record));
+                self.bindings[instance].as_mut()?.titles[index] =
+                    self.records[record].argument_title();
+                (planned, record, source)
             } else {
-                None
+                let record = self.null_record(&definition.name, range);
+                made.push(record);
+                (param.default.clone()?, record, None)
             };
-            let first = self.records.len();
-            let (planned, record) =
-                self.argument_record(&definition.name, value, planned, arg_scope)?;
-            self.bindings[instance].as_mut()?.titles[index] = self.records[record].argument_title();
             fields.push(RowField {
                 param: param.name.clone(),
                 record,
                 source,
             });
-            made.extend((record >= first).then_some(record));
             records.push((param.name.clone(), record));
+            // Defaults are already typed. Only supplied arguments contribute type evidence.
+            let Some((value, _)) = arg else {
+                columns.push((param.name.clone(), planned));
+                continue;
+            };
             if let Some(t) = &param.pattern {
                 if param.column {
                     let actual = if super::expr::is_chart_expr(&planned, arg_scope.schema) {

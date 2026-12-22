@@ -930,10 +930,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "DECLARE mass STRUCT<low FLOAT64, high FLOAT64>; IMPORT MODULE avenger.controls.range_slider; FROM penguins |> AGGREGATE range_slider(&mass, body_mass_g, nice => TRUE) AS chart",
             "A slider with two thumbs over the body masses, between round ends.",
         ),
-        WidgetKind::Radio => (
-            "DECLARE kind STRING; IMPORT MODULE avenger.controls.radio; FROM penguins |> AGGREGATE radio(&kind, species, clear_label => 'All') AS chart",
-            "The All item clears the variable to NULL.",
-        ),
+        WidgetKind::Radio => unreachable!("radio is a SQL component"),
         WidgetKind::Checkboxes => (
             "DECLARE islands ARRAY<STRING>; IMPORT MODULE avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) AS chart",
             "One check box per island. Each edit writes the checked islands.",
@@ -957,12 +954,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "A slider with two thumbs that sets the variable `masses` to the masses at its \
              thumbs, which a query reads as `masses.low` and `masses.high`.",
         ),
-        WidgetKind::Radio => (
-            "DECLARE kind STRING; IMPORT MODULE avenger.controls.radio; FROM penguins |> \
-             AGGREGATE radio(&kind, species, clear_label => 'All') AS chart",
-            "A radio group that sets the variable `kind` to the chosen species, and to `NULL` \
-             with `All` chosen.",
-        ),
+        WidgetKind::Radio => unreachable!("radio is a SQL component"),
         WidgetKind::Checkboxes => (
             "DECLARE islands ARRAY<STRING> DEFAULT ['Biscoe', 'Dream']; IMPORT MODULE \
              avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) \

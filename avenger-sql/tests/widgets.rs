@@ -1,4 +1,4 @@
-//! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, aggregates that
+//! Widgets: `slider`, `range_slider`, `checkboxes`, aggregates that
 //! build the chart of a widget that edits a variable.
 
 use pass::common::mounted;
@@ -229,37 +229,6 @@ FROM penguins
 
 #[tokio::test]
 async fn the_items_of_a_widget_are_the_distinct_values_of_its_column() {
-    let chart = chart(
-        "DECLARE f STRING;
-FROM penguins
-|> AGGREGATE radio(
-    &f,
-    species,
-    sort => 'descending',
-    clear_label => 'All species',
-    labels => labels(font_size => 12),
-   ) AS chart",
-    )
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "radio_1");
-    assert_eq!(widget.variable(), Some("f"));
-    let Some(widget::Kind::Radio(radio)) = &widget.kind else {
-        panic!("a radio group")
-    };
-    assert_eq!(radio.clear_label, "All species");
-    assert_eq!(radio.labels.as_ref().unwrap().font_size, Some(12.0));
-    assert_eq!(
-        summary(widget).sort,
-        Some(widget_summary_domain::Sort::Direction(
-            proto::CategorySort::Descending as i32
-        ))
-    );
-    assert_eq!(
-        summary_values(&chart, widget),
-        ["Adelie", "Chinstrap", "Gentoo"]
-    );
-
     // A list of the items that come first is the preferred order, and the rows without a value
     // give no item.
     let chart = self::chart(
@@ -313,7 +282,7 @@ FROM penguins
 async fn generated_ids_count_the_marks_and_the_widgets_of_the_script() {
     // A mark with a select tool, a widget, a widget with an id, which takes no number, and a
     // widget.
-    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>; DECLARE brush SELECTION; DECLARE place STRING;
+    let text = "DECLARE f STRUCT<low FLOAT64, high FLOAT64>; DECLARE items ARRAY<STRING>; DECLARE brush SELECTION; DECLARE place STRING DEFAULT '';
 CREATE TABLE a AS (
   FROM penguins
   |> AGGREGATE mark_symbol(
@@ -328,9 +297,9 @@ CREATE TABLE b AS (
 CREATE TABLE c AS (
   FROM penguins |> AGGREGATE checkboxes(&items, species, id => 'kinds') AS chart
 );
-FROM penguins |> AGGREGATE radio(&place, island) AS chart";
-    let radio = chart(text).await;
-    assert_eq!(leaf(&radio).id, "radio_3");
+FROM penguins |> AGGREGATE text_input(&place) AS chart";
+    let input = chart(text).await;
+    assert_eq!(leaf(&input).id, "text_input_3");
     let slider = chart(&format!("{text};\nFROM b")).await;
     assert_eq!(leaf(&slider).id, "range_slider_2");
     let symbols = chart(&format!("{text};\nFROM a")).await;
@@ -629,7 +598,7 @@ FROM penguins
 
 #[test]
 fn widgets_accept_only_variables_and_reject_obsolete_options() {
-    for name in ["slider", "range_slider", "radio", "checkboxes"] {
+    for name in ["slider", "range_slider", "text_input", "checkboxes"] {
         let text = with_imports(&format!(
             "DECLARE f SELECTION; FROM penguins |> AGGREGATE {name}(&f) AS chart"
         ));
@@ -641,22 +610,15 @@ fn widgets_accept_only_variables_and_reject_obsolete_options() {
             "{text}: {errors:?}"
         );
     }
-    for (name, option) in [
-        ("slider", "comparison => 'at_least'"),
-        ("radio", "selection_field => 'year'"),
-    ] {
-        let text = with_imports(&format!(
-            "DECLARE v INT64; FROM penguins |> AGGREGATE {name}(&v,domain => [0,9],{option}) AS chart"
-        ));
-        let errors = pass::errors(&text);
-        assert!(
-            errors
-                .iter()
-                .any(|(message, _)| message.contains("no parameter")
-                    && message.contains(option.split_once(' ').unwrap().0)),
-            "{text}: {errors:?}"
-        );
-    }
+    let errors = pass::errors(&with_imports(
+        "DECLARE v INT64; FROM penguins |> AGGREGATE slider(&v, domain => [0,9], comparison => 'at_least') AS chart",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("no parameter") && message.contains("comparison")),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]
@@ -808,24 +770,6 @@ async fn each_kind_sets_a_variable_of_the_type_of_its_value() {
         [("power".to_string(), "{low: 3000, high: 5000}".to_string())]
     );
 
-    // A radio group sets its chosen item.
-    let chart = self::chart(&format!(
-        "DECLARE picked STRING DEFAULT 'Dream';
-{CARS}
-|> AGGREGATE radio(&picked, origin, sort => 'descending') AS chart"
-    ))
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.variable(), Some("picked"));
-    assert_eq!(
-        summary_values(&chart, widget),
-        ["Biscoe", "Dream", "Torgersen"]
-    );
-    assert_eq!(
-        variables(&chart),
-        [("picked".to_string(), "Dream".to_string())]
-    );
-
     // A check box list sets the list of its checked items.
     let chart = self::chart(&format!(
         "DECLARE shown ARRAY<STRING> DEFAULT ['Dream', 'Biscoe'];
@@ -889,17 +833,6 @@ async fn a_variable_starts_from_its_default() {
         variables(&chart),
         [("min_hp".to_string(), "4202".to_string())]
     );
-    // The variable of a radio group can lack a `DEFAULT`: it starts as `NULL`, no chosen item.
-    let chart = self::chart(&format!(
-        "DECLARE picked STRING;
-{CARS}
-|> AGGREGATE radio(&picked, origin, clear_label => 'All') AS chart"
-    ))
-    .await;
-    let variable = &chart.variables()[0];
-    let first = chart.value(variable.initial.as_ref().unwrap());
-    assert_eq!(variable.name, "picked");
-    assert_eq!((first.len(), first.null_count()), (1, 1));
     // A `DEFAULT` whose query gives `NULL` is a first value outside the domain, and no error:
     // the chart declares the variable as `NULL`.
     let chart = self::chart(&format!(
@@ -942,19 +875,19 @@ async fn a_variable_widget_composes_with_a_plot() {
     assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
     // A layer moves the widget into the plot of its mark, whose chart declares the variable.
     let chart = self::chart(&format!(
-        "DECLARE show_trend BOOL DEFAULT FALSE;
+        "DECLARE trend STRING DEFAULT 'flat';
 {CARS}
-|> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [radio(&show_trend, domain => [FALSE, TRUE])]) AS chart"
+|> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [text_input(&trend)]) AS chart"
     ))
     .await;
     let widgets = plot_widgets(&chart);
     let [widget] = widgets.as_slice() else {
         panic!("one widget of the plot")
     };
-    assert_eq!(widget.variable(), Some("show_trend"));
+    assert_eq!(widget.variable(), Some("trend"));
     assert_eq!(
         variables(&chart),
-        [("show_trend".to_string(), "false".to_string())]
+        [("trend".to_string(), "flat".to_string())]
     );
 }
 
@@ -975,13 +908,6 @@ FROM penguins |> AGGREGATE slider(&v, step => 5) AS chart",
             "slider of the variable `v` takes a column, to whose values it fits its domain, as \
              `slider(&v, year)`, or a `domain`, as `slider(&v, domain => [0, 10])`",
             "slider",
-        ),
-        (
-            "DECLARE v STRING DEFAULT 'a';
-FROM penguins |> AGGREGATE radio(&v) AS chart",
-            "radio of the variable `v` takes a column, to whose values it fits its domain, as \
-             `radio(&v, year)`, or a `domain`, as `radio(&v, domain => ['a', 'b'])`",
-            "radio",
         ),
         // The type of the variable is the type of the value of the kind.
         (
@@ -1440,12 +1366,12 @@ FROM penguins
         // An id that a call writes can be the id that the pass generates for another call.
         (
             format!(
-                "DECLARE f STRING; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE radio(&f, island) AS \
+                "DECLARE f STRING DEFAULT ''; DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE text_input(&f) AS \
                  chart;\n{}",
-                mark("'radio_1'")
+                mark("'text_input_1'")
             ),
-            "the id `radio_1` names a widget and this mark",
-            "'radio_1'",
+            "the id `text_input_1` names a widget and this mark",
+            "'text_input_1'",
             0,
         ),
     ];
@@ -1727,8 +1653,8 @@ async fn interval_widget_domains_and_steps_must_be_exact() {
 
 #[tokio::test]
 async fn a_widget_cannot_take_the_self_name() {
-    let sql = "DECLARE enabled BOOL DEFAULT TRUE;
-        FROM one_row |> AGGREGATE radio(&enabled, domain => [FALSE, TRUE], id => '.') AS chart";
+    let sql = "DECLARE enabled STRING;
+        FROM one_row |> AGGREGATE text_input(&enabled, id => '.') AS chart";
     let error = pass::run(&with_imports(sql)).await.unwrap_err().join(" ");
     assert!(error.contains("cannot name a widget"), "{error}");
 }

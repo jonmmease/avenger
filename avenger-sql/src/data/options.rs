@@ -338,6 +338,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &[],
     },
     FileOption {
+        name: "at_least_one_of",
+        ty: OptionType::StringArray,
+        required: false,
+        places: &[OptionPlace::Component],
+        formats: &[],
+        meaning: "Callers must supply at least one of the listed optional input parameters. They may supply more than one.",
+        values: &[],
+    },
+    FileOption {
         name: "activation_keys",
         ty: OptionType::StringArray,
         required: false,

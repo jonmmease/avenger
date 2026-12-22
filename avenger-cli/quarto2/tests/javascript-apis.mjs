@@ -25,7 +25,9 @@ integrity = "sha512-${digest.toString("base64")}"
   const documentPath = join(project, "apis.av.qmd");
   await writeFile(documentPath, [
     "```{avenger-sql}",
-    "DECLARE enabled BOOL DEFAULT TRUE;",
+    "DECLARE enabled INT64 DEFAULT 1;",
+    "DECLARE active BOOL;",
+    "SET active = enabled = 1;",
     "IMPORT MODULE avenger.controls.*;",
     "CREATE FUNCTION exact_decimal(x NUMERIC) RETURNS NUMERIC LANGUAGE js",
     'AS r"""if (x !== "7.25") throw Error("decimal"); return x;""";',
@@ -72,12 +74,12 @@ integrity = "sha512-${digest.toString("base64")}"
     "|> WHERE exact_decimal(NUMERIC '7.25') = NUMERIC '7.25'",
     "|> WHERE instant(TIMESTAMP '1969-12-31 23:59:59.999999+00', b'a') = TIMESTAMP '1969-12-31 23:59:59.999999+00'",
     "|> AGGREGATE keep_js(encoded(copied(checked(x))), DATE '1970-01-01', b'a', BIGNUMERIC '9007199254740993') AS x",
-    "|> EXTEND pair_js(x, enabled) OVER (ORDER BY x) AS pair",
-    "|> EXTEND unpack(pair, enabled) AS v",
-    "|> AGGREGATE hconcat(radio(&enabled, domain => [FALSE, TRUE]), mark_symbol(x => x, y => v, size => v * 20.0)) AS chart",
+    "|> EXTEND pair_js(x, active) OVER (ORDER BY x) AS pair",
+    "|> EXTEND unpack(pair, active) AS v",
+    "|> AGGREGATE hconcat(slider(&enabled, domain => [0, 1]), mark_symbol(x => x, y => v, size => v * 20.0)) AS chart",
     "```", "",
   ].join("\n"));
-  // ChangeMessage::new(ChartChange::builder().variables([VariableValue::new("enabled", false)]))
+  // ChangeMessage::new(ChartChange::builder().variables([VariableValue::new("enabled", 0_i64)]))
   const change = await readFile(new URL("./javascript-disabled.bin", import.meta.url));
   const chapter = (await readFile(documentPath, "utf8")).replace('Error("precision")', 'Error("chapter two")');
   await checkDocument(project, documentPath, { outputs: 1, change: Array.from(change), chapter });

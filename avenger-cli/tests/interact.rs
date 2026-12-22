@@ -2614,6 +2614,63 @@ keyup Space";
 }
 
 #[test]
+fn radio_wraps_and_clicks_the_label_to_clear() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.*;
+         DECLARE n INT64;
+         FROM one_row |> AGGREGATE radio(&n, domain => [30, 10, 20],
+             clear_label => 'All', title => '') AS chart",
+        "key Tab
+key ArrowRight
+show variables
+key ArrowLeft
+key ArrowUp
+move 30 12
+down
+key Escape
+up
+show variables
+click 30 12
+show variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| v.get("n").expect("radio variable").clone())
+        .collect::<Vec<_>>();
+    assert_eq!(states, [Value::from(30), Value::from(20), Value::Null]);
+}
+
+#[test]
+fn radio_tabs_between_groups_and_fits_distinct_non_null_values() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.*;
+         DECLARE a INT64;
+         DECLARE b INT64;
+         FROM UNNEST([4, NULL, 8, 4]) AS x
+         |> AGGREGATE layout(radio(&a, x, sort => 'descending'),
+                             radio(&b, domain => [20, 10])) AS chart",
+        "key Tab
+key ArrowRight
+show variables
+key ArrowLeft
+show variables
+key Tab
+key ArrowDown
+show variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| (v["a"].as_i64(), v["b"].as_i64()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [(Some(8), None), (Some(4), None), (Some(4), Some(20))]
+    );
+}
+
+#[test]
 fn checkbox_cancels_pending_presses_and_routes_space_to_one_child() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;

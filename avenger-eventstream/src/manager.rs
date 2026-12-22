@@ -144,8 +144,8 @@ pub struct EventStreamManager<State: Send + Sync + 'static> {
 #[derive(Clone)]
 struct Press {
     button: MouseButton,
-    /// Press targets indexed by scene. A click requires the release target to match.
-    marks: Vec<Option<MarkInstance>>,
+    /// A release must match a target in the same scene to produce a click.
+    click_targets: Vec<Option<MarkInstance>>,
     /// The lowest scene reached by the press, stopped by consumption, an interactive hit,
     /// or the bottom of the stack. It continues to receive pointer events even if a higher
     /// scene consumes them.
@@ -252,6 +252,13 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         // Update modifier state based on keyboard events
         if let WindowEvent::KeyboardInput(input) = event {
             self.update_modifiers(input);
+            if input.state == ElementState::Pressed && input.key == Key::Named(NamedKey::Escape) {
+                if let Some(press) = &mut self.press {
+                    // Cancel the click, but keep routing the drag and release to their owner.
+                    press.click_targets.clear();
+                    self.last_press = None;
+                }
+            }
         }
         if let Some(position) = event.position() {
             self.current_cursor_position = Some(position);
@@ -308,7 +315,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                         }
                         self.press = Some(Press {
                             button: input.button,
-                            marks: marks.clone(),
+                            click_targets: marks.clone(),
                             owner,
                             count,
                         });
@@ -320,7 +327,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                             press.as_ref().filter(|press| press.button == input.button)
                         {
                             // Only matching press and release targets produce clicks.
-                            let same: Vec<bool> = (press.marks.iter().zip(&marks))
+                            let same: Vec<bool> = (press.click_targets.iter().zip(&marks))
                                 .map(|(down, up)| down == up)
                                 .collect();
                             if same.iter().skip(press.owner).any(|same| *same) {
