@@ -5795,6 +5795,37 @@ FROM one_row
     project.reload_all().await.unwrap();
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // A page gets the same held-key feedback as the native chart.
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let encoded = encode(&queries).await;
+    let decoded =
+        avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &session.state())
+            .unwrap();
+    let page = avenger_chart::Chart::from_bytes(first_chart(&decoded).await).unwrap();
+    let resolved = page.resolve();
+    let knobs = resolved
+        .tree
+        .boxes
+        .iter()
+        .filter_map(|b| match b.node {
+            avenger_chart::proto::node::Node::Component(c) => {
+                c.scope.as_ref().filter(|s| s.type_name == "knob")
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(knobs.len(), 2);
+    for knob in knobs {
+        let keys = knob
+            .activation_keys
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            keys,
+            ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft"].into()
+        );
+    }
     let ends = |bytes: Vec<u8>| {
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         (chart.tables().iter())

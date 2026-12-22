@@ -1,6 +1,6 @@
 # avenger-chart
 
-The avenger chart format and its reader. A chart is a protobuf message of package `avenger.chart.v1`: a tree of plots, concats, wraps, and widget leaves over Arrow data tables, with the selections that its tools and external owners write, the variables that its widgets set, and the modes that decide which of its tools are active. A chart holds no runtime state and no size of its own, so a renderer draws it at any size, and a chart renders the same after a round trip through bytes. The crate depends on prost, Arrow, and thiserror only.
+The avenger chart format and its reader. A chart is a protobuf message of package `avenger.chart.v1`: a tree of plots, concats, wraps, and widget leaves over Arrow data tables, with the selections that its tools and external owners write, the variables that its widgets set, and the modes that decide which of its tools are active. A chart holds no runtime state and no size of its own, so a renderer draws it at any size, and a chart renders the same after a round trip through bytes. The crate depends on prost, Arrow, thiserror and the shared key names in `avenger-keys`.
 
 ## The format
 

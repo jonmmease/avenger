@@ -29,6 +29,21 @@ pub enum ScalarOrArrayValue<T: Sync + Clone> {
 }
 
 impl<T: Sync + Clone> ScalarOrArray<T> {
+    /// Change one instance. Materialize a uniform channel only on its first edit.
+    pub fn set_at(&mut self, len: usize, row: usize, value: T) {
+        if let ScalarOrArrayValue::Scalar(old) = &self.value {
+            self.value = ScalarOrArrayValue::Array(Arc::new(vec![old.clone(); len]));
+        }
+        if let ScalarOrArrayValue::Array(values) = &mut self.value {
+            Arc::make_mut(values)[row] = value;
+        }
+        if let Some(cache) = Arc::get_mut(&mut self.hash_cache) {
+            *cache = Mutex::new(None);
+        } else {
+            self.hash_cache = Arc::new(Mutex::new(None));
+        }
+    }
+
     pub fn new_scalar(value: T) -> Self {
         ScalarOrArray {
             value: ScalarOrArrayValue::Scalar(value),

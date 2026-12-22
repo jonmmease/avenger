@@ -1201,6 +1201,7 @@ struct Drawer<'a, 'r> {
 impl Drawer<'_, '_> {
     fn one(&self, mark: SceneMark) -> Vec<Drawn> {
         vec![Drawn {
+            paint_rows: crate::marks::PaintRows::All,
             mark,
             rows: self.rows.table.clone(),
         }]
@@ -1573,6 +1574,7 @@ impl Drawer<'_, '_> {
                 }
             }
             drawn.push(Drawn {
+                paint_rows: crate::marks::PaintRows::One(first),
                 mark: ScenePathMark {
                     name: format!("{}/{index}", rows.name),
                     len: 1,
@@ -1590,6 +1592,7 @@ impl Drawer<'_, '_> {
             let stroke_width = at(&width, first);
             if stroke_width > 0.0 && !x.is_empty() {
                 drawn.push(Drawn {
+                    paint_rows: crate::marks::PaintRows::One(first),
                     mark: SceneLineMark {
                         name: format!("{}/{index}/outline", rows.name),
                         len: x.len() as u32,

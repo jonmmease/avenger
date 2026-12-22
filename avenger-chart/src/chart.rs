@@ -472,7 +472,7 @@ fn node_is_interactive(node: &proto::Node) -> bool {
         Some(Node::Plot(plot)) => plot_is_interactive(plot),
         Some(Node::Concat(concat)) => concat.children.iter().any(child),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(child),
-        Some(Node::Layout(p)) => p.interactive || p.children.iter().any(child),
+        Some(Node::Layout(p)) => p.interactive() || p.children.iter().any(child),
         Some(Node::Text(_)) => false,
         Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,

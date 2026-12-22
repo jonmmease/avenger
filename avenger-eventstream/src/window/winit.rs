@@ -86,10 +86,7 @@ impl WindowEvent {
                         WinitElementState::Released => ElementState::Released,
                     },
                     key: match event.logical_key {
-                        WinitKey::Named(named) => match NamedKey::try_from(named) {
-                            Ok(key) => Key::Named(key),
-                            Err(_) => return None,
-                        },
+                        WinitKey::Named(named) => Key::Named(named_key(named)?),
                         WinitKey::Character(c) => {
                             Key::Character(c.as_str().chars().next().unwrap_or('\0'))
                         }
@@ -130,64 +127,59 @@ impl WindowEvent {
     }
 }
 
-impl TryFrom<WinitNamedKey> for NamedKey {
-    type Error = ();
+fn named_key(key: WinitNamedKey) -> Option<NamedKey> {
+    match key {
+        // Function keys
+        WinitNamedKey::F1 => Some(NamedKey::F1),
+        WinitNamedKey::F2 => Some(NamedKey::F2),
+        WinitNamedKey::F3 => Some(NamedKey::F3),
+        WinitNamedKey::F4 => Some(NamedKey::F4),
+        WinitNamedKey::F5 => Some(NamedKey::F5),
+        WinitNamedKey::F6 => Some(NamedKey::F6),
+        WinitNamedKey::F7 => Some(NamedKey::F7),
+        WinitNamedKey::F8 => Some(NamedKey::F8),
+        WinitNamedKey::F9 => Some(NamedKey::F9),
+        WinitNamedKey::F10 => Some(NamedKey::F10),
+        WinitNamedKey::F11 => Some(NamedKey::F11),
+        WinitNamedKey::F12 => Some(NamedKey::F12),
 
-    fn try_from(key: WinitNamedKey) -> Result<Self, Self::Error> {
-        match key {
-            // Function keys
-            WinitNamedKey::F1 => Ok(NamedKey::F1),
-            WinitNamedKey::F2 => Ok(NamedKey::F2),
-            WinitNamedKey::F3 => Ok(NamedKey::F3),
-            WinitNamedKey::F4 => Ok(NamedKey::F4),
-            WinitNamedKey::F5 => Ok(NamedKey::F5),
-            WinitNamedKey::F6 => Ok(NamedKey::F6),
-            WinitNamedKey::F7 => Ok(NamedKey::F7),
-            WinitNamedKey::F8 => Ok(NamedKey::F8),
-            WinitNamedKey::F9 => Ok(NamedKey::F9),
-            WinitNamedKey::F10 => Ok(NamedKey::F10),
-            WinitNamedKey::F11 => Ok(NamedKey::F11),
-            WinitNamedKey::F12 => Ok(NamedKey::F12),
+        // Navigation
+        WinitNamedKey::ArrowDown => Some(NamedKey::ArrowDown),
+        WinitNamedKey::ArrowLeft => Some(NamedKey::ArrowLeft),
+        WinitNamedKey::ArrowRight => Some(NamedKey::ArrowRight),
+        WinitNamedKey::ArrowUp => Some(NamedKey::ArrowUp),
+        WinitNamedKey::End => Some(NamedKey::End),
+        WinitNamedKey::Home => Some(NamedKey::Home),
+        WinitNamedKey::PageDown => Some(NamedKey::PageDown),
+        WinitNamedKey::PageUp => Some(NamedKey::PageUp),
 
-            // Navigation
-            WinitNamedKey::ArrowDown => Ok(NamedKey::ArrowDown),
-            WinitNamedKey::ArrowLeft => Ok(NamedKey::ArrowLeft),
-            WinitNamedKey::ArrowRight => Ok(NamedKey::ArrowRight),
-            WinitNamedKey::ArrowUp => Ok(NamedKey::ArrowUp),
-            WinitNamedKey::End => Ok(NamedKey::End),
-            WinitNamedKey::Home => Ok(NamedKey::Home),
-            WinitNamedKey::PageDown => Ok(NamedKey::PageDown),
-            WinitNamedKey::PageUp => Ok(NamedKey::PageUp),
+        // UI control
+        WinitNamedKey::Backspace => Some(NamedKey::Backspace),
+        WinitNamedKey::Delete => Some(NamedKey::Delete),
+        WinitNamedKey::Enter => Some(NamedKey::Enter),
+        WinitNamedKey::Escape => Some(NamedKey::Escape),
+        WinitNamedKey::Tab => Some(NamedKey::Tab),
+        WinitNamedKey::Space => Some(NamedKey::Space),
 
-            // UI control
-            WinitNamedKey::Backspace => Ok(NamedKey::Backspace),
-            WinitNamedKey::Delete => Ok(NamedKey::Delete),
-            WinitNamedKey::Enter => Ok(NamedKey::Enter),
-            WinitNamedKey::Escape => Ok(NamedKey::Escape),
-            WinitNamedKey::Tab => Ok(NamedKey::Tab),
-            WinitNamedKey::Space => Ok(NamedKey::Space),
+        // Modifiers
+        WinitNamedKey::Alt => Some(NamedKey::Alt),
+        WinitNamedKey::CapsLock => Some(NamedKey::CapsLock),
+        WinitNamedKey::Control => Some(NamedKey::Control),
+        WinitNamedKey::Shift => Some(NamedKey::Shift),
+        WinitNamedKey::Meta => Some(NamedKey::Super),
+        WinitNamedKey::Super => Some(NamedKey::Super),
 
-            // Modifiers
-            WinitNamedKey::Alt => Ok(NamedKey::Alt),
-            WinitNamedKey::CapsLock => Ok(NamedKey::CapsLock),
-            WinitNamedKey::Control => Ok(NamedKey::Control),
-            WinitNamedKey::Shift => Ok(NamedKey::Shift),
-            WinitNamedKey::Meta => Ok(NamedKey::Super),
-            WinitNamedKey::Super => Ok(NamedKey::Super),
+        // Media
+        WinitNamedKey::MediaPlayPause => Some(NamedKey::MediaPlayPause),
+        WinitNamedKey::MediaStop => Some(NamedKey::MediaStop),
+        WinitNamedKey::MediaTrackNext => Some(NamedKey::MediaTrackNext),
+        WinitNamedKey::MediaTrackPrevious => Some(NamedKey::MediaTrackPrevious),
 
-            // Media
-            WinitNamedKey::MediaPlayPause => Ok(NamedKey::MediaPlayPause),
-            WinitNamedKey::MediaStop => Ok(NamedKey::MediaStop),
-            WinitNamedKey::MediaTrackNext => Ok(NamedKey::MediaTrackNext),
-            WinitNamedKey::MediaTrackPrevious => Ok(NamedKey::MediaTrackPrevious),
+        // Volume
+        WinitNamedKey::AudioVolumeDown => Some(NamedKey::AudioVolumeDown),
+        WinitNamedKey::AudioVolumeMute => Some(NamedKey::AudioVolumeMute),
+        WinitNamedKey::AudioVolumeUp => Some(NamedKey::AudioVolumeUp),
 
-            // Volume
-            WinitNamedKey::AudioVolumeDown => Ok(NamedKey::AudioVolumeDown),
-            WinitNamedKey::AudioVolumeMute => Ok(NamedKey::AudioVolumeMute),
-            WinitNamedKey::AudioVolumeUp => Ok(NamedKey::AudioVolumeUp),
-
-            // Return Err for unhandled keys
-            _ => Err(()),
-        }
+        _ => None,
     }
 }

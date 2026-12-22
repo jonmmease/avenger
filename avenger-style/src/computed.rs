@@ -56,12 +56,17 @@ pub(crate) enum AutoPaint {
 /// The computed values of one node.
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
+    pub(crate) important: Vec<Property>,
     pub element: Element,
     pub(crate) values: Vec<Computed>,
     pub(crate) auto_paint: AutoPaint,
 }
 
 impl ComputedStyle {
+    /// Whether a declaration outranks an inline data encoding.
+    pub fn important(&self, p: Property) -> bool {
+        self.important.contains(&p)
+    }
     /// The computed value of `property`.
     pub fn get(&self, property: Property) -> &Computed {
         &self.values[property as usize]
@@ -197,6 +202,7 @@ impl StyleWarning {
 /// The computed values of every node of a tree, for one set of host inputs.
 #[derive(Clone, Debug)]
 pub struct ComputedStyles {
+    pub(crate) interaction: bool,
     /// The styles of the nodes, which siblings that selectors cannot tell apart share.
     pub(crate) styles: Vec<Arc<ComputedStyle>>,
     pub(crate) warnings: Vec<StyleWarning>,
@@ -208,6 +214,10 @@ pub struct ComputedStyles {
 }
 
 impl ComputedStyles {
+    /// Does this cascade need a live pointer or key state?
+    pub fn has_interactions(&self) -> bool {
+        self.interaction
+    }
     /// The paint of `fill` or `stroke` of `node` with `current` as its `currentColor`, such as the
     /// color of one row of a mark: a `color-mix()` or a relative color of `currentColor` resolves
     /// against `current` at the host inputs of these styles, and `auto` paints `current` where

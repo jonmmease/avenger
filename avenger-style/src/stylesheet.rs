@@ -556,6 +556,7 @@ struct RulePrelude {
     /// Whether the selectors match only nodes with keyboard focus, so the rule sets only the
     /// outline properties.
     focus: bool,
+    interaction: bool,
 }
 
 impl<'i> QualifiedRuleParser<'i> for RuleParser<'_, '_> {
@@ -650,8 +651,10 @@ fn selectors(
     };
     // The check reads the selectors with the parent in place of `&`, so a nested rule is checked
     // as the rule that it is.
+    let interaction = selector::interaction(&list).map_err(|problem| out.error(span, problem))?;
     let focus = selector::check_list(&list).map_err(|problem| out.error(span, problem))?;
     Ok(RulePrelude {
+        interaction,
         selectors: list,
         span,
         focus,
@@ -675,6 +678,7 @@ fn style_block(
         span: prelude.span,
         run: Vec::new(),
         focus: prelude.focus,
+        interaction: prelude.interaction,
         failed_at: None,
     };
     let results: Vec<_> = RuleBodyParser::new(input, &mut body).collect();
@@ -696,6 +700,7 @@ struct BodyParser<'o, 't> {
     run: Vec<Declaration>,
     /// Whether the rule's selectors end with `:focus-visible`.
     focus: bool,
+    interaction: bool,
     /// The offset of the last declaration that failed. The rule body parser then tries the same
     /// text as a nested rule, whose failure the declaration's diagnostic already reports.
     failed_at: Option<usize>,
@@ -737,6 +742,30 @@ impl<'i> DeclarationParser<'i> for BodyParser<'_, '_> {
                 self.failed_at = Some(start.position().byte_index());
                 ParseError::custom(reported)
             })?;
+        if self.interaction
+            && declarations.iter().any(|d| {
+                !matches!(
+                    d.name,
+                    Name::Property(
+                        Property::Fill
+                            | Property::Stroke
+                            | Property::Color
+                            | Property::Background
+                            | Property::Opacity
+                            | Property::FillOpacity
+                            | Property::StrokeOpacity
+                            | Property::BorderColor
+                            | Property::OutlineColor
+                    )
+                )
+            })
+        {
+            self.failed_at = Some(start.position().byte_index());
+            return Err(ParseError::custom(self.out.error(
+                self.span,
+                Problem::new("only paint properties may change with :hover or :active"),
+            )));
+        }
         self.run.extend(declarations);
         Ok(())
     }
@@ -824,6 +853,7 @@ impl<'i> AtRuleParser<'i> for BodyParser<'_, '_> {
             selectors: parent,
             span: self.span,
             focus: self.focus,
+            interaction: self.interaction,
         };
         let outer = Context {
             parent: None,

@@ -1265,12 +1265,33 @@ async fn layout_capture_follows_the_pressed_key_and_only_clicks_the_same_item() 
     };
     let (mut app, updates, _) = app(chart([1, 2])).await;
     updates.capture_events(true);
+    updates.send(avenger_chart_app::ChartUpdate::styles(cascade_with(
+        "layout#pick:active { background: red; }",
+    )));
     app.refresh().await;
     for (next, want) in [([2, 1], Some("1")), ([3, 4], None)] {
         send(&mut app, [moved([10., 10.]), mouse(ElementState::Pressed)]).await;
         let next = chart(next);
         updates.send(next.clone());
         refresh_until(&mut app, |app| app.state().chart() == &next).await;
+        let active = app
+            .scene(avenger_chart_app::CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                avenger_scenegraph::marks::mark::SceneMark::Rect(r)
+                    if r.fill.first()
+                        == Some(&avenger_color::ColorOrGradient::Color([1., 0., 0., 1.])) =>
+                {
+                    Some(r.name.as_str())
+                }
+                _ => None,
+            });
+        assert_eq!(active.is_some(), want.is_some());
+        if let Some(name) = active {
+            assert!(name.contains("children[1]"), "{name}");
+        }
         send(&mut app, [mouse(ElementState::Released)]).await;
         let rows = events(&mut app);
         let up = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
@@ -1665,4 +1686,345 @@ async fn a_hosted_button_clips_new_presses_without_changing_its_origin() {
             "{left} {rows:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_press_follows_the_key_while_hover_follows_the_pointer() {
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
+    let table = cars();
+    let build = |rows| {
+        Chart::builder(Plot::cartesian([points(rows)]))
+            .build()
+            .unwrap()
+    };
+    let (mut a, updates, _) = app(build(table.clone())).await;
+    updates.capture_events(true);
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark { fill: black; } mark:hover { fill: red; } mark:active { fill: blue; }",
+    )));
+    a.refresh().await;
+    let colors = |a: &AvengerApp<ChartAppState>| {
+        let scene = a.scene(CHART_SCENE).unwrap();
+        let mark = scene
+            .marks
+            .iter()
+            .flat_map(|m| m.children())
+            .find_map(|m| match m {
+                SceneMark::Symbol(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        mark.fill.as_vec(mark.len as usize, None)
+    };
+    let red = Color([1., 0., 0., 1.]);
+    let blue = Color([0., 0., 1., 1.]);
+    let black = Color([0., 0., 0., 1.]);
+    let p = car(&a, 0, &table, 2);
+    let q = car(&a, 0, &table, 4);
+    send(&mut a, [moved(p)]).await;
+    assert_eq!(colors(&a)[2], red);
+    assert_eq!(colors(&a)[4], black);
+    assert!(a
+        .update(&moved(p), avenger_common::time::Instant::now())
+        .await
+        .scenes
+        .is_empty());
+    send(&mut a, [mouse(Pressed), moved(q)]).await;
+    assert_eq!(colors(&a)[2], blue);
+    assert_eq!(colors(&a)[4], red);
+    assert!(events(&mut a).iter().any(|r| r.ty == types::MOUSE_DOWN
+        && r.mark_id.as_deref() == Some("points")
+        && r.instance == Some(2)));
+    let reversed = arrow::compute::take_record_batch(
+        &table,
+        &arrow::array::UInt32Array::from_iter_values((0..24).rev()),
+    )
+    .unwrap();
+    let next = build(reversed);
+    updates.send(next.clone());
+    refresh_until(&mut a, |a| a.state().chart() == &next).await;
+    assert_eq!(colors(&a)[21], blue);
+    assert_eq!(colors(&a)[19], red);
+    events(&mut a);
+    a.state_mut().set_style_pointer(None);
+    a.refresh().await;
+    assert_eq!(colors(&a)[21], blue);
+    assert_eq!(colors(&a)[19], black);
+    // Repeated off-canvas scroll updates do not trigger further repaints.
+    a.state_mut().set_style_pointer(None);
+    assert!(a.refresh().await.scenes.is_empty());
+    assert!(
+        events(&mut a).is_empty(),
+        "scroll must not synthesize an SQL move"
+    );
+    let disabled = Chart::builder(Plot::cartesian([points(table).interactive(false)]))
+        .build()
+        .unwrap();
+    updates.send(disabled.clone());
+    refresh_until(&mut a, |a| a.state().chart() == &disabled).await;
+    assert_eq!(colors(&a), vec![black; 24]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_hover_preserves_variant_opacity_and_restores_the_previous_row() {
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    let data = RecordBatch::try_from_iter([
+        (
+            "name",
+            Arc::new(StringArray::from(vec![Some("A"), None])) as ArrayRef,
+        ),
+        (
+            "n",
+            Arc::new(Float64Array::from(vec![10., 10.])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let bars = CartesianLayer::bar(data, BarMark::builder().x("name").y("n"));
+    let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark { stroke: none; stroke-width: 8px; }
+         mark > null { opacity: 0.25; color: black; }
+         mark:hover > null { color: red; }
+         mark:hover { stroke: blue; }",
+    )));
+    a.refresh().await;
+    let paint = |a: &AvengerApp<ChartAppState>| {
+        a.scene(CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .flat_map(|m| m.children())
+            .find_map(|m| match m {
+                SceneMark::Rect(r) if r.len == 2 => Some((
+                    r.fill.as_vec(2, None)[1].clone(),
+                    r.stroke.as_vec(2, None)[1].clone(),
+                    r.stroke_width.as_vec(2, None)[1],
+                )),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let [x, y, w, h] = a.state().plots()[0].rect;
+    let rest = paint(&a);
+    assert_eq!(rest.0, Color([0., 0., 0., 0.25]));
+    send(&mut a, [moved([x + 0.75 * w, y + 0.5 * h])]).await;
+    assert_eq!(
+        paint(&a),
+        (Color([1., 0., 0., 0.25]), Color([0., 0., 1., 0.25]), 8.)
+    );
+    send(&mut a, [moved([x + 0.25 * w, y + 0.5 * h])]).await;
+    assert_eq!(paint(&a), rest);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_passive_layout_can_highlight_without_a_dispatch_target() {
+    use avenger_chart::proto::{Focus, Layout, Scope, ScopeKind};
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
+    let chart = Chart::builder(Layout::builder().padding(22.))
+        .build()
+        .unwrap()
+        .with_instance_scope(
+            ScopeKind::Component,
+            &Scope {
+                id: "button".into(),
+                focus: Focus::Ring as i32,
+                activation_keys: vec!["Space".into()],
+                ..Default::default()
+            },
+        );
+    let (mut a, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    updates.send(ChartUpdate::styles(cascade_with(
+        "layout:hover { background: red; } component:active > layout { background: blue; }",
+    )));
+    a.refresh().await;
+    let fill = |a: &AvengerApp<ChartAppState>| {
+        a.scene(CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .find_map(|m| match m {
+                SceneMark::Rect(r) if r.name.ends_with(".layout/item") => r.fill.first().cloned(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let red = Color([1., 0., 0., 1.]);
+    let blue = Color([0., 0., 1., 1.]);
+    let space = |state| key(Key::Named(NamedKey::Space), state);
+    send(&mut a, [moved([12., 12.])]).await;
+    assert_eq!(fill(&a), red);
+    send(&mut a, [mouse(Pressed)]).await;
+    assert_eq!(fill(&a), blue);
+    assert!(events(&mut a)
+        .iter()
+        .find(|r| r.ty == types::MOUSE_DOWN)
+        .expect("the press still reaches the event stream")
+        .mark_id
+        .is_none());
+    send(&mut a, [space(Pressed), WindowEvent::MouseCancel]).await;
+    assert_eq!(fill(&a), blue, "pointer cancellation leaves Space held");
+    send(&mut a, [space(Released)]).await;
+    assert_eq!(fill(&a), red);
+    send(&mut a, [mouse(Pressed), space(Pressed), mouse(Released)]).await;
+    assert_eq!(fill(&a), blue);
+    send(&mut a, [key(Key::Named(NamedKey::Escape), Pressed)]).await;
+    assert_eq!(fill(&a), red);
+    send(
+        &mut a,
+        [
+            space(Released),
+            space(Pressed),
+            key(Key::Named(NamedKey::Tab), Pressed),
+        ],
+    )
+    .await;
+    assert_eq!(fill(&a), red);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_paint_respects_inline_values_and_does_not_change_clicks() {
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
+    let layer = |id: &str| {
+        CartesianLayer::symbol(
+            cars().slice(0, 1),
+            SymbolMark::builder()
+                .x(Encoding::direct_value(0.5))
+                .y(Encoding::direct_value(0.5))
+                .fill(Encoding::direct_value("#ffffff"))
+                .size(Encoding::direct_value(900.)),
+        )
+        .id(id)
+    };
+    let chart = Chart::builder(Plot::cartesian([
+        layer("button"),
+        layer("decoration").interactive(false),
+    ]))
+    .build()
+    .unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark:hover { fill: red; } mark:active { fill: transparent !important; }",
+    )));
+    a.refresh().await;
+    let colors = |a: &AvengerApp<ChartAppState>| {
+        a.scene(CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .flat_map(|m| m.children())
+            .filter_map(|m| match m {
+                SceneMark::Symbol(s) => s.fill.first().cloned(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let white = Color([1.; 4]);
+    let p = center(&a, 0);
+    send(&mut a, [moved(p)]).await;
+    assert_eq!(colors(&a), vec![white.clone(); 2]);
+    send(&mut a, [mouse(Pressed)]).await;
+    assert_eq!(colors(&a), [Color([0.; 4]), white.clone()]);
+    send(&mut a, [mouse(Released)]).await;
+    assert_eq!(colors(&a), vec![white; 2]);
+    let rows = events(&mut a);
+    assert_eq!(rows.last().unwrap().ty, types::CLICK);
+    assert!(rows
+        .iter()
+        .all(|row| row.mark_id.as_deref() == Some("button")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_hover_paints_one_whole_line_and_restores_its_scaled_color() {
+    use avenger_chart_app::{ChartUpdate, CHART_SCENE};
+    use avenger_color::ColorOrGradient::Color;
+    use avenger_scenegraph::marks::mark::SceneMark;
+    use ElementState::*;
+    let table = cars();
+    let build = |rows: RecordBatch| {
+        let lines = CartesianLayer::line(
+            rows,
+            LineMark::builder().x("weight").y("mpg").color("origin"),
+        )
+        .keys(["origin"]);
+        Chart::builder(Plot::cartesian([lines])).build().unwrap()
+    };
+    let (mut a, updates, _) = app(build(table.clone())).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark:hover { stroke: red; } mark:active { stroke: blue; }",
+    )));
+    a.refresh().await;
+    let colors = |a: &AvengerApp<ChartAppState>| {
+        a.scene(CHART_SCENE)
+            .unwrap()
+            .marks
+            .iter()
+            .flat_map(|m| m.children())
+            .filter_map(|m| match m {
+                SceneMark::Line(line) => Some(line.stroke.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let start = colors(&a);
+    assert!(start.len() > 1);
+    for row in [2, 10, 20] {
+        let p = car(&a, 0, &table, row);
+        send(&mut a, [moved(p)]).await;
+        let after = colors(&a);
+        assert_eq!(
+            after
+                .iter()
+                .filter(|c| **c == Color([1., 0., 0., 1.]))
+                .count(),
+            1
+        );
+        assert_eq!(after.iter().zip(&start).filter(|(a, b)| a != b).count(), 1);
+    }
+    // Pressing a keyed series retains :active even when rows reorder across an update.
+    let p = car(&a, 0, &table, 2);
+    send(&mut a, [moved(p), mouse(Pressed), WindowEvent::CursorLeft]).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        1
+    );
+    let reversed = arrow::compute::take_record_batch(
+        &table,
+        &arrow::array::UInt32Array::from_iter_values((0..table.num_rows() as u32).rev()),
+    )
+    .unwrap();
+    let next = build(reversed);
+    updates.send(next.clone());
+    refresh_until(&mut a, |a| a.state().chart() == &next).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        1
+    );
+    send(&mut a, [mouse(Released)]).await;
+    assert_eq!(
+        colors(&a)
+            .iter()
+            .filter(|c| **c == Color([0., 0., 1., 1.]))
+            .count(),
+        0
+    );
 }

@@ -331,3 +331,17 @@ pub fn frame(events: &[Event]) -> RecordBatch {
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }
+
+/// Canonical event names for held-key feedback. Escape cancels, Tab traverses.
+pub fn activation_key(name: &str) -> bool {
+    use avenger_keys::NamedKey;
+    match name.parse::<NamedKey>() {
+        Ok(NamedKey::Escape | NamedKey::Tab) => false,
+        Ok(_) => true,
+        Err(_) => {
+            name.chars().count() == 1
+                && !name.trim().is_empty()
+                && !name.chars().any(char::is_control)
+        }
+    }
+}

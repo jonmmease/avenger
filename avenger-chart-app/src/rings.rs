@@ -107,11 +107,17 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
     else {
         return Vec::new();
     };
+    let paint = |mut ring: FocusRing| {
+        if let Some(c) = state.interaction.outline(id) {
+            ring.color = c;
+        }
+        ring
+    };
     // Components own box rings. Only tools need the layer lookup below.
     let mut boxes = crate::focus::boxes(state, id).peekable();
     if boxes.peek().is_some() {
         return boxes
-            .filter_map(|b| b.ring.map(|ring| (b.rect, ring, b.clip)))
+            .filter_map(|b| b.ring.map(|ring| (b.rect, paint(ring), b.clip)))
             .collect();
     }
     state
@@ -124,7 +130,7 @@ fn rings(state: &ChartAppState) -> Vec<Ring> {
                 .iter()
                 .find(|tool| &tool.owner == id)?
                 .ring?;
-            Some((plot.rect, ring, plot.clip))
+            Some((plot.rect, paint(ring), plot.clip))
         })
         .collect()
 }

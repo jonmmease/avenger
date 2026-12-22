@@ -217,7 +217,7 @@ fn the_first_conditional_value_that_selects_a_row_wins() {
             vec![true, true, false, false],
         ],
     )]);
-    let values = rows.colors(Channel::Color).unwrap().unwrap();
+    let (values, _) = rows.paint().unwrap();
     let [red, blue, gray] = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], {
         let gray = 128.0 / 255.0;
         [gray, gray, gray, 1.0]

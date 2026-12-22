@@ -1673,6 +1673,24 @@ FROM one_row |> SELECT widgets.counter() AS chart";
     );
 }
 
+#[test]
+fn activation_keys_are_declared_on_the_focus_owner() {
+    for option in [
+        "activation_keys = ['Space']",
+        "focusable = TRUE, activation_keys = ['Escape']",
+        "focusable = TRUE, activation_keys = ['Space', 'Space']",
+        "focusable = TRUE, activation_keys = 'Space'",
+    ] {
+        let sql = key_counter(&format!("OPTIONS ({option})"));
+        assert!(
+            pass::errors(&sql)
+                .iter()
+                .any(|(error, _)| error.contains("activation_keys")),
+            "{sql}"
+        );
+    }
+}
+
 fn key_counter(options: &str) -> String {
     format!(
         "CREATE COMPONENT key_counter(OUT presses INT64) {options}

@@ -97,6 +97,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         tools::write_moved(state, None);
         state.report(ChartChange::default());
         if !scenes.requested(CHART_SCENE) {
+            state.interaction.paint(scenes, state.keyboard.as_ref());
             return Ok(());
         }
         let [width, height] = scenes.size();
@@ -112,6 +113,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
             Err(error @ EvalError::InvalidLayout(_)) => {
                 // Keep the chart and its data, but never dispatch into a previous
                 // breakpoint while the current layout is invalid.
+                state.interaction = Default::default();
                 state.plots.clear();
                 state.boxes.clear();
                 state.reconcile_controls(Vec::new(), scenes.time());
@@ -148,7 +150,14 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 scene: evaluated.scene,
                 data: evaluated.data,
             },
-        )
+        )?;
+        state.interaction.install(evaluated.interaction, scenes);
+        state.interaction.paint(scenes, state.keyboard.as_ref());
+        Ok(())
+    }
+
+    fn needs_paint(&self, state: &ChartAppState) -> bool {
+        state.interaction.dirty || state.interaction.recheck
     }
 
     fn advance(&self, state: &mut ChartAppState, instant: avenger_common::time::Instant) {

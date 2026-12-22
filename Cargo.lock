@@ -685,6 +685,7 @@ name = "avenger-chart"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "avenger-keys",
  "prost",
  "prost-build",
  "prost-types",
@@ -1012,6 +1013,7 @@ dependencies = [
  "async-trait",
  "avenger-common",
  "avenger-geometry",
+ "avenger-keys",
  "avenger-scenegraph",
  "avenger-typst-label",
  "futures",
@@ -1259,6 +1261,13 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "avenger-keys"
+version = "0.1.0"
+dependencies = [
+ "strum",
 ]
 
 [[package]]

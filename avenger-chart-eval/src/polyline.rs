@@ -121,6 +121,7 @@ pub(crate) fn series_lines(
                 ..Default::default()
             };
             Ok(Drawn {
+                paint_rows: crate::marks::PaintRows::One(first),
                 mark: mark.into(),
                 rows: rows.rows(&polyline.rows)?,
             })
@@ -156,6 +157,7 @@ pub(crate) fn series_trails(
                 ..Default::default()
             };
             Ok(Drawn {
+                paint_rows: crate::marks::PaintRows::One(first),
                 mark: mark.into(),
                 rows: rows.rows(&polyline.rows)?,
             })
@@ -191,6 +193,7 @@ pub(crate) fn rule_lines(
                 ..Default::default()
             };
             Ok(Drawn {
+                paint_rows: crate::marks::PaintRows::One(row),
                 mark: mark.into(),
                 rows: rows.rows(&polyline.rows)?,
             })

@@ -103,15 +103,36 @@ fn a_component_and_tool_hold_the_marks_and_parts_of_their_instances() {
 }
 
 #[test]
-fn interaction_pseudo_classes_other_than_focus_visible_are_errors() {
-    let hover = error(
-        "mark:hover { opacity: 1; }",
-        "`:hover` is not supported; the only interaction pseudo-class is :focus-visible",
-    );
-    assert_eq!(
-        hover.help.as_deref(),
-        Some("style the marks of a selection with a selection condition")
-    );
+fn interaction_rules_are_limited_to_paint() {
+    for sel in [
+        "mark:hover",
+        "layout:active > mark",
+        "component:is(:hover,:active) mark",
+        "mark:not(:hover)",
+    ] {
+        assert!(parse(&format!("{sel} {{ fill: red }}")).1.is_empty());
+    }
+    for decl in [
+        "width: 10px",
+        "border: 1px solid red",
+        "--x: red",
+        "padding: var(--p)",
+    ] {
+        error(
+            &format!("layout:hover {{ {decl} }}"),
+            "only paint properties may change with :hover or :active",
+        );
+    }
+    for sel in [
+        "mark:hover + mark",
+        "layout:has(mark:hover)",
+        "layout:hover :is(mark ~ mark)",
+    ] {
+        error(
+            &format!("{sel} {{ fill: red }}"),
+            "interaction selectors cannot use siblings, :has() or positional selector lists",
+        );
+    }
     let focus = error(
         "widget:focus { outline: 2 solid; }",
         "`:focus` is not supported",

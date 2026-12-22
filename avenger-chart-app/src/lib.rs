@@ -26,6 +26,7 @@
 mod app;
 mod events;
 mod focus;
+mod interaction;
 mod rings;
 mod scene;
 mod selections;

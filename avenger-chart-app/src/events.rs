@@ -223,6 +223,9 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
         let on_widget =
             widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
+        state
+            .interaction
+            .input(&input.event, tree, on_widget, before);
         let capture = &mut state.capture;
         let mut ime = false;
         match &input.event {
@@ -417,6 +420,7 @@ pub(crate) fn move_focus(
         return;
     }
     state.capture.disarm();
+    state.interaction.blur();
     let instance = |focus: &Option<KeyboardFocus>| match focus {
         Some(KeyboardFocus::Instance(id)) => Some(id.clone()),
         _ => None,
@@ -794,9 +798,9 @@ fn button_name(button: MouseButton) -> &'static str {
 }
 
 /// The name of a named key, as `Enter` and `ArrowLeft`, and the character of another.
-fn key_name(key: Key) -> String {
+pub(super) fn key_name(key: Key) -> String {
     match key {
-        Key::Named(named) => format!("{named:?}"),
+        Key::Named(named) => named.to_string(),
         Key::Character(character) => character.to_string(),
     }
 }
