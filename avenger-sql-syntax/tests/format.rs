@@ -441,3 +441,24 @@ CREATE TABLE FUNCTION integrate_pos(
     assert!(parsed.ok(), "{:?}", parsed.diagnostics());
     assert_eq!(format(sql, Role::Script), sql);
 }
+
+#[test]
+fn struct_expand_except_and_field_projection_format_unchanged() {
+    let sql = "\
+CREATE TYPE RockBody AS STRUCT<Body.*, angle FLOAT64>;
+CREATE TYPE Point3D AS STRUCT<Body.* EXCEPT (r), z FLOAT64>;
+CREATE TYPE JustPos AS STRUCT<Body.x, Body.y, z FLOAT64>;
+CREATE TYPE Circle<T> AS STRUCT<Vec2<T>.*, r T>;
+CREATE TYPE Renamed<T> AS STRUCT<px Vec2<T>.x, py Vec2<T>.y>;
+CREATE TABLE FUNCTION step(
+    src ANY TABLE,
+    pos COLUMN<STRUCT<Body.* EXCEPT (r), ...>> OF src DEFAULT pos,
+) AS (
+    FROM src
+    |> SET COLUMN(pos).x = pos.x + 1
+);
+";
+    let parsed = avenger_sql_syntax::parse(sql);
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics());
+    assert_eq!(format(sql, Role::Script), sql);
+}

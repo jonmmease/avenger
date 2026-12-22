@@ -2091,7 +2091,24 @@ such as `ARRAY<Vec2>[{ x: 3, y: 4 }]`, or the operand of a cast to a struct. In 
 or assignment, name the constructor explicitly.
 
 A type alias can stand anywhere its expansion can, including in a table schema, a generic
-bound or the right side of a type test. A parameter declared `p Vec2` accepts a
+bound or the right side of a type test. Inside `STRUCT<...>`, `Alias.*` expands all fields
+of a struct type alias, `Alias.* EXCEPT (a, b)` expands all fields except those listed, and
+`Alias.field` (or `Alias.nested.field`) projects a single field's type (and inherits the
+field's name when unnamed inside `STRUCT<...>`). All three compose with open struct bounds
+such as `STRUCT<Body.* EXCEPT (r), ...>`.
+
+```sql
+CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+CREATE TYPE Body AS STRUCT<Vec2.*, r FLOAT64>;
+CREATE TYPE Point3D AS STRUCT<Body.* EXCEPT (r), z FLOAT64>;
+CREATE TYPE OnlyX AS STRUCT<Body.x, label STRING>;
+
+FROM one_row |> SELECT
+    NEW Point3D { x: 1.0, y: 2.0, z: 3.0 } AS p,
+    NEW OnlyX { x: 4.0, label: 'ok' } AS ox;
+```
+
+A parameter declared `p Vec2` accepts a
 struct with integer coordinates by ordinary coercion. A bound `T: Vec2 | Vec3` can widen
 integer coordinates to the matching shape. Use `NEW Vec2` to supply the type explicitly. `T IS Vec2` also matches a separately named alias of the same
 shape. Field names match without regard to case and field order matters. Two equivalent

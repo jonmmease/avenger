@@ -76,6 +76,27 @@ impl TypeScope {
         check_constructor(syntax, &names, &ty)?;
         Ok(ty)
     }
+
+    pub(super) fn resolve_struct_expr(
+        &self,
+        aliases: &Resolver<'_>,
+        structure: &ast::StructExpr,
+    ) -> Result<Vec<(String, Ty)>, TypeError> {
+        let names = self.0.keys().collect::<Vec<_>>();
+        let at = structure.range();
+        let (ty, checks) =
+            aliases.struct_entries_pattern(structure.struct_entries(), at, &names)?;
+        let lookup = |key: &str| self.0.get(key).and_then(Option::as_ref);
+        let mut discarded = MAX_TYPE_NODES;
+        for check in checks {
+            instantiate(&check, &lookup, &mut discarded, 0, at)?;
+        }
+        let mut left = MAX_TYPE_NODES;
+        match instantiate(&ty, &lookup, &mut left, 0, at)? {
+            Ty::Struct(fields) => Ok(fields),
+            _ => unreachable!("struct_entries_pattern always returns Ty::Struct"),
+        }
+    }
 }
 
 // Check a substitution before cloning the inserted type. All occurrences

@@ -1779,3 +1779,31 @@ fn argument_title_completes_only_the_enclosing_formals() {
         assert!(item(&choices, name).is_some());
     }
 }
+
+#[test]
+fn struct_expand_aliases_complete_expanded_constructor_fields() {
+    let header = "
+        CREATE TYPE Body AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+        CREATE TYPE RockBody AS STRUCT<Body.*, angle FLOAT64>;
+        CREATE TYPE Point3D AS STRUCT<Body.* EXCEPT (r), z FLOAT64>;
+    ";
+    let (items, _) = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW RockBody {{ $0"
+    ));
+    assert_eq!(
+        labels(&items, CompletionKind::Field),
+        ["angle", "r", "x", "y"]
+    );
+    let (items, _) = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Point3D {{ $0"
+    ));
+    assert_eq!(labels(&items, CompletionKind::Field), ["x", "y", "z"]);
+    let (items, _) = complete(&format!(
+        "{header} FROM one_row |> SELECT STRUCT<Body.* EXCEPT (r), z FLOAT64> {{ $0"
+    ));
+    assert_eq!(labels(&items, CompletionKind::Field), ["x", "y", "z"]);
+    let (items, _) = complete(&format!(
+        "{header} FROM one_row |> SELECT STRUCT<Body.x, z FLOAT64> {{ $0"
+    ));
+    assert_eq!(labels(&items, CompletionKind::Field), ["x", "z"]);
+}
