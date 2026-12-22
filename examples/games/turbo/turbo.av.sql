@@ -69,6 +69,7 @@ DECLARE stage_up BOOL DEFAULT FALSE;
 DECLARE hit_car BOOL DEFAULT FALSE;
 DECLARE near_miss_count INT64 DEFAULT 0;
 DECLARE spawn_ok BOOL DEFAULT FALSE;
+DECLARE sun_x FLOAT64 DEFAULT 196.0;
 DECLARE pal STRUCT<name STRING, sky_top STRING, sky_mid STRING, sky_bot STRING, sun STRING, mtn STRING, grass STRING, road STRING, edge STRING, lane STRING, prop_fill STRING, prop_hi STRING> DEFAULT STRUCT(
     'DAYLIGHT',
     '#1d4ed8',
@@ -763,6 +764,7 @@ OPTIONS (every = 'frame') AS (
 );
 
 -- Resolve active stage palette once per frame (eliminates 5 redundant joins inside stage).
+SET sun_x = 240.0 - 44.0 - road.curve * 18.0 OPTIONS (every = 'frame');
 SET pal = (
     FROM stage_palettes
     |> WHERE idx = mod(game.stage - 1, 4)
@@ -782,25 +784,443 @@ SET pal = (
 ) OPTIONS (every = 'frame');
 
 -- ============================================================================
--- 6. Pure Focusable View (MVI)
+-- 5e. ECS Render-Prep Tables (Precompiled Plans — Keeps Pure View Flat & 120 fps)
+-- ============================================================================
+
+-- Horizon mountain ridge + seamless curved asphalt + shoulder edge lines + true 1/z gliding lane dashes.
+CREATE TABLE road_polys (poly_id INT64, geom GEOMETRY, fill STRING, op FLOAT64)
+OPTIONS (every = 'frame') AS (
+    FROM (
+        FROM mountain_poly AS m
+        |> EXTEND (road.mountain_x - floor(road.mountain_x / 160.0) * 160.0) - 80.0 AS mx
+        |> SELECT
+            -1 AS poly_id,
+            st_translate(m.geom, mx, 0.0) AS geom,
+            pal.mtn AS fill,
+            1.0 AS op,
+        |> UNION ALL (
+            FROM road_ring_steps AS s
+            |> CROSS JOIN UNNEST([0, 1, 2]) AS poly_id
+            |> EXTEND
+                240.0 + road.curve * pow(1.0 - s.e, 2.0) * 112.0 - player.x * s.e * 28.0 AS cx,
+                s.hw * (1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08) AS hw_fov,
+            |> EXTEND
+                CASE poly_id
+                    WHEN 0 THEN cx + s.side * hw_fov
+                    WHEN 1 THEN cx - hw_fov + if(s.side = -1, -s.ew, 0.4)
+                    ELSE cx + hw_fov + if(s.side = -1, -0.4, s.ew)
+                END AS px,
+                if(poly_id = 0, pal.road, pal.edge) AS fill,
+                if(poly_id = 0, 1.0, 0.85) AS op,
+            |> AGGREGATE st_makeline_agg(st_point(px, s.y) ORDER BY s.step) AS ring
+               GROUP BY poly_id, fill, op
+            |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
+           )
+        |> UNION ALL (
+            FROM UNNEST([0, 1, 2, 3, 4, 5, 6]) AS i
+            |> CROSS JOIN UNNEST([-0.34, 0.34]) AS lane_off
+            |> EXTEND
+                (CAST(i AS FLOAT64) / 7.0) - (road.dist / 130.0 - floor(road.dist / 130.0)) AS u,
+            |> EXTEND u - floor(u) AS z_front
+            |> EXTEND least(z_front + 0.056, 1.0) AS z_back
+            |> EXTEND
+                (1.0 - z_back) / (1.0 + z_back * 5.5) AS e0,
+                (1.0 - z_front) / (1.0 + z_front * 5.5) AS e1,
+                1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08 AS fov,
+            |> WHERE e1 > 0.015
+            |> EXTEND
+                horizon_y + e0 * (field_height - horizon_y) AS y0,
+                horizon_y + e1 * (field_height - horizon_y) AS y1,
+                240.0 + road.curve * pow(1.0 - e0, 2.0) * 112.0 - player.x * e0 * 28.0 AS cx0,
+                240.0 + road.curve * pow(1.0 - e1, 2.0) * 112.0 - player.x * e1 * 28.0 AS cx1,
+                (22.0 + e0 * 190.0) * fov AS hw0,
+                (22.0 + e1 * 190.0) * fov AS hw1,
+                0.9 + e0 * 3.8 AS lw0,
+                0.9 + e1 * 3.8 AS lw1,
+            |> CROSS JOIN UNNEST([0, 1, 2, 3, 4]) AS step
+            |> EXTEND
+                CASE step
+                    WHEN 0 THEN cx0 + lane_off * hw0 - lw0 * 0.5
+                    WHEN 1 THEN cx0 + lane_off * hw0 + lw0 * 0.5
+                    WHEN 2 THEN cx1 + lane_off * hw1 + lw1 * 0.5
+                    WHEN 3 THEN cx1 + lane_off * hw1 - lw1 * 0.5
+                    ELSE cx0 + lane_off * hw0 - lw0 * 0.5
+                END AS px,
+                if(step IN (2, 3), y1, y0) AS py,
+                10 + i * 2 + if(lane_off > 0.0, 1, 0) AS poly_id,
+                pal.lane AS fill,
+                least(e1 * 5.5, 0.80) AS op,
+            |> AGGREGATE st_makeline_agg(st_point(px, py) ORDER BY step) AS ring
+               GROUP BY poly_id, fill, op
+            |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
+           )
+    ) AS rp
+    |> ORDER BY rp.poly_id
+    |> SELECT rp.poly_id, rp.geom, rp.fill, rp.op
+);
+
+-- Subtle stage-matched roadside silhouettes + peripheral ground tufts + speed-reactive edge streaks.
+CREATE TABLE scene_props (
+    x FLOAT64,
+    y FLOAT64,
+    w FLOAT64,
+    h FLOAT64,
+    fill STRING,
+    op FLOAT64,
+    z_ord FLOAT64,
+)
+OPTIONS (every = 'frame') AS (
+    FROM (
+        FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
+        |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
+        |> EXTEND
+            (CAST(i AS FLOAT64) / 6.0) - (road.dist / 155.0 - floor(road.dist / 155.0)) AS u,
+        |> EXTEND u - floor(u) AS z
+        |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
+        |> WHERE e > 0.015
+        |> EXTEND
+            240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+            22.0 + e * 190.0 AS rhw,
+            horizon_y + e * (field_height - horizon_y) AS sy,
+            4.0 + e * 18.0 AS pw,
+            10.0 + e * 44.0 AS ph,
+        |> SELECT
+            rcx + side * (rhw + 18.0 + e * 56.0) - pw / 2.0 AS x,
+            sy - ph AS y,
+            pw AS w,
+            ph AS h,
+            pal.prop_fill AS fill,
+            least(e * 4.5, 0.78) AS op,
+            z AS z_ord,
+        |> UNION ALL (
+            FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
+            |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
+            |> EXTEND
+                (CAST(i AS FLOAT64) / 6.0 + 0.08)
+                    - (road.dist / 115.0 - floor(road.dist / 115.0)) AS u,
+            |> EXTEND u - floor(u) AS z
+            |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
+            |> WHERE e > 0.02
+            |> EXTEND
+                240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
+                22.0 + e * 190.0 AS rhw,
+                horizon_y + e * (field_height - horizon_y) AS sy,
+                3.0 + e * 12.0 AS tw,
+                1.5 + e * 5.0 AS th,
+            |> SELECT
+                rcx + side * (rhw + 36.0 + e * 115.0) - tw / 2.0 AS x,
+                sy - th AS y,
+                tw AS w,
+                th AS h,
+                pal.prop_hi AS fill,
+                least(e * 3.5, 0.38) AS op,
+                z AS z_ord,
+           )
+        |> UNION ALL (
+            FROM UNNEST([0, 1, 2]) AS i
+            |> CROSS JOIN UNNEST([0, 1]) AS side
+            |> WHERE player.speed > 175.0
+            |> EXTEND
+                (CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0))
+                    - floor(CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0)) AS p,
+                least((player.speed - 175.0) / 140.0, 1.0) AS intensity,
+            |> SELECT
+                if(side = 0, 10.0 + i * 7.0, field_width - 14.0 - i * 7.0) AS x,
+                horizon_y + p * (field_height - horizon_y - 40.0) AS y,
+                2.0 AS w,
+                22.0 + p * 38.0 AS h,
+                if(player.boost_t > 0.0, '#bae6fd', '#f8fafc') AS fill,
+                intensity * if(player.boost_t > 0.0, 0.42, 0.24) AS op,
+                0.0 AS z_ord,
+           )
+    ) AS pr
+    |> ORDER BY pr.z_ord DESC
+    |> SELECT pr.x, pr.y, pr.w, pr.h, pr.fill, pr.op, pr.z_ord
+);
+
+-- Depth-sorted traffic cars + player sports car + particles + nitro bar + overlay card.
+CREATE TABLE scene_entities (
+    x FLOAT64,
+    y FLOAT64,
+    w FLOAT64,
+    h FLOAT64,
+    fill STRING,
+    hi STRING,
+    op FLOAT64,
+    hi_op FLOAT64,
+    z_ord FLOAT64,
+)
+OPTIONS (every = 'frame') AS (
+    FROM (
+        FROM traffic AS c
+        |> WHERE c.z > 0.02 AND c.z <= 1.0
+        |> EXTEND
+            (1.0 - c.z) / (1.0 + c.z * 5.5) AS e,
+            if(c.kind = 'truck', 58.0, 44.0) AS bw,
+            if(c.kind = 'truck', 44.0, 26.0) AS bh,
+        |> EXTEND
+            240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS road_cx,
+            22.0 + e * 190.0 AS road_hw,
+            horizon_y + e * (field_height - horizon_y) AS sy,
+            0.18 + e * 0.92 AS sc,
+        |> EXTEND
+            road_cx + c.lane_x * road_hw * 0.72 AS sx,
+            bw * sc AS w,
+            bh * sc AS h,
+            least(e * 6.0, 1.0) AS op,
+        |> SELECT
+            sx - w / 2.0 AS x,
+            sy - h AS y,
+            w AS w,
+            h AS h,
+            c.fill AS fill,
+            c.hi AS hi,
+            op AS op,
+            op * 0.55 AS hi_op,
+            c.z AS z_ord,
+        |> UNION ALL (
+            FROM one_row
+            |> EXTEND
+                sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib,
+                if(
+                    player.safe_t > 0.0 AND mod(CAST(floor(clock * 14.0) AS INT64), 2) = 0,
+                    0.52,
+                    1.0,
+                ) AS op,
+            |> SELECT
+                240.0 + player.x * 165.0 - 27.0 AS x,
+                player_y - 12.0 + vib AS y,
+                54.0 AS w,
+                20.0 AS h,
+                if(game.hit_flash > 0.0, '#fef08a', '#ef4444') AS fill,
+                '#fecaca' AS hi,
+                op AS op,
+                op * 0.55 AS hi_op,
+                0.02 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM one_row
+            |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
+            |> SELECT
+                240.0 + player.x * 165.0 - 17.0 + player.steer * 3.0 AS x,
+                player_y - 21.0 + vib AS y,
+                34.0 AS w,
+                12.0 AS h,
+                '#1e293b' AS fill,
+                '#94a3b8' AS hi,
+                1.0 AS op,
+                0.55 AS hi_op,
+                0.015 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM UNNEST([-21.0, 9.0]) AS tx
+            |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
+            |> SELECT
+                240.0 + player.x * 165.0 + tx AS x,
+                player_y - 7.0 + vib AS y,
+                12.0 AS w,
+                6.0 AS h,
+                '#fde047' AS fill,
+                '#fef9c3' AS hi,
+                1.0 AS op,
+                0.55 AS hi_op,
+                0.012 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM particles AS pt
+            |> EXTEND greatest(1.0 - pt.age / pt.max_age, 0.0) AS op
+            |> SELECT
+                pt.x - pt.size / 2.0 AS x,
+                pt.y - pt.size / 2.0 AS y,
+                pt.size AS w,
+                pt.size AS h,
+                pt.fill AS fill,
+                '#ffffff' AS hi,
+                op AS op,
+                op * 0.55 AS hi_op,
+                0.01 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM one_row
+            |> SELECT
+                348.0 AS x,
+                486.0 AS y,
+                116.0 AS w,
+                14.0 AS h,
+                '#0f172a' AS fill,
+                '#334155' AS hi,
+                0.95 AS op,
+                0.0 AS hi_op,
+                0.005 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM one_row
+            |> SELECT
+                350.0 AS x,
+                488.0 AS y,
+                greatest(player.nitro * 112.0, 1.0) AS w,
+                10.0 AS h,
+                if(
+                    player.boost_t > 0.0,
+                    '#38bdf8',
+                    if(player.nitro >= 0.45, '#4ade80', '#facc15'),
+                ) AS fill,
+                '#ffffff' AS hi,
+                1.0 AS op,
+                0.0 AS hi_op,
+                0.001 AS z_ord,
+           )
+        |> UNION ALL (
+            FROM one_row
+            |> WHERE game.phase != 'playing'
+            |> SELECT
+                112.0 AS x,
+                196.0 AS y,
+                256.0 AS w,
+                126.0 AS h,
+                '#0f172a' AS fill,
+                '#1e293b' AS hi,
+                0.94 AS op,
+                0.0 AS hi_op,
+                -1.0 AS z_ord,
+           )
+    ) AS m
+    |> ORDER BY m.z_ord DESC
+    |> SELECT m.x, m.y, m.w, m.h, m.fill, m.hi, m.op, m.hi_op, m.z_ord
+);
+
+-- Dynamic HUD telemetry, floating callouts, and overlay text.
+CREATE TABLE hud_rows (
+    align STRING,
+    label STRING,
+    x FLOAT64,
+    y FLOAT64,
+    size FLOAT64,
+    fill STRING,
+    op FLOAT64,
+)
+OPTIONS (every = 'frame') AS (
+    FROM UNNEST(
+        [
+            STRUCT(
+                'left' AS align,
+                CAST(game.score AS STRING) AS label,
+                18.0 AS x,
+                37.0 AS y,
+                16.0 AS size,
+                '#f8fafc' AS fill,
+                1.0 AS op,
+            ),
+            STRUCT(
+                'left',
+                concat(CAST(game.stage AS STRING), ' · ', pal.name),
+                124.0,
+                36.0,
+                12.5,
+                '#38bdf8',
+                1.0,
+            ),
+            STRUCT(
+                'center',
+                CAST(CAST(ceil(game.time_left) AS INT64) AS STRING),
+                240.0,
+                39.0,
+                20.0,
+                if(game.time_left <= 6.0, '#f87171', '#facc15'),
+                1.0,
+            ),
+            STRUCT(
+                'right',
+                concat(CAST(CAST(round(player.speed) AS INT64) AS STRING), ' MPH'),
+                376.0,
+                36.0,
+                12.5,
+                if(player.boost_t > 0.0, '#38bdf8', '#e2e8f0'),
+                1.0,
+            ),
+            STRUCT('right', CAST(game.best AS STRING), 462.0, 37.0, 16.0, '#cbd5e1', 1.0),
+            STRUCT(
+                'center',
+                CASE game.phase
+                    WHEN 'ready' THEN 'TURBO'
+                    WHEN 'paused' THEN 'PAUSED'
+                    WHEN 'over' THEN 'TIME UP'
+                    ELSE ''
+                END,
+                240.0,
+                236.0,
+                24.0,
+                CASE game.phase
+                    WHEN 'over' THEN '#f87171'
+                    WHEN 'paused' THEN '#facc15'
+                    ELSE '#38bdf8'
+                END,
+                1.0,
+            ),
+            STRUCT(
+                'center',
+                CASE game.phase
+                    WHEN 'ready' THEN 'Press Space, Enter, or Click'
+                    WHEN 'paused' THEN 'Press P to resume'
+                    WHEN 'over' THEN concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  Stage ',
+                        CAST(game.stage AS STRING),
+                    )
+                    ELSE ''
+                END,
+                240.0,
+                268.0,
+                11.5,
+                '#e2e8f0',
+                1.0,
+            ),
+            STRUCT(
+                'center',
+                CASE game.phase
+                    WHEN 'ready' THEN '←/→ steer · ↑ gas · Space nitro'
+                    WHEN 'paused' THEN 'Press Enter or R to restart'
+                    WHEN 'over' THEN 'Press Space, Enter, or R to retry'
+                    ELSE ''
+                END,
+                240.0,
+                294.0,
+                10.5,
+                '#94a3b8',
+                1.0,
+            ),
+        ],
+    ) AS d
+    |> WHERE d.label != ''
+    |> SELECT d.align, d.label, d.x, d.y, d.size, d.fill, d.op
+    |> UNION ALL (
+        FROM callouts AS c
+        |> SELECT
+            'center' AS align,
+            c.label AS label,
+            c.x AS x,
+            c.y AS y,
+            13.5 AS size,
+            c.fill AS fill,
+            greatest(1.0 - c.age / c.max_age, 0.0) AS op,
+       )
+);
+
+-- ============================================================================
+-- 6. Pure Focusable View (MVI — Flat Table Bindings for Locked 120 fps)
 -- ============================================================================
 
 CREATE COMPONENT stage(
     field_width FLOAT64 NOT AGGREGATE,
     field_height FLOAT64 NOT AGGREGATE,
     horizon_y FLOAT64 NOT AGGREGATE,
-    player_y FLOAT64 NOT AGGREGATE,
-    clock FLOAT64 NOT AGGREGATE,
-    max_speed FLOAT64 NOT AGGREGATE,
-    player STRUCT<x FLOAT64, vx FLOAT64, speed FLOAT64, boost_t FLOAT64, nitro FLOAT64, safe_t FLOAT64, steer FLOAT64, offroad BOOL> NOT AGGREGATE,
-    road STRUCT<dist FLOAT64, curve FLOAT64, target_curve FLOAT64, seg_t FLOAT64, mountain_x FLOAT64> NOT AGGREGATE,
-    game STRUCT<phase STRING, score INT64, bonus INT64, best INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, hit_flash FLOAT64> NOT AGGREGATE,
+    sun_x FLOAT64 NOT AGGREGATE,
     pal STRUCT<name STRING, sky_top STRING, sky_mid STRING, sky_bot STRING, sun STRING, mtn STRING, grass STRING, road STRING, edge STRING, lane STRING, prop_fill STRING, prop_hi STRING> NOT AGGREGATE,
 ) OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     FROM static_bg AS bg
     |> CROSS JOIN (
-        -- Dynamic sky gradient bands + sun + steady ground backdrop.
         FROM one_row
         |> AGGREGATE layer(
             mark_canvas_rect(
@@ -830,7 +1250,7 @@ BEGIN
                 interactive => FALSE,
             ),
             mark_canvas_rect(
-                x => 240.0 - 44.0 - road.curve * 18.0,
+                x => sun_x,
                 y => 116.0,
                 width => 88.0,
                 height => 88.0,
@@ -839,7 +1259,6 @@ BEGIN
                 opacity => 0.90,
                 interactive => FALSE,
             ),
-            -- Steady solid ground backdrop (zero flashing bands)
             mark_canvas_rect(
                 x => 0,
                 y => horizon_y,
@@ -851,78 +1270,7 @@ BEGIN
            ) AS sky_marks
        )
     |> CROSS JOIN (
-        -- Horizon mountain ridge + seamless curved asphalt + shoulder edge lines + true 1/z gliding lane dashes.
-        FROM (
-            -- -1: Jagged horizon mountain silhouette shifted by road.mountain_x
-            FROM mountain_poly AS m
-            |> EXTEND (road.mountain_x - floor(road.mountain_x / 160.0) * 160.0) - 80.0 AS mx
-            |> SELECT
-                -1 AS poly_id,
-                st_translate(m.geom, mx, 0.0) AS geom,
-                pal.mtn AS fill,
-                1.0 AS op,
-            |> UNION ALL (
-                -- 0: Seamless curved asphalt highway deck; 1 & 2: crisp left & right shoulder edge lines
-                -- Subtle dynamic FOV road widening as speed climbs above cruise.
-                FROM road_ring_steps AS s
-                |> CROSS JOIN UNNEST([0, 1, 2]) AS poly_id
-                |> EXTEND
-                    240.0 + road.curve * pow(1.0 - s.e, 2.0) * 112.0 - player.x * s.e * 28.0 AS cx,
-                    s.hw * (1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08) AS hw_fov,
-                |> EXTEND
-                    CASE poly_id
-                        WHEN 0 THEN cx + s.side * hw_fov
-                        WHEN 1 THEN cx - hw_fov + if(s.side = -1, -s.ew, 0.4)
-                        ELSE cx + hw_fov + if(s.side = -1, -0.4, s.ew)
-                    END AS px,
-                    if(poly_id = 0, pal.road, pal.edge) AS fill,
-                    if(poly_id = 0, 1.0, 0.85) AS op,
-                |> AGGREGATE st_makeline_agg(st_point(px, s.y) ORDER BY s.step) AS ring
-                   GROUP BY poly_id, fill, op
-                |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
-               )
-            |> UNION ALL (
-                -- 7 pairs of lane dashes gliding continuously in true 1/z perspective (~7-18/sec arcade cadence)
-                FROM UNNEST([0, 1, 2, 3, 4, 5, 6]) AS i
-                |> CROSS JOIN UNNEST([-0.34, 0.34]) AS lane_off
-                |> EXTEND
-                    (CAST(i AS FLOAT64) / 7.0)
-                        - (road.dist / 130.0 - floor(road.dist / 130.0)) AS u,
-                |> EXTEND u - floor(u) AS z_front
-                |> EXTEND least(z_front + 0.056, 1.0) AS z_back
-                |> EXTEND
-                    (1.0 - z_back) / (1.0 + z_back * 5.5) AS e0,
-                    (1.0 - z_front) / (1.0 + z_front * 5.5) AS e1,
-                    1.0 + greatest((player.speed - 130.0) / 220.0, 0.0) * 0.08 AS fov,
-                |> WHERE e1 > 0.015
-                |> EXTEND
-                    horizon_y + e0 * (field_height - horizon_y) AS y0,
-                    horizon_y + e1 * (field_height - horizon_y) AS y1,
-                    240.0 + road.curve * pow(1.0 - e0, 2.0) * 112.0 - player.x * e0 * 28.0 AS cx0,
-                    240.0 + road.curve * pow(1.0 - e1, 2.0) * 112.0 - player.x * e1 * 28.0 AS cx1,
-                    (22.0 + e0 * 190.0) * fov AS hw0,
-                    (22.0 + e1 * 190.0) * fov AS hw1,
-                    0.9 + e0 * 3.8 AS lw0,
-                    0.9 + e1 * 3.8 AS lw1,
-                |> CROSS JOIN UNNEST([0, 1, 2, 3, 4]) AS step
-                |> EXTEND
-                    CASE step
-                        WHEN 0 THEN cx0 + lane_off * hw0 - lw0 * 0.5
-                        WHEN 1 THEN cx0 + lane_off * hw0 + lw0 * 0.5
-                        WHEN 2 THEN cx1 + lane_off * hw1 + lw1 * 0.5
-                        WHEN 3 THEN cx1 + lane_off * hw1 - lw1 * 0.5
-                        ELSE cx0 + lane_off * hw0 - lw0 * 0.5
-                    END AS px,
-                    if(step IN (2, 3), y1, y0) AS py,
-                    10 + i * 2 + if(lane_off > 0.0, 1, 0) AS poly_id,
-                    pal.lane AS fill,
-                    least(e1 * 5.5, 0.80) AS op,
-                |> AGGREGATE st_makeline_agg(st_point(px, py) ORDER BY step) AS ring
-                   GROUP BY poly_id, fill, op
-                |> SELECT poly_id, st_makepolygon(ring) AS geom, fill, op
-               )
-        ) AS rp
-        |> ORDER BY rp.poly_id
+        FROM road_polys AS rp
         |> AGGREGATE mark_canvas_shape(
             geometry => rp.geom,
             fill => value(rp.fill),
@@ -933,77 +1281,7 @@ BEGIN
            ) AS road_marks
        )
     |> CROSS JOIN (
-        -- Subtle stage-matched roadside silhouettes + peripheral ground tufts + speed-reactive edge streaks.
-        FROM (
-            -- Primary roadside silhouettes (6 pairs gliding in brisk 1/z perspective)
-            FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
-            |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
-            |> EXTEND
-                (CAST(i AS FLOAT64) / 6.0) - (road.dist / 155.0 - floor(road.dist / 155.0)) AS u,
-            |> EXTEND u - floor(u) AS z
-            |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
-            |> WHERE e > 0.015
-            |> EXTEND
-                240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
-                22.0 + e * 190.0 AS rhw,
-                horizon_y + e * (field_height - horizon_y) AS sy,
-                4.0 + e * 18.0 AS pw,
-                10.0 + e * 44.0 AS ph,
-            |> SELECT
-                rcx + side * (rhw + 18.0 + e * 56.0) - pw / 2.0 AS x,
-                sy - ph AS y,
-                pw AS w,
-                ph AS h,
-                pal.prop_fill AS fill,
-                least(e * 4.5, 0.78) AS op,
-                z AS z_ord,
-            |> UNION ALL (
-                -- Subtle peripheral ground tufts/pebbles rushing past outer shoulders for speed sensation
-                FROM UNNEST([0, 1, 2, 3, 4, 5]) AS i
-                |> CROSS JOIN UNNEST([-1.0, 1.0]) AS side
-                |> EXTEND
-                    (CAST(i AS FLOAT64) / 6.0 + 0.08)
-                        - (road.dist / 115.0 - floor(road.dist / 115.0)) AS u,
-                |> EXTEND u - floor(u) AS z
-                |> EXTEND (1.0 - z) / (1.0 + z * 5.5) AS e
-                |> WHERE e > 0.02
-                |> EXTEND
-                    240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS rcx,
-                    22.0 + e * 190.0 AS rhw,
-                    horizon_y + e * (field_height - horizon_y) AS sy,
-                    3.0 + e * 12.0 AS tw,
-                    1.5 + e * 5.0 AS th,
-                |> SELECT
-                    rcx + side * (rhw + 36.0 + e * 115.0) - tw / 2.0 AS x,
-                    sy - th AS y,
-                    tw AS w,
-                    th AS h,
-                    pal.prop_hi AS fill,
-                    least(e * 3.5, 0.38) AS op,
-                    z AS z_ord,
-               )
-            |> UNION ALL (
-                -- Speed-reactive edge streaks fading in smoothly above 175 MPH (brighter on Nitro)
-                FROM UNNEST([0, 1, 2]) AS i
-                |> CROSS JOIN UNNEST([0, 1]) AS side
-                |> WHERE player.speed > 175.0
-                |> EXTEND
-                    (CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0))
-                        - floor(
-                            CAST(i AS FLOAT64) / 3.0 + clock * (2.5 + player.speed / 90.0),
-                        ) AS p,
-                    least((player.speed - 175.0) / 140.0, 1.0) AS intensity,
-                |> SELECT
-                    if(side = 0, 10.0 + i * 7.0, field_width - 14.0 - i * 7.0) AS x,
-                    horizon_y + p * (field_height - horizon_y - 40.0) AS y,
-                    2.0 AS w,
-                    22.0 + p * 38.0 AS h,
-                    if(player.boost_t > 0.0, '#bae6fd', '#f8fafc') AS fill,
-                    intensity * if(player.boost_t > 0.0, 0.42, 0.24) AS op,
-                    0.0 AS z_ord,
-               )
-        ) AS pr
-        |> ORDER BY pr.z_ord DESC
+        FROM scene_props AS pr
         |> AGGREGATE mark_canvas_rect(
             x => pr.x,
             y => pr.y,
@@ -1017,138 +1295,7 @@ BEGIN
            ) AS prop_marks
        )
     |> CROSS JOIN (
-        -- Depth-sorted traffic cars (same unified 1/z projection) + player sports car + particles.
-        FROM (
-            -- Traffic cars (far -> near)
-            FROM traffic AS c
-            |> WHERE c.z > 0.02 AND c.z <= 1.0
-            |> EXTEND
-                (1.0 - c.z) / (1.0 + c.z * 5.5) AS e,
-                if(c.kind = 'truck', 58.0, 44.0) AS bw,
-                if(c.kind = 'truck', 44.0, 26.0) AS bh,
-            |> EXTEND
-                240.0 + road.curve * pow(1.0 - e, 2.0) * 112.0 - player.x * e * 28.0 AS road_cx,
-                22.0 + e * 190.0 AS road_hw,
-                horizon_y + e * (field_height - horizon_y) AS sy,
-                0.18 + e * 0.92 AS sc,
-            |> EXTEND
-                road_cx + c.lane_x * road_hw * 0.72 AS sx,
-                bw * sc AS w,
-                bh * sc AS h,
-                c.z AS z_ord,
-            |> SELECT
-                sx - w / 2.0 AS x,
-                sy - h AS y,
-                w AS w,
-                h AS h,
-                c.fill AS fill,
-                c.hi AS hi,
-                least(e * 6.0, 1.0) AS op,
-                z_ord,
-            |> UNION ALL (
-                -- Player sports car (subtle high-speed suspension hum + steer lean)
-                FROM one_row
-                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
-                |> SELECT
-                    240.0 + player.x * 165.0 - 27.0 AS x,
-                    player_y - 12.0 + vib AS y,
-                    54.0 AS w,
-                    20.0 AS h,
-                    if(game.hit_flash > 0.0, '#fef08a', '#ef4444') AS fill,
-                    '#fecaca' AS hi,
-                    if(
-                        player.safe_t > 0.0 AND mod(CAST(floor(clock * 14.0) AS INT64), 2) = 0,
-                        0.52,
-                        1.0,
-                    ) AS op,
-                    0.02 AS z_ord,
-               )
-            |> UNION ALL (
-                -- Player car cabin / rear windshield
-                FROM one_row
-                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
-                |> SELECT
-                    240.0 + player.x * 165.0 - 17.0 + player.steer * 3.0 AS x,
-                    player_y - 21.0 + vib AS y,
-                    34.0 AS w,
-                    12.0 AS h,
-                    '#1e293b' AS fill,
-                    '#94a3b8' AS hi,
-                    1.0 AS op,
-                    0.015 AS z_ord,
-               )
-            |> UNION ALL (
-                -- Player car twin glowing taillights
-                FROM UNNEST([-21.0, 9.0]) AS tx
-                |> EXTEND sin(clock * 48.0) * 0.65 * (player.speed / max_speed) AS vib
-                |> SELECT
-                    240.0 + player.x * 165.0 + tx AS x,
-                    player_y - 7.0 + vib AS y,
-                    12.0 AS w,
-                    6.0 AS h,
-                    '#fde047' AS fill,
-                    '#fef9c3' AS hi,
-                    1.0 AS op,
-                    0.012 AS z_ord,
-               )
-            |> UNION ALL (
-                -- Sparks, turbo flames & shoulder dust
-                FROM particles AS pt
-                |> SELECT
-                    pt.x - pt.size / 2.0 AS x,
-                    pt.y - pt.size / 2.0 AS y,
-                    pt.size AS w,
-                    pt.size AS h,
-                    pt.fill AS fill,
-                    '#ffffff' AS hi,
-                    greatest(1.0 - pt.age / pt.max_age, 0.0) AS op,
-                    0.01 AS z_ord,
-               )
-            |> UNION ALL (
-                -- Nitro boost bezel & live fill bar
-                FROM one_row
-                |> SELECT
-                    348.0 AS x,
-                    486.0 AS y,
-                    116.0 AS w,
-                    14.0 AS h,
-                    '#0f172a' AS fill,
-                    '#334155' AS hi,
-                    0.95 AS op,
-                    0.005 AS z_ord,
-               )
-            |> UNION ALL (
-                FROM one_row
-                |> SELECT
-                    350.0 AS x,
-                    488.0 AS y,
-                    greatest(player.nitro * 112.0, 1.0) AS w,
-                    10.0 AS h,
-                    if(
-                        player.boost_t > 0.0,
-                        '#38bdf8',
-                        if(player.nitro >= 0.45, '#4ade80', '#facc15'),
-                    ) AS fill,
-                    '#ffffff' AS hi,
-                    1.0 AS op,
-                    0.001 AS z_ord,
-               )
-            |> UNION ALL (
-                -- Frosted overlay card for Ready / Paused / Game Over (0 rows while playing)
-                FROM one_row
-                |> WHERE game.phase != 'playing'
-                |> SELECT
-                    112.0 AS x,
-                    196.0 AS y,
-                    256.0 AS w,
-                    126.0 AS h,
-                    '#0f172a' AS fill,
-                    '#1e293b' AS hi,
-                    0.94 AS op,
-                    -1.0 AS z_ord,
-               )
-        ) AS m
-        |> ORDER BY m.z_ord DESC
+        FROM scene_entities AS m
         |> AGGREGATE layer(
             mark_canvas_rect(
                 x => m.x,
@@ -1170,120 +1317,13 @@ BEGIN
                 height => greatest(m.h * 0.28, 1.0),
                 corner_radius => 2.0,
                 fill => value(m.hi),
-                opacity => value(if(m.z_ord < 0.008, 0.0, m.op * 0.55)),
+                opacity => value(m.hi_op),
                 interactive => FALSE,
             ),
            ) AS entity_marks
        )
     |> CROSS JOIN (
-        -- Dynamic HUD telemetry, floating callouts, and overlay text.
-        FROM (
-            FROM UNNEST(
-                [
-                    STRUCT(
-                        'left' AS align,
-                        CAST(game.score AS STRING) AS label,
-                        18.0 AS x,
-                        37.0 AS y,
-                        16.0 AS size,
-                        '#f8fafc' AS fill,
-                        1.0 AS op,
-                    ),
-                    STRUCT(
-                        'left',
-                        concat(CAST(game.stage AS STRING), ' · ', pal.name),
-                        124.0,
-                        36.0,
-                        12.5,
-                        '#38bdf8',
-                        1.0,
-                    ),
-                    STRUCT(
-                        'center',
-                        CAST(CAST(ceil(game.time_left) AS INT64) AS STRING),
-                        240.0,
-                        39.0,
-                        20.0,
-                        if(game.time_left <= 6.0, '#f87171', '#facc15'),
-                        1.0,
-                    ),
-                    STRUCT(
-                        'right',
-                        concat(CAST(CAST(round(player.speed) AS INT64) AS STRING), ' MPH'),
-                        376.0,
-                        36.0,
-                        12.5,
-                        if(player.boost_t > 0.0, '#38bdf8', '#e2e8f0'),
-                        1.0,
-                    ),
-                    STRUCT('right', CAST(game.best AS STRING), 462.0, 37.0, 16.0, '#cbd5e1', 1.0),
-                    STRUCT(
-                        'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN 'TURBO'
-                            WHEN 'paused' THEN 'PAUSED'
-                            WHEN 'over' THEN 'TIME UP'
-                            ELSE ''
-                        END,
-                        240.0,
-                        236.0,
-                        24.0,
-                        CASE game.phase
-                            WHEN 'over' THEN '#f87171'
-                            WHEN 'paused' THEN '#facc15'
-                            ELSE '#38bdf8'
-                        END,
-                        1.0,
-                    ),
-                    STRUCT(
-                        'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN 'Press Space, Enter, or Click'
-                            WHEN 'paused' THEN 'Press P to resume'
-                            WHEN 'over' THEN concat(
-                                'Score ',
-                                CAST(game.score AS STRING),
-                                '  ·  Stage ',
-                                CAST(game.stage AS STRING),
-                            )
-                            ELSE ''
-                        END,
-                        240.0,
-                        268.0,
-                        11.5,
-                        '#e2e8f0',
-                        1.0,
-                    ),
-                    STRUCT(
-                        'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN '←/→ steer · ↑ gas · Space nitro'
-                            WHEN 'paused' THEN 'Press Enter or R to restart'
-                            WHEN 'over' THEN 'Press Space, Enter, or R to retry'
-                            ELSE ''
-                        END,
-                        240.0,
-                        294.0,
-                        10.5,
-                        '#94a3b8',
-                        1.0,
-                    ),
-                ],
-            ) AS d
-            |> WHERE d.label != ''
-            |> SELECT d.align, d.label, d.x, d.y, d.size, d.fill, d.op
-            |> UNION ALL (
-                FROM callouts AS c
-                |> SELECT
-                    'center' AS align,
-                    c.label AS label,
-                    c.x AS x,
-                    c.y AS y,
-                    13.5 AS size,
-                    c.fill AS fill,
-                    greatest(1.0 - c.age / c.max_age, 0.0) AS op,
-               )
-        ) AS t
+        FROM hud_rows AS t
         |> AGGREGATE layer(
             mark_canvas_text(
                 x => t.x,
@@ -1332,15 +1372,4 @@ BEGIN
 END;
 
 FROM one_row
-|> SELECT stage(
-    field_width,
-    field_height,
-    horizon_y,
-    player_y,
-    clock,
-    max_speed,
-    player,
-    road,
-    game,
-    pal,
-   ) AS chart;
+|> SELECT stage(field_width, field_height, horizon_y, sun_x, pal) AS chart;
