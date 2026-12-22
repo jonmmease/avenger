@@ -2612,3 +2612,82 @@ keyup Space";
         assert_eq!(pixels.get_pixel(20, 20).0, want, "{name}");
     }
 }
+
+#[test]
+fn checkbox_cancels_pending_presses_and_routes_space_to_one_child() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.*;
+         DECLARE flag BOOL;
+         DECLARE other BOOL DEFAULT FALSE;
+         CREATE COMPONENT switches(INOUT a BOOL, INOUT b BOOL)
+         BEGIN
+            FROM one_row |> SELECT layout(
+                checkbox(&a, label => 'Show grid'), checkbox(&b, label => ''),
+                flex_direction => 'column', gap => 8
+            ) AS chart;
+         END;
+         FROM one_row |> SELECT switches(&flag, &other) AS chart",
+        "move 12 12
+down
+key Escape
+up
+show variables
+click 12 12
+show variables
+down
+move 200 40
+up
+show variables
+click 36 12
+show variables
+keydown Space
+key Escape
+keyup Space
+show variables
+key Tab
+key Space
+show variables
+key Tab +shift
+key Space
+show variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| (v["flag"].as_bool(), v["other"].as_bool().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [
+            (None, false),
+            (Some(true), false),
+            (Some(true), false),
+            (Some(false), false),
+            (Some(false), false),
+            (Some(false), true),
+            (Some(true), true)
+        ],
+        "{trace:?}"
+    );
+}
+
+#[test]
+fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.*;
+         DECLARE a, b BOOL DEFAULT FALSE;
+         FROM one_row |> SELECT layout(
+             checkbox(&a, label => 'Show grid'),
+             item(checkbox(&b, label => 'Line'), align_self => 'stretch'),
+             text_box('wide', min_width => 160),
+             flex_direction => 'column', gap => 8
+         ) AS chart",
+        "click 145 12\nclick 145 34\nshow variables\nclick 22 12\nshow variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| (v["a"].as_bool().unwrap(), v["b"].as_bool().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(states, [(false, true), (true, true)], "{trace:?}");
+}

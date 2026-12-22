@@ -1,4 +1,4 @@
-//! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`, aggregates that
+//! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, aggregates that
 //! build the chart of a widget that edits a variable.
 
 use pass::common::mounted;
@@ -629,7 +629,7 @@ FROM penguins
 
 #[test]
 fn widgets_accept_only_variables_and_reject_obsolete_options() {
-    for name in ["slider", "range_slider", "radio", "checkboxes", "checkbox"] {
+    for name in ["slider", "range_slider", "radio", "checkboxes"] {
         let text = with_imports(&format!(
             "DECLARE f SELECTION; FROM penguins |> AGGREGATE {name}(&f) AS chart"
         ));
@@ -641,21 +641,12 @@ fn widgets_accept_only_variables_and_reject_obsolete_options() {
             "{text}: {errors:?}"
         );
     }
-    let invalid =
-        with_imports("DECLARE v BOOL; FROM penguins |> AGGREGATE checkbox(&v, sex) AS chart");
-    assert!(!pass::errors(&invalid).is_empty());
     for (name, option) in [
         ("slider", "comparison => 'at_least'"),
         ("radio", "selection_field => 'year'"),
-        ("checkbox", "value => TRUE"),
     ] {
-        let (ty, domain) = if name == "checkbox" {
-            ("BOOL", "")
-        } else {
-            ("INT64", "domain => [0,9],")
-        };
         let text = with_imports(&format!(
-            "DECLARE v {ty}; FROM penguins |> AGGREGATE {name}(&v,{domain}{option}) AS chart"
+            "DECLARE v INT64; FROM penguins |> AGGREGATE {name}(&v,domain => [0,9],{option}) AS chart"
         ));
         let errors = pass::errors(&text);
         assert!(
@@ -792,27 +783,6 @@ async fn a_slider_of_a_variable_fits_the_extent_of_its_column() {
     assert_eq!(
         variables(&chart),
         [("min_hp".to_string(), "4000".to_string())]
-    );
-}
-
-#[tokio::test]
-async fn a_check_box_of_a_variable_takes_its_target_alone() {
-    let chart = chart(&format!(
-        "DECLARE show_trend BOOL DEFAULT TRUE;
-{CARS}
-|> AGGREGATE checkbox(&show_trend) AS chart"
-    ))
-    .await;
-    let widget = leaf(&chart);
-    assert_eq!(widget.id, "checkbox_1");
-    assert_eq!(widget.variable(), Some("show_trend"));
-    let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
-        panic!("a check box")
-    };
-    assert_eq!(checkbox.variable, "show_trend");
-    assert_eq!(
-        variables(&chart),
-        [("show_trend".to_string(), "true".to_string())]
     );
 }
 
@@ -974,7 +944,7 @@ async fn a_variable_widget_composes_with_a_plot() {
     let chart = self::chart(&format!(
         "DECLARE show_trend BOOL DEFAULT FALSE;
 {CARS}
-|> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [checkbox(&show_trend)]) AS chart"
+|> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [radio(&show_trend, domain => [FALSE, TRUE])]) AS chart"
     ))
     .await;
     let widgets = plot_widgets(&chart);
@@ -1027,13 +997,6 @@ FROM penguins |> AGGREGATE range_slider(&v, body_mass_g) AS chart",
 FROM penguins |> AGGREGATE checkboxes(&v, island) AS chart",
             "checkboxes sets its variable to an `ARRAY<T>` of its checked items, and `v` is of \
              type STRING: declare it as `DECLARE v ARRAY<STRING>`",
-            "v",
-        ),
-        (
-            "DECLARE v INT64 DEFAULT 0;
-FROM penguins |> AGGREGATE checkbox(&v) AS chart",
-            "checkbox sets its variable to a `BOOL`, whether its box is checked, and `v` is of \
-             type INT64: declare it as `DECLARE v BOOL`",
             "v",
         ),
         (
@@ -1765,7 +1728,7 @@ async fn interval_widget_domains_and_steps_must_be_exact() {
 #[tokio::test]
 async fn a_widget_cannot_take_the_self_name() {
     let sql = "DECLARE enabled BOOL DEFAULT TRUE;
-        FROM one_row |> AGGREGATE checkbox(&enabled, id => '.') AS chart";
+        FROM one_row |> AGGREGATE radio(&enabled, domain => [FALSE, TRUE], id => '.') AS chart";
     let error = pass::run(&with_imports(sql)).await.unwrap_err().join(" ");
     assert!(error.contains("cannot name a widget"), "{error}");
 }

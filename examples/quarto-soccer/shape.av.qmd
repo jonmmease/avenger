@@ -122,8 +122,8 @@ FROM frames
 |> AGGREGATE hconcat(
     playback(&elapsed, elapsed_s, step => 0.2, domain => [0.0, 10.0],
              every => 200, title => 'Time (s)', width => 460),
-    checkbox(&blue, title => 'Highlight Blue'),
-    checkbox(&cells, title => 'Nearest player')
+    checkbox(&blue, label => 'Highlight Blue'),
+    checkbox(&cells, label => 'Nearest player')
 ) AS controls
 ```
 

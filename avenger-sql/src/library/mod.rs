@@ -1343,7 +1343,7 @@ impl Function {
         }
         if self.family == Family::Widget {
             // An option of another kind of widget, such as the `step` of a slider.
-            let takers: Vec<String> = (avenger_chart::functions::widgets().iter())
+            let takers: Vec<String> = avenger::widget_specs()
                 .filter(|widget| {
                     (widget.params.iter()).any(|param| param.name.eq_ignore_ascii_case(name))
                 })
@@ -1836,7 +1836,7 @@ pub struct Library {
     /// The operators, by their names in GoogleSQL's resolved tree, such as `$add`.
     operators: HashMap<String, Function>,
     /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
-    /// `checkbox`), exported by `avenger.controls` and reached only through an import, in
+    /// `text_input`), exported by `avenger.controls` and reached only through an import, in
     /// declaration order.
     widgets: Vec<Function>,
     widget_index: HashMap<String, usize>,
@@ -2020,7 +2020,7 @@ impl Library {
     }
 
     /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
-    /// `checkbox`), in declaration order.
+    /// `text_input`), in declaration order.
     pub fn widgets(&self) -> impl Iterator<Item = &Function> {
         self.widgets.iter()
     }
@@ -2087,6 +2087,23 @@ impl Library {
     /// The reference of the standard module at the dotted path `path`, without case.
     pub fn module(&self, path: &str) -> Option<&standard::ModuleReference> {
         (self.modules.iter()).find(|module| module.path.eq_ignore_ascii_case(path))
+    }
+
+    /// Offer an import only when the written name identifies one public export.
+    pub(crate) fn unique_module_export(
+        &self,
+        qualifier: Option<&str>,
+        name: &str,
+    ) -> Option<(&str, &str)> {
+        let mut matches = self.module_functions().filter_map(|(module, function)| {
+            let alias = module.path.rsplit('.').next()?;
+            let item = function.name.rsplit('.').next()?;
+            (qualifier.is_none_or(|q| alias.eq_ignore_ascii_case(q))
+                && item.eq_ignore_ascii_case(name))
+            .then_some((module.path.as_str(), item))
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     /// The entries of the functions of the standard modules that a script reaches only through an

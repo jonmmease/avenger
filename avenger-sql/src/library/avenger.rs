@@ -173,10 +173,16 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
-/// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
-/// `checkbox`), exported by `avenger.controls` and kept out of the unimported global namespace.
+/// Only expose native widgets registered in the standard library. The Rust
+/// chart API also includes controls implemented in SQL, such as checkbox.
+pub(super) fn widget_specs() -> impl Iterator<Item = &'static WidgetFunction> {
+    widgets()
+        .iter()
+        .filter(|w| super::standard::builtin_module(w.name).is_some())
+}
+
 pub(super) fn widget_functions() -> Vec<Function> {
-    widgets().iter().map(widget).collect()
+    widget_specs().map(widget).collect()
 }
 
 /// The constructors of avenger-chart, by their unique names, which the arguments of the chart
@@ -760,7 +766,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                     "an `ARRAY<T>` of its checked items",
                     format!("ARRAY<{item}>"),
                 ),
-                _ => ("a `BOOL`, whether its box is checked", "BOOL".to_string()),
+                _ => unreachable!("only the range and list widgets require a structured type"),
             };
             return Err(call.error_at(
                 0,
@@ -771,15 +777,6 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 ),
             ));
         };
-        if spec.kind == WidgetKind::Checkbox {
-            return Ok(Planned::Aggregate {
-                having: None,
-                func: udaf.clone(),
-                args: positional(call.values()),
-                filter: None,
-                result: None,
-            });
-        }
         let example = match interval {
             true => "[0, 10]",
             false => "['a', 'b']",
@@ -942,10 +939,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "DECLARE islands ARRAY<STRING>; IMPORT MODULE avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) AS chart",
             "One check box per island. Each edit writes the checked islands.",
         ),
-        WidgetKind::Checkbox => (
-            "DECLARE enabled BOOL; IMPORT MODULE avenger.controls.checkbox; FROM one_row |> AGGREGATE checkbox(&enabled, title => 'Filter by island') AS chart",
-            "The check box sets enabled to TRUE or FALSE.",
-        ),
+        WidgetKind::Checkbox => unreachable!("checkbox is a SQL component"),
     };
     let (variable_query, variable_result) = match spec.kind {
         WidgetKind::TextInput => (
@@ -978,11 +972,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "A check box for each island that sets the variable `islands` to the checked \
              islands, which a query reads, as `WHERE island IN UNNEST(islands)`.",
         ),
-        WidgetKind::Checkbox => (
-            "DECLARE trend BOOL DEFAULT TRUE; IMPORT MODULE avenger.controls.checkbox; FROM \
-             penguins |> AGGREGATE checkbox(&trend, title => 'Trend line') AS chart",
-            "A check box that sets the variable `trend` to whether it is checked.",
-        ),
+        WidgetKind::Checkbox => unreachable!("checkbox is a SQL component"),
     };
     function
         .example(query, result)

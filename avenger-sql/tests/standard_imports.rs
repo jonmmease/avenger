@@ -44,7 +44,11 @@ fn unimported_tools_and_controls_error_with_working_quick_fixes() {
             "avenger.controls",
         ),
         (
-            "DECLARE flag BOOL DEFAULT FALSE;\nFROM one_row |> AGGREGATE checkbox(&flag) AS chart",
+            "DECLARE flag BOOL DEFAULT FALSE;\nFROM one_row |> SELECT checkbox(&flag) AS chart",
+            "avenger.controls",
+        ),
+        (
+            "DECLARE flag BOOL; FROM one_row |> SELECT controls.checkbox(&flag) AS chart",
             "avenger.controls",
         ),
     ];
@@ -113,7 +117,7 @@ FROM penguins
     controls.range_slider(&r, body_mass_g),
     controls.radio(&sp, species),
     controls.checkboxes(&pick, species),
-    controls.checkbox(&flag, title => 'Show'),
+    controls.checkbox(&flag, label => 'Show'),
 ) AS chart",
         // 2. Module alias imports
         "DECLARE s SELECTION;

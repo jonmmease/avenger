@@ -194,6 +194,12 @@ fn a_standard_module_and_its_functions_have_pages() {
         ("avenger.tools", "crosshair", "tool", "Its public tools:"),
         (
             "avenger.controls",
+            "checkbox",
+            "component",
+            "Its public components:",
+        ),
+        (
+            "avenger.controls",
             "playback",
             "component",
             "Its public components:",
@@ -341,7 +347,6 @@ fn search_ranks_the_entries_and_names_an_alias() {
             "avenger.controls.range_slider",
             "avenger.controls.radio",
             "avenger.controls.checkboxes",
-            "avenger.controls.checkbox",
             "avenger.controls.text_input",
         ]
     );

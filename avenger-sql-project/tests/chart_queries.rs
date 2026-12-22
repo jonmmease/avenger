@@ -858,7 +858,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
         "checkbox of a variable",
         "IMPORT MODULE observed.*; DECLARE every BOOL DEFAULT TRUE;\n\
          FROM events |> WHERE brush \
-         |> AGGREGATE hconcat(checkbox(&every, title => 'Every row'), \
+         |> AGGREGATE hconcat(checkbox(&every, label => 'Every row'), \
          mark_bar(x => k, y => SUM(v))) AS chart",
         true,
     ),
@@ -1637,14 +1637,14 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE every BOOL{};",
         " DEFAULT TRUE",
         " DEFAULT FALSE",
-        "checkbox(&every)",
+        "radio(&every, domain => [FALSE, TRUE])",
         "|> WHERE every OR v > 3",
     ),
 ];
 
 /// The value of each kind of widget binds in a run of a graph: the scalar of a slider over
 /// numbers, dates, and timestamps, the struct of a range slider, the item of a radio group and
-/// its `NULL`, the list of a check box list, and the Boolean of a check box. The chart of the
+/// its `NULL`, the list of a check box list, and a Boolean choice. The chart of the
 /// run with the value is the chart of the project's run of the script whose `DEFAULT` is the
 /// value: from the live graph, the graph baked, and the graph that the baked graph's file gives.
 #[tokio::test]
@@ -2050,10 +2050,10 @@ const PLACES: &[Place] = &[
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
-        "a check box, in a column that a mark reads",
+        "a Boolean choice, in a column that a mark reads",
         "DECLARE split BOOL",
         ["TRUE", "FALSE"],
-        "checkbox(&split)",
+        "radio(&split, domain => [FALSE, TRUE])",
         "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
@@ -2218,16 +2218,16 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             wrong.extend(differences);
         }
     }
-    // One difference stays, which no reader of a chart sees, where the check box is beside the
+    // One difference stays, which no reader of a chart sees, where the radio is beside the
     // chart. A graph plans a mark before a run binds the variables, where a window binds them
     // first. So the column of `IF(split, zone, 'every zone')` can hold a null in the plan of a
     // graph, as `zone` can, and holds none in the plan of a window for `split = FALSE`, where
     // the `IF` is a constant. The chart of the graph says so of the column, with the rows of
-    // the window's chart. The chart of a check box in a cell of its own is the window's.
+    // the window's chart. The chart of a radio in a cell of its own is the window's.
     let (nulls, wrong): (Vec<_>, Vec<_>) =
         wrong.into_iter().partition(|line| line.ends_with(NULLS));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    let place = "a check box, in a column that a mark reads, beside the chart";
+    let place = "a Boolean choice, in a column that a mark reads, beside the chart";
     assert!(
         nulls.iter().all(|line| line.starts_with(place)),
         "{nulls:#?}"
@@ -9298,7 +9298,7 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
         END;
         FROM UNNEST([STRUCT(0.0 AS year, 'a' AS name), STRUCT(5.0, 'b')])
         |> AGGREGATE mark_symbol(x => year, color => name,
-            controls => [badge(id => 'badge'), checkbox(&show, orient => 'bottom'),
+            controls => [badge(id => 'badge'), radio(&show, domain => [FALSE, TRUE], orient => 'bottom'),
                          playback(&t, year, id => 'play')]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     for graph in three_graphs(&[query]).await {
@@ -9466,6 +9466,83 @@ async fn argument_title_keeps_the_title_expression_dependency() {
                 .await
                 .unwrap();
             assert_eq!(first_caption(&output[0]), title.to_uppercase());
+        }
+    }
+}
+
+#[tokio::test]
+async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips() {
+    use avenger_chart::events::{frame, Event};
+    let (_root, project) = one_partition().await;
+    let key = |ty: &str, key: &str| Event {
+        ty: ty.into(),
+        focused: Some("gate".into()),
+        key: Some(key.into()),
+        ..Default::default()
+    };
+    let pointer = |ty: &str| Event {
+        ty: ty.into(),
+        button: Some("left".into()),
+        mark_id: Some("gate.row".into()),
+        ..Default::default()
+    };
+    let down = pointer("mouse_down");
+    let up = pointer("mouse_up");
+    let click = pointer("click");
+    let press = key("key_press", "Space");
+    let release = key("key_release", "Space");
+    let escape = key("key_press", "Escape");
+    let blur = Event {
+        ty: "blur".into(),
+        mark_id: Some("gate".into()),
+        ..Default::default()
+    };
+    let cancel = pointer("mouse_cancel");
+    let double = pointer("double_click");
+    for initial in [None, Some(false), Some(true)] {
+        let default = initial.map_or("NULL", |b| if b { "TRUE" } else { "FALSE" });
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.*;
+            DECLARE flag BOOL DEFAULT {default};
+            FROM one_row |> SELECT checkbox(&flag, id => 'gate') AS chart, flag"
+        );
+        let queries = [project.run_chart(CHART, &sql).await.unwrap()];
+        for graph in three_graphs(&queries).await {
+            let even = Some(initial.unwrap_or(false));
+            let odd = Some(!initial.unwrap_or(false));
+            for (batch, expected) in [
+                (vec![], initial),
+                (
+                    vec![&down, &escape, &up, &click, &press, &blur, &release],
+                    initial,
+                ),
+                // A held Space repeats in a later frame after Escape.
+                (vec![&press, &escape], initial),
+                (vec![&press, &release], initial),
+                (vec![&press, &cancel, &press, &release, &down, &up], initial),
+                (vec![&down, &up, &click, &down, &up, &click, &double], even),
+                (vec![&press, &press, &down], even),
+                (vec![&release, &release], odd),
+                (vec![&up, &click], even),
+                (
+                    vec![&press, &escape, &release, &down, &cancel, &up, &click],
+                    even,
+                ),
+            ] {
+                let events: Vec<_> = batch.into_iter().cloned().collect();
+                if !events.is_empty() {
+                    deliver_input(&graph, frame(&events)).await.unwrap();
+                }
+                let out = graph
+                    .run(&Default::default(), &Default::default(), None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    ScalarValue::try_from_array(out[0][0].column(1), 0).unwrap(),
+                    ScalarValue::Boolean(expected),
+                    "{default}, {events:?}"
+                );
+            }
         }
     }
 }

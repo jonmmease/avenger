@@ -936,7 +936,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
 
 /// The value of each kind of widget, as a window's chart reports it, runs the chart with it: the
 /// struct of a range slider, the list of a check box list, the item of a radio group and the
-/// `NULL` of its clearing item, and the Boolean of a check box.
+/// `NULL` of its clearing item, and a Boolean choice.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     use avenger_chart_eval::WidgetValue;
@@ -953,7 +953,7 @@ IMPORT MODULE avenger.controls.*;
     range_slider(&power, Horsepower, id => 'power'),
     checkboxes(&origins, Origin, id => 'origins'),
     radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),
-    checkbox(&heavy, id => 'heavy'),
+    radio(&heavy, domain => [FALSE, TRUE], id => 'heavy'),
    ) AS controls;
 FROM vega_datasets.cars
 |> WHERE Horsepower BETWEEN power.low AND power.high
@@ -1009,7 +1009,7 @@ FROM vega_datasets.cars
         ),
         (
             "heavy",
-            WidgetValue::Checked(true),
+            WidgetValue::Item(Some(1)),
             vec![power, origin, weight],
         ),
         (

@@ -1059,3 +1059,24 @@ fn imported_alias_details_use_public_types_and_declared_parameter_case() {
         "w.first(v: STRUCT<x Item, y Item>) -> Item where Item: ANY"
     );
 }
+
+#[test]
+fn imported_checkbox_completes_component_options_and_plain_label() {
+    let mut project = project();
+    let text = "IMPORT MODULE avenger.controls.*;
+        DECLARE flag BOOL; FROM one_row |> SELECT checkbox(&flag, ) AS chart";
+    project.add(TYPING, FileRole::Chart, text);
+    let call = "checkbox(&flag, ";
+    let cursor = at(&project, TYPING, call, 0, call.len());
+    let options = project
+        .completions(TYPING, cursor)
+        .items
+        .into_iter()
+        .filter(|item| item.kind == CompletionKind::Parameter)
+        .map(|item| item.label)
+        .collect::<Vec<_>>();
+    for name in ["label", "id", "classes", "orient"] {
+        assert!(options.iter().any(|s| s == name), "{options:?}");
+    }
+    assert!(!options.iter().any(|s| s == "title" || s == "width"));
+}

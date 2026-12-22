@@ -189,7 +189,19 @@ See [selection writers](SPEC.md#selection-writers) for predicates, resolution, N
 
 ## Widgets
 
-Built-in controls edit variables. A widget call is an aggregate that returns a `CHART`. Import the controls and pass each widget a declared variable with `&`. To filter rows, assign a predicate to a selection with `SET`. The example below lets you switch the filter off, edit the range and turn it back on.
+The controls in `avenger.controls` edit variables. Pass a declared variable with `&`. The Boolean checkbox is a scalar [SQL component](src/library/standard/avenger/controls.av.sql). Use `SELECT` for a checkbox on its own or a layout made entirely of scalar controls.
+
+```sql
+IMPORT MODULE avenger.controls.checkbox;
+DECLARE show_grid BOOL;
+FROM one_row |> SELECT checkbox(&show_grid) AS control
+```
+
+Click the box or label, or Tab to the control and release Space to toggle it. Escape cancels a press. A NULL value looks unchecked and stays NULL until the first toggle sets it to TRUE.
+
+The plain-text `label` defaults to `ARGUMENT_TITLE(target)`, so forwarding the variable through a wrapper preserves `show_grid`. Use `label => 'Show grid'` to change it or `label => ''` to hide it. When migrating a call, replace `title` with `label` and move sizing to the parent layout, for example `item(checkbox(&show_grid), align_self => 'stretch')` in a column. A hosted checkbox fits in `controls => [checkbox(&show_grid)]`. Use `component[module="avenger.controls"][type=checkbox]` in CSS. Its marks have the roles `checkbox-box`, `checkbox-checked` and `checkbox-checkmark`.
+
+Native widgets such as `range_slider` and `checkboxes` are aggregates. A layout containing one of them still uses `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the checkbox. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -198,16 +210,16 @@ DECLARE enabled BOOL DEFAULT TRUE;
 DECLARE mass STRUCT<low FLOAT64, high FLOAT64>;
 DECLARE picked SELECTION;
 
-SET picked = IF(enabled AND mass IS NOT NULL,
-                body_mass_g BETWEEN mass.low AND mass.high, NULL)
-  OPTIONS (id = 'mass_filter');
-
 FROM penguins
 |> AGGREGATE layout(
-     checkbox(&enabled, title => 'Filter by mass'),
+     checkbox(&enabled, label => 'Filter by mass'),
      range_slider(&mass, body_mass_g, title => 'Body mass (g)'),
      flex_direction => 'column'
    ) AS controls;
+
+SET picked = IF(enabled AND mass IS NOT NULL,
+                body_mass_g BETWEEN mass.low AND mass.high, NULL)
+  OPTIONS (id = 'mass_filter');
 
 FROM penguins |> WHERE picked |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS chart
 ```

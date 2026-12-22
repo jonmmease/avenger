@@ -3739,19 +3739,8 @@ impl Pass<'_> {
                     (true, name.clone(), refs[1].syntax().text_range())
                 }
                 [prefix, item] => {
-                    if let Some(builtin) = library::standard::BUILTINS.iter().find(|entry| {
-                        entry
-                            .module
-                            .last()
-                            .is_some_and(|m| m.eq_ignore_ascii_case(prefix))
-                            && entry.name.eq_ignore_ascii_case(item)
-                    }) {
-                        self.report_unimported_builtin_module(
-                            call,
-                            path_range,
-                            &names.join("."),
-                            builtin,
-                        );
+                    if let Some((module, _)) = library.unique_module_export(Some(prefix), item) {
+                        self.report_unimported_module(call, path_range, &names.join("."), module);
                         return None;
                     }
                     let message = self.function_not_found(&names.join("."));
@@ -3827,11 +3816,12 @@ impl Pass<'_> {
                         Some(function) => (function, None),
                         None if component => return self.component_call(&name, call, scope),
                         None => {
-                            if let Some(builtin) = library::standard::BUILTINS
-                                .iter()
-                                .find(|entry| entry.name.eq_ignore_ascii_case(&name))
+                            if let Some((module, canonical)) =
+                                library.unique_module_export(None, &name)
                             {
-                                self.report_unimported_builtin(call, name_range, &name, builtin);
+                                self.report_unimported_item(
+                                    call, name_range, &name, module, canonical,
+                                );
                                 return None;
                             }
                             // An unknown outer function should not hide an earlier
@@ -5556,19 +5546,17 @@ impl Pass<'_> {
         self.misplaced(argument, call, name)
     }
 
-    /// Reports that an unqualified call to a Rust-implemented standard-module tool or widget
-    /// control needs an `IMPORT MODULE`, with a quick-fix that inserts the import after any
-    /// leading `DECLARE` statements of the script.
-    fn report_unimported_builtin(
+    /// Suggest an import for an unqualified call to a public standard library item.
+    /// The quick fix goes after any leading `DECLARE` statements.
+    fn report_unimported_item(
         &mut self,
         call: &ast::CallExpr,
         range: TextRange,
         written: &str,
-        builtin: &library::standard::StandardBuiltin,
+        module: &str,
+        canonical: &str,
     ) {
-        let module = builtin.module.join(".");
-        let canonical = builtin.name;
-        let alias = builtin.module.last().copied().unwrap_or("");
+        let alias = module.rsplit('.').next().unwrap_or(module);
         let is_script = self.module_context.is_empty();
         let report = self
             .report(range, format!("`{written}` is in module `{module}`"))
@@ -5587,14 +5575,13 @@ impl Pass<'_> {
 
     /// Reports that a qualified call like `tools.tooltip(...)` or `controls.slider(...)` needs
     /// `IMPORT MODULE avenger.tools;` or `IMPORT MODULE avenger.controls;`.
-    fn report_unimported_builtin_module(
+    fn report_unimported_module(
         &mut self,
         call: &ast::CallExpr,
         range: TextRange,
         written: &str,
-        builtin: &library::standard::StandardBuiltin,
+        module: &str,
     ) {
-        let module = builtin.module.join(".");
         let is_script = self.module_context.is_empty();
         let report = self
             .report(

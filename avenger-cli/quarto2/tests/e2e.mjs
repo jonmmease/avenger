@@ -201,9 +201,10 @@ if (!baseline) {
   assert.equal(signal.match(/<avenger-chart [^>]*graph="/g)?.length, 4);
   cpSync(join(canvas, "styles"), join(project, "styles"), { recursive: true });
   const layout = readFileSync(join(canvas, "dashboard.av.sql"), "utf8");
-  // A second output reads the selection so the page bakes a query graph.
+  // Read the dashboard filters in a second output so the page bakes a shared graph.
   const count = "FROM UNNEST(['Europe', 'Japan', 'USA']) AS origin " +
-    "|> WHERE selected(chosen) |> AGGREGATE text_box(COUNT(*)) AS chart;";
+    "|> WHERE NOT enabled OR origins IS NULL OR origin IN UNNEST(origins) " +
+    "|> AGGREGATE text_box(COUNT(*)) AS chart;";
   writeFileSync(join(project, "layout.av.qmd"),
     [layout, count].map(sql => ["```{avenger-sql}", "#| echo: false", sql, "```", ""].join("\n")).join("\n"));
   run("q2", ["render", "layout.av.qmd"]);
