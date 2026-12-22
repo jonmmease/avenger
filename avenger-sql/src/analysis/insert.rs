@@ -2,8 +2,10 @@
 //!
 //! Resolves target strictly in the stream namespace (writable `CREATE STREAM`,
 //! `DECLARE ... WITH STREAM`, or component `OUT` stream parameter) and checks and
-//! coerces columns losslessly. Runtime stamps statement-level `(tick_id, max_input_pos)`
-//! provenance at the `INSERT INTO` boundary.
+//! coerces columns losslessly. Propagates nullable `__avenger_origin` provenance
+//! through `STREAM_NEW` queries so sibling writers interleave in causal event order,
+//! with runtime filling any `NULL` (outer joins, empty aggregates, mixed unions)
+//! using statement-level `(tick_id, max_input_pos)` provenance.
 use super::{
     build::cast,
     expr::Scope,
@@ -12,6 +14,7 @@ use super::{
     rows::Item,
     Pass, StatementPlan,
 };
+use avenger_datafusion_shared::SharedNode;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     TextRange,
@@ -22,10 +25,16 @@ use avenger_streaming::{
 };
 use datafusion::{
     arrow::datatypes::{DataType, Field, SchemaRef},
-    common::{Column, DFSchema, Result, ScalarValue},
+    common::{Column, DFSchema, JoinType, Result, ScalarValue},
     datasource::{provider_as_source, source_as_provider, TableProvider},
+    functions::core::expr_fn as core,
+    functions_aggregate::min_max::max,
     logical_expr::{
-        logical_plan::{Filter, Projection, SubqueryAlias},
+        build_join_schema,
+        logical_plan::{
+            Aggregate, Distinct, Extension, Filter, Join, Limit, Projection, Sort, SubqueryAlias,
+            Unnest, Window,
+        },
         Expr, LogicalPlan, LogicalPlanBuilder,
     },
 };
@@ -176,10 +185,11 @@ impl Pass<'_> {
             return vec![StatementPlan::Definition];
         };
 
-        // Preserve per-row provenance for simple Filter/Projection/SubqueryAlias chains
-        // over STREAM_NEW; complex plans fall back to statement-level (tick_id, max_input_pos).
+        // Propagate nullable per-row `__avenger_origin` through `STREAM_NEW` plans;
+        // runtime fills any `NULL` (outer joins, empty aggregates, mixed unions) or
+        // unpropagated plans with statement-level `(tick_id, max_input_pos)`.
         let (plan, has_origin_col) = if !is_values && reads_new_events(&plan) {
-            match propagate_simple_origin_root(plan.clone(), actual_stream.schema.clone()) {
+            match propagate_origin_root(plan.clone(), actual_stream.schema.clone()) {
                 Ok(Some(with_orig)) => (with_orig, true),
                 Ok(None) => (plan, false),
                 Err(e) => {
@@ -513,21 +523,33 @@ impl Pass<'_> {
     }
 }
 
-/// Fast-path provenance pass-through for simple `Projection` / `Filter` / `SubqueryAlias`
-/// chains directly over `STREAM_NEW`. Any other operator returns `Ok(None)` so runtime
-/// stamps statement-level `(tick_id, max_input_pos)` provenance.
-fn propagate_simple_origin_root(
+/// Propagate nullable `__avenger_origin` provenance from `STREAM_NEW` scans to the
+/// root of an `INSERT INTO` query plan.
+///
+/// The trailing `__avenger_origin` column may be `NULL` for rows without a direct
+/// input origin (for example unmatched rows from an outer join, 0-row ungrouped
+/// aggregates, or non-stream branches of a `UNION ALL`); runtime fills those `NULL`s
+/// with statement-level `(tick_id, max_input_pos)` provenance when staging writes.
+fn propagate_origin_root(
     plan: LogicalPlan,
     target_schema: SchemaRef,
 ) -> Result<Option<LogicalPlan>> {
-    let Some((rewritten, orig_col)) = propagate_simple_origin(plan)? else {
+    let (rewritten, orig_col) = propagate_origin(plan)?;
+    let Some(orig_col) = orig_col else {
         return Ok(None);
     };
     let schema = rewritten.schema();
-    let payload_count = target_schema.fields().len() - 1;
-    let mut exprs = Vec::with_capacity(payload_count + 1);
-    for (i, field) in target_schema.fields().iter().skip(1).enumerate() {
-        let col = Column::from(schema.qualified_field(i));
+    let orig_idx = schema.index_of_column(&orig_col)?;
+    let payload_fields = target_schema.fields().iter().skip(1);
+    let payload_indices: Vec<usize> = (0..schema.fields().len())
+        .filter(|&i| i != orig_idx)
+        .collect();
+    if payload_indices.len() != payload_fields.len() {
+        return Ok(None);
+    }
+    let mut exprs = Vec::with_capacity(payload_indices.len() + 1);
+    for (idx, field) in payload_indices.into_iter().zip(payload_fields) {
+        let col = Column::from(schema.qualified_field(idx));
         if col.name == *field.name() {
             exprs.push(Expr::Column(col));
         } else {
@@ -546,14 +568,21 @@ fn propagate_simple_origin_root(
     ))
 }
 
-fn propagate_simple_origin(plan: LogicalPlan) -> Result<Option<(LogicalPlan, Column)>> {
+fn null_origin_expr() -> Expr {
+    cast(
+        Expr::Literal(ScalarValue::Null, None),
+        DataType::FixedSizeBinary(avenger_streaming::provenance::ORIGIN_BYTES),
+    )
+}
+
+fn propagate_origin(plan: LogicalPlan) -> Result<(LogicalPlan, Option<Column>)> {
     match plan {
         LogicalPlan::TableScan(mut scan) => {
             let Ok(provider) = source_as_provider(&scan.source) else {
-                return Ok(None);
+                return Ok((LogicalPlan::TableScan(scan), None));
             };
             let Some(ne) = provider.downcast_ref::<NewEvents>() else {
-                return Ok(None);
+                return Ok((LogicalPlan::TableScan(scan), None));
             };
             let new_ne = match &ne.stream {
                 Some(stream) => Arc::new(NewEvents::derived_with_origin(stream.clone(), true)),
@@ -580,25 +609,25 @@ fn propagate_simple_origin(plan: LogicalPlan) -> Result<Option<(LogicalPlan, Col
                 scan.projected_schema.metadata().clone(),
             )?);
             scan.source = provider_as_source(new_ne);
-            Ok(Some((
+            Ok((
                 LogicalPlan::TableScan(scan),
-                Column::new(Some(qualifier), ORIGIN),
-            )))
+                Some(Column::new(Some(qualifier), ORIGIN)),
+            ))
         }
         LogicalPlan::Filter(filter) => {
-            let Some((input, orig)) = propagate_simple_origin(Arc::unwrap_or_clone(filter.input))?
-            else {
-                return Ok(None);
-            };
-            Ok(Some((
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(filter.input))?;
+            Ok((
                 LogicalPlan::Filter(Filter::try_new(filter.predicate, Arc::new(input))?),
                 orig,
-            )))
+            ))
         }
         LogicalPlan::Projection(proj) => {
-            let Some((input, orig)) = propagate_simple_origin(Arc::unwrap_or_clone(proj.input))?
-            else {
-                return Ok(None);
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(proj.input))?;
+            let Some(orig) = orig else {
+                return Ok((
+                    LogicalPlan::Projection(Projection::try_new(proj.expr, Arc::new(input))?),
+                    None,
+                ));
             };
             let mut exprs = proj.expr;
             let existing = exprs.iter().find_map(|e| match e {
@@ -615,22 +644,254 @@ fn propagate_simple_origin(plan: LogicalPlan) -> Result<Option<(LogicalPlan, Col
                 exprs.push(Expr::Column(orig).alias(ORIGIN));
                 Column::from_name(ORIGIN)
             };
-            Ok(Some((
+            Ok((
                 LogicalPlan::Projection(Projection::try_new(exprs, Arc::new(input))?),
-                out_col,
-            )))
+                Some(out_col),
+            ))
         }
         LogicalPlan::SubqueryAlias(alias) => {
-            let Some((input, orig)) = propagate_simple_origin(Arc::unwrap_or_clone(alias.input))?
-            else {
-                return Ok(None);
-            };
-            let col = Column::new(Some(alias.alias.clone()), orig.name);
-            Ok(Some((
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(alias.input))?;
+            let out = orig.map(|c| Column::new(Some(alias.alias.clone()), c.name));
+            Ok((
                 LogicalPlan::SubqueryAlias(SubqueryAlias::try_new(Arc::new(input), alias.alias)?),
-                col,
-            )))
+                out,
+            ))
         }
-        _ => Ok(None),
+        LogicalPlan::Sort(sort) => {
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(sort.input))?;
+            Ok((
+                LogicalPlan::Sort(Sort {
+                    expr: sort.expr,
+                    input: Arc::new(input),
+                    fetch: sort.fetch,
+                }),
+                orig,
+            ))
+        }
+        LogicalPlan::Limit(limit) => {
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(limit.input))?;
+            Ok((
+                LogicalPlan::Limit(Limit {
+                    skip: limit.skip,
+                    fetch: limit.fetch,
+                    input: Arc::new(input),
+                }),
+                orig,
+            ))
+        }
+        LogicalPlan::Window(win) => {
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(win.input))?;
+            Ok((
+                LogicalPlan::Window(Window::try_new(win.window_expr, Arc::new(input))?),
+                orig,
+            ))
+        }
+        LogicalPlan::Unnest(unnest) => {
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(unnest.input))?;
+            let Some(orig_col) = orig else {
+                return Ok((
+                    LogicalPlan::Unnest(Unnest {
+                        input: Arc::new(input),
+                        ..unnest
+                    }),
+                    None,
+                ));
+            };
+            let orig_idx = input.schema().index_of_column(&orig_col)?;
+            let (q, f) = input.schema().qualified_field(orig_idx);
+            let mut fields: Vec<_> = unnest
+                .schema
+                .iter()
+                .map(|(q, f)| (q.cloned(), f.clone()))
+                .collect();
+            fields.push((q.cloned(), f.clone()));
+            let new_schema = DFSchema::new_with_metadata(fields, unnest.schema.metadata().clone())?;
+            let mut dependency_indices = unnest.dependency_indices;
+            dependency_indices.push(orig_idx);
+            Ok((
+                LogicalPlan::Unnest(Unnest {
+                    input: Arc::new(input),
+                    schema: Arc::new(new_schema),
+                    dependency_indices,
+                    ..unnest
+                }),
+                Some(orig_col),
+            ))
+        }
+        LogicalPlan::Extension(ext) => {
+            if let Some(shared) = ext.node.as_any().downcast_ref::<SharedNode>() {
+                let (input, orig) = propagate_origin(shared.input.clone())?;
+                let Some(orig_col) = orig else {
+                    return Ok((LogicalPlan::Extension(ext), None));
+                };
+                let new_node = SharedNode::from_bytes(&shared.to_bytes(), input)?;
+                return Ok((
+                    LogicalPlan::Extension(Extension {
+                        node: Arc::new(new_node),
+                    }),
+                    Some(orig_col),
+                ));
+            }
+            Ok((LogicalPlan::Extension(ext), None))
+        }
+        LogicalPlan::Union(union) => {
+            let mut branches = Vec::with_capacity(union.inputs.len());
+            let mut any_origin = false;
+            for branch in union.inputs {
+                let (new_branch, orig) = propagate_origin(Arc::unwrap_or_clone(branch))?;
+                any_origin |= orig.is_some();
+                branches.push((new_branch, orig));
+            }
+            if !any_origin {
+                let mut iter = branches.into_iter().map(|(p, _)| p);
+                let first = iter.next().expect("union has inputs");
+                let mut builder = LogicalPlanBuilder::from(first);
+                for next in iter {
+                    builder = builder.union(next)?;
+                }
+                return Ok((builder.build()?, None));
+            }
+            // Normalize every branch to `(payload..., __avenger_origin)` (NULL for non-stream branches).
+            let mut normalized = Vec::with_capacity(branches.len());
+            for (branch, orig) in branches {
+                let schema = branch.schema();
+                let orig_idx = match &orig {
+                    Some(col) => Some(schema.index_of_column(col)?),
+                    None => None,
+                };
+                let mut exprs = Vec::with_capacity(schema.fields().len() + 1);
+                for i in 0..schema.fields().len() {
+                    if Some(i) == orig_idx {
+                        continue;
+                    }
+                    let col = Column::from(schema.qualified_field(i));
+                    exprs.push(Expr::Column(col));
+                }
+                match orig {
+                    Some(col) => exprs.push(Expr::Column(col).alias(ORIGIN)),
+                    None => exprs.push(null_origin_expr().alias(ORIGIN)),
+                }
+                normalized.push(LogicalPlanBuilder::from(branch).project(exprs)?.build()?);
+            }
+            let mut iter = normalized.into_iter();
+            let first = iter.next().expect("union has inputs");
+            let mut builder = LogicalPlanBuilder::from(first);
+            for next in iter {
+                builder = builder.union(next)?;
+            }
+            Ok((builder.build()?, Some(Column::from_name(ORIGIN))))
+        }
+        LogicalPlan::Join(join) => {
+            let join_type = join.join_type;
+            let (new_left, l_orig) = propagate_origin(Arc::unwrap_or_clone(join.left))?;
+            let (mut new_right, r_orig) = propagate_origin(Arc::unwrap_or_clone(join.right))?;
+            // Semi / Anti / Mark joins only expose one side's columns in their output schema.
+            let (l_exposed, mut r_exposed) = match join_type {
+                JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark => (l_orig, None),
+                JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => (None, r_orig),
+                _ => (l_orig, r_orig),
+            };
+            // Avoid duplicate `__avenger_origin` column names in `build_join_schema` when both
+            // sides carry an origin (for example a CTE self-join over `STREAM_NEW`).
+            if let (Some(l_col), Some(r_col)) = (&l_exposed, &r_exposed) {
+                if l_col.name == r_col.name {
+                    let r_schema = new_right.schema();
+                    let r_idx = r_schema.index_of_column(r_col)?;
+                    let alias_name = "__avenger_origin_r";
+                    let mut exprs = Vec::with_capacity(r_schema.fields().len());
+                    for i in 0..r_schema.fields().len() {
+                        let col = Column::from(r_schema.qualified_field(i));
+                        if i == r_idx {
+                            exprs.push(Expr::Column(col).alias(alias_name));
+                        } else {
+                            exprs.push(Expr::Column(col));
+                        }
+                    }
+                    new_right =
+                        LogicalPlan::Projection(Projection::try_new(exprs, Arc::new(new_right))?);
+                    r_exposed = Some(Column::from_name(alias_name));
+                }
+            }
+            let schema = build_join_schema(new_left.schema(), new_right.schema(), &join_type)?;
+            let joined = LogicalPlan::Join(Join {
+                left: Arc::new(new_left),
+                right: Arc::new(new_right),
+                on: join.on,
+                filter: join.filter,
+                join_type,
+                join_constraint: join.join_constraint,
+                schema: Arc::new(schema),
+                null_equality: join.null_equality,
+                null_aware: join.null_aware,
+            });
+            match (l_exposed, r_exposed) {
+                (None, None) => Ok((joined, None)),
+                (Some(l), None) => Ok((joined, Some(l))),
+                (None, Some(r)) => Ok((joined, Some(r))),
+                (Some(l), Some(r)) => {
+                    let j_schema = joined.schema();
+                    let l_idx = j_schema.index_of_column(&l)?;
+                    let r_idx = j_schema.index_of_column(&r)?;
+                    let mut exprs = Vec::with_capacity(j_schema.fields().len());
+                    for i in 0..j_schema.fields().len() {
+                        if i == l_idx || i == r_idx {
+                            continue;
+                        }
+                        exprs.push(Expr::Column(Column::from(j_schema.qualified_field(i))));
+                    }
+                    let combined = core::coalesce(vec![
+                        core::greatest(vec![Expr::Column(l.clone()), Expr::Column(r.clone())]),
+                        Expr::Column(l),
+                        Expr::Column(r),
+                    ])
+                    .alias(ORIGIN);
+                    exprs.push(combined);
+                    let projected = LogicalPlanBuilder::from(joined).project(exprs)?.build()?;
+                    Ok((projected, Some(Column::from_name(ORIGIN))))
+                }
+            }
+        }
+        LogicalPlan::Aggregate(agg) => {
+            let (input, orig) = propagate_origin(Arc::unwrap_or_clone(agg.input))?;
+            let Some(orig_col) = orig else {
+                return Ok((
+                    LogicalPlan::Aggregate(Aggregate::try_new(
+                        Arc::new(input),
+                        agg.group_expr,
+                        agg.aggr_expr,
+                    )?),
+                    None,
+                ));
+            };
+            let mut aggr_expr = agg.aggr_expr;
+            aggr_expr.push(max(Expr::Column(orig_col)).alias(ORIGIN));
+            let rebuilt = Aggregate::try_new(Arc::new(input), agg.group_expr, aggr_expr)?;
+            Ok((
+                LogicalPlan::Aggregate(rebuilt),
+                Some(Column::from_name(ORIGIN)),
+            ))
+        }
+        LogicalPlan::Distinct(Distinct::All(input)) => {
+            let (new_input, orig) = propagate_origin(Arc::unwrap_or_clone(input))?;
+            let Some(orig_col) = orig else {
+                return Ok((
+                    LogicalPlan::Distinct(Distinct::All(Arc::new(new_input))),
+                    None,
+                ));
+            };
+            let schema = new_input.schema();
+            let orig_idx = schema.index_of_column(&orig_col)?;
+            let group_expr: Vec<Expr> = (0..schema.fields().len())
+                .filter(|&i| i != orig_idx)
+                .map(|i| Expr::Column(Column::from(schema.qualified_field(i))))
+                .collect();
+            let agg = Aggregate::try_new(
+                Arc::new(new_input),
+                group_expr,
+                vec![max(Expr::Column(orig_col)).alias(ORIGIN)],
+            )?;
+            Ok((LogicalPlan::Aggregate(agg), Some(Column::from_name(ORIGIN))))
+        }
+        other => Ok((other, None)),
     }
 }

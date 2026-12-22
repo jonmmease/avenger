@@ -695,7 +695,7 @@ async fn scheduled_frame_stream_reduce_resets_edge_flag_on_quiet_frames() {
 }
 
 #[tokio::test]
-async fn statement_level_provenance_ordering_across_derived_streams_and_writers() {
+async fn provenance_ordering_across_join_aggregate_and_cte_self_join() {
     // Statement-level `(tick_id, max_input_pos)` provenance:
     // - Writers reading distinct derived streams order by each stream's max_input_pos.
     // - Writers reading the same stream tie-break by `writer_order` (document order).
@@ -756,9 +756,9 @@ async fn statement_level_provenance_ordering_across_derived_streams_and_writers(
     );
 
     // Events in chronological order: 'a' (pos 0), 'c' (pos 1), 'b' (pos 2).
-    // - `c_events` has max_input_pos = 1 -> Writer 3 ('self_c') stamps (tick 1, pos 1)
-    // - `ab_events` has max_input_pos = 2 -> Writer 1 ('A_hit', 'B_miss') and Writer 2 ('agg:2')
-    //   both stamp (tick 1, pos 2), tie-breaking by writer_order (1 before 2).
+    // - Writer 1 (LEFT JOIN over ab_events): 'A_hit' carries pos 0, 'B_miss' carries pos 2.
+    // - Writer 3 (CTE self-join over c_events): 'self_c' carries GREATEST(1, 1) = pos 1.
+    // - Writer 2 (AGGREGATE over ab_events): 'agg:2' carries MAX(0, 2) = pos 2 (after Writer 1).
     let r1 = step(
         &graph,
         &[
@@ -774,7 +774,7 @@ async fn statement_level_provenance_ordering_across_derived_streams_and_writers(
             .unwrap()
             .try_as_str()
             .flatten(),
-        Some("self_c|A_hit|B_miss|agg:2")
+        Some("A_hit|self_c|B_miss|agg:2")
     );
 }
 
@@ -936,4 +936,185 @@ async fn standard_controls_and_tools_compile_plan_and_bake() {
     "#;
     let (_dir2, graph2) = run_graph(title_sql).await;
     let _r = step(&graph2, &[], 0).await;
+}
+
+#[tokio::test]
+async fn insert_provenance_interleaves_across_all_sql_operators() {
+    // Sibling writers with complex SQL operators (Join, outer Join, CTE self-join / SharedNode,
+    // Aggregate, 0-row Aggregate, Window, Unnest, Union, mixed Union, Sort, Limit, Distinct)
+    // must interleave causally with a plain sibling writer in the same event frame.
+    let run_log = |writer_a: &str, events: &[Event]| {
+        let sql = format!(
+            r#"
+            CREATE TABLE labels AS (
+              FROM UNNEST([
+                STRUCT('a1' AS id, 'A1' AS label),
+                STRUCT('a2' AS id, 'A2' AS label),
+                STRUCT('extra' AS id, 'EXTRA' AS label)
+              ])
+            );
+            CREATE STREAM log (tag STRING);
+            DECLARE trace STRING DEFAULT '';
+
+            -- Writer A (complex operator under test)
+            INSERT INTO log
+            {writer_a};
+
+            -- Writer B (plain sibling writer interleaved between a1 and a2)
+            INSERT INTO log
+            FROM STREAM_NEW(avenger.events)
+            |> WHERE type = 'activate' AND mark_id = 'b'
+            |> SELECT 'B' AS tag;
+
+            SET trace = STREAM_REDUCE(
+              log,
+              avenger.previous.trace,
+              (acc, row) -> IF(acc = '', row.tag, CONCAT(acc, ',', row.tag))
+            );
+            FROM one_row |> SELECT trace AS out;
+            "#
+        );
+        let events = events.to_vec();
+        async move {
+            let (_dir, graph) = run_graph(&sql).await;
+            let _ = step(&graph, &[], 0).await;
+            let out = step(&graph, &events, 1).await;
+            let batch = out[0].iter().find(|b| b.num_rows() > 0).unwrap();
+            datafusion::arrow::util::display::array_value_to_string(batch.column(0).as_ref(), 0)
+                .unwrap()
+        }
+    };
+
+    let seq = [
+        activate_event("a1"),
+        activate_event("b"),
+        activate_event("a2"),
+    ];
+
+    // 1. Inner JOIN against a lookup table
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events) AS e
+             |> WHERE e.type = 'activate' AND e.mark_id IN ('a1', 'a2')
+             |> JOIN labels AS l ON e.mark_id = l.id
+             |> SELECT l.label AS tag",
+            &seq,
+        )
+        .await,
+        "A1,B,A2"
+    );
+
+    // 2. RIGHT OUTER JOIN: matched rows carry per-row origin (A1 < B < A2), unmatched row
+    //    ('EXTRA') gets NULL origin -> runtime fills (tick_id, max_input_pos) and sorts after A2.
+    assert_eq!(
+        run_log(
+            "FROM (FROM STREAM_NEW(avenger.events) |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')) AS e
+             |> RIGHT JOIN labels AS l ON e.mark_id = l.id
+             |> SELECT l.label AS tag",
+            &seq,
+        )
+        .await,
+        "A1,B,A2,EXTRA"
+    );
+
+    // 3. Window function + Sort + Limit
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS rn
+             |> ORDER BY rn DESC
+             |> LIMIT 2
+             |> SELECT CONCAT(mark_id, ':', CAST(rn AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1:1,B,a2:2"
+    );
+
+    // 4. Unnest preserves parent event's origin on expanded rows
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> CROSS JOIN UNNEST([1, 2]) AS k
+             |> SELECT CONCAT(mark_id, '-', CAST(k AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1-1,a1-2,B,a2-1,a2-2"
+    );
+
+    // 5. Grouped Aggregate (MAX origin per group)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> AGGREGATE COUNT(*) AS n GROUP BY mark_id
+             |> SELECT CONCAT(mark_id, '=', CAST(n AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1=1,B,a2=1"
+    );
+
+    // 6. Distinct (GROUP BY payload with MAX origin)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> SELECT DISTINCT mark_id AS tag",
+            &[
+                activate_event("a1"),
+                activate_event("a1"),
+                activate_event("b"),
+                activate_event("a2"),
+            ],
+        )
+        .await,
+        "a1,B,a2"
+    );
+
+    // 7. Mixed UNION ALL (STREAM_NEW branch + static row -> static row gets NULL origin -> max_input_pos)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> SELECT mark_id AS tag
+             |> UNION ALL (FROM one_row |> SELECT 'STATIC' AS tag)",
+            &seq,
+        )
+        .await,
+        "a1,B,a2,STATIC"
+    );
+
+    // 8. CTE self-join (SharedNode + two-sided Join taking GREATEST)
+    assert_eq!(
+        run_log(
+            "FROM one_row
+             |> WITH ev AS (
+                  FROM STREAM_NEW(avenger.events)
+                  |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+                  |> SELECT mark_id, seq
+                )
+             |> JOIN ev AS l ON TRUE
+             |> JOIN ev AS r ON l.mark_id = r.mark_id
+             |> SELECT l.mark_id AS tag",
+            &seq,
+        )
+        .await,
+        "a1,B,a2"
+    );
+
+    // 9. 0-row ungrouped Aggregate (MAX(origin) is NULL -> runtime fills stmt_prov)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id = 'none'
+             |> AGGREGATE CONCAT('cnt=', CAST(COUNT(*) AS STRING)) AS tag",
+            &[activate_event("b")],
+        )
+        .await,
+        "cnt=0,B"
+    );
 }

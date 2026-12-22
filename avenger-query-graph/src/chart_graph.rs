@@ -5972,15 +5972,26 @@ fn extract_insert_batch(
                 n_payload + 1
             );
         }
-        let origins = one
+        let raw_origins = one
             .column(n_payload)
             .as_fixed_size_binary_opt()
             .ok_or_else(|| {
                 exec_datafusion_err!(
                     "INSERT INTO trailing provenance column must be FixedSizeBinary(16)"
                 )
-            })?
-            .clone();
+            })?;
+        let origins = if raw_origins.null_count() == 0 {
+            raw_origins.clone()
+        } else {
+            let fallback = stmt_prov.encode();
+            origin_array_from_bytes((0..raw_origins.len()).map(|i| {
+                if raw_origins.is_null(i) {
+                    fallback
+                } else {
+                    raw_origins.value(i).try_into().expect("16-byte provenance")
+                }
+            }))
+        };
         let payload =
             RecordBatch::try_new(target_schema.clone(), one.columns()[..n_payload].to_vec())?;
         Ok(Some((payload, origins)))
