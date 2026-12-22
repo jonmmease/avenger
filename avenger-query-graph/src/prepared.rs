@@ -86,9 +86,11 @@ impl Binding {
                             && !expr.column_refs().is_empty()
                             && !simple_filter(expr, &schema)
                         {
-                            for side in [&binary.left, &binary.right] {
-                                if side.column_refs().is_empty() {
-                                    placeholders(side, &mut early);
+                            let mut terms = Vec::new();
+                            flatten_chain(expr, binary.op, &mut terms);
+                            for term in terms {
+                                if term.column_refs().is_empty() {
+                                    placeholders(term, &mut early);
                                 }
                             }
                         }
@@ -110,6 +112,21 @@ impl Binding {
         })?;
         early.retain(|id| params.contains(id));
         Ok(Self { early, prepares })
+    }
+}
+
+/// Flattens a nested chain of `op` (`And` or `Or`) into its operands.
+fn flatten_chain<'a>(
+    expr: &'a Expr,
+    op: datafusion::logical_expr::Operator,
+    out: &mut Vec<&'a Expr>,
+) {
+    match expr {
+        Expr::BinaryExpr(binary) if binary.op == op => {
+            flatten_chain(&binary.left, op, out);
+            flatten_chain(&binary.right, op, out);
+        }
+        other => out.push(other),
     }
 }
 

@@ -392,19 +392,27 @@ async fn mark_graph(text: &str) -> (SessionContext, ChartGraph) {
 
 #[tokio::test]
 async fn a_mark_filter_does_not_disable_an_upstream_guard() {
-    let sql = "DECLARE cutoff INT64 DEFAULT 0;
-        FROM UNNEST(['1', 'bad']) AS s WITH OFFSET AS i
-        |> WHERE cutoff > 0 AND CAST(s AS INT64) > 0
-        |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff) AS chart;";
-    let (_, graph) = mark_graph(sql).await;
-    let run = async |n: i64| {
-        let vars = BTreeMap::from([("cutoff".into(), ScalarValue::from(n))]);
-        graph.run(&BTreeMap::new(), &vars, None).await
-    };
-    run(0).await.unwrap();
-    let err = run(1).await.unwrap_err().to_string();
-    assert!(err.contains("bad"), "{err}");
-    run(-1).await.unwrap();
+    for predicate in [
+        "cutoff > 0 AND CAST(s AS INT64) > 0",
+        "cutoff > 0 AND i >= 0 AND CAST(s AS INT64) > 0",
+        "cutoff <= 0 OR i < 0 OR CAST(s AS INT64) > 0",
+    ] {
+        let sql = format!(
+            "DECLARE cutoff INT64 DEFAULT 0;
+            FROM UNNEST(['1', 'bad']) AS s WITH OFFSET AS i
+            |> WHERE {predicate}
+            |> AGGREGATE mark_symbol(x => i, y => i WHERE i <= cutoff) AS chart;"
+        );
+        let (_, graph) = mark_graph(&sql).await;
+        let run = async |n: i64| {
+            let vars = BTreeMap::from([("cutoff".into(), ScalarValue::from(n))]);
+            graph.run(&BTreeMap::new(), &vars, None).await
+        };
+        run(0).await.unwrap();
+        let err = run(1).await.unwrap_err().to_string();
+        assert!(err.contains("bad"), "{predicate}: {err}");
+        run(-1).await.unwrap();
+    }
 }
 
 /// A mark can reuse its template as its row filter changes.
