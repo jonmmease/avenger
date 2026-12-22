@@ -54,12 +54,9 @@ pub(crate) mod text_input;
 pub(crate) mod widget;
 
 use avenger_chart::functions::Arg;
-use datafusion::{
-    common::tree_node::TreeNode,
-    logical_expr::{expr::AggregateFunctionParams, Expr},
-};
+use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};
 
-fn holds_variable(expr: &Expr) -> bool {
+pub(super) fn holds_variable(expr: &Expr) -> bool {
     expr.exists(|expr| {
         Ok(matches!(
             expr,
@@ -68,19 +65,6 @@ fn holds_variable(expr: &Expr) -> bool {
         ))
     })
     .expect("the walk does not fail")
-}
-
-/// Wait for the values that configure the aggregate, including its sort order.
-fn unbound_arguments(params: &AggregateFunctionParams) -> bool {
-    params.args.iter().any(holds_variable)
-        || params
-            .order_by
-            .iter()
-            .any(|sort| holds_variable(&sort.expr))
-}
-
-fn unbound(params: &AggregateFunctionParams) -> bool {
-    unbound_arguments(params) || params.filter.as_deref().is_some_and(holds_variable)
 }
 
 /// The argument of the constant `value`, or `None` for `NULL`.

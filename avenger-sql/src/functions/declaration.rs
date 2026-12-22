@@ -13,7 +13,7 @@ use datafusion::{
         Column, DFSchema, Result,
     },
     logical_expr::{
-        expr::{AggregateFunction, ScalarFunction},
+        expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
         function::{AccumulatorArgs, AggregateFunctionSimplification},
         simplify::SimplifyContext,
         utils::AggregateOrderSensitivity,
@@ -22,8 +22,10 @@ use datafusion::{
     },
 };
 
-use avenger_chart::chart_field;
-use avenger_chart::functions::{Arg, ArgError, ChannelArg, Conditional, Kind, Mark, Reason, COORD};
+use avenger_chart::functions::{
+    Arg, ArgError, Channel, ChannelArg, Conditional, Kind, Mark, Reason, COORD,
+};
+use avenger_chart::{chart_field, CoordKind};
 use avenger_chart_datafusion::functions::{simple_filter, MarkInstance};
 use prost::Message;
 
@@ -154,15 +156,97 @@ impl AggregateUDFImpl for MarkDeclaration {
     }
 }
 
+/// Whether a mark call must wait for runtime variable values before binding into a
+/// [`MarkInstance`]. Plan-time configuration (properties, options, `coord`, channel options,
+/// `datum(...)`, `ORDER BY`, and non-simple filters) still waits for variables; eligible channel
+/// data expressions bind immediately as `ChannelArg::Field` so `QueryGraph` reuses the plan.
+fn unbound_mark(spec: &'static Mark, params: &AggregateFunctionParams, schema: &DFSchema) -> bool {
+    if params
+        .order_by
+        .iter()
+        .any(|sort| super::holds_variable(&sort.expr))
+    {
+        return true;
+    }
+    if params
+        .filter
+        .as_deref()
+        .is_some_and(|filter| super::holds_variable(filter) && !simple_filter(filter, schema))
+    {
+        return true;
+    }
+    let mut args = params.args.iter();
+    for (declared, arg) in spec
+        .channels
+        .iter()
+        .zip(args.by_ref().take(spec.channels.len()))
+    {
+        if unbound_channel(declared, arg) {
+            return true;
+        }
+    }
+    // Remaining arguments are properties, options, coord, and selections — all plan-time constants.
+    args.any(super::holds_variable)
+}
+
+fn unbound_channel(declared: &Channel, argument: &Expr) -> bool {
+    if !super::holds_variable(argument) {
+        return false;
+    }
+    let wrapped = super::kind::unwrap(argument);
+    // Channel options (e.g. `title => k`, `legend => show`) require plan-time constants.
+    if wrapped
+        .function
+        .is_some_and(|(_, opts)| opts.iter().any(super::holds_variable))
+    {
+        return true;
+    }
+    let (base, restyles) = match super::kind::restyled(wrapped.value) {
+        Some((default, conditions)) => (default, conditions),
+        None => (wrapped.value, Vec::new()),
+    };
+    for (_, value) in &restyles {
+        let inner = super::kind::unwrap(value);
+        if unbound_channel_value(declared, inner.value, inner.kind) {
+            return true;
+        }
+    }
+    let (value, explicit) = match restyles.is_empty() {
+        true => (base, wrapped.kind),
+        false => {
+            let inner = super::kind::unwrap(base);
+            (inner.value, inner.kind.or(wrapped.kind))
+        }
+    };
+    unbound_channel_value(declared, value, explicit)
+}
+
+fn unbound_channel_value(declared: &Channel, value: &Expr, explicit: Option<Kind>) -> bool {
+    if !super::holds_variable(value) {
+        return false;
+    }
+    // `datum(...)` (`Kind::Scaled`) explicitly requires a constant `ChannelArg::Value`.
+    if explicit == Some(Kind::Scaled) {
+        return true;
+    }
+    // Safe to bind as `ChannelArg::Field` when:
+    // - `value` already reads table columns (always a field),
+    // - `value(...)` explicitly requests direct encoding, or
+    // - it is an unscaled canvas channel (`field_kind() == value_kind()`, e.g. `x`, `y`, `width`,
+    //   `height`, `text`, `geometry`; bare `fill`/`stroke` without `value(...)` have
+    //   `field_kind() == Scaled != value_kind() == Direct` and must stay early-bound).
+    let can_bind_late = !value.column_refs().is_empty()
+        || explicit == Some(Kind::Direct)
+        || (declared.coord == CoordKind::Canvas && declared.field_kind() == declared.value_kind());
+    !can_bind_late
+}
+
 /// Bind the template as soon as its configuration is known. Simple row
-/// filters can still read variables when the bound aggregate runs.
+/// filters and eligible channel data expressions can still read variables when
+/// the bound aggregate runs.
 fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext) -> Result<Expr> {
     let name = spec.name;
-    if super::unbound_arguments(&call.params)
-        || call.params.filter.as_deref().is_some_and(|filter| {
-            super::holds_variable(filter) && !simple_filter(filter, context.schema())
-        })
-    {
+    if unbound_mark(spec, &call.params, context.schema()) {
         return Ok(Expr::AggregateFunction(call));
     }
     let params = call.params;

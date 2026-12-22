@@ -1269,6 +1269,123 @@ async fn only_simple_mark_filters_can_bind_before_the_variable() {
     }
 }
 
+/// Canvas channels, `value(...)` direct channels, and row-dependent channel expressions bind to
+/// `MarkInstance` before runtime variable values are known; plan-time config (`datum(...)`,
+/// channel options, properties, mark options) and bare cartesian styled channels still defer.
+#[tokio::test]
+async fn eligible_mark_channels_bind_before_the_variable() {
+    use avenger_chart_datafusion::functions::MarkInstance;
+    use datafusion::{
+        arrow::datatypes::Float64Type,
+        common::{tree_node::TreeNode, ParamValues, ScalarValue},
+        logical_expr::Expr,
+    };
+
+    fn assert_mark_bound(plan: &LogicalPlan, name: &str, binds: bool) {
+        let mut marks = Vec::new();
+        plan.apply_with_subqueries(|node| {
+            node.apply_expressions(|expr| {
+                expr.apply(|expr| {
+                    if let Expr::AggregateFunction(call) = expr {
+                        if call.func.name() == name {
+                            marks.push(call.func.inner().is::<MarkInstance>());
+                        }
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })
+            })
+        })
+        .unwrap();
+        assert_eq!(marks, [binds], "{}", plan.display_indent());
+    }
+
+    // 1. Canvas mark with runtime variable in `x`, `fill => value(...)`, and `stroke => value(...)`.
+    let canvas_sql = "DECLARE k FLOAT64 DEFAULT 10.0;
+        FROM UNNEST([1]) AS i
+        |> AGGREGATE mark_canvas_rect(
+            x => 20.0 + k,
+            y => 0.0,
+            width => 50.0,
+            height => 30.0,
+            fill => value(IF(k > 15.0, '#ff0000', '#00ff00')),
+            stroke => value(IF(k > 15.0, '#ffffff', '#000000')),
+            corner_radius => 4.0,
+            coord => canvas(view_box => [200.0, 100.0])
+        ) AS chart";
+    let (runner, plan) = baked_variable(canvas_sql).await;
+    assert_mark_bound(&plan, "mark_canvas_rect", true);
+    for (k, want_x) in [(10.0_f64, 30.0_f64), (25.0_f64, 45.0_f64)] {
+        let params = ParamValues::from(vec![("__var_k", ScalarValue::from(k))]);
+        let bound = plan.clone().with_param_values(params).unwrap();
+        let rendered = chart(DataFrame::new(runner.state(), bound)).await;
+        let xs = rendered.tables()[0].column(0).as_primitive::<Float64Type>();
+        assert_eq!(xs.values().as_ref(), &[want_x]);
+    }
+
+    // 2. Cartesian mark with row-dependent variable expression (`i + k`) and `fill => value(...)`.
+    let row_expr_sql = "DECLARE k FLOAT64 DEFAULT 1.0;
+        FROM UNNEST([1.0, 2.0]) AS i
+        |> AGGREGATE mark_symbol(
+            x => i + k,
+            y => i,
+            fill => value(IF(k > 1.5, '#ff0000', '#0000ff'))
+        ) AS chart";
+    let (runner, plan) = baked_variable(row_expr_sql).await;
+    assert_mark_bound(&plan, "mark_symbol", true);
+    for (k, want_xs) in [(1.0_f64, [2.0_f64, 3.0]), (5.0_f64, [6.0_f64, 7.0])] {
+        let params = ParamValues::from(vec![("__var_k", ScalarValue::from(k))]);
+        let bound = plan.clone().with_param_values(params).unwrap();
+        let rendered = chart(DataFrame::new(runner.state(), bound)).await;
+        let xs = rendered.tables()[0].column(0).as_primitive::<Float64Type>();
+        assert_eq!(xs.values().as_ref(), &want_xs);
+    }
+
+    // 3. Plan-time config with variables MUST still defer.
+    for (name, sql) in [
+        (
+            "mark_symbol",
+            "DECLARE k FLOAT64 DEFAULT 1.0;
+             FROM UNNEST([1.0, 2.0]) AS i
+             |> AGGREGATE mark_symbol(x => datum(k), y => i) AS chart",
+        ),
+        (
+            "mark_symbol",
+            "DECLARE k STRING DEFAULT 'X';
+             FROM UNNEST([1.0, 2.0]) AS i
+             |> AGGREGATE mark_symbol(x => x(i, title => k), y => i) AS chart",
+        ),
+        (
+            "mark_canvas_rect",
+            "DECLARE k FLOAT64 DEFAULT 4.0;
+             FROM UNNEST([1]) AS i
+             |> AGGREGATE mark_canvas_rect(
+                 x => 0.0, y => 0.0, width => 10.0, height => 10.0,
+                 corner_radius => k,
+                 coord => canvas(view_box => [100.0, 100.0])
+             ) AS chart",
+        ),
+        (
+            "mark_symbol",
+            "DECLARE k STRING DEFAULT 'red';
+             FROM UNNEST([1.0, 2.0]) AS i
+             |> AGGREGATE mark_symbol(x => i, y => i, fill => k) AS chart",
+        ),
+        (
+            "mark_canvas_rect",
+            "DECLARE k FLOAT64 DEFAULT 1.0;
+             FROM UNNEST([1]) AS i
+             |> AGGREGATE mark_canvas_rect(
+                 x => 0.0, y => 0.0, width => 10.0, height => 10.0,
+                 stroke => IF(k > 0.0, '#38bdf8', '#334155'),
+                 coord => canvas(view_box => [100.0, 100.0])
+             ) AS chart",
+        ),
+    ] {
+        let (_runner, plan) = baked_variable(sql).await;
+        assert_mark_bound(&plan, name, false);
+    }
+}
+
 #[tokio::test]
 async fn statistics_rebind_the_position() {
     use datafusion::common::{ParamValues, ScalarValue};
