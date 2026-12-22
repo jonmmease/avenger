@@ -1,0 +1,41 @@
+# Verify Turbo lifecycle: ready -> start -> accelerate -> steer -> nitro boost ->
+# traffic spawn -> pause/resume -> restart.
+wait 100ms
+shot turbo_ready.png
+show variable game
+
+# Start driving on Enter and hold gas.
+key Enter
+keydown ArrowUp
+wait 1200ms
+show variable game
+show variable player
+show query FROM traffic |> AGGREGATE count(*) AS cars
+shot turbo_playing.png
+
+# Steer right briefly, fire Nitro boost (Space), then cruise while curve bends.
+keydown ArrowRight
+wait 350ms
+keyup ArrowRight
+key Space
+wait 600ms
+show variable player
+show variable road
+shot turbo_boost.png
+
+# Pause and resume.
+keyup ArrowUp
+key p
+wait 80ms
+shot turbo_paused.png
+show variable game
+key p
+wait 80ms
+show variable game
+
+# Restart cleanly with R (preserving best score).
+key r
+wait 120ms
+show variable game
+show variable player
+show query FROM traffic |> AGGREGATE count(*) AS cars
