@@ -25,7 +25,7 @@ fn field(value: &Expr, i: usize) -> Option<&Expr> {
 impl Input {
     pub fn new(ty: Ty, value: Option<&Expr>) -> Self {
         let fields = match &ty {
-            Ty::Struct(fs) => fs
+            Ty::Struct(fs) | Ty::OpenStruct(fs) => fs
                 .iter()
                 .enumerate()
                 .map(|(i, (_, t))| Self::new(t.clone(), value.and_then(|v| field(v, i))))
@@ -91,6 +91,23 @@ impl Input {
                     f.fixed = self.fixed;
                     compatible_names(n, m) && f.collect(p, vars)
                 }),
+            (Ty::OpenStruct(ps), Ty::Struct(fs) | Ty::OpenStruct(fs)) => {
+                ps.iter().all(|(pn, pt)| {
+                    let mut matches = fs
+                        .iter()
+                        .zip(&self.fields)
+                        .filter(|((fn_, _), _)| fn_.eq_ignore_ascii_case(pn));
+                    let Some((_, f)) = matches.next() else {
+                        return false;
+                    };
+                    if matches.next().is_some() {
+                        return false;
+                    }
+                    let mut f = f.clone();
+                    f.fixed = self.fixed;
+                    f.collect(pt, vars)
+                })
+            }
             _ => coercion(&self.ty, self.literal, pattern).is_some(),
         }
     }

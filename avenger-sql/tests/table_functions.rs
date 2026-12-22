@@ -689,3 +689,406 @@ async fn unpivot_column_selectors() {
         );
     }
 }
+
+#[tokio::test]
+async fn struct_column_selectors_defaults_and_dotted_set() {
+    let ecs = "
+        CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+        CREATE TYPE CircleBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64>;
+        CREATE TYPE RockBody AS STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, angle FLOAT64>;
+        CREATE TYPE Lifetime AS STRUCT<age FLOAT64, max_age FLOAT64>;
+
+        CREATE TABLE FUNCTION apply_gravity(
+            src ANY TABLE,
+            g FLOAT64,
+            step FLOAT64,
+            vel COLUMN<STRUCT<y FLOAT64, ...>> OF src DEFAULT vel
+        ) AS (
+            FROM src
+            |> SET COLUMN(vel).y = vel.y + g * step
+        );
+
+        CREATE TABLE FUNCTION integrate_pos(
+            src ANY TABLE,
+            step FLOAT64,
+            pos COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT pos,
+            vel COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT vel
+        ) AS (
+            FROM src
+            |> SET
+                COLUMN(pos).x = pos.x + vel.x * step,
+                COLUMN(pos).y = pos.y + vel.y * step
+            |> WHERE pos.x > 0.0
+        );
+
+        CREATE TABLE FUNCTION age_and_prune(
+            src ANY TABLE,
+            step FLOAT64,
+            life COLUMN<STRUCT<age FLOAT64, max_age FLOAT64, ...>> OF src DEFAULT life
+        ) AS (
+            FROM src
+            |> SET COLUMN(life).age = life.age + step
+            |> WHERE life.age < life.max_age
+        );
+
+        CREATE TABLE FUNCTION collide_circles(
+            a ANY TABLE,
+            b ANY TABLE,
+            a_id COLUMN<INT64> OF a DEFAULT id,
+            a_body COLUMN<STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, ...>> OF a DEFAULT body,
+            b_id COLUMN<INT64> OF b DEFAULT id,
+            b_body COLUMN<STRUCT<x FLOAT64, y FLOAT64, r FLOAT64, ...>> OF b DEFAULT body
+        ) AS (
+            FROM a
+            |> CROSS JOIN b
+            |> EXTEND
+                b_body.x - a_body.x AS dx,
+                b_body.y - a_body.y AS dy,
+                a_body.r + b_body.r AS min_d
+            |> WHERE dx * dx + dy * dy < min_d * min_d
+            |> SELECT a_id AS a_id, b_id AS b_id, a_body.r AS ar, b_body.r AS br
+        );
+
+        CREATE TABLE bullets (id INT64, body CircleBody, vel Vec2, life Lifetime) AS (
+            FROM UNNEST([
+                STRUCT(
+                    1 AS id,
+                    NEW CircleBody { x: 100.0, y: 100.0, r: 4.0 } AS body,
+                    NEW Vec2 { x: 100.0, y: 0.0 } AS vel,
+                    NEW Lifetime { age: 0.0, max_age: 1.5 } AS life
+                ),
+                STRUCT(
+                    2 AS id,
+                    NEW CircleBody { x: 100.0, y: 100.0, r: 4.0 } AS body,
+                    NEW Vec2 { x: 0.0, y: 0.0 } AS vel,
+                    NEW Lifetime { age: 1.4, max_age: 1.5 } AS life
+                )
+            ]) AS b
+            |> SELECT b.*
+        );
+
+        CREATE TABLE rocks (id INT64, body RockBody, vel Vec2) AS (
+            FROM UNNEST([
+                STRUCT(
+                    10 AS id,
+                    NEW RockBody { x: 110.0, y: 100.0, r: 18.0, angle: 0.5 } AS body,
+                    NEW Vec2 { x: -10.0, y: 0.0 } AS vel
+                )
+            ]) AS r
+            |> SELECT r.*
+        );
+
+        CREATE VIEW bullets_step AS (
+            FROM bullets
+            |> CALL apply_gravity(20.0, 0.1)
+            |> CALL integrate_pos(0.1, pos => body)
+            |> CALL age_and_prune(0.1)
+        );
+
+        CREATE VIEW rocks_step AS (
+            FROM rocks
+            |> CALL integrate_pos(0.1, pos => body)
+        );
+
+        FROM bullets_step
+        |> CALL collide_circles(TABLE rocks_step)
+        |> CROSS JOIN (FROM rocks_step |> SELECT body.angle AS rock_angle)
+        |> SELECT a_id, b_id, ar, br, rock_angle
+    ";
+    let text = pass::table_text(ecs).await;
+    // Bullet 2 pruned by age_and_prune (1.4 + 0.1 >= 1.5); bullet 1 collides with rock 10,
+    // and rock 10 preserves extra `angle` field (0.5).
+    assert!(text.contains("| 1    | 10   | 4.0 | 18.0 | 0.5"), "{text}");
+    assert!(!text.contains("| 2 "), "{text}");
+
+    // Custom column remapping leaves untouched sibling struct column intact.
+    let remap = "
+        CREATE TYPE Vec2 AS STRUCT<x FLOAT64, y FLOAT64>;
+        CREATE TABLE FUNCTION integrate_pos(
+            src ANY TABLE,
+            step FLOAT64,
+            pos COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT pos,
+            vel COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT vel
+        ) AS (
+            FROM src
+            |> SET
+                COLUMN(pos).x = COLUMN(pos).x + vel.x * step,
+                COLUMN(pos).y = pos.y + COLUMN(vel).y * step
+        );
+        FROM one
+        |> SELECT
+            NEW Vec2 { x: 1.0, y: 2.0 } AS head,
+            NEW Vec2 { x: 10.0, y: 20.0 } AS head_vel,
+            NEW Vec2 { x: 99.0, y: 88.0 } AS tail
+        |> CALL integrate_pos(0.5, pos => head, vel => head_vel)
+        |> SELECT head.x AS hx, head.y AS hy, tail.x AS tx, tail.y AS ty
+    ";
+    let text = pass::table_text(remap).await;
+    assert!(text.contains("| 6.0 | 12.0 | 99.0 | 88.0 |"), "{text}");
+}
+
+#[tokio::test]
+async fn dotted_pipe_set_plain_and_nested() {
+    let plain = "
+        FROM one
+        |> SELECT STRUCT(1.0 AS x, 2.0 AS y, 5.0 AS r) AS pos
+        |> SET pos.x = pos.x + 3.0, pos.y = pos.y * 4.0
+        |> SELECT pos.x AS x, pos.y AS y, pos.r AS r
+    ";
+    let text = pass::table_text(plain).await;
+    assert!(text.contains("| 4.0 | 8.0 | 5.0 |"), "{text}");
+
+    let nested = "
+        CREATE TABLE FUNCTION bump_ship(
+            src ANY TABLE,
+            ship COLUMN<STRUCT<pos STRUCT<x FLOAT64, y FLOAT64, ...>, ...>> OF src DEFAULT ship
+        ) AS (
+            FROM src
+            |> SET
+                COLUMN(ship).pos.x = ship.pos.x + 5.0,
+                COLUMN(ship).pos.y = 0.0
+            |> WHERE ship.pos.x > 0.0
+        );
+        FROM one
+        |> SELECT STRUCT(STRUCT(2.0 AS x, 9.0 AS y, 3.0 AS z) AS pos, 100 AS hp) AS ship
+        |> CALL bump_ship()
+        |> SET ship.pos.z = ship.pos.z + 1.0
+        |> SELECT ship.pos.x AS x, ship.pos.y AS y, ship.pos.z AS z, ship.hp AS hp
+    ";
+    let text = pass::table_text(nested).await;
+    assert!(text.contains("| 7.0 | 0.0 | 4.0 | 100 |"), "{text}");
+}
+
+#[tokio::test]
+async fn columns_default_list_any_struct_and_generic_open_struct() {
+    let default_list = "
+        CREATE TABLE FUNCTION sum_cols(
+            src ANY TABLE,
+            ks COLUMNS<INT64> OF src DEFAULT [a, b]
+        ) AS (
+            FROM src
+            |> UNPIVOT (v FOR k IN (COLUMNS(ks)))
+            |> AGGREGATE SUM(v) AS total
+        );
+        FROM one |> SELECT 10 AS a, 25 AS b, 99 AS c |> CALL sum_cols()
+    ";
+    let text = pass::table_text(default_list).await;
+    assert!(text.contains("| 35"), "{text}");
+
+    let any_struct = "
+        CREATE TABLE FUNCTION keep_struct(
+            src ANY TABLE,
+            s COLUMN<STRUCT<...>> OF src DEFAULT s
+        ) AS (
+            FROM src |> SELECT s AS out_s
+        );
+        FROM one |> SELECT STRUCT(42 AS k) AS s |> CALL keep_struct() |> SELECT out_s.k AS k
+    ";
+    let text = pass::table_text(any_struct).await;
+    assert!(text.contains("| 42"), "{text}");
+
+    let generic_open = "
+        CREATE TABLE FUNCTION scale_xy<T: INT64 | FLOAT64>(
+            src ANY TABLE,
+            factor T,
+            pos COLUMN<STRUCT<x T, y T, ...>> OF src DEFAULT pos
+        ) AS (
+            FROM src
+            |> SET
+                COLUMN(pos).x = pos.x * factor,
+                COLUMN(pos).y = pos.y * factor
+        );
+        FROM one
+        |> SELECT STRUCT(3 AS x, 4 AS y, 'keep' AS tag) AS pos
+        |> CALL scale_xy(2)
+        |> SELECT pos.x AS x, pos.y AS y, pos.tag AS tag
+    ";
+    let text = pass::table_text(generic_open).await;
+    assert!(text.contains("| 6 | 8 | keep |"), "{text}");
+
+    // Forwarding an open-struct selector to a nested table function (monomorphic and generic),
+    // closed outer struct with nested open struct, and SELECT * REPLACE with an open bound.
+    let nested_forwarding = "
+        CREATE TABLE FUNCTION bump_x<T: INT64 | FLOAT64>(
+            src ANY TABLE,
+            dx T,
+            pos COLUMN<STRUCT<x T, ...>> OF src DEFAULT pos
+        ) AS (
+            FROM src
+            |> SET COLUMN(pos).x = pos.x + dx
+        );
+        CREATE TABLE FUNCTION step_body(
+            src ANY TABLE,
+            body COLUMN<STRUCT<x FLOAT64, y FLOAT64, ...>> OF src DEFAULT body
+        ) AS (
+            FROM src
+            |> CALL bump_x(10.0, pos => COLUMN(body))
+            |> SELECT * REPLACE (body AS COLUMN(body))
+            |> SET COLUMN(body).y = body.y + 1.0
+        );
+        CREATE TABLE FUNCTION step_ship(
+            src ANY TABLE,
+            ship COLUMN<STRUCT<pos STRUCT<x FLOAT64, ...>>> OF src DEFAULT ship
+        ) AS (
+            FROM src
+            |> SET COLUMN(ship).pos.x = ship.pos.x + 5.0
+        );
+        FROM one
+        |> SELECT
+            STRUCT(1.0 AS x, 2.0 AS y, 9.0 AS r) AS body,
+            STRUCT(STRUCT(3.0 AS x, 'keep' AS tag) AS pos) AS ship
+        |> CALL step_body()
+        |> CALL step_ship()
+        |> SELECT body.x AS bx, body.y AS ay, body.r AS br, ship.pos.x AS sx, ship.pos.tag AS tag
+    ";
+    let text = pass::table_text(nested_forwarding).await;
+    assert!(text.contains("| 11.0 | 3.0 | 9.0 | 8.0 | keep |"), "{text}");
+}
+
+#[test]
+fn struct_column_selector_and_dotted_set_errors() {
+    for (query, expected) in [
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SET COLUMN(pos).x = pos.x + 1.0);
+            FROM one |> SELECT STRUCT(1.0 AS x) AS body |> CALL f()",
+            "Default column pos for selector pos was not found in src",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SET COLUMN(pos).x = pos.x + 1.0);
+            FROM one |> SELECT STRUCT('bad' AS x, 1.0 AS r) AS pos |> CALL f()",
+            "requires STRUCT<x FLOAT64, ...>",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SELECT pos.r AS r);
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SELECT COLUMN(pos).r AS r);
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SELECT (pos).r AS r);
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SET COLUMN(pos).r = 0.0);
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                ship COLUMN<STRUCT<pos STRUCT<x FLOAT64, ...>>> OF src DEFAULT ship
+            ) AS (FROM src |> SELECT COLUMN(ship).pos.r AS r);
+            FROM one |> SELECT STRUCT(STRUCT(1.0 AS x, 5.0 AS r) AS pos) AS ship |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                ship COLUMN<STRUCT<pos STRUCT<x FLOAT64, ...>>> OF src DEFAULT ship
+            ) AS (FROM src |> SET COLUMN(ship).pos.r = 0.0);
+            FROM one |> SELECT STRUCT(STRUCT(1.0 AS x, 5.0 AS r) AS pos) AS ship |> CALL f()",
+            "Field r is not declared in open struct bound",
+        ),
+        (
+            "CREATE TABLE FUNCTION inner_r(
+                src ANY TABLE,
+                body COLUMN<STRUCT<x FLOAT64, r FLOAT64, ...>> OF src
+            ) AS (FROM src |> SELECT body.r AS r);
+            CREATE TABLE FUNCTION outer_x(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> CALL inner_r(COLUMN(pos)));
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL outer_x()",
+            "requires STRUCT<x FLOAT64, r FLOAT64, ...>",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SET COLUMN(pos) = STRUCT(0.0 AS x));
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Expected type STRUCT<x FLOAT64, r FLOAT64>",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                pos COLUMN<STRUCT<x FLOAT64, ...>> OF src DEFAULT pos
+            ) AS (FROM src |> SELECT * REPLACE (STRUCT(0.0 AS x) AS COLUMN(pos)));
+            FROM one |> SELECT STRUCT(1.0 AS x, 5.0 AS r) AS pos |> CALL f()",
+            "Expected type STRUCT<x FLOAT64, r FLOAT64>",
+        ),
+        (
+            "FROM one |> SELECT STRUCT(1.0 AS x, 2.0 AS y) AS pos |> SET pos = STRUCT(0.0 AS x, 0.0 AS y), pos.x = 1.0",
+            "assigned both directly and by field in pipe SET",
+        ),
+        (
+            "FROM one |> SELECT STRUCT(1.0 AS x, 2.0 AS y) AS pos |> SET pos.x = 1.0, pos = STRUCT(0.0 AS x, 0.0 AS y)",
+            "assigned both directly and by field in pipe SET",
+        ),
+        (
+            "FROM one |> SELECT STRUCT(1.0 AS x, 2.0 AS y) AS pos |> SET pos.x = 1.0, pos.x = 2.0",
+            "overlaps an earlier replacement",
+        ),
+        (
+            "FROM one |> SELECT STRUCT(STRUCT(1.0 AS x) AS pos) AS ship |> SET ship.pos = STRUCT(0.0 AS x), ship.pos.x = 2.0",
+            "overlaps an earlier replacement",
+        ),
+        (
+            "FROM one |> SELECT 1 AS n |> SET n.x = 2",
+            "non-STRUCT column n",
+        ),
+        (
+            "DECLARE p STRUCT<x FLOAT64, ...>;",
+            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+        ),
+        (
+            "CREATE TYPE Bad AS STRUCT<x FLOAT64, ...>;",
+            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(
+                src ANY TABLE,
+                arr COLUMN<ARRAY<STRUCT<x FLOAT64, ...>>> OF src
+            ) AS (FROM src);",
+            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, pos COLUMN<STRUCT<FLOAT64, ...>> OF src) AS (FROM src);
+            FROM one |> SELECT STRUCT(1.0 AS x) AS pos |> CALL f(pos)",
+            "Every field in an open STRUCT<..., ...> bound must have a name",
+        ),
+        (
+            "CREATE TABLE FUNCTION f(src ANY TABLE, pos COLUMN OF src DEFAULT 'pos') AS (FROM src);",
+            "COLUMN default must be an unqualified column name",
+        ),
+    ] {
+        let errors = pass::errors(query);
+        assert!(
+            errors.iter().any(|e| e.0.contains(expected)),
+            "expected `{expected}` in {errors:?} for:\n{query}"
+        );
+    }
+}

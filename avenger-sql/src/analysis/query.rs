@@ -2011,7 +2011,20 @@ impl Pass<'_> {
                     }
                     let coerced = match (planned, resolved.ty, expr_node.as_ref()) {
                         (Some(expr), Some(ty), Some(node)) => {
-                            self.value_of(expr, &ty, node.range(), scope)
+                            let target = if ty.contains_open_struct() {
+                                scope
+                                    .schema
+                                    .and_then(|s| {
+                                        s.field_from_column(&base_cols[position].column).ok()
+                                    })
+                                    .and_then(|f| Ty::of_field(f))
+                            } else {
+                                Some(ty)
+                            };
+                            match target {
+                                Some(target) => self.value_of(expr, &target, node.range(), scope),
+                                None => Some(expr),
+                            }
                         }
                         (expr, _, _) => expr,
                     };
@@ -2072,8 +2085,18 @@ impl Pass<'_> {
             let scope = Scope::of(&rows, "pipe SET").windows();
             self.place(range, PlaceKind::SelectItem, &scope, None);
         }
+        struct FieldUpdates {
+            at: TextRange,
+            is_selector: bool,
+            root_ty: datafusion::arrow::datatypes::DataType,
+            paths: Vec<crate::library::replace::Path>,
+            args: Vec<Expr>,
+        }
+
         let mut items: Vec<Item> = rows.columns.iter().cloned().map(Item::Carry).collect();
         let mut assigned = HashSet::new();
+        let mut field_updates: std::collections::BTreeMap<usize, FieldUpdates> =
+            std::collections::BTreeMap::new();
         let mut assigned_origins: Vec<(usize, Vec<rows::InputColumn>)> = Vec::new();
         let mut ok = true;
         let col_refs: Vec<&Col> = rows.columns.iter().collect();
@@ -2106,6 +2129,73 @@ impl Pass<'_> {
                 ok = false;
                 continue;
             };
+            if let Some(field_path) = assignment.field_path() {
+                if assigned.contains(&index) {
+                    self.error(
+                        at,
+                        format!("Column {name} is assigned both directly and by field in pipe SET"),
+                    );
+                    ok = false;
+                    continue;
+                }
+                let col = &rows.columns[index];
+                let Some(root_ty) = rows.ty(col) else {
+                    ok = false;
+                    continue;
+                };
+                if !matches!(root_ty, datafusion::arrow::datatypes::DataType::Struct(_)) {
+                    self.error(
+                        at,
+                        format!(
+                            "Cannot assign field on non-STRUCT column {name} of type {}",
+                            crate::types::googlesql_name(&root_ty)
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
+                let entry = field_updates.entry(index).or_insert_with(|| FieldUpdates {
+                    at,
+                    is_selector,
+                    root_ty: root_ty.clone(),
+                    paths: Vec::new(),
+                    args: vec![Expr::Column(col.column.clone())],
+                });
+                entry.is_selector |= is_selector;
+                self.model.field_bases.push(super::FieldBase {
+                    range: at,
+                    ty: entry.root_ty.clone(),
+                });
+                let parts: Vec<ast::NameRef> = field_path.name_refs().collect();
+                let Some((resolved_path, field_ty)) = self.resolve_replace_path(
+                    &entry.root_ty,
+                    field_path.range(),
+                    &parts,
+                    &entry.paths,
+                    ty.as_ref(),
+                    "pipe SET",
+                ) else {
+                    ok = false;
+                    continue;
+                };
+                let Some(coerced) = planned.and_then(|expr| {
+                    self.coerce_replacement_value(expr, &field_ty, value.range(), scope)
+                }) else {
+                    ok = false;
+                    continue;
+                };
+                entry.paths.push(resolved_path);
+                entry.args.push(coerced);
+                continue;
+            }
+            if field_updates.contains_key(&index) {
+                self.error(
+                    at,
+                    format!("Column {name} is assigned both directly and by field in pipe SET"),
+                );
+                ok = false;
+                continue;
+            }
             if !assigned.insert(index) {
                 self.error(
                     at,
@@ -2115,7 +2205,15 @@ impl Pass<'_> {
                 continue;
             }
             if let Some(ty) = ty {
-                planned = planned.and_then(|expr| self.value_of(expr, &ty, value.range(), scope));
+                let target_ty = if ty.contains_open_struct() {
+                    rows.sql_type(&rows.columns[index])
+                } else {
+                    Some(ty)
+                };
+                if let Some(target_ty) = target_ty {
+                    planned = planned
+                        .and_then(|expr| self.value_of(expr, &target_ty, value.range(), scope));
+                }
             }
             assigned_origins.push((
                 index,
@@ -2137,6 +2235,22 @@ impl Pass<'_> {
         }
         if !ok {
             return rows.fail();
+        }
+        for (index, updates) in field_updates {
+            assigned_origins.push((
+                index,
+                if updates.is_selector {
+                    rows.columns[index].origins.clone()
+                } else {
+                    Vec::new()
+                },
+            ));
+            let col = &rows.columns[index];
+            items[index] = Item::Compute {
+                name: col.name.clone(),
+                expr: crate::library::replace::udf(updates.paths).call(updates.args),
+                definition: Some(updates.at),
+            };
         }
         let mut rows = self.projected(rows, items, true, true, range);
         for (index, origins) in assigned_origins {

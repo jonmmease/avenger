@@ -2,11 +2,17 @@
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SelectorDefault {
+    Column(String),
+    Columns(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Selector {
     pub source: usize,
     pub many: bool,
     pub ty: Option<Ty>,
-    pub optional: bool,
+    pub default: Option<SelectorDefault>,
 }
 
 #[derive(Clone, Debug)]
@@ -59,8 +65,21 @@ impl Param {
         self.default.is_some()
             || matches!(
                 &self.ty,
-                ParamTy::Selector(Selector { optional: true, .. }) | ParamTy::OutputName(Some(_))
+                ParamTy::Selector(Selector {
+                    default: Some(_),
+                    ..
+                }) | ParamTy::OutputName(Some(_))
             )
+    }
+}
+
+fn open_bound_child<'a>(ty: &'a Ty, field: &str) -> Option<&'a Ty> {
+    match ty {
+        Ty::OpenStruct(fields) | Ty::Struct(fields) => fields
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(field))
+            .map(|(_, t)| t),
+        _ => None,
     }
 }
 
@@ -118,27 +137,63 @@ impl Pass<'_> {
         };
         let many = selector.columns_kw().is_some();
         let ty = if let Some(ty) = selector.ty() {
-            Some(generics.pattern(self, &ty)?)
+            Some(generics.selector_pattern(self, &ty)?)
         } else {
             None
         };
-        let optional = parameter.expr().is_some();
-        if let Some(expr) = parameter.expr() {
-            if !many
-                || !matches!(&expr,ast::Expr::ArrayExpr(a) if a.array_kw().is_none() && a.exprs().next().is_none())
-            {
-                self.error(
-                    expr.range(),
-                    "Only COLUMNS accepts a selector default, DEFAULT []",
-                );
-                return None;
+        let default = if let Some(expr) = parameter.expr() {
+            if many {
+                let ast::Expr::ArrayExpr(a) = &expr else {
+                    self.error(
+                        expr.range(),
+                        "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
+                    );
+                    return None;
+                };
+                if a.array_kw().is_some() {
+                    self.error(
+                        expr.range(),
+                        "COLUMNS default must be a bracketed list of column names, such as DEFAULT []",
+                    );
+                    return None;
+                }
+                let mut names = Vec::new();
+                for item in a.exprs() {
+                    let Some(col) = identifier(&item) else {
+                        self.error(
+                            item.range(),
+                            "COLUMNS default requires unqualified column names",
+                        );
+                        return None;
+                    };
+                    if names.iter().any(|n: &String| n.eq_ignore_ascii_case(&col)) {
+                        self.error(
+                            item.range(),
+                            format!("Duplicate default column {col} in COLUMNS"),
+                        );
+                        return None;
+                    }
+                    names.push(col);
+                }
+                Some(SelectorDefault::Columns(names))
+            } else {
+                let Some(col) = identifier(&expr) else {
+                    self.error(
+                        expr.range(),
+                        "COLUMN default must be an unqualified column name",
+                    );
+                    return None;
+                };
+                Some(SelectorDefault::Column(col))
             }
-        }
+        } else {
+            None
+        };
         Some(ParamTy::Selector(Selector {
             source,
             many,
             ty,
-            optional,
+            default,
         }))
     }
 
@@ -219,13 +274,17 @@ impl Pass<'_> {
         Some(ReturnTable { star, fields })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn select_fields(
         &mut self,
         selector: &Selector,
+        param_name: &str,
+        table_name: &str,
         rows: &Rows,
         evidence: &mut Evidence,
         generics: &Generics,
         arg: Option<&ast::Expr>,
+        call_at: TextRange,
     ) -> Option<Binding> {
         let members = match arg {
             Some(ast::Expr::ArrayExpr(a)) if selector.many && a.array_kw().is_none() => {
@@ -261,6 +320,20 @@ impl Pass<'_> {
         // Nested calls can forward a selector. Resolving its caller spelling here
         // would let a literal argument capture an unrelated input field.
         let mut requested = Vec::new();
+        let defaulted = arg.is_none();
+        if defaulted {
+            match &selector.default {
+                Some(SelectorDefault::Column(name)) => {
+                    requested.push((call_at, name.clone(), None, None));
+                }
+                Some(SelectorDefault::Columns(names)) => {
+                    for name in names {
+                        requested.push((call_at, name.clone(), None, None));
+                    }
+                }
+                None => {}
+            }
+        }
         for member in members {
             let at = member.range();
             if let Some((
@@ -302,15 +375,37 @@ impl Pass<'_> {
                     None => c.named(&name),
                 });
             let Some((index, col)) = matches.next() else {
-                self.error(at, format!("Unknown input column {name}"));
+                if defaulted {
+                    let available: Vec<&str> = rows
+                        .columns
+                        .iter()
+                        .filter(|c| !c.selector_only() && !c.name.is_empty())
+                        .map(|c| c.name.as_str())
+                        .collect();
+                    let list = if available.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (available columns: {})", available.join(", "))
+                    };
+                    self.error(
+                        at,
+                        format!(
+                            "Default column {name} for selector {param_name} was not found in {table_name}{list}. Pass {param_name} => <column> explicitly"
+                        ),
+                    );
+                } else {
+                    self.error(at, format!("Unknown input column {name}"));
+                }
                 return None;
             };
             if matches.next().is_some() || fields.iter().any(|f: &Selected| f.index == index) {
                 self.error(at, format!("Ambiguous or repeated input column {name}"));
                 return None;
             }
-            let info = Self::column_info(col, &rows.vars, rows.schema());
-            self.use_name(at, Definition::Column(info));
+            if !defaulted {
+                let info = Self::column_info(col, &rows.vars, rows.schema());
+                self.use_name(at, Definition::Column(info));
+            }
             if let Some(want) = &selector.ty {
                 let Some(found) = forwarded.clone().or_else(|| rows.sql_type(col)) else {
                     self.error(at, format!("Unsupported selector type for column {name}"));
@@ -454,7 +549,7 @@ impl Pass<'_> {
 }
 
 impl Columns {
-    fn lookup(&self, name: &str) -> Option<&Binding> {
+    pub(crate) fn lookup(&self, name: &str) -> Option<&Binding> {
         self.0
             .iter()
             .find(|(_, n, _)| n.eq_ignore_ascii_case(name))
@@ -588,11 +683,146 @@ impl Pass<'_> {
             }
             let mut expr = Expr::Column(col.column.clone());
             if let Some(ty) = &field.ty {
-                expr = self.value_of(expr, ty, e.range(), scope)?;
+                if !ty.contains_open_struct() {
+                    expr = self.value_of(expr, ty, e.range(), scope)?;
+                }
             }
             items.push((field.name, expr));
         }
         Some(items)
+    }
+
+    /// Resolve a single-column selector by name, returning the column expression and its
+    /// declared selector type (including any `Ty::OpenStruct` bound).
+    pub(crate) fn selected_column_by_name(
+        &mut self,
+        name: &str,
+        at: TextRange,
+        scope: Scope,
+    ) -> Option<(Expr, Option<Ty>)> {
+        let binding = self.table_columns.lookup(name)?;
+        let Binding::Columns {
+            source,
+            many,
+            fields,
+        } = binding
+        else {
+            self.error(
+                at,
+                "A COLUMN NAME parameter is only valid as an output name or in a pipe IF null test",
+            );
+            return None;
+        };
+        if *many {
+            self.error(at, "COLUMNS requires a list of expressions");
+            return None;
+        }
+        let source = *source;
+        let field = fields.first()?.clone();
+        let origin = (self.bodies, source, field.index);
+        let mut candidates = scope.columns.iter().filter(|c| c.has_input(origin));
+        let Some(col) = candidates.next() else {
+            self.error(
+                at,
+                format!("Selected column {} is no longer available", field.name),
+            );
+            return None;
+        };
+        if candidates.next().is_some() {
+            self.error(at, format!("Selected column {} is ambiguous", field.name));
+            return None;
+        }
+        let mut expr = Expr::Column(col.column.clone());
+        if let Some(ty) = &field.ty {
+            if !ty.contains_open_struct() {
+                expr = self.value_of(expr, ty, at, scope)?;
+            }
+        }
+        Some((expr, field.ty))
+    }
+
+    /// Look up the open-struct bound of a selector expression (such as `pos`, `COLUMN(pos)`,
+    /// `pos.sub`, or `COLUMN(pos).sub`) if it is constrained by `Ty::OpenStruct` directly or
+    /// through a nested field.
+    pub(crate) fn selector_open_bound(&self, expr: &ast::Expr) -> Option<Ty> {
+        match expr {
+            ast::Expr::ParenExpr(paren) => self.selector_open_bound(&paren.expr()?),
+            ast::Expr::FieldExpr(field) => {
+                let parent = self.selector_open_bound(&field.expr()?)?;
+                let name = field.name_ref()?.text()?;
+                let child = open_bound_child(&parent, &name)?;
+                child.contains_open_struct().then(|| child.clone())
+            }
+            ast::Expr::PathExpr(path) => {
+                let names = path.path()?.names()?;
+                let first = names.first()?;
+                let Binding::Columns {
+                    many: false,
+                    fields,
+                    ..
+                } = self.table_columns.lookup(first)?
+                else {
+                    return None;
+                };
+                let mut cur = fields.first()?.ty.as_ref()?;
+                if !cur.contains_open_struct() {
+                    return None;
+                }
+                for seg in &names[1..] {
+                    cur = open_bound_child(cur, seg)?;
+                }
+                cur.contains_open_struct().then(|| cur.clone())
+            }
+            _ => {
+                let (
+                    Binding::Columns {
+                        many: false,
+                        fields,
+                        ..
+                    },
+                    _,
+                ) = self.table_columns.read(expr)?
+                else {
+                    return None;
+                };
+                let ty = fields.first()?.ty.as_ref()?;
+                ty.contains_open_struct().then(|| ty.clone())
+            }
+        }
+    }
+
+    /// Check that `field` is declared in `bound` when `bound` is an open struct, returning
+    /// the declared field type (if constrained). Stepping through a closed outer struct
+    /// preserves any nested open-struct bound.
+    pub(crate) fn check_open_bound_field(
+        &mut self,
+        bound: Option<&Ty>,
+        field: &str,
+        at: TextRange,
+    ) -> Option<Option<Ty>> {
+        match bound {
+            Some(Ty::OpenStruct(fields)) => {
+                if let Some((_, ty)) = fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(field)) {
+                    Some(Some(ty.clone()))
+                } else {
+                    self.error(
+                        at,
+                        format!(
+                            "Field {field} is not declared in open struct bound {}",
+                            bound.unwrap()
+                        ),
+                    );
+                    None
+                }
+            }
+            Some(Ty::Struct(fields)) => Some(
+                fields
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(field))
+                    .map(|(_, ty)| ty.clone()),
+            ),
+            _ => Some(None),
+        }
     }
 
     pub(crate) fn resolve_column_alias(

@@ -20,6 +20,7 @@ enum Kind {
     Leaf(Ty),
     Array(Shape),
     Struct(Vec<(String, Shape)>),
+    OpenStruct(Vec<(String, Shape)>),
 }
 
 fn limit(at: TextRange) -> TypeError {
@@ -48,7 +49,7 @@ impl Shape {
                 }
                 include(t);
             }
-            Kind::Struct(fields) => {
+            Kind::Struct(fields) | Kind::OpenStruct(fields) => {
                 for (_, t) in fields {
                     include(t);
                 }
@@ -79,6 +80,12 @@ impl Shape {
                     .map(|(name, t)| Ok((name.clone(), t.apply(args, at)?)))
                     .collect::<Result<_>>()?,
             ),
+            Kind::OpenStruct(fields) => Kind::OpenStruct(
+                fields
+                    .iter()
+                    .map(|(name, t)| Ok((name.clone(), t.apply(args, at)?)))
+                    .collect::<Result<_>>()?,
+            ),
             Kind::Leaf(_) => unreachable!(),
         };
         Self::new(kind, at)
@@ -95,6 +102,12 @@ impl Shape {
                     .map(|(name, t)| (name.clone(), t.lower(names)))
                     .collect(),
             ),
+            Kind::OpenStruct(fields) => Ty::OpenStruct(
+                fields
+                    .iter()
+                    .map(|(name, t)| (name.clone(), t.lower(names)))
+                    .collect(),
+            ),
         }
     }
 
@@ -104,7 +117,9 @@ impl Shape {
         }
         match &self.0.kind {
             Kind::Slot(i) => used[*i] = true,
-            Kind::Struct(fields) => fields.iter().for_each(|(_, t)| t.mark(used)),
+            Kind::Struct(fields) | Kind::OpenStruct(fields) => {
+                fields.iter().for_each(|(_, t)| t.mark(used))
+            }
             Kind::Array(t) => t.mark(used),
             Kind::Leaf(_) => {}
         }
@@ -178,6 +193,7 @@ type Slots = BTreeMap<String, usize>;
 struct Compiler<'a, 'm> {
     aliases: &'a Resolver<'m>,
     active: Vec<ast::CreateTypeStmt>,
+    allow_open: bool,
 }
 
 impl Compiler<'_, '_> {
@@ -210,7 +226,9 @@ impl Compiler<'_, '_> {
             ));
         }
         self.active.push(decl.clone());
+        let prev_open = std::mem::replace(&mut self.allow_open, false);
         let result = self.compile(decl, depth);
+        self.allow_open = prev_open;
         self.active.pop();
         let template = Rc::new(result?);
         self.aliases
@@ -302,10 +320,14 @@ impl Compiler<'_, '_> {
         }
         // Stop collecting siblings as soon as their combined size exceeds
         // the budget, including arguments discarded by the callee.
+        let allow_open = self.allow_open;
         let mut siblings = 0;
-        let mut child = |child: Option<ast::Type>| -> Result<Shape> {
+        let mut child = |child: Option<ast::Type>, child_open: bool| -> Result<Shape> {
             let child = child.ok_or_else(|| TypeError::new(ty.range(), "Expected a type"))?;
-            let shape = self.expand(&child, slots, default, work, depth + 1)?;
+            let prev = std::mem::replace(&mut self.allow_open, child_open);
+            let shape = self.expand(&child, slots, default, work, depth + 1);
+            self.allow_open = prev;
+            let shape = shape?;
             siblings += shape.0.size;
             if siblings > MAX_TYPE_NODES {
                 return Err(limit(ty.range()));
@@ -313,17 +335,47 @@ impl Compiler<'_, '_> {
             Ok(shape)
         };
         let kind = match ty {
-            ast::Type::ArrayType(a) => Kind::Array(child(a.ty())?),
-            ast::Type::StructType(s) => Kind::Struct(
-                s.struct_fields()
-                    .map(|f| {
-                        Ok((
-                            f.name().and_then(|n| n.text()).unwrap_or_default(),
-                            child(f.ty())?,
-                        ))
-                    })
-                    .collect::<Result<_>>()?,
-            ),
+            ast::Type::ArrayType(a) => Kind::Array(child(a.ty(), false)?),
+            ast::Type::StructType(s) => {
+                if let Some(rest) = s.struct_rest() {
+                    if !allow_open {
+                        return Err(TypeError::new(
+                            rest.range(),
+                            "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                        ));
+                    }
+                    let mut seen = std::collections::HashSet::new();
+                    let mut fields = Vec::new();
+                    for f in s.struct_fields() {
+                        let Some(name) = f.name().and_then(|n| n.text()).filter(|n| !n.is_empty())
+                        else {
+                            return Err(TypeError::new(
+                                f.range(),
+                                "Every field in an open STRUCT<..., ...> bound must have a name",
+                            ));
+                        };
+                        if !seen.insert(name.to_ascii_lowercase()) {
+                            return Err(TypeError::new(
+                                f.range(),
+                                format!("Duplicate field {name} in open STRUCT bound"),
+                            ));
+                        }
+                        fields.push((name, child(f.ty(), allow_open)?));
+                    }
+                    Kind::OpenStruct(fields)
+                } else {
+                    Kind::Struct(
+                        s.struct_fields()
+                            .map(|f| {
+                                Ok((
+                                    f.name().and_then(|n| n.text()).unwrap_or_default(),
+                                    child(f.ty(), allow_open)?,
+                                ))
+                            })
+                            .collect::<Result<_>>()?,
+                    )
+                }
+            }
             ast::Type::RangeType(_) => {
                 return Err(TypeError::new(
                     ty.range(),
@@ -363,7 +415,7 @@ impl Compiler<'_, '_> {
                         .type_args()
                         .into_iter()
                         .flat_map(|list| list.types())
-                        .map(|t| child(Some(t)))
+                        .map(|t| child(Some(t), false))
                         .collect::<Result<Vec<_>>>()?;
                     let binding = self.aliases.binding(n)?;
                     let template = self.dependency(&binding.decl, depth + 1).map_err(|mut e| {
@@ -415,6 +467,7 @@ impl Resolver<'_> {
         Compiler {
             aliases: self,
             active: vec![],
+            allow_open: false,
         }
     }
 
@@ -422,15 +475,32 @@ impl Resolver<'_> {
     // resulting shape contributes evidence. Erased arguments are checked
     // independently once the variables they read become concrete.
     pub(crate) fn pattern(&self, ty: &ast::Type, names: &[&String]) -> Result<(Ty, Vec<Ty>)> {
+        self.pattern_with_open(ty, names, false)
+    }
+
+    pub(crate) fn selector_pattern(
+        &self,
+        ty: &ast::Type,
+        names: &[&String],
+    ) -> Result<(Ty, Vec<Ty>)> {
+        self.pattern_with_open(ty, names, true)
+    }
+
+    fn pattern_with_open(
+        &self,
+        ty: &ast::Type,
+        names: &[&String],
+        allow_open: bool,
+    ) -> Result<(Ty, Vec<Ty>)> {
         let slots = names
             .iter()
             .enumerate()
             .map(|(i, name)| (name.to_ascii_uppercase(), i))
             .collect();
         let mut expansion = Expansion::default();
-        let shape = self
-            .compiler()
-            .expand(ty, &slots, false, &mut expansion, 0)?;
+        let mut compiler = self.compiler();
+        compiler.allow_open = allow_open;
+        let shape = compiler.expand(ty, &slots, false, &mut expansion, 0)?;
         Ok((
             shape.lower(names),
             expansion.checks.iter().map(|t| t.lower(names)).collect(),

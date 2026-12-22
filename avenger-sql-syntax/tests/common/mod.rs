@@ -705,11 +705,6 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "names a column alone, not a path",
         "x.abc",
     ),
-    (
-        "FROM t |> SET t.y = x",
-        "names a column alone, not a path",
-        "t.y",
-    ),
     ("SET a, b = (4, 5)", "takes them in parentheses", "a, b"),
     ("SET a, b) = y", "expected `=`", ")"),
     ("DECLARE x;", "takes a type, a DEFAULT, or both", ""),

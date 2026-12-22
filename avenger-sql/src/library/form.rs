@@ -87,6 +87,8 @@ pub enum Ty {
     Fixed,
     Array(Box<Ty>),
     Struct(Vec<(String, Ty)>),
+    /// Open struct bound `STRUCT<field TYPE, ...>` valid only on table-function column selectors.
+    OpenStruct(Vec<(String, Ty)>),
     /// A type variable of the form.
     Var(String),
     /// Any type.
@@ -102,10 +104,22 @@ impl Ty {
         matches!(self, Ty::Interval | Ty::Fixed | Ty::Calendar)
     }
 
+    /// Whether this type or any nested field/element is an open struct bound.
+    pub(crate) fn contains_open_struct(&self) -> bool {
+        match self {
+            Ty::OpenStruct(_) => true,
+            Ty::Array(element) => element.contains_open_struct(),
+            Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.contains_open_struct()),
+            _ => false,
+        }
+    }
+
     pub(crate) fn contains_interval(&self) -> bool {
         match self {
             Ty::Array(element) => element.contains_interval(),
-            Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.contains_interval()),
+            Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+                fields.iter().any(|(_, ty)| ty.contains_interval())
+            }
             _ => self.is_interval(),
         }
     }
@@ -114,7 +128,9 @@ impl Ty {
         match self {
             Ty::Interval => true,
             Ty::Array(element) => element.has_general(),
-            Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.has_general()),
+            Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+                fields.iter().any(|(_, ty)| ty.has_general())
+            }
             _ => false,
         }
     }
@@ -259,7 +275,9 @@ impl Ty {
     /// The Arrow type of the type, which has no variables.
     pub fn arrow(&self) -> DataType {
         match self {
-            Ty::Int64 | Ty::Null | Ty::Any | Ty::Var(_) | Ty::Table => DataType::Int64,
+            Ty::Int64 | Ty::Null | Ty::Any | Ty::Var(_) | Ty::Table | Ty::OpenStruct(_) => {
+                DataType::Int64
+            }
             Ty::Float64 => DataType::Float64,
             Ty::Numeric => DataType::Decimal128(38, 9),
             Ty::BigNumeric => DataType::Decimal256(76, 38),
@@ -289,7 +307,9 @@ impl Ty {
         match self {
             Ty::Var(name) => (!vars.iter().any(|(var, _)| var == name)).then_some(name.as_str()),
             Ty::Array(element) => element.undeclared(vars),
-            Ty::Struct(fields) => fields.iter().find_map(|(_, ty)| ty.undeclared(vars)),
+            Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+                fields.iter().find_map(|(_, ty)| ty.undeclared(vars))
+            }
             _ => None,
         }
     }
@@ -300,6 +320,12 @@ impl Ty {
             Ty::Var(name) => vars.get(name).cloned().unwrap_or_else(|| self.clone()),
             Ty::Array(element) => Ty::Array(Box::new(element.substitute(vars))),
             Ty::Struct(fields) => Ty::Struct(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.substitute(vars)))
+                    .collect(),
+            ),
+            Ty::OpenStruct(fields) => Ty::OpenStruct(
                 fields
                     .iter()
                     .map(|(name, ty)| (name.clone(), ty.substitute(vars)))
@@ -334,6 +360,17 @@ impl fmt::Display for Ty {
                     .map(|(name, ty)| format!("{name} {ty}"))
                     .collect();
                 write!(f, "STRUCT<{}>", fields.join(", "))
+            }
+            Ty::OpenStruct(fields) => {
+                if fields.is_empty() {
+                    f.write_str("STRUCT<...>")
+                } else {
+                    let fields: Vec<String> = fields
+                        .iter()
+                        .map(|(name, ty)| format!("{name} {ty}"))
+                        .collect();
+                    write!(f, "STRUCT<{}, ...>", fields.join(", "))
+                }
             }
             Ty::Var(name) => f.write_str(name),
             Ty::Any => f.write_str("ANY"),
@@ -614,6 +651,18 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
                     return None;
                 }
                 total += coercion(at, literal, bt)?;
+            }
+            total
+        }
+        (Ty::Struct(found) | Ty::OpenStruct(found), Ty::OpenStruct(want)) => {
+            let mut total = 0;
+            for (wn, wt) in want {
+                let mut matches = found.iter().filter(|(fn_, _)| fn_.eq_ignore_ascii_case(wn));
+                let (_, ft) = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                total += coercion(ft, false, wt)?;
             }
             total
         }

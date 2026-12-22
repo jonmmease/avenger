@@ -135,6 +135,12 @@ pub(crate) fn resolve(
             Ok(plain(DataType::List(Arc::new(element.with_name("item")))))
         }
         ast::Type::StructType(structure) => {
+            if let Some(rest) = structure.struct_rest() {
+                return Err(TypeError::new(
+                    rest.range(),
+                    "Open STRUCT<..., ...> bounds are only valid in COLUMN or COLUMNS selector types",
+                ));
+            }
             let fields = structure
                 .struct_fields()
                 .map(|field| {
