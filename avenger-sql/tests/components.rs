@@ -2000,7 +2000,7 @@ async fn focused_distinguishes_self_from_a_part_with_the_same_name_as_the_caller
     use avenger_chart::events::{types, Event};
     let sql = "
 DECLARE seen STRING;
-CREATE COMPONENT button() OPTIONS (focusable = TRUE)
+CREATE COMPONENT focus_part() OPTIONS (focusable = TRUE)
 BEGIN
   FROM one_row |> SELECT text_box('button') AS chart;
 END;
@@ -2008,7 +2008,7 @@ CREATE COMPONENT pair(OUT result STRING) OPTIONS (focusable = TRUE)
 BEGIN
   SET result = (FROM NEW_EVENTS(avenger.events)
     |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq));
-  FROM one_row |> AGGREGATE hconcat(button(id => 'lo'), button(id => 'long'),
+  FROM one_row |> AGGREGATE hconcat(focus_part(id => 'lo'), focus_part(id => 'long'),
     mark_text(text => IFNULL(result, 'none'))) AS chart;
 END;
 FROM one_row |> SELECT pair(&seen, id => 'lo') AS chart";
@@ -4732,4 +4732,22 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
             .any(|(message, _)| message.contains("scalar target is shared")),
         "{errors:?}"
     );
+}
+
+#[tokio::test]
+async fn popup_rejects_a_second_trigger_owner_and_nested_popups() {
+    for (expr, reason) in [
+        (
+            "popup(button(text_box('Open')), text_box('Contents'))",
+            "trigger cannot contain another control",
+        ),
+        (
+            "popup(text_box('Open'), popup(text_box('More'), text_box('Contents')))",
+            "a popup cannot contain another popup",
+        ),
+    ] {
+        let sql = format!("FROM one_row |> SELECT {expr} AS chart");
+        let errors = pass::run(&sql).await.unwrap_err().join(" ");
+        assert!(errors.contains(reason), "{errors}");
+    }
 }

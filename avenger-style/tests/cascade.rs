@@ -1592,3 +1592,28 @@ fn inset_distinguishes_layout_edges_from_the_scalar_mark_inset() {
     assert!(Property::Top.parse_value("calc(10% * 5)").is_some());
     assert!(Property::PositionAnchor.parse_value("field").is_none());
 }
+
+#[test]
+fn forced_colors_keep_a_popup_distinct_from_the_chart_under_it() {
+    let (mut tree, nodes) = chart();
+    let trigger = tree.add(nodes.chart, Element::Layout);
+    tree.add_class(trigger, "popup-trigger");
+    let panel = tree.add(trigger, Element::Layout);
+    tree.add_class(panel, "popup-panel");
+    let host = HostInputs {
+        preferences: Preferences {
+            forced_colors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let computed = styles(
+        &with("layout { background: red; border-color: blue; }"),
+        &tree,
+        &host,
+    );
+    for node in [trigger, panel] {
+        assert_eq!(hex(computed[node].color(Property::Background)), "#ffffff");
+        assert_eq!(hex(computed[node].color(Property::BorderColor)), "#000000");
+    }
+}

@@ -164,7 +164,7 @@ impl ChartApp {
             .tool(selections::Focus)
             .tool(widgets::widgets())
             .tool(rings::Rings)
-            .tool(crate::dropdown::PopupTool)
+            .tool(crate::surface::PopupTool)
             .build()
             .await?;
         if let Some(images) = self.images {

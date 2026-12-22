@@ -88,6 +88,7 @@ pub(crate) fn labels(
 /// A layout target or a focusable component view, in tree order.
 #[derive(Clone, Debug)]
 pub struct EvaluatedBox {
+    pub action: Option<avenger_chart::proto::Action>,
     pub dropdown: Option<std::sync::Arc<crate::Select>>,
     pub path: String,
     pub traversal: usize,
@@ -170,14 +171,17 @@ pub(crate) fn draw(
                 partition,
             )
         });
-        let ring = scope
-            .filter(|s| {
+        let action = target.and_then(|p| p.action);
+        let component = component.or_else(|| item.action_owner(&resolved.tree));
+        let show_ring = action.is_some()
+            || scope.is_some_and(|s| {
                 matches!(
                     s.focus(),
                     avenger_chart::proto::Focus::Ring | avenger_chart::proto::Focus::Delegated
                 )
-            })
-            .map(|_| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
+            });
+        let ring = show_ring
+            .then(|| focus_ring(&styles[nodes.nodes[path].plot], &own_widget_style(styles)))
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
         // slot. Padding belongs to the target.
@@ -219,6 +223,7 @@ pub(crate) fn draw(
             std::sync::Arc::new(select)
         });
         boxes.push(EvaluatedBox {
+            action,
             dropdown,
             path: path.clone(),
             traversal: item.traversal,

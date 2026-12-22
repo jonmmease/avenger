@@ -9751,3 +9751,99 @@ async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identica
         }
     }
 }
+
+#[tokio::test]
+async fn popup_actions_belong_to_the_declaring_component_in_live_and_saved_graphs() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "DECLARE n INT64 DEFAULT 0;
+        DECLARE m INT64 DEFAULT 0;
+        DECLARE seen INT64 DEFAULT 0;
+        SET seen = seen + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        CREATE COMPONENT counter(INOUT total INT64) BEGIN
+          SET total = total + (FROM NEW_EVENTS(avenger.events)
+            |> WHERE type = 'activate' AND mark_id = 'add' AND popup_session IS NOT NULL
+            |> AGGREGATE COUNT(*));
+          FROM one_row |> SELECT popup(text_box('Edit'),
+            button(text_box('Add'), id => 'add'), id => 'menu') AS chart;
+        END;
+        FROM one_row |> SELECT layout(counter(&n,id=>'first'),counter(&m,id=>'second')) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        let action = |ty: &str, part: &str| Event {
+            ty: ty.into(),
+            mark_id: Some(format!("first.{part}")),
+            popup_session: Some("session".into()),
+            tool_recipients: Some(vec![]),
+            ..Default::default()
+        };
+        deliver_input(
+            &graph,
+            frame(&[
+                action(types::POPUP_OPEN, "menu"),
+                action(types::ACTIVATE, "add"),
+                action(types::POPUP_CLOSE, "menu"),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(Some(1)));
+        assert_eq!(scheduled(&graph, "m"), ScalarValue::Int64(Some(0)));
+        assert_eq!(scheduled(&graph, "seen"), ScalarValue::Int64(Some(0)));
+    }
+}
+
+#[tokio::test]
+async fn popup_activation_only_updates_its_own_facet() {
+    use avenger_chart::{
+        events::{frame, types, Event},
+        proto::node::Node,
+        Chart,
+    };
+    let (_root, project) = one_partition().await;
+    let sql="CREATE COMPONENT counter(v INT64) BEGIN
+  DECLARE n INT64 DEFAULT 0;
+  SET n = n + (FROM NEW_EVENTS(avenger.events) |> WHERE type='activate' AND mark_id='more' |> AGGREGATE COUNT(*));
+  FROM GROUP ROWS |> AGGREGATE MAX(v) AS x |> SELECT popup(text_box(FORMAT('Count %d',n)),button(text_box('Add'),id=>'more'),id=>'menu') AS chart;
+END;
+FROM UNNEST([1,2]) AS v |> EXTEND v AS k
+|> AGGREGATE counter(v,id=>'counter') AS chart GROUP BY k
+|> AGGREGATE facet_wrap(chart,k) AS chart;";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let resolved = chart.resolve();
+        let mut owners = resolved
+            .tree
+            .boxes
+            .iter()
+            .filter_map(|b| b.action_owner(&resolved.tree))
+            .filter(|o| o.id == "counter.more");
+        let first = owners.next().unwrap();
+        assert_ne!(first.panel, owners.next().unwrap().panel);
+        let add = Event {
+            ty: types::ACTIVATE.into(),
+            mark_id: Some(first.id),
+            panel: first.panel,
+            popup_session: Some("ticket".into()),
+            ..Default::default()
+        };
+        deliver_input(&graph, frame(&[add])).await.unwrap();
+        let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let labels = chart
+            .resolve()
+            .tree
+            .boxes
+            .iter()
+            .filter_map(|b| {
+                let Node::Text(t) = b.node else { return None };
+                let v = ScalarValue::try_from_array(chart.value(t.value.as_ref().unwrap()), 0)
+                    .unwrap()
+                    .to_string();
+                v.starts_with("Count").then_some(v)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Count 1", "Count 0"]);
+    }
+}

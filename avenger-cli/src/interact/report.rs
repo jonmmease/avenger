@@ -137,6 +137,7 @@ pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> 
             "wheel_y",
             "mark_id",
             "instance",
+            "popup_session",
             "variable",
             "value_text",
             "shift",

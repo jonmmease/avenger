@@ -40,6 +40,7 @@ struct ActivePress {
     button: String,
     panel: Option<Vec<u8>>,
     recipients: BTreeSet<String>,
+    session: Option<String>,
 }
 
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
@@ -47,7 +48,7 @@ struct ActivePress {
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
-    composing: bool,
+    pub(crate) composing: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
@@ -166,6 +167,26 @@ impl Capture {
             });
         }
     }
+    pub(crate) fn action(
+        &mut self,
+        id: &crate::focus::Instance,
+        kind: &str,
+        session: Option<String>,
+        ts: i64,
+    ) {
+        if self.on {
+            self.push(Event {
+                ts,
+                ty: kind.to_owned(),
+                mark_id: Some(id.id.clone()),
+                panel: id.panel.clone(),
+                popup_session: session,
+                tool_recipients: Some(vec![]),
+                ..Default::default()
+            });
+        }
+    }
+
     fn push(&mut self, mut row: Event) {
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
@@ -218,7 +239,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     let mut released = false;
     let mut ordered = others.chain(inputs.inputs.iter().filter(click)).peekable();
     while let Some(input) = ordered.next() {
-        let claimed = input.consumed && inputs.scene(crate::dropdown::SCENE) == Some(input.lowest);
+        let claimed = input.consumed && inputs.scene(crate::surface::SCENE) == Some(input.lowest);
         // Preserve real window inputs for document listeners, but never expose
         // marks or tool recipients underneath the popup.
         if claimed && state.capture.on {
@@ -226,6 +247,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.over = true;
             }
             if let Some(mut raw) = window_row(state, input, scene, inputs.time) {
+                raw.popup_session = state.form.session_for(&input.event);
                 raw.tool_recipients = Some(Vec::new());
                 if let Some(id) = state.keyboard.as_ref().and_then(|f| f.occurrence(state)) {
                     raw.focused = Some(id.id.clone());
@@ -233,6 +255,14 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 }
                 state.capture.push(raw);
             }
+        }
+        if crate::surface::input(state, &input.event, inputs.time, claimed) {
+            // Owning a press suppresses lower tools, but the button is still
+            // part of the chart's style tree.
+            state
+                .interaction
+                .input(&input.event, tree, false, state.keyboard.as_ref());
+            continue;
         }
         if crate::dropdown::input(state, &input.event, inputs.time, claimed) {
             continue;
@@ -340,6 +370,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     };
                     state.capture.press = Some(ActivePress {
                         target,
+                        session: state.form.session_for(&input.event),
                         button: row.button.clone().expect("a press has a button"),
                         panel: row.panel.clone(),
                         recipients: state.capture.visible.clone(),
@@ -361,6 +392,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     _ => Some(&state.capture.visible),
                 };
                 row.tool_recipients = Some(recipients.into_iter().flatten().cloned().collect());
+                row.popup_session = press.filter(|_| row.key.is_none()).map_or_else(
+                    || state.form.session_for(&input.event),
+                    |p| p.session.clone(),
+                );
                 state.capture.push(row);
             }
         }
@@ -406,6 +441,14 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             }
         }
     }
+    crate::surface::after_inputs(
+        state,
+        inputs.time,
+        inputs
+            .inputs
+            .iter()
+            .any(|i| matches!(&i.event,SceneGraphEvent::KeyPress(k) if k.traverses_focus())),
+    );
     if released {
         state.capture.press = None;
     }
@@ -427,7 +470,7 @@ fn pointer_focus(state: &ChartAppState, at: [f32; 2], hit: Option<&str>) -> Opti
     let label = state
         .boxes
         .iter()
-        .filter(|b| b.component.is_some() && b.contains(at))
+        .filter(|b| b.component.is_some() && !state.form.covers(at, b.order) && b.contains(at))
         .max_by_key(|b| (b.order, b.traversal));
     let plot = plot.map(|i| &state.plots[i]);
     let target = button
@@ -527,7 +570,8 @@ fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, plot)| {
-            !plot.pass_through
+            !state.form.covers(at, plot.order)
+                && !plot.pass_through
                 && plot.input_bounds().is_some_and(|[low, high]| {
                     (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
                 })
@@ -544,9 +588,11 @@ fn targets<'a>(
 ) -> (Option<usize>, Option<&'a EvaluatedBox>) {
     let drawn = name.and_then(|name| {
         state.plots.iter().rposition(|plot| {
-            plot.layers
-                .iter()
-                .any(|layer| layer.marks.iter().any(|n| n == name))
+            !state.form.covers(at, plot.order)
+                && plot
+                    .layers
+                    .iter()
+                    .any(|layer| layer.marks.iter().any(|n| n == name))
         })
     });
     let under = plot_under(state, at);
@@ -601,7 +647,9 @@ fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {
         .boxes
         .iter()
         // A hosted editor shields the plot, including under its caption.
-        .filter(|b| (b.target.is_some() || b.delegated) && b.contains(at))
+        .filter(|b| {
+            !state.form.covers(at, b.order) && (b.target.is_some() || b.delegated) && b.contains(at)
+        })
         .max_by_key(|b| b.order)
 }
 

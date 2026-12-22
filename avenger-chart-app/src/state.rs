@@ -432,6 +432,7 @@ pub struct ChartAppState {
     /// was pressed while it had the focus.
     pub(crate) visible: bool,
     pub(crate) popup: crate::dropdown::Popup,
+    pub(crate) form: crate::surface::Form,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
     pub(crate) stops: Arc<[crate::focus::Stop]>,
 }
@@ -478,6 +479,7 @@ impl ChartAppState {
             keyboard: None,
             visible: false,
             popup: Default::default(),
+            form: Default::default(),
             stops: Arc::default(),
         })
     }
@@ -562,7 +564,7 @@ impl ChartAppState {
 
     /// The popup bounds in chart pixels, for hosts with their own scroll region.
     pub fn popup_bounds(&self) -> Option<[f32; 4]> {
-        self.popup.list()
+        self.popup.list().or_else(|| self.form.bounds())
     }
 
     /// The keys that the chart keeps from its page after its last inputs, as

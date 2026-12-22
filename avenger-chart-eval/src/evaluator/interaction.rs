@@ -122,6 +122,13 @@ impl InteractionScene {
                     if p.interactive == Some(false) {
                         continue;
                     }
+                    if let Some(id) = b.action_owner(&resolved.tree) {
+                        out.owners.push(Owner {
+                            node,
+                            id,
+                            keys: vec!["Enter".into(), "Space".into()],
+                        });
+                    }
                     if let Some(target) = out.layouts.get(&b.path) {
                         identity = target.clone();
                     }

@@ -2507,7 +2507,7 @@ fn a_profiled_draw_warns_once_for_an_unavailable_image() {
 fn focus_visits_private_buttons_and_only_one_handles_space() {
     let dir = project();
     let sql = "DECLARE a INT64; DECLARE b INT64;
-          CREATE COMPONENT button(OUT n INT64) OPTIONS (focusable = TRUE)
+          CREATE COMPONENT focus_part(OUT n INT64) OPTIONS (focusable = TRUE)
           BEGIN
             SET n = IFNULL(n, 0) + (FROM NEW_EVENTS(avenger.events)
               |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
@@ -2516,7 +2516,7 @@ fn focus_visits_private_buttons_and_only_one_handles_space() {
           END;
           CREATE COMPONENT pair(OUT x INT64, OUT y INT64)
           BEGIN
-            FROM one_row |> SELECT layout(button(&x, id => 'lo'), button(&y, id => 'hi')) AS chart;
+            FROM one_row |> SELECT layout(focus_part(&x, id => 'lo'), focus_part(&y, id => 'hi')) AS chart;
           END;
           FROM one_row |> SELECT pair(&a, &b, id => 'lo') AS chart;";
     fs::write(dir.path().join("pair.av.sql"), sql).unwrap();
@@ -2545,6 +2545,17 @@ fn focus_visits_private_buttons_and_only_one_handles_space() {
 
 #[test]
 fn css_interaction_changes_pixels_without_a_sql_event_stream() {
+    let component =
+        "CREATE COMPONENT focus_part() OPTIONS(focusable=TRUE, activation_keys=['Space'])
+        BEGIN FROM one_row |> SELECT layout(padding => 32) AS chart; END;
+        FROM one_row |> SELECT focus_part(id => 'button') AS chart;";
+    let button = "FROM one_row |> SELECT button(layout(padding => 32), id => 'button') AS chart;";
+    for sql in [component, button] {
+        check_pressed_colors(sql);
+    }
+}
+
+fn check_pressed_colors(sql: &str) {
     let dir = project();
     let root = dir.path();
     fs::create_dir(root.join("styles")).unwrap();
@@ -2553,17 +2564,11 @@ fn css_interaction_changes_pixels_without_a_sql_event_stream() {
         "@import 'std:base.css';
         layout { background: black; }
         layout:hover { background: red; }
-        component:active layout { background: blue; }
-        component:active layout:hover { background: lime; }",
+        #button:active layout { background: blue; }
+        #button:active layout:hover { background: lime; }",
     )
     .unwrap();
-    fs::write(
-        root.join("button.av.sql"),
-        "CREATE COMPONENT button() OPTIONS(focusable=TRUE, activation_keys=['Space'])
-        BEGIN FROM one_row |> SELECT layout(padding => 32) AS chart; END;
-        FROM one_row |> SELECT button(id => 'button') AS chart;",
-    )
-    .unwrap();
+    fs::write(root.join("button.av.sql"), sql).unwrap();
     let steps = "shot rest.png
 move 20 20
 shot over.png
@@ -3055,4 +3060,197 @@ shot changed.png",
     assert_eq!(ny, span("hover.png", 157));
     let boston = span("changed.png", 132);
     assert_eq!(ny.1 - ny.0, boston.1 - boston.0);
+}
+
+#[test]
+fn popup_settings_edit_and_activate_only_in_the_open_surface() {
+    let trace = replay(
+        include_str!("../../examples/popups/settings.av.sql"),
+        r#"key Tab
+key Enter
+key Space
+key Tab
+type "ABC"
+key Tab
+key Enter
+show variables
+key Tab
+key Space
+key Escape
+show variables
+show events"#,
+    );
+    let vars = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .collect::<Vec<_>>();
+    assert_eq!(vars[0]["adjustment"], 1);
+    assert_eq!(
+        vars[1],
+        &serde_json::json!({"labels":true,"prefix":"ABC","adjustment":0,"chart_title":""})
+    );
+    let actions = trace
+        .iter()
+        .find_map(|r| r["events"].as_array())
+        .unwrap()
+        .iter()
+        .filter(|row| row["type"] == "activate")
+        .map(|row| row["mark"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(actions, ["settings.add", "settings.subtract"]);
+}
+
+#[test]
+fn scrolling_a_popup_moves_plot_keys_and_inversions_without_clicking_through() {
+    let sql="DECLARE hits INT64 DEFAULT 0;
+DECLARE picked INT64 DEFAULT 0;
+DECLARE last_y FLOAT64 DEFAULT 0.0;
+SET picked = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.front.i),picked);
+SET last_y = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT inverted.front.y),last_y);
+SET hits = hits + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='behind' |> AGGREGATE COUNT(*));
+FROM UNNEST([1,2,3]) AS i
+|> AGGREGATE layout(
+  popup(text_box('Inspect'), mark_canvas_rect(x=>0,y=>(i-1)*80,width=>120,height=>80,fill=>value('#147848'), keys=>['i'],id=>'front',coord=>canvas(view_box=>[120,240])),id=>'menu'),
+  mark_canvas_rect(x=>0,y=>(i-1)*80,width=>300,height=>80,fill=>value('#623457'),id=>'behind',coord=>canvas(view_box=>[300,240])),
+  flex_direction=>'column',align_items=>'start') AS chart;";
+    let trace = replay_at(
+        sql,
+        "click 25 16
+move 100 44
+down
+move 220 88
+up
+show events
+click 100 44
+show variables
+scroll 100 44 -2
+click 100 44
+show variables
+click 220 88
+show variables
+click 220 88
+show variables",
+        &["--size", "350x160"],
+    );
+    let vars = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .collect::<Vec<_>>();
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    let opening = events.iter().find(|e| e["type"] == "popup_open").unwrap();
+    let release = events.last().unwrap();
+    assert_eq!(release["type"], "mouse_up");
+    assert!(opening["popup_session"].is_string());
+    assert_eq!(release["popup_session"], opening["popup_session"]);
+    assert!(release["mark"].is_null());
+    assert_eq!(vars[0]["picked"], 1, "{trace:?}");
+    assert_eq!(vars[1]["picked"], 2, "{trace:?}");
+    assert_eq!(
+        vars[1]["last_y"].as_f64().unwrap() - vars[0]["last_y"].as_f64().unwrap(),
+        72.
+    );
+    assert_eq!(vars[2]["hits"], 0);
+    assert_eq!(vars[3]["hits"], 1);
+}
+
+#[test]
+fn popup_keyboard_scroll_reaches_the_last_button_then_leaves_for_the_next_editor() {
+    let trace = replay_at(
+        include_str!("../../examples/popups/settings.av.sql"),
+        r#"key Tab
+key Enter
+key Tab
+key Tab
+key Tab
+key Enter
+key Tab
+type "After"
+show variables"#,
+        &["--size", "300x90"],
+    );
+    let vars = trace.iter().find_map(|r| r.get("variables")).unwrap();
+    assert_eq!(vars["adjustment"], -1);
+    assert_eq!(vars["chart_title"], "After");
+    assert_eq!(vars["prefix"], "");
+}
+
+#[test]
+fn popup_presses_stay_with_the_original_button_and_opening() {
+    let trace = replay_at(
+        include_str!("../../examples/popups/settings.av.sql"),
+        r#"click 25 15
+click 30 50
+click 45 93
+type "Hi"
+move 50 121
+down
+move 50 156
+up
+click 50 121
+click 310 210
+key Enter
+key Escape
+show variables
+show events"#,
+        &["--size", "430x320"],
+    );
+    let vars = trace.iter().find_map(|r| r.get("variables")).unwrap();
+    assert_eq!(
+        vars,
+        &serde_json::json!({"labels":true,"prefix":"Hi","adjustment":1,"chart_title":""})
+    );
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    let sessions = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("popup_open" | "activate" | "popup_close")
+            )
+        })
+        .map(|e| e["popup_session"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(sessions.len(), 5, "{trace:?}");
+    assert_ne!(sessions[0], sessions[3]);
+    assert_eq!(
+        sessions,
+        [
+            sessions[0],
+            sessions[0],
+            sessions[0],
+            sessions[3],
+            sessions[3]
+        ]
+    );
+}
+
+#[test]
+fn popup_button_keyboard_activation_supersedes_a_held_press() {
+    let trace = replay(
+        "FROM one_row |> SELECT button(text_box('Add'), id => 'add') AS chart",
+        "move 10 10\ndown\nkey Enter\nup\nshow events",
+    );
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    let buttons: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "activate")
+        .map(|e| &e["mark"])
+        .collect();
+    assert_eq!(buttons, ["add"]);
+}
+
+#[test]
+fn disabled_popup_is_skipped_by_keyboard_and_pointer() {
+    let trace = replay(
+        "FROM one_row |> SELECT layout(
+      popup(text_box('Off'), button(text_box('Hidden')),disabled=>TRUE),
+      button(text_box('Next'),id=>'next')
+    ) AS chart",
+        "click 18 15\nkey Tab\nkey Enter\nshow events",
+    );
+    let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+    assert!(!events.iter().any(|e| e["type"] == "popup_open"));
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "activate" && e["mark"] == "next"));
 }

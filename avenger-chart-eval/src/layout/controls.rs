@@ -80,6 +80,7 @@ impl Measurer<'_> {
 /// boxes once at lookup for drawing, focus and input.
 pub(crate) struct Placed<'a> {
     host: &'a Solution<SlabId>,
+    pub panel: Option<crate::PanelFrame>,
     controls: Vec<(Rect, Measured<SlabId>)>,
     owners: HashMap<SlabId, usize>,
 }
@@ -100,6 +101,7 @@ impl<'a> Placed<'a> {
     ) -> Result<Self, LayoutError> {
         let mut placed = Self {
             host,
+            panel: None,
             controls: Vec::new(),
             owners: HashMap::new(),
         };
@@ -119,6 +121,67 @@ impl<'a> Placed<'a> {
         }
         measurer.check_controls()?;
         Ok(placed)
+    }
+
+    pub(crate) fn place_panel(
+        &mut self,
+        lowered: &Lowered,
+        measurer: &mut Measurer,
+        request: &crate::PanelRequest,
+    ) -> Result<(), LayoutError> {
+        let Some(panel) = lowered.panels.iter().find(|p| p.owner == request.owner) else {
+            return Ok(());
+        };
+        let Some(trigger) = self.region(&panel.trigger).map(|r| r.boxed) else {
+            return Ok(());
+        };
+        let [width, height] = request.viewport;
+        if width <= 0. || height <= 0. || trigger.width <= 0. || trigger.height <= 0. {
+            return Ok(());
+        }
+        let options = SolveOptions::default();
+        let natural = panel.layout.measure(&options, measurer)?;
+        let w = natural
+            .solution()
+            .size()
+            .width
+            .max(trigger.width)
+            .min(width);
+        let measured = panel.layout.measure_reusing(
+            &natural,
+            &SolveOptions {
+                width: Some(w),
+                ..options
+            },
+            measurer,
+        )?;
+        let size = measured.solution().size();
+        let x = trigger.x.clamp(0., (width - w).max(0.));
+        let (y, h) = crate::evaluator::popup_span(
+            trigger.y,
+            trigger.bottom(),
+            height,
+            size.height,
+            size.height,
+        );
+        let max_scroll = (size.height - h).max(0.);
+        let scroll = request.scroll.clamp(0., max_scroll);
+        let frame = Rect::new(x, y - scroll, w, size.height);
+        let owner = self.controls.len();
+        self.owners.extend(
+            measured
+                .solution()
+                .regions()
+                .filter_map(|r| r.id.map(|id| (id, owner))),
+        );
+        self.controls.push((frame, measured));
+        self.panel = Some(crate::PanelFrame {
+            rect: Rect::new(x, y, w, h),
+            scroll,
+            max_scroll,
+            layer: panel.layer,
+        });
+        measurer.check_controls()
     }
 
     pub(super) fn controls(&self) -> impl Iterator<Item = &Measured<SlabId>> {
@@ -425,7 +488,7 @@ impl Lowering<'_> {
             (Property::Width, Property::MaxWidth)
         };
         let mut spare = 0f32;
-        for (i, child) in layout.children.iter().enumerate() {
+        for (i, child) in flow_children(layout).iter().enumerate() {
             let slot = format!("{path}.children[{i}]");
             let key = node_path(child, &slot);
             let id = self.nodes.items[&key];

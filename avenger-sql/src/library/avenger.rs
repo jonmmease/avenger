@@ -151,6 +151,7 @@ pub(super) fn functions() -> Vec<Function> {
         }));
     }
     functions.push(text_box());
+    functions.extend([action(false), action(true)]);
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -1163,8 +1164,56 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
     })
 }
 
-/// The scalar of a layer or a concat, which composes the charts of a row: its charts by position,
-/// in their order, then the options of its composition by name.
+/// Both actions expose a local event source and one keyboard stop.
+fn action(popup: bool) -> Function {
+    let (name, doc, first) = if popup {
+        (
+            "popup",
+            "Open a floating chart over the current view. Escape or an outside press dismisses it.",
+            "trigger",
+        )
+    } else {
+        (
+            "button",
+            "Activate a chart by pointer, Space or Enter. Emits one activate event.",
+            "content",
+        )
+    };
+    let mut f = Function::scalar(name, doc)
+        .family(Family::Composition)
+        .param(first, "Chart to display in the button.");
+    let mut args = vec![any(first, true)];
+    if popup {
+        f = f.param("content", "Chart to show while open.");
+        args.push(any("content", true));
+    }
+    f = f
+        .param("id", "Local name in events.")
+        .param("disabled", "Skip focus and activation.");
+    for (name, ty) in [("id", Ty::String), ("disabled", Ty::Bool)] {
+        args.push(FormArg {
+            named_only: true,
+            ..arg(name, Accept::Value(ty), false)
+        });
+    }
+    let udf = crate::functions::action::udf(popup);
+    f.with_signature(
+        Signature {
+            args,
+            result: Ty::Chart,
+            vars: Vec::new(),
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
 fn text_box() -> Function {
     let udf = crate::functions::text_box::udf();
     let mut function=Function::scalar("text_box","Display one formatted value as a chart with no axes.")

@@ -163,6 +163,7 @@ pub enum WidgetTarget {
 /// widget of a leaf draws in the leaf's cell.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
+    pub in_panel: bool,
     pub delegated: bool,
     /// Inner text placement. The widget rectangle includes the frame and padding.
     pub editor: Option<EditorLine>,
@@ -1414,6 +1415,7 @@ pub(crate) fn widgets(
             appearance.neutral.normal.border = [0.; 4];
         }
         let evaluated = EvaluatedWidget {
+            in_panel: false,
             delegated: group.delegated,
             editor: None,
             occurrence: group.occurrence.clone(),

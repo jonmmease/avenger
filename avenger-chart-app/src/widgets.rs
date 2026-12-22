@@ -290,6 +290,12 @@ pub(crate) fn widgets() -> Widgets<ChartAppState> {
             Some(Rect::new(x, y, width, height))
         },
     )
-    .with_clip(|state, id| state.widgets()[state.controls.list.index(id)?].clip)
+    .with_clip(|state, id| {
+        let widget = &state.widgets()[state.controls.list.index(id)?];
+        if state.form.frame.is_some() && !widget.in_panel {
+            return Some(Rect::default());
+        }
+        widget.clip
+    })
     .with_focus_host(crate::focus::Host)
 }

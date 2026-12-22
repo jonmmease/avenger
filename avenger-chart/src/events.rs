@@ -76,6 +76,10 @@ pub const DOMAIN_MARKS: &str = "domain_marks";
 pub const DOMAIN_TEXTS: &str = "domain_texts";
 /// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
 pub const VALUE_TEXT: &str = "value_text";
+/// Identity of one open popup, scoped to its owning component.
+pub const POPUP_SESSION: &str = "popup_session";
+/// Scope entitled to receive a semantic action (empty for script scope).
+pub const ACTION_OWNER: &str = "action_owner";
 
 /// The struct column of a read of the table, which holds the keys of the instance under the
 /// pointer in a field of its mark, from [`KEY_TEXTS`].
@@ -94,9 +98,27 @@ pub const DOMAIN: &str = "domain";
 pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 19] = [
-    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, WHEEL_X, WHEEL_Y, MARK_ID,
-    MARK_TYPE, MARK_ROLE, INSTANCE, FOCUSED, VARIABLE,
+pub const SCRIPT_COLUMNS: [&str; 20] = [
+    TS,
+    TYPE,
+    BUTTON,
+    KEY,
+    SHIFT,
+    ALT,
+    CTRL,
+    META,
+    CONSUMED,
+    PX,
+    PY,
+    WHEEL_X,
+    WHEEL_Y,
+    MARK_ID,
+    MARK_TYPE,
+    MARK_ROLE,
+    INSTANCE,
+    FOCUSED,
+    VARIABLE,
+    POPUP_SESSION,
 ];
 
 /// The values of [`TYPE`].
@@ -114,6 +136,9 @@ pub mod types {
     /// Private confirmation for one select-only component. The position and
     /// value token travel in `instance` and `key` of the internal log.
     pub const CHOOSE: &str = "choose";
+    pub const ACTIVATE: &str = "activate";
+    pub const POPUP_OPEN: &str = "popup_open";
+    pub const POPUP_CLOSE: &str = "popup_close";
     pub const CLICK: &str = "click";
     pub const DOUBLE_CLICK: &str = "double_click";
     /// An instance of a component takes the keyboard focus.
@@ -202,6 +227,8 @@ pub fn schema() -> SchemaRef {
         list(TOOL_RECIPIENTS),
         text(CANCEL_TOOL),
         flag(CANCELED_KEY),
+        text(POPUP_SESSION),
+        text(ACTION_OWNER),
     ]))
 }
 
@@ -246,6 +273,7 @@ pub struct Event {
     pub domain_marks: Vec<Option<String>>,
     pub domain_texts: Vec<Option<Vec<Option<String>>>>,
     pub value_text: Option<String>,
+    pub popup_session: Option<String>,
 }
 
 /// The frame of `events`, in their order.
@@ -331,6 +359,16 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         },
         text(&|e| e.cancel_tool.as_deref()),
         flag(&|e| e.canceled_key),
+        text(&|e| e.popup_session.as_deref()),
+        text(&|e| match e.ty.as_str() {
+            types::ACTIVATE | types::POPUP_OPEN | types::POPUP_CLOSE => Some(
+                e.mark_id
+                    .as_deref()?
+                    .rsplit_once('.')
+                    .map_or("", |(owner, _)| owner),
+            ),
+            _ => None,
+        }),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }

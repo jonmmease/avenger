@@ -335,6 +335,8 @@ impl OptimizerConfig for Timeless<'_> {
 pub fn baked_session() -> Result<SessionContext> {
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     crate::register(&ctx)?;
+    ctx.register_udf(crate::functions::action::udf(false));
+    ctx.register_udf(crate::functions::action::udf(true));
     ctx.register_udf(crate::functions::text_box::udf());
     ctx.register_udf(crate::functions::dropdown::udf());
     ctx.register_udf(crate::functions::text_input::udf());

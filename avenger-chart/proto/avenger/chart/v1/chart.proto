@@ -641,6 +641,13 @@ message Layout {
   optional float border_radius = 39;
   // Compact rows for a select-only component. The trigger stays in flow.
   Dropdown dropdown = 40;
+  // A button wraps its visual child. A popup has a second, out-of-flow child.
+  Action action = 41;
+}
+
+message Action {
+  bool popup = 1;
+  bool disabled = 2;
 }
 
 message DropdownOption {

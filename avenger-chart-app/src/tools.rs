@@ -367,6 +367,7 @@ pub(crate) fn tooltips() -> Tooltips<ChartAppState> {
     };
     Tooltips::new(TOOLTIP_SCENE, 2)
         .style_of(style)
+        .suppress_when(|state| state.form.is_open() || state.popup.is_open())
         .targets(|state: &ChartAppState| {
             (state.declaring())
                 .flat_map(|declared| {
