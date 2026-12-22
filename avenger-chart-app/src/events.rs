@@ -246,12 +246,10 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     let mut released = false;
     let ordered = others.chain(inputs.inputs.iter().filter(click));
     for input in ordered {
-        let claimed = input.consumed && inputs.scene(crate::surface::SCENE) == Some(input.lowest);
-        let text_claimed =
-            input.consumed && inputs.scene(crate::text_input::SCENE) == Some(input.lowest);
+        let claimed = crate::primitive::claimed_by_any(inputs, input);
         // Preserve real window inputs for document listeners, but never expose
-        // marks or tool recipients underneath the popup or text input.
-        if (claimed || text_claimed) && state.capture.on {
+        // marks or tool recipients underneath a host primitive overlay.
+        if claimed && state.capture.on {
             if input.event.position().is_some() {
                 state.capture.over = true;
             }
@@ -268,21 +266,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.push(raw);
             }
         }
-        if crate::surface::input(state, &input.event, inputs.time, claimed) {
-            // Owning a press suppresses lower tools, but the button is still
-            // part of the chart's style tree.
-            state
-                .interaction
-                .input(&input.event, tree, false, state.keyboard.as_ref());
-            continue;
-        }
-        if crate::listbox::input(state, &input.event, inputs.time, claimed) {
-            continue;
-        }
-        if crate::text_input::input(state, &input.event, inputs.time, text_claimed) {
-            state
-                .interaction
-                .input(&input.event, tree, false, state.keyboard.as_ref());
+        if crate::primitive::dispatch_input(state, inputs, input, tree) {
             continue;
         }
         let before = state.keyboard.as_ref();

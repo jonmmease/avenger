@@ -505,7 +505,6 @@ struct View {
 #[derive(Default)]
 struct State {
     selections: BTreeMap<String, Vec<Clause>>,
-    variables: BTreeMap<String, ArrayRef>,
     modes: Option<Vec<String>>,
     views: Vec<(ScaleIdentity, ArrayRef)>,
     layout: Layout,

@@ -25,7 +25,6 @@ avenger-guides
 avenger-scales
 avenger-chart-app
 avenger-style
-avenger-widgets
 avenger-geo
 avenger-guides-geo
 avenger-image

@@ -51,13 +51,7 @@ pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
     let mut ordered = Vec::new();
     for b in state.boxes.iter().filter(|b| !b.delegated) {
         if let Some(owner) = component(b) {
-            let keys = if b.text_input.is_some() {
-                KeyUse::Text
-            } else if b.listbox.as_ref().is_some_and(|list| !list.inline) {
-                KeyUse::Dropdown
-            } else {
-                KeyUse::Navigation
-            };
+            let keys = crate::primitive::key_use(b);
             ordered.push((
                 b.traversal,
                 Stop {
@@ -169,7 +163,7 @@ pub(crate) fn next(state: &ChartAppState, forward: bool) -> Option<&KeyboardFocu
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyUse {
+pub(crate) enum KeyUse {
     Dropdown,
     Text,
     Navigation,

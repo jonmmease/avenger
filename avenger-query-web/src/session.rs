@@ -204,13 +204,6 @@ impl GraphSession {
             read |=
                 self.graph.gesture(view.into(), &name, written, held) && self.reads.contains(&name);
         }
-        for (name, value) in change.variables {
-            let value = avenger_sql::analysis::widget_value(&name, &value)?;
-            if self.variables.get(&name) != Some(&value) {
-                read |= self.variable_reads.contains(&name);
-                self.variables.insert(name, value);
-            }
-        }
         if read {
             self.revision = self.revision.wrapping_add(1);
             self.graph.invalidate();

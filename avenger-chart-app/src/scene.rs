@@ -124,8 +124,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 crate::focus::reconcile(state, scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
                 selections::refocus(state);
-                crate::listbox::reconcile(state, scenes.size(), scenes.time());
-                crate::text_input::reconcile(state, scenes.size(), scenes.time());
+                crate::primitive::reconcile_all(state, scenes.size(), scenes.time());
                 state.content_size = None;
                 state.min_width = None;
                 state.warnings = vec![avenger_chart_eval::EvalWarning::NotDrawn {
@@ -147,14 +146,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
         // Deliver blur to the previous recipients before retiring a hidden tool.
         state.form.frame = evaluated.panel;
         crate::focus::reconcile(state, scenes.time());
-        crate::surface::reconcile(state, scenes.time());
         state
             .capture
             .reconcile(&state.plots, &state.boxes, || scenes.time());
         state.warnings = evaluated.warnings;
         selections::refocus(state);
-        crate::listbox::reconcile(state, scenes.size(), scenes.time());
-        crate::text_input::reconcile(state, scenes.size(), scenes.time());
+        crate::primitive::reconcile_all(state, scenes.size(), scenes.time());
         scenes.set(
             CHART_SCENE,
             BuiltScene {

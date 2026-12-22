@@ -304,14 +304,7 @@ pub(crate) fn draw(
             select.disabled |= p.action.as_ref().is_some_and(|a| a.disabled);
             if select.inline {
                 marks.extend(
-                    select
-                        .paint(
-                            rect,
-                            select.initial_scroll(rect[3]),
-                            usize::MAX,
-                            None,
-                            false,
-                        )
+                    crate::primitive::HostPrimitive::paint_static(&select, engine)
                         .into_iter()
                         .map(|mark| (*id, mark)),
                 );
@@ -339,15 +332,21 @@ pub(crate) fn draw(
                 in_panel,
             );
             if draws_text_inputs || (solution.panel.is_some() && !in_panel) {
-                if let Ok(drawn) = field.paint_static(engine) {
-                    marks.extend(drawn.into_iter().map(|mark| (*id, mark)));
-                }
+                marks.extend(
+                    crate::primitive::HostPrimitive::paint_static(&field, engine)
+                        .into_iter()
+                        .map(|mark| (*id, mark)),
+                );
             }
             Some(std::sync::Arc::new(field))
         });
         let component = component.filter(|_| {
-            !listbox.as_ref().is_some_and(|l| l.disabled)
-                && !text_input.as_ref().is_some_and(|t| t.disabled)
+            !listbox
+                .as_ref()
+                .is_some_and(|l| crate::primitive::HostPrimitive::disabled(l.as_ref()))
+                && !text_input
+                    .as_ref()
+                    .is_some_and(|t| crate::primitive::HostPrimitive::disabled(t.as_ref()))
         });
         boxes.push(EvaluatedBox {
             action,
