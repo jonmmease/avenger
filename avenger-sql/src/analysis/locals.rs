@@ -660,21 +660,6 @@ impl Pass<'_> {
                     (element_id.clone(), f, value)
                 } else if i == 0 {
                     (element_id.clone(), field.clone(), element.clone())
-                } else if i == 1 && function == "WITH STREAM REDUCE" {
-                    let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
-                    let param = params[i].clone();
-                    ids.push(id.clone());
-                    let raw =
-                        Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
-                            id.clone(),
-                            Some(param.clone()),
-                        ));
-                    let inner_field = match param.data_type() {
-                        DataType::Struct(fields) => fields.first().cloned().unwrap_or(param),
-                        _ => param,
-                    };
-                    let value = core::get_field(raw, inner_field.name().as_str());
-                    (id, inner_field, value)
                 } else {
                     let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
                     let param = params[i].clone();
@@ -1181,7 +1166,7 @@ impl Pass<'_> {
         let resolved = super::streams::ResolvedStream::Stream(stream);
         let rows = self.scan_unread_stream(resolved, at, None, "STREAM_NEW");
         self.streams.used_reduce = true;
-        let (array, element_field) = self.stream_rows_struct_array(rows, at)?;
+        let (array, element_field) = self.stream_value_array(rows, at)?;
 
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "WITH STREAM REDUCE");
@@ -1216,15 +1201,10 @@ impl Pass<'_> {
                 let state_id = format!("$ws_s_{}", usize::from(at.start()));
                 let elem_id = format!("$ws_e_{}", usize::from(at.start()));
                 let elem_var = variable(&elem_id, element_field.data_type().clone());
-                let next_val = core::get_field(elem_var, "value");
-                let next_val = if let DataType::Struct(fields) = element_field.data_type() {
-                    if fields.first().map(|f| f.data_type()) != Some(state_field.data_type()) {
-                        library::cast(next_val, state_field.data_type().clone())
-                    } else {
-                        next_val
-                    }
+                let next_val = if element_field.data_type() != state_field.data_type() {
+                    library::cast(elem_var, state_field.data_type().clone())
                 } else {
-                    next_val
+                    elem_var
                 };
                 Expr::Lambda(Lambda::new(vec![state_id, elem_id], next_val))
             }
@@ -1237,6 +1217,25 @@ impl Pass<'_> {
         }
     }
 
+    /// Build `COALESCE(ARRAY(FROM stream |> ORDER BY seq |> SELECT value), ARRAY<T>[])`
+    /// for a single-column `DECLARE x T WITH STREAM`, returning the array expression and
+    /// its decoded element field `T`.
+    fn stream_value_array(
+        &mut self,
+        rows: super::rows::Rows,
+        at: TextRange,
+    ) -> Option<(Expr, FieldRef)> {
+        use library::Ty;
+
+        let plan = rows.plan?;
+        let seq_col = rows.columns.first()?.column.clone();
+        let val_col = rows.columns.get(1)?;
+        let field = plan.schema().field_from_column(&val_col.column).ok()?;
+        let elem_ty = Ty::of_field(field)?;
+        let elem_expr = Expr::Column(val_col.column.clone());
+        self.aggregate_stream_array(plan, seq_col, elem_expr, elem_ty, at)
+    }
+
     /// Build `COALESCE(ARRAY(FROM stream |> ORDER BY seq |> SELECT STRUCT(c1, c2, ...)), ARRAY<STRUCT<...>>[])`
     /// excluding `seq`, returning the array expression and its decoded element field.
     fn stream_rows_struct_array(
@@ -1244,7 +1243,7 @@ impl Pass<'_> {
         rows: super::rows::Rows,
         at: TextRange,
     ) -> Option<(Expr, FieldRef)> {
-        use datafusion::logical_expr::{expr::AggregateFunction, lit, SortExpr};
+        use datafusion::logical_expr::lit;
         use library::Ty;
 
         let plan = rows.plan?;
@@ -1255,27 +1254,33 @@ impl Pass<'_> {
             return None;
         }
         let mut struct_args = Vec::with_capacity(data_cols.len() * 2);
-        let mut struct_fields = Vec::with_capacity(data_cols.len());
         let mut ty_fields = Vec::with_capacity(data_cols.len());
         for col in data_cols {
             let field = plan.schema().field_from_column(&col.column).ok()?;
             let ty = Ty::of_field(field)?;
             struct_args.push(lit(col.name.clone()));
             struct_args.push(Expr::Column(col.column.clone()));
-            struct_fields.push(FieldRef::new(
-                field
-                    .as_ref()
-                    .clone()
-                    .with_name(&col.name)
-                    .with_nullable(true),
-            ));
             ty_fields.push((col.name.clone(), ty));
         }
         let struct_expr = core::named_struct(struct_args);
+        self.aggregate_stream_array(plan, seq_col, struct_expr, Ty::Struct(ty_fields), at)
+    }
+
+    fn aggregate_stream_array(
+        &mut self,
+        plan: LogicalPlan,
+        seq_col: datafusion::common::Column,
+        elem_expr: Expr,
+        elem_ty: library::Ty,
+        at: TextRange,
+    ) -> Option<(Expr, FieldRef)> {
+        use datafusion::logical_expr::{expr::AggregateFunction, SortExpr};
+        use library::Ty;
+
         let order = vec![SortExpr::new(Expr::Column(seq_col), true, true)];
         let agg = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
-            vec![struct_expr],
+            vec![elem_expr],
             false,
             None,
             order,
@@ -1287,7 +1292,6 @@ impl Pass<'_> {
             .map_err(|e| self.datafusion_error(at, e))
             .ok()?;
 
-        let elem_ty = Ty::Struct(ty_fields);
         let list_ty = Ty::Array(Box::new(elem_ty)).arrow();
         let empty = super::build::cast(make_array(Vec::new()), list_ty.clone());
         let mut array = super::build::cast(
