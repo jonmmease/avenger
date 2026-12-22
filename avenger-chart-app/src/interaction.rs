@@ -118,11 +118,6 @@ impl Interaction {
         self.blur();
         self.release_pointer();
     }
-    pub fn editor(&self, line: avenger_chart_eval::EditorLine) -> avenger_chart_eval::EditorLine {
-        self.bindings
-            .as_ref()
-            .map_or(line, |scene| scene.editor(line))
-    }
     pub fn outline(&self, owner: &Instance) -> Option<[f32; 4]> {
         self.bindings.as_ref()?.outline(owner)
     }

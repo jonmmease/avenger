@@ -109,7 +109,6 @@ fn string_arguments(library: &Library) -> Value {
     let mut calls = Vec::new();
     for function in library
         .functions()
-        .chain(library.widgets())
         .filter(|f| f.family != Family::GoogleSql)
     {
         let arguments = arguments(function);

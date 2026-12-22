@@ -197,24 +197,14 @@ impl Composition {
         }
         let node: NodeBuilder = match kind {
             CompositionKind::Layer => {
-                // A widget joins the plot that the charts overlay, wherever it stands among them.
-                let mut widgets: Vec<&proto::Widget> = Vec::new();
                 let mut plots = 0;
                 for (index, chart) in charts.iter().enumerate() {
                     match root(chart) {
                         _ if chart.root().guide.is_some() => continue,
-
-                        Some(Node::Plot(plot)) => {
-                            plots += 1;
-                            widgets.extend(plot.controls.iter().filter_map(|n| match &n.node {
-                                Some(Node::Widget(w)) => w.widget.as_ref(),
-                                _ => None,
-                            }));
-                        }
-                        Some(Node::Widget(leaf)) => widgets.extend(&leaf.widget),
+                        Some(Node::Plot(_)) => plots += 1,
                         other => {
                             return Err(ArgError::composition(format!(
-                                "layer() overlays plots and moves widgets into them, and the \
+                                "layer() overlays plots and hosted controls, and the \
                                  chart of child {index} has a {} at its root",
                                 member(other)
                             )))
@@ -222,28 +212,10 @@ impl Composition {
                     }
                 }
                 if plots == 0 {
-                    if charts.len() != widgets.len() {
-                        return Err(ArgError::composition(
-                            "layer() needs a plot to host its controls. Add a mark to the layer"
-                                .to_string(),
-                        ));
-                    }
                     return Err(ArgError::composition(
-                        "layer() moves widgets into the plot that it overlays, and its charts \
-                         are only widgets, so no plot holds them: add a mark, or place the \
-                         widgets in cells of their own with hconcat() or vconcat()"
+                        "layer() needs a plot to host its controls. Add a mark to the layer"
                             .to_string(),
                     ));
-                }
-                for (index, widget) in widgets.iter().enumerate() {
-                    if widgets[..index].iter().any(|other| other.id == widget.id) {
-                        return Err(ArgError::composition(format!(
-                            "layer() holds two copies of the widget `{}`, and a plot holds \
-                             one: keep one copy of the widget among the charts that the plot \
-                             overlays",
-                            widget.id
-                        )));
-                    }
                 }
                 generated::apply_all_layer(proto::Plot::overlay(charts), &options)?.into()
             }
@@ -381,18 +353,6 @@ impl Composition {
                 )));
             }
         }
-        // A widget leaf is no facet: it has no rows of a key value.
-        for (index, child) in children.iter().enumerate() {
-            if let Some(Node::Widget(_)) = child.chart.as_ref().and_then(root) {
-                return Err(ArgError::composition(format!(
-                    "{}() lays out the plots of the values of its key, and the chart of the key \
-                     value {} is a widget, which is no facet: place the widget beside the facet \
-                     with hconcat() or vconcat()",
-                    self.name,
-                    describe(&all, index)
-                )));
-            }
-        }
         // An instance of a component has one state, which its chart shows in one place.
         let mut owners: HashMap<String, usize> = HashMap::new();
         for (index, child) in children.iter().enumerate() {
@@ -481,7 +441,6 @@ fn member(node: Option<&Node>) -> &'static str {
         Some(Node::Layout(_)) => "layout",
         Some(Node::Text(_)) => "text",
         Some(Node::Empty(_)) => "empty node",
-        Some(Node::Widget(_)) => "widget leaf",
         None => "node without a member",
     }
 }
@@ -660,7 +619,6 @@ fn partition_value(node: &proto::Node, column: &str, values: &[ArrayRef]) -> Opt
         Node::Layout(n) => &n.partition,
         Node::Text(n) => &n.partition,
         Node::Empty(empty) => &empty.partition,
-        Node::Widget(_) => return None,
     };
     let value = partition.iter().find(|value| value.column == column)?;
     let index = value.value.as_ref()?.index as usize;
@@ -677,7 +635,6 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
         Node::Layout(n) => &mut n.partition,
         Node::Text(n) => &mut n.partition,
         Node::Empty(empty) => &mut empty.partition,
-        Node::Widget(_) => return None,
     })
 }
 

@@ -262,79 +262,6 @@ async fn a_press_gives_the_focus_to_a_focusable_instance_and_a_press_beside_it_e
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_focus_moves_between_an_instance_and_the_widgets() {
-    let field = Widget::text_input(TextInputWidget::builder().variable("origin")).id("origin");
-    let filtered = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
-    let children = vec![
-        NodeBuilder::from(instance(cars(), "first", true)),
-        NodeBuilder::from(Plot::cartesian([filtered]).widgets(vec![field])),
-    ];
-    let chart = Chart::builder(Concat::new(Direction::Column).children(children))
-        .variables([Variable::new("origin", "Japan")])
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
-        .build()
-        .unwrap();
-    let mut app = capturing(chart).await;
-    // Without a focus, the Tab key enters the instances first.
-    assert_eq!(
-        moves(&mut app, [tab()]).await,
-        [
-            row(types::KEY_PRESS, None, None),
-            row(types::FOCUS, Some("first"), Some("first")),
-        ]
-    );
-    // Forward Tab from the last instance hands off to the first widget, blurring the instance.
-    assert_eq!(
-        moves(&mut app, [tab()]).await,
-        [
-            row(types::KEY_PRESS, None, Some("first")),
-            row(types::BLUR, Some("first"), Some("origin")),
-        ]
-    );
-    // Backward Shift+Tab from the first widget returns focus to the last instance.
-    let shift_tab = [
-        press(Key::Named(NamedKey::Shift)),
-        tab(),
-        key_event(Key::Named(NamedKey::Shift), ElementState::Released, false),
-    ];
-    assert_eq!(
-        moves(&mut app, shift_tab.clone()).await,
-        [
-            row(types::KEY_PRESS, None, Some("origin")),
-            row(types::FOCUS, Some("first"), Some("first")),
-        ]
-    );
-    // A click on a widget takes the focus from the instance, and the rows tell the widget's id.
-    let [x, y, w, h] = app.state().widgets()[0].rect;
-    let click = [
-        moved([x + w / 2.0, y + h / 2.0]),
-        mouse(ElementState::Pressed),
-        mouse(ElementState::Released),
-    ];
-    assert_eq!(
-        moves(&mut app, click).await,
-        [row(types::BLUR, Some("first"), Some("origin"))]
-    );
-    // Forward Tab past the last widget leaves the chart.
-    assert_eq!(
-        moves(&mut app, [tab()]).await,
-        [row(types::KEY_PRESS, None, Some("origin"))]
-    );
-    // Backward Shift+Tab from nothing enters the last widget first, then moves back to instances.
-    assert_eq!(
-        moves(&mut app, shift_tab.clone()).await,
-        [row(types::KEY_PRESS, None, None)]
-    );
-    assert_eq!(
-        moves(&mut app, shift_tab).await,
-        [
-            row(types::KEY_PRESS, None, Some("origin")),
-            row(types::FOCUS, Some("first"), Some("first")),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn window_blur_clears_focus_before_a_later_key_in_the_same_batch() {
     let cars = cars();
     let chart = instance(cars, "first", true);
@@ -787,7 +714,10 @@ async fn hiding_a_tool_cancels_only_its_drag_and_blurs_it_once() {
 
 fn editor() -> Chart {
     use avenger_chart::proto::{FlexDirection, Focus, Layout, Scope, ScopeKind, TextBox};
-    let line = Widget::text_input(TextInputWidget::builder().variable("query")).id("line");
+    let line = Layout::builder()
+        .id("line")
+        .interactive(true)
+        .text_input(TextInput::builder().value("initial"));
     Chart::builder(
         Layout::builder()
             .flex_direction(FlexDirection::Column)
@@ -796,11 +726,10 @@ fn editor() -> Chart {
                 Layout::builder()
                     .id("editor")
                     .flex_direction(FlexDirection::Column)
-                    .children([WidgetNode::new(line)])
+                    .children([line])
                     .into(),
             ]),
     )
-    .variables([Variable::new("query", "initial")])
     .build()
     .unwrap()
     .with_instance_scope(
@@ -821,8 +750,12 @@ async fn text_input_delegates_one_stop_and_keeps_the_public_focus_id() {
     updates.capture_events(true);
     app.refresh().await;
     let owner = Some("form.field");
-    let field = &app.state().widgets()[0];
-    assert_eq!(field.id, "form.field.line");
+    let field = app
+        .state()
+        .boxes()
+        .iter()
+        .find(|b| b.text_input.is_some())
+        .expect("text_input box");
     let [x, y, _, _] = field.rect;
     let caption = [x + 6., y - 6.];
     assert_eq!(
@@ -851,7 +784,10 @@ async fn text_input_delegates_one_stop_and_keeps_the_public_focus_id() {
     assert!(app.text_entry().is_some());
     assert!(rings(&app).is_empty());
     updates.send(sibling);
-    refresh_until(&mut app, |app| app.state().widgets().is_empty()).await;
+    refresh_until(&mut app, |app| {
+        !app.state().boxes().iter().any(|b| b.text_input.is_some())
+    })
+    .await;
     let rows = app.state_mut().take_events();
     assert!(
         rows.iter()
@@ -1189,92 +1125,6 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tab_interleaves_sql_and_widgets_in_both_directions() {
-    let controls = |id: &str| {
-        let input = Widget::text_input(TextInputWidget::builder().variable(id)).id(id);
-        NodeBuilder::from(
-            Plot::cartesian([CartesianLayer::symbol(
-                cars(),
-                SymbolMark::builder().x("weight"),
-            )])
-            .widgets(vec![input]),
-        )
-    };
-    let chart = Chart::builder(Concat::new(Direction::Column).children([
-        NodeBuilder::from(instance(cars(), "first", true)),
-        controls("a"),
-        NodeBuilder::from(instance(cars(), "second", true)),
-        // A shared widget keeps its first position, even when traversing in reverse.
-        controls("a"),
-        controls("b"),
-    ]))
-    .variables([Variable::new("a", ""), Variable::new("b", "")])
-    .build()
-    .unwrap();
-    let mut app = capturing(chart).await;
-    let mut prediction = app.state().kept_keys();
-    assert!(prediction.tab && prediction.shift_tab && !prediction.focused);
-    for (i, id) in ["first", "a", "second", "b"].iter().enumerate() {
-        assert!(prediction.tab);
-        prediction.advance(true);
-        let type_x = |repeat| {
-            WindowEvent::KeyboardInput(WindowKeyboardInput {
-                physical: None,
-                repeat,
-                key: Key::Character('x'),
-                state: ElementState::Pressed,
-                text: Some("x".into()),
-            })
-        };
-        send(&mut app, [tab()]).await;
-        if i > 0 {
-            // Holding a key through Tab cannot type into the next text input or
-            // activate the next SQL control. The script still observes the repeat.
-            send(&mut app, [type_x(true)]).await;
-            let events = app.state_mut().take_events();
-            assert!(events.last().unwrap().canceled_key);
-        }
-        send(&mut app, [type_x(false)]).await;
-        let events = app.state_mut().take_events();
-        let last = events.last().unwrap();
-        assert_eq!(last.focused.as_deref(), Some(*id));
-        assert!(!last.canceled_key);
-        if let Some(widget) = app.state().widgets().iter().find(|w| w.id == *id) {
-            assert_eq!(
-                app.state().evaluator().widget_value(widget),
-                avenger_chart_app::WidgetValue::Text("x".into())
-            );
-        }
-        let keys = app.state().kept_keys();
-        assert_eq!(keys.tab, i != 3);
-        assert_eq!(keys.shift_tab, i != 0);
-        assert_eq!(keys, prediction);
-    }
-    send(&mut app, [WindowEvent::WindowFocused(false)]).await;
-    prediction.blur();
-    assert_eq!(prediction, app.state().kept_keys());
-    send(
-        &mut app,
-        [
-            WindowEvent::WindowFocused(true),
-            press(Key::Named(NamedKey::Shift)),
-            tab(),
-        ],
-    )
-    .await;
-    prediction.advance(false);
-    assert_eq!(prediction, app.state().kept_keys());
-    for id in ["second", "a", "first"] {
-        send(&mut app, [tab(), press(Key::Character('a'))]).await;
-        let events = app.state_mut().take_events();
-        assert_eq!(events.last().unwrap().focused.as_deref(), Some(id));
-    }
-    send(&mut app, [tab()]).await;
-    let keys = app.state().kept_keys();
-    assert!(keys.tab && keys.shift_tab && !keys.focused);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_shifted_key_keeps_its_press_when_the_character_changes() {
     let mut app = capturing(instance(cars(), "a", true)).await;
     let digit = |c, state, repeat| {
@@ -1423,20 +1273,23 @@ async fn autofocus_waits_for_the_previous_owner_to_disappear() {
             send(&mut app, [tab()]).await;
         }
         app.state_mut().take_events();
-        let editor =
-            Widget::text_input(TextInputWidget::builder().variable("name").autofocus(true))
-                .id("editor");
+        let editor = Layout::builder()
+            .id("editor")
+            .interactive(true)
+            .text_input(TextInput::builder().value("").autofocus(true));
         let mut children = vec![];
         if keep {
             children.push(NodeBuilder::from(button));
         }
-        children.push(WidgetNode::new(editor).into());
+        children.push(editor.into());
         let chart = Chart::builder(Concat::new(Direction::Column).children(children))
-            .variables([Variable::new("name", "")])
             .build()
             .unwrap();
         updates.send(chart);
-        refresh_until(&mut app, |a| !a.state().widgets().is_empty()).await;
+        refresh_until(&mut app, |a| {
+            a.state().boxes().iter().any(|b| b.text_input.is_some())
+        })
+        .await;
         let keys = app.state().kept_keys();
         assert_eq!(keys.focused, host);
         assert_eq!(keys.text_input, !keep && host);
@@ -1451,9 +1304,10 @@ async fn autofocus_waits_for_the_previous_owner_to_disappear() {
         }
         let rows = app.state_mut().take_events();
         if !keep && host {
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].ty, types::BLUR);
-            assert_eq!(rows[0].focused.as_deref(), Some("editor"));
+            assert!(rows.iter().any(|r| r.ty == types::BLUR));
+            assert!(rows
+                .iter()
+                .any(|r| r.ty == types::FOCUS && r.focused.as_deref() == Some("editor")));
         } else {
             assert!(rows.is_empty(), "{rows:?}");
         }

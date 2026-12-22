@@ -35,30 +35,6 @@ use crate::{
     Chart,
 };
 
-/// Writes the default id into each widget without an `id`, as `Widget.id` describes, before the
-/// rules that line the declarations of a widget up by their ids. A widget without a kind keeps its
-/// empty id for the rule that requires its kind.
-pub(crate) fn widget_ids(chart: &mut Chart) {
-    fn visit(node: &mut proto::Node) {
-        match node.node.as_mut() {
-            Some(Node::Plot(plot)) => plot.controls.iter_mut().for_each(visit),
-            Some(Node::Component(p)) => p.children.iter_mut().for_each(visit),
-            Some(Node::Widget(leaf)) => {
-                if let Some(widget) = leaf.widget.as_mut().filter(|widget| widget.id.is_empty()) {
-                    widget.id = widget.default_id().to_string();
-                }
-            }
-            Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(visit),
-            Some(Node::Layout(p)) => p.children.iter_mut().for_each(visit),
-            Some(Node::Wrap(wrap)) => wrap.children.iter_mut().for_each(visit),
-            Some(Node::Empty(_) | Node::Text(_)) | None => {}
-        }
-    }
-    if let Some(root) = chart.message.root.as_mut() {
-        visit(root);
-    }
-}
-
 /// Rewrites what each message of `chart`, whose messages are each valid, decides alone: keyed lists
 /// in order, the fields that a reader ignores left out, and the option messages at every default
 /// left out. The rules that span messages compare the specs and the options in this form.
@@ -86,10 +62,6 @@ pub(crate) fn tree(chart: &mut Chart) {
     hoist.node(root, "root", &BTreeMap::new());
     selections(&mut chart.message.selections, &owners, &chart.values);
     modes(&mut chart.message.modes);
-    // The variables with one name are equal in a valid chart.
-    by_key(&mut chart.message.variables, |variable| {
-        variable.name.clone()
-    });
     (chart.tables, chart.streams) =
         canonical_tables(&mut chart.message, &chart.tables, &chart.streams);
     chart.values = canonical_values(&mut chart.message, &chart.values);
@@ -129,7 +101,6 @@ fn local_node(node: &mut proto::Node, place: Place) {
         Node::Plot(plot) => local_plot(plot, place),
         Node::Text(t) => distinct(&mut t.classes),
         Node::Empty(_) => {}
-        Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
         Node::Component(p) => {
             if let Some(scope) = &mut p.scope {
                 distinct(&mut scope.classes);
@@ -271,8 +242,6 @@ impl Hoist<'_> {
             Node::Empty(empty) => {
                 empty.partition = self.declare(&format!("{path}.empty"), parent).0;
             }
-            // A widget leaf declares no partition values: its partition is its ancestors'.
-            Node::Widget(_) => {}
             Node::Component(p) => self.children(
                 &format!("{path}.component"),
                 &mut p.partition,
@@ -344,13 +313,6 @@ fn encoding(encoding: &mut proto::Encoding) {
     }
     if encoding.scale.is_none() {
         encoding.title = None;
-    }
-}
-
-/// Rewrites the widgets of a plot or of a leaf: distinct classes.
-fn widgets(widgets: &mut [proto::Widget]) {
-    for widget in widgets {
-        distinct(&mut widget.classes);
     }
 }
 

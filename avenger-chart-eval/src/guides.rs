@@ -1742,7 +1742,6 @@ pub(crate) fn node_path(node: &proto::Node, slot: &str) -> String {
         Node::Concat(_) => "concat",
         Node::Wrap(_) => "wrap",
         Node::Empty(_) => "empty",
-        Node::Widget(_) => "widget",
         Node::Component(_) => "component",
         Node::Layout(_) => "layout",
         Node::Text(_) => "text",
@@ -1826,7 +1825,7 @@ fn node_titles(
         Node::Wrap(wrap) => (wrap.title.as_ref(), &wrap.children[..]),
         Node::Component(p) => (None, &p.children[..]),
         Node::Layout(p) => (None, &p.children[..]),
-        Node::Text(_) | Node::Empty(_) | Node::Widget(_) => return Ok(()),
+        Node::Text(_) | Node::Empty(_) => return Ok(()),
     };
     if let Some(spec) = spec {
         if let Some(guide) = title(inputs, &path, spec)? {
@@ -1907,10 +1906,9 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
     facets(inputs, inputs.chart.root(), "root", &mut slots, "root")?;
     for plot in &tree.plots {
         for control in &plot.controls {
-            if let avenger_chart::resolve::ControlRef::View { slot, node, .. } = control {
-                facets(inputs, node, slot, &mut slots, slot)?;
-                node_titles(inputs, node, slot, &mut titles, &mut title_of)?;
-            }
+            let avenger_chart::resolve::ControlRef::View { slot, node, .. } = control;
+            facets(inputs, node, slot, &mut slots, slot)?;
+            node_titles(inputs, node, slot, &mut titles, &mut title_of)?;
         }
     }
     // The facets of a column collapse below the innermost node that holds them all.

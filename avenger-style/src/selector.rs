@@ -480,7 +480,7 @@ fn check_facts(facts: &Facts) -> Result<(), Problem> {
     }
     if facts.focus_visible && !element.can_focus() {
         return Err(Problem::new(format!(
-            "`{element}` cannot have focus; :focus-visible is valid on widget, component, and tool"
+            "`{element}` cannot have focus; :focus-visible is valid on layout, component, and tool"
         )));
     }
     Ok(())

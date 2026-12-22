@@ -20,16 +20,9 @@ use crate::{
 fn delegated_editors(node: &proto::Node) -> Option<usize> {
     match node.node.as_ref()? {
         Node::Text(_) => Some(0),
+        Node::Layout(layout) if layout.text_input.is_some() => Some(1),
         Node::Layout(layout) if !layout.interactive() => {
             layout.children.iter().map(delegated_editors).sum()
-        }
-        Node::Widget(leaf)
-            if matches!(
-                leaf.widget.as_ref()?.kind,
-                Some(proto::widget::Kind::TextInput(_))
-            ) =>
-        {
-            Some(1)
         }
         _ => None,
     }
@@ -84,13 +77,7 @@ impl Checker<'_> {
             if !matches!(site, Site::Root | Site::Guide)
                 || !matches!(
                     node.node,
-                    Some(
-                        Node::Component(_)
-                            | Node::Plot(_)
-                            | Node::Layout(_)
-                            | Node::Text(_)
-                            | Node::Widget(_)
-                    )
+                    Some(Node::Component(_) | Node::Plot(_) | Node::Layout(_) | Node::Text(_),)
                 )
             {
                 return Err(fail(
@@ -113,7 +100,6 @@ impl Checker<'_> {
         if scope.in_action
             && match node.node.as_ref() {
                 Some(Node::Component(c)) => c.scope.as_ref().is_some_and(|s| s.focusable()),
-                Some(Node::Widget(_)) => true,
                 Some(Node::Layout(l)) => l.interactive(),
                 _ => false,
             }
@@ -268,13 +254,9 @@ impl Checker<'_> {
             Some(Node::Empty(empty)) => self
                 .values
                 .partition(&empty.partition, &format!("{path}.empty")),
-            Some(Node::Widget(leaf)) => {
-                let widget = leaf.widget.as_ref().expect(REQUIRED);
-                self.widget(widget, &format!("{path}.widget.widget"))
-            }
             None => Err(fail(
                 path,
-                "a node is a plot, a concat, a wrap, an empty cell, or a widget leaf",
+                "a node is a plot, a concat, a wrap, a layout, a component, a text box, or an empty cell",
             )),
         }
     }
@@ -626,37 +608,9 @@ impl Checker<'_> {
         }
         let mut hosted = scope.clone();
         hosted.hosted = true;
-        let mut widgets = std::collections::HashSet::new();
         for (index, view) in plot.controls.iter().enumerate() {
             let path = format!("{path}.controls[{index}]");
-            if let Some(Node::Widget(leaf)) = &view.node {
-                let widget = leaf.widget.as_ref().expect(REQUIRED);
-                if !widgets.insert(&widget.id) {
-                    return Err(fail(
-                        format!("{path}.id"),
-                        format!(
-                            "a plot declares the id `{}` of a widget at most once{}",
-                            widget.id,
-                            widget.default_id_hint()
-                        ),
-                    ));
-                }
-                if view.item.is_some() {
-                    return Err(fail(&path, "a hosted item uses its guide for placement"));
-                }
-                if let Some(guide) = &view.guide {
-                    check_guide(guide, &path)?;
-                    if guide.orient != 0 {
-                        return Err(fail(&path, "set a widget's side on the widget"));
-                    }
-                    if !guide.inherit_scales.is_empty() {
-                        return Err(fail(&path, "a widget cannot inherit host scales"));
-                    }
-                }
-                self.widget(widget, &path)?;
-            } else {
-                self.node(view, &path, &hosted, Site::Guide)?;
-            }
+            self.node(view, &path, &hosted, Site::Guide)?;
         }
         Ok(())
     }

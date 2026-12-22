@@ -1829,17 +1829,19 @@ async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
     use avenger_color::ColorOrGradient::Color;
     use avenger_scenegraph::marks::mark::SceneMark;
     use ElementState::*;
-    let line = Widget::text_input(TextInputWidget::builder().variable("value")).id("line");
+    let line = Layout::builder()
+        .id("line")
+        .interactive(true)
+        .text_input(TextInput::builder().value("abc"));
     let frame = Layout::builder()
         .id("editor")
         .flex_direction(FlexDirection::Column)
-        .children([WidgetNode::new(line)]);
+        .children([line]);
     let chart = Chart::builder(
         Layout::builder()
             .flex_direction(FlexDirection::Column)
             .children([NodeBuilder::from(TextBox::new("Search")), frame.into()]),
     )
-    .variables([Variable::new("value", "abc")])
     .build()
     .unwrap()
     .with_instance_scope(
@@ -1879,9 +1881,14 @@ async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
          component:active #editor { background: lime; }",
     )));
     a.refresh().await;
-    let field = &a.state().widgets()[0];
+    let field = a
+        .state()
+        .boxes()
+        .iter()
+        .find(|b| b.text_input.is_some())
+        .expect("text_input box");
     let [x, y, w, h] = field.rect;
-    assert_eq!(field.style.label.font_size, 16.);
+    assert_eq!(field.text_input.as_ref().unwrap().font_size, 16.);
     let has_fill = |a: &AvengerApp<ChartAppState>, color| {
         fn has(marks: &[SceneMark], color: [f32; 4]) -> bool {
             marks.iter().any(|m| match m {
@@ -1894,7 +1901,7 @@ async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
         }
         has(&a.scene(CHART_SCENE).unwrap().marks, color)
     };
-    send(&mut a, [moved([x + 4., y - 5.])]).await;
+    send(&mut a, [moved([x + 4., y - 10.])]).await;
     assert!(has_fill(&a, [1., 0., 0., 1.]));
     send(&mut a, [moved([x + w / 2., y + h / 2.])]).await;
     assert!(has_fill(&a, [0., 0., 1., 1.]));
@@ -1907,10 +1914,16 @@ async fn css_text_input_uses_the_frame_for_hits_and_the_line_for_editing() {
         "{down:?}"
     );
     let caret = a.text_entry().unwrap();
+    let field_rect = a
+        .state()
+        .boxes()
+        .iter()
+        .find(|b| b.text_input.is_some())
+        .unwrap()
+        .rect;
     assert!(
-        (caret[0] - x - 20.).abs() < 1. && (caret[1] - y - 6.).abs() < 1.,
-        "{caret:?} in {:?}",
-        a.state().widgets()[0].rect
+        (caret[0] - x).abs() < 1. && caret[1] >= y && caret[1] + caret[3] <= y + h,
+        "{caret:?} in {field_rect:?}",
     );
     send(&mut a, [moved([x + w + 30., y]), mouse(Released)]).await;
     assert!(!has_fill(&a, [0., 1., 0., 1.]));

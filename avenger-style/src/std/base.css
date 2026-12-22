@@ -26,7 +26,7 @@ label { font-size: 1rem; }
    continuous scale has about 5 entries. */
 legend { offset: 12; }
 /* Hosted controls share one default gap below the host. */
-widget[guide], component[guide], plot[guide], layout[guide], text-box[guide] { orient: bottom; offset: 12; }
+component[guide], plot[guide], layout[guide], text-box[guide] { orient: bottom; offset: 12; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }
 
@@ -126,14 +126,17 @@ mark[roles~=boxplot][role=median] { stroke: white; }
    light and dark schemes. */
 mark[role=crosshair_dot] { fill: env(background, white); }
 
-/* The layout frames the native line and owns its padding. */
+/* Controlled single-line text input fields. */
+layout.text-input,
 component[module="avenger.controls"][type=text_input] layout#editor {
   background: env(background, white);
   border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 40%, env(background, white));
   border-radius: 4px;
   padding: 5px 9px;
 }
+layout.text-input:hover,
 component[module="avenger.controls"][type=text_input]:hover layout#editor { border-color: env(accent, #4c78a8); }
+layout.text-input:active,
 component[module="avenger.controls"][type=text_input]:active layout#editor { border-color: env(foreground, contrast-color(env(background, white))); }
 
 layout.popup-select {
@@ -311,6 +314,7 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
 
 /* Forced colors: system colors for backgrounds, texts, guides, the store layer, and focus. */
 @media (forced-colors: active) {
+  layout.text-input,
   component[module="avenger.controls"][type=text_input] layout#editor { background: Canvas !important; border-color: CanvasText !important; color: CanvasText !important; }
   chart, plot-area { background: Canvas !important; }
   plot[type=geo] > sphere { fill: Canvas !important; }

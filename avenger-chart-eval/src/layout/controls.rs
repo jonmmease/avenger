@@ -273,75 +273,36 @@ impl Lowering<'_> {
                 sides.push((side, vec![item]));
             }
         };
-        let mut held: Vec<_> = (0..self.widgets.len())
-            .filter(|&i| self.widget_owner(i) == Some(path))
-            .collect();
         if let SlabId::Plot(index) = ids.nodes[path] {
             let host = &self.resolved.tree.plots[index];
             use avenger_chart::resolve::ControlRef;
-            for (position, item) in host.controls.iter().enumerate() {
-                let (side, node, view) = match item {
-                    ControlRef::Widget(_) => {
-                        if let Some(at) = held
-                            .iter()
-                            .position(|&i| {
-                                let group = &self.resolved.widgets[self.widgets[i].group];
-                                group.members.iter().any(|m| {
-                                    matches!(m.site, avenger_chart::resolve::WidgetSite::Plot(p) if p == index)
-                                        && m.index == position
-                                })
-                            })
-                        {
-                            let i = held.remove(at);
-                            if let Some(entry) = self.hosted_widget(path, i, ids) {
-                                add(self.widgets[i].side, entry);
-                            }
-                        }
-                        continue;
-                    }
-                    ControlRef::View {
-                        node: view, slot, ..
-                    } => {
-                        let key = node_path(view, slot);
-                        let nodes = &self.nodes.nodes[&key];
-                        (
-                            crate::guides::side(&self.styles[nodes.plot]),
-                            nodes.plot,
-                            Some((*view, key)),
-                        )
-                    }
-                };
+            for item in &host.controls {
+                let ControlRef::View {
+                    node: view, slot, ..
+                } = item;
+                let key = node_path(view, slot);
+                let nodes = &self.nodes.nodes[&key];
+                let side = crate::guides::side(&self.styles[nodes.plot]);
+                let node = nodes.plot;
                 let style = &self.styles[node];
                 if style.is_hidden() {
                     continue;
                 }
                 let offset = style.number(Property::Offset).unwrap_or_default().max(0.);
                 let anchor = self.control_anchor(path, style, None, ids);
-                let entry =
-                    self.hosted_item(
-                        path,
-                        style,
-                        side,
-                        offset,
-                        view,
-                        anchor,
-                        ids,
-                        |ids| match item {
-                            ControlRef::View { node, slot, .. } => {
-                                self.node(node, slot, true, None, ids)
-                            }
-                            ControlRef::Widget(_) => unreachable!(),
-                        },
-                    );
+                let entry = self.hosted_item(
+                    path,
+                    style,
+                    side,
+                    offset,
+                    Some((*view, key)),
+                    anchor,
+                    ids,
+                    |ids| self.node(view, slot, true, None, ids),
+                );
                 if let Some(entry) = entry {
                     add(side, entry);
                 }
-            }
-        }
-        // Shared widgets have one physical occurrence at their common ancestor.
-        for i in held {
-            if let Some(entry) = self.hosted_widget(path, i, ids) {
-                add(self.widgets[i].side, entry);
             }
         }
         let mut slabs = Vec::new();
@@ -399,57 +360,6 @@ impl Lowering<'_> {
                 ids.error.get_or_insert(e);
                 None
             }
-        }
-    }
-
-    fn hosted_widget(&self, path: &str, index: usize, ids: &mut Ids) -> Option<Item> {
-        let widget = &self.widgets[index];
-        let style = &self.styles[self.nodes.widgets[widget.group].widget];
-        let anchor = self.control_anchor(path, style, Some(widget.group), ids);
-        // Keep the native guide slab on anchor failure too. Its own
-        // measurement handles width, including an explicit width.
-        if anchor.is_none()
-            && style.keyword(Property::Position) != Some("relative")
-            && [
-                Property::Height,
-                Property::MinWidth,
-                Property::MinHeight,
-                Property::MaxWidth,
-                Property::MaxHeight,
-            ]
-            .into_iter()
-            .all(|p| style.number(p).is_none())
-        {
-            return Some(self.widget_item(index, ids));
-        }
-        self.hosted_item(
-            path,
-            style,
-            widget.side,
-            widget.offset,
-            None,
-            anchor,
-            ids,
-            |ids| {
-                let id = ids.slab(SlabId::Leaf(index));
-                Leaf::new()
-                    .id(id)
-                    .content_key(self.widget_strip(index, id, ids))
-                    .into()
-            },
-        )
-    }
-
-    fn widget_item(&self, index: usize, ids: &mut Ids) -> Item {
-        let id = ids.slab(SlabId::Widget(index));
-        let widget = &self.widgets[index];
-        Item {
-            slab: Slab::new()
-                .id(id)
-                .content_key(self.widget_strip(index, id, ids)),
-            track: Track::px(widget.extent()[0]),
-            offset: widget.offset,
-            full: false,
         }
     }
 
@@ -601,8 +511,6 @@ impl Lowering<'_> {
             error: None,
             guides: self.guides,
             geo_plots: self.geo_plots,
-            widgets: self.widgets,
-            engine: self.engine,
             floors: &held_strips(&ids.slabs, &ids.strips, &ids.contents, self.floors),
             raised: false,
         };

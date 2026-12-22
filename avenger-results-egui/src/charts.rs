@@ -195,9 +195,6 @@ impl StaticChart {
             }
         }
         self.evaluator.set_selections(states);
-        for (name, value) in change.variables {
-            self.evaluator.set_variable(&name, value);
-        }
     }
 
     /// Loads the tiles of the chart's maps through `images`.

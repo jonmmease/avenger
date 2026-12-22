@@ -173,9 +173,8 @@ async fn the_calls_that_read_a_variable_travel_as_their_declarations() {
     let text = "DECLARE bins INT64 DEFAULT 10;
 DECLARE label STRING DEFAULT 'Masses';
 DECLARE search STRING DEFAULT 'Adelie';
-IMPORT MODULE avenger.controls.text_input;
 FROM penguins |> AGGREGATE hconcat(
-  text_input(&search, placeholder => label),
+  text_field(value => search, placeholder => label, id => 'search'),
   mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins),
     coord => cartesian(inset_x => bins), min_width => 60, preferred_width => 100 + bins),
 ) AS chart";
@@ -212,7 +211,7 @@ FROM penguins |> AGGREGATE hconcat(
     // The aggregate of the bound mark call, which takes only the columns of its call.
     let bound = ["aggr=[[mark_bar(body_mass_g, COUNT(*)) AS "];
     let display = sent.display_indent().to_string();
-    assert!(display.contains("$text_input(named_struct("), "{display}");
+    assert!(display.contains("$text_field("), "{display}");
     assert!(
         bound.iter().all(|call| !display.contains(call)),
         "{display}"
@@ -245,12 +244,6 @@ FROM penguins |> AGGREGATE hconcat(
         let ran = chart(DataFrame::new(runner.state(), bound)).await;
         // The session of baked plans has one partition, so its rows can have another order.
         assert_eq!(rows(&ran), rows(&expected), "bins {bins}");
-        // The chart declares the variable with the value of the run, and its title reads it.
-        assert_eq!(ran.variables()[0].name, "search");
-        assert_eq!(
-            format!("{:?}", ran.variables()),
-            format!("{:?}", expected.variables())
-        );
         assert_eq!(
             format!("{:?}", ran.values()),
             format!("{:?}", expected.values())

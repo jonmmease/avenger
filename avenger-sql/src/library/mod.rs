@@ -1342,22 +1342,6 @@ impl Function {
                 self.name
             );
         }
-        if self.family == Family::Widget {
-            // An option of another kind of widget, such as the `step` of a slider.
-            let takers: Vec<String> = avenger::widget_specs()
-                .filter(|widget| {
-                    (widget.params.iter()).any(|param| param.name.eq_ignore_ascii_case(name))
-                })
-                .map(|widget| format!("`{}`", widget.name))
-                .collect();
-            if let [rest @ .., last] = takers.as_slice() {
-                let takers = match rest {
-                    [] => last.clone(),
-                    rest => format!("{} and {last}", rest.join(", ")),
-                };
-                return format!("{unknown}, which is an option of {takers}");
-            }
-        }
         unknown
     }
 

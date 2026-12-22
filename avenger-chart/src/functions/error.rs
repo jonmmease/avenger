@@ -138,10 +138,6 @@ impl ArgError {
         Self::new(Reason::Composition(message.into()))
     }
 
-    pub(crate) fn widget(message: impl Into<String>) -> Self {
-        Self::new(Reason::Widget(message.into()))
-    }
-
     pub(crate) fn invalid(error: ChartError) -> Self {
         Self::new(Reason::Invalid(error))
     }

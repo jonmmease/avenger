@@ -53,9 +53,6 @@ pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     pub(crate) on: bool,
     pub(crate) composing: bool,
-    // Editor callbacks precede dispatch. Stamp their rows with the window
-    // input time before processing subsequent activations.
-    pub(crate) edits: Vec<Event>,
     edited: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
@@ -65,8 +62,6 @@ pub(crate) struct Capture {
     visible: BTreeSet<String>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
-    /// Native callbacks can move focus before the input row is captured.
-    pub(crate) widget: Option<Option<avenger_widgets::WidgetFocus>>,
     /// Keys pressed since the current owner took focus.
     held: std::collections::HashSet<KeyId>,
 }
@@ -171,13 +166,6 @@ impl Capture {
     ) {
         self.semantic(id, kind, session, None, ts)
     }
-    pub(crate) fn observe_edit(&mut self, revision: u64) {
-        if revision != 0 {
-            LAST_EDIT.fetch_max(revision, Ordering::Relaxed);
-            self.edited = true;
-        }
-    }
-
     pub(crate) fn next_edit(&mut self) -> u64 {
         self.edited = true;
         LAST_EDIT.fetch_add(1, Ordering::Relaxed).saturating_add(1)
@@ -243,24 +231,9 @@ impl Capture {
 /// the focus, while the host asks for the rows. The plots of `state` are those that the inputs
 /// met, since the scenes rebuild after.
 pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
-    // Native dispatch precedes capture. Its focus request belongs to this window input
-    // only, including when an IME consumes the key or a blur first cancels a press.
-    let mut pending = state.capture.widget.take();
-    for mut edit in std::mem::take(&mut state.capture.edits) {
-        if edit.ty == types::SUBMIT && inputs.inputs.iter().any(|input| {
-            matches!(&input.event, SceneGraphEvent::KeyPress(p) if p.key == Key::Named(NamedKey::Enter) && p.repeat)
-        }) {
-            continue;
-        }
-        if state.capture.on {
-            edit.ts = inputs.time;
-            state.capture.push(edit);
-        }
-    }
     let (Some(scene), Some(tree)) = (inputs.scene(CHART_SCENE), inputs.tree(CHART_SCENE)) else {
         return;
     };
-    let widgets = inputs.scene(crate::WIDGET_SCENE);
     // The dispatch makes the click of a release before the release, and the row of a click
     // comes after the row of its release.
     let click = |input: &&Input| {
@@ -271,12 +244,14 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     };
     let others = inputs.inputs.iter().filter(|input| !click(input));
     let mut released = false;
-    let mut ordered = others.chain(inputs.inputs.iter().filter(click)).peekable();
-    while let Some(input) = ordered.next() {
+    let ordered = others.chain(inputs.inputs.iter().filter(click));
+    for input in ordered {
         let claimed = input.consumed && inputs.scene(crate::surface::SCENE) == Some(input.lowest);
+        let text_claimed =
+            input.consumed && inputs.scene(crate::text_input::SCENE) == Some(input.lowest);
         // Preserve real window inputs for document listeners, but never expose
-        // marks or tool recipients underneath the popup.
-        if claimed && state.capture.on {
+        // marks or tool recipients underneath the popup or text input.
+        if (claimed || text_claimed) && state.capture.on {
             if input.event.position().is_some() {
                 state.capture.over = true;
             }
@@ -304,8 +279,6 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         if crate::listbox::input(state, &input.event, inputs.time, claimed) {
             continue;
         }
-        let text_claimed =
-            input.consumed && inputs.scene(crate::text_input::SCENE) == Some(input.lowest);
         if crate::text_input::input(state, &input.event, inputs.time, text_claimed) {
             state
                 .interaction
@@ -333,22 +306,9 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             }
             _ => {}
         }
-        let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
-            if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
-        let on_widget =
-            widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
-        let on_editor = on_widget
-            && input.event.position().is_some_and(|point| {
-                state.widgets().iter().any(|w| {
-                    let [x, y, width, height] = w.rect;
-                    w.editor.is_some()
-                        && avenger_layout::Rect::new(x, y, width, height).contains(point)
-                        && w.clip.is_none_or(|clip| clip.contains(point))
-                })
-            });
-        state
-            .interaction
-            .input(&input.event, tree, on_widget && !on_editor, before);
+        let editing = matches!(&before, Some(KeyboardFocus::Instance(id))
+            if state.boxes.iter().any(|b| b.text_input.as_ref().is_some_and(|f| &f.owner == id)));
+        state.interaction.input(&input.event, tree, false, before);
         let capture = &mut state.capture;
         let mut ime = false;
         match &input.event {
@@ -380,7 +340,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         };
         let focused = before.and_then(|focus| focus.occurrence(state));
         if state.capture.on && !ime {
-            if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time, on_widget) {
+            if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time, false) {
                 // A key row holds the domains of every plot of the instance that has the focus,
                 // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
@@ -444,33 +404,18 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.push(row);
             }
         }
-        let widget = if ordered.peek().is_none()
-            || matches!(
-                input.event,
-                SceneGraphEvent::MouseDown(_) | SceneGraphEvent::KeyPress(_)
-            ) {
-            pending.take().map(|w| w.map(KeyboardFocus::Widget))
-        } else {
-            None
-        };
         let (next, key) = match &input.event {
-            SceneGraphEvent::MouseDown(_) if on_widget || matches!(widget, Some(Some(_))) => {
-                (Some(widget.flatten()), None)
-            }
             SceneGraphEvent::MouseDown(down) => {
                 let hit =
                     (input.marks.get(scene).and_then(Option::as_ref)).map(|hit| hit.name.as_str());
                 (Some(pointer_focus(state, down.position, hit)), None)
             }
-            SceneGraphEvent::KeyPress(press) if press.traverses_focus() => {
-                let next = match focus::next(state, !press.modifiers.shift) {
-                    Some(KeyboardFocus::Widget(_)) => widget.flatten(),
-                    other => other.cloned(),
-                };
-                (Some(next), Some("Tab".to_string()))
-            }
+            SceneGraphEvent::KeyPress(press) if press.traverses_focus() => (
+                Some(focus::next(state, !press.modifiers.shift).cloned()),
+                Some("Tab".to_string()),
+            ),
             SceneGraphEvent::WindowFocused(false) => (Some(None), None),
-            _ => (widget, None),
+            _ => (None, None),
         };
         // A press hides the focus, on the instance that has it too.
         if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
@@ -482,7 +427,12 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         // A key shows the focus that a press gave, so the instance has its ring.
         if let SceneGraphEvent::KeyPress(press) = &input.event {
             if !canceled && matches!(state.keyboard, Some(KeyboardFocus::Instance(_))) {
-                state.visible |= avenger_widgets::shows_focus(&press.key);
+                state.visible |= !matches!(
+                    press.key,
+                    Key::Named(
+                        NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super,
+                    )
+                );
             }
         }
     }
@@ -532,18 +482,6 @@ fn pointer_focus(state: &ChartAppState, at: [f32; 2], hit: Option<&str>) -> Opti
         let p = plot?;
         focus::instance_at(p, hit).or_else(|| ancestor(&p.path))
     })?;
-    if label.is_some_and(|b| b.delegated) {
-        // A press on the label focuses the editor without moving its cursor.
-        return state.stops.iter().find_map(|stop| match &stop.focus {
-            KeyboardFocus::Widget(f) if stop.focus.owner(state) == Some(&id) => {
-                Some(KeyboardFocus::Widget(avenger_widgets::WidgetFocus {
-                    widget: f.widget,
-                    visible: false,
-                }))
-            }
-            _ => None,
-        });
-    }
     Some(KeyboardFocus::Instance(id))
 }
 
@@ -970,17 +908,6 @@ pub(super) fn key_name(key: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn restored_views_share_the_edit_sequence() {
-        let mut left = Capture::default();
-        let mut right = Capture::default();
-        let restored = left.next_edit() + 100;
-        left.observe_edit(restored);
-        right.observe_edit(restored);
-        let first = left.next_edit();
-        assert!(first > restored && right.next_edit() > first);
-    }
 
     #[test]
     fn wheel_travel_stays_with_its_plot_even_without_a_panel_key() {

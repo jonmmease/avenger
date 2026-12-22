@@ -1295,8 +1295,8 @@ BEGIN
   |> SELECT layout(
     IF(custom, layout(
       text_box(IF(IFNULL(draft.valid, COLOR_HEX(saved) IS NOT NULL OR saved IS NULL) OR (shown = '' AND saved IS NULL), 'Hex', 'Invalid'), id => 'hex_label'),
-      item(text_input(value => IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
-                      id => 'hex', title => ''), flex_grow => 1, min_width => 0),
+      item(text_field(IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
+                      id => 'hex'), flex_grow => 1, min_width => 0),
       align_items => 'center', gap => 6
     ), NULL),
     layout(
@@ -1405,5 +1405,71 @@ BEGIN
         (draft.original IS DISTINCT FROM target OR draft.configuration != settings), draft.ticket, finished)
     ),
     flex_direction => 'column', gap => 6, align_items => 'start'
+  ) AS chart;
+END;
+
+CREATE PUBLIC COMPONENT text_input(
+  INOUT target STRING OPTIONS (description = 'STRING variable to edit. A non-null single-line value is displayed.'),
+  OUT submissions INT64 OPTIONS (description = 'Counts Enter presses on the field.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Plain caption above the field. Defaults to the variable name. Use an empty string to hide it.'),
+  placeholder STRING DEFAULT '' NOT AGGREGATE
+    OPTIONS (description = 'Plain text shown when the field is empty.'),
+  update STRING DEFAULT 'input' NOT AGGREGATE
+    OPTIONS (description = 'When to publish edits.', values = ['input', 'submit']),
+  clear_on_submit BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Clear the local draft after Enter in submit mode.'),
+  initial_text STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Single-line draft to load once in submit mode.'),
+  autofocus BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Focus and select all when added to a focused chart with no focused control.'),
+  disabled BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Disable editing and keyboard focus.')
+)
+OPTIONS (
+  description = 'Single-line text editor bound to a STRING variable.'
+)
+BEGIN
+  DECLARE mode STRING DEFAULT COALESCE(update, 'input');
+  CREATE EVENT STREAM edits AS (
+    FROM avenger.events
+    |> WHERE mark_id = 'editor' AND type IN ('input', 'submit')
+    |> SELECT type, keys.editor.text AS text
+  );
+  SET target = ARRAY_REDUCE(
+    ARRAY(
+      FROM NEW_EVENTS(edits)
+      |> WHERE type = IF(mode = 'submit', 'submit', 'input')
+      |> ORDER BY seq
+      |> SELECT text
+    ),
+    target,
+    (v, t) -> t
+  );
+  SET submissions = COALESCE(avenger.previous.submissions, 0) + (
+    FROM NEW_EVENTS(edits)
+    |> WHERE type = 'submit'
+    |> AGGREGATE COUNT(*)
+  );
+  FROM one_row
+  |> SELECT layout(
+    IF(COALESCE(title, ARGUMENT_TITLE(target)) != '',
+       text_box(COALESCE(title, ARGUMENT_TITLE(target)), syntax => 'plain'), NULL),
+    text_field(
+      COALESCE(
+        IF(mode = 'submit' AND initial_text IS NOT NULL AND COALESCE(submissions, 0) = 0,
+           initial_text, NULL),
+        target,
+        ''
+      ),
+      id => 'editor',
+      placeholder => COALESCE(placeholder, ''),
+      update => mode,
+      clear_on_submit => COALESCE(clear_on_submit, FALSE),
+      autofocus => COALESCE(autofocus, FALSE),
+      disabled => COALESCE(disabled, FALSE)
+    ),
+    flex_direction => 'column',
+    gap => 4
   ) AS chart;
 END;

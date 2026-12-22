@@ -695,7 +695,7 @@ fn element(
     if bytes.len() > limit {
         return Ok(None);
     }
-    let group = match !selects && chart.variables().is_empty() {
+    let group = match !selects {
         true => "",
         false => " group=\"document\"",
     };

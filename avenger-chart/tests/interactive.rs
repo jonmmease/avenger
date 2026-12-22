@@ -50,23 +50,17 @@ fn a_chart_with_a_tool_anywhere_in_its_tree_is_interactive() {
 }
 
 #[test]
-fn a_chart_with_a_widget_of_a_plot_or_a_widget_leaf_is_interactive() {
-    let field = || Widget::text_input(TextInputWidget::builder().variable("filter"));
-    let filter = || [Variable::new("filter", "Europe")];
-    let plot = Chart::builder(bars().widgets([field()]))
-        .variables(filter())
-        .build()
-        .unwrap();
-    assert!(plot.is_interactive());
-    let leaf = Chart::builder(WidgetNode::new(field()))
-        .variables(filter())
-        .build()
-        .unwrap();
+fn a_chart_with_a_text_input_is_interactive() {
+    let field = || {
+        Layout::builder()
+            .id("filter")
+            .interactive(true)
+            .text_input(TextInput::builder().value("Europe"))
+    };
+    let leaf = Chart::builder(field()).build().unwrap();
     assert!(leaf.is_interactive());
-    // A leaf beside a plot without tools.
-    let row = Concat::new(Direction::Row)
-        .children([NodeBuilder::from(bars()), WidgetNode::new(field()).into()]);
-    let row = Chart::builder(row).variables(filter()).build().unwrap();
+    let row = Concat::new(Direction::Row).children([NodeBuilder::from(bars()), field().into()]);
+    let row = Chart::builder(row).build().unwrap();
     assert!(row.is_interactive());
 }
 

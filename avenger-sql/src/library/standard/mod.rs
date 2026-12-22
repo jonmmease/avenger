@@ -120,11 +120,6 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         key: "#avenger.tools",
         name: "select",
     },
-    StandardBuiltin {
-        module: &["avenger", "controls"],
-        key: "#avenger.controls",
-        name: "text_input",
-    },
 ];
 
 /// The standard module that exports the Rust-implemented built-in `name`, if any.

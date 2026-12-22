@@ -86,18 +86,27 @@ enum KeyAction<'a> {
 }
 
 fn field(state: &ChartAppState, id: &Instance) -> Option<Arc<TextField>> {
+    state.boxes.iter().find_map(|b| {
+        let f = b.text_input.as_ref().filter(|f| !f.disabled)?;
+        (b.component.as_ref() == Some(id) || &f.owner == id).then(|| f.clone())
+    })
+}
+
+fn focus_owner(state: &ChartAppState, field_owner: &Instance) -> Instance {
     state
         .boxes
         .iter()
-        .filter_map(|b| b.text_input.as_ref())
-        .find(|f| &f.owner == id && !f.disabled)
-        .cloned()
+        .find(|b| {
+            b.text_input
+                .as_ref()
+                .is_some_and(|f| &f.owner == field_owner)
+        })
+        .and_then(|b| b.component.clone())
+        .unwrap_or_else(|| field_owner.clone())
 }
 
 fn focused_field(state: &ChartAppState) -> Option<Arc<TextField>> {
-    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()? else {
-        return None;
-    };
+    let KeyboardFocus::Instance(id) = state.keyboard.as_ref()?;
     field(state, id)
 }
 
@@ -227,13 +236,9 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
                 return false;
             };
             let owner = f.owner.clone();
+            let focus_id = focus_owner(state, &owner);
             // Focus the field first (without keeping select-all from focus entry).
-            move_focus(
-                state,
-                Some(KeyboardFocus::Instance(owner.clone())),
-                None,
-                time,
-            );
+            move_focus(state, Some(KeyboardFocus::Instance(focus_id)), None, time);
             state.text_inputs.focused = Some(owner.clone());
             let entry = state
                 .text_inputs
@@ -472,7 +477,7 @@ pub(crate) fn sync_focus(state: &mut ChartAppState) {
 /// Reconcile mounted `TextField` instances after a chart layout/rebuild.
 pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2], time: i64) {
     state.text_inputs.size = size;
-    let acked = state.controls.editors_revision();
+    let acked = state.edit_revision;
     let mounted: Vec<Arc<TextField>> = state
         .boxes
         .iter()
@@ -506,7 +511,7 @@ pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2], time: i64) {
             fs.edit.sync(&f.spec.value);
             state.text_inputs.fields.insert(f.owner.clone(), fs);
             if f.spec.autofocus && !f.disabled && autofocus_target.is_none() {
-                autofocus_target = Some(f.owner.clone());
+                autofocus_target = Some(focus_owner(state, &f.owner));
             }
         }
     }
@@ -615,18 +620,13 @@ impl Tool<ChartAppState> for TextInputTool {
     }
 
     fn copy_text<'a>(&'a self, state: &'a ChartAppState, _: &'a ()) -> Option<&'a str> {
-        let KeyboardFocus::Instance(id) = state.keyboard.as_ref()? else {
-            return None;
-        };
-        let entry = state.text_inputs.fields.get(id)?;
+        let f = focused_field(state)?;
+        let entry = state.text_inputs.fields.get(&f.owner)?;
         let sel = entry.edit.selection();
         (!sel.is_empty()).then(|| &entry.edit.text[sel])
     }
 
     fn text_entry(&self, state: &ChartAppState, _: &()) -> Option<[f32; 4]> {
-        if !state.host_focused {
-            return None;
-        }
         let f = focused_field(state)?;
         let entry = state.text_inputs.fields.get(&f.owner)?;
         Some(f.ime_rect(

@@ -2,8 +2,7 @@
 //! component or a widget holds. The widgets tool keeps the focus of the widgets here, through
 //! [`Host`], and the capture of the events moves the focus of the instances.
 
-use avenger_chart_eval::{EvaluatedPlot, FocusDefinition, WidgetSpec};
-use avenger_widgets::{FocusHost, HostFocus, WidgetFocus};
+use avenger_chart_eval::{EvaluatedPlot, FocusDefinition};
 use std::sync::Arc;
 
 use crate::state::ChartAppState;
@@ -11,9 +10,7 @@ use crate::state::ChartAppState;
 /// What holds the keyboard focus of a chart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyboardFocus {
-    /// A widget, by its position in the current list.
-    Widget(WidgetFocus),
-    /// A component or tool, by its qualified id and repeated panel.
+    /// A component, layout primitive, or tool, by its qualified id and repeated panel.
     Instance(Instance),
 }
 
@@ -21,10 +18,6 @@ pub(crate) use avenger_chart::resolve::Occurrence as Instance;
 
 fn visible([x, y, w, h]: [f32; 4], clip: Option<avenger_layout::Rect>) -> bool {
     w > 0. && h > 0. && clip.is_none_or(|c| c.overlaps(avenger_layout::Rect::new(x, y, w, h)))
-}
-
-pub(crate) fn visible_widget(widget: &avenger_chart_eval::EvaluatedWidget) -> bool {
-    visible(widget.rect, widget.clip)
 }
 
 pub(crate) fn component(b: &avenger_chart_eval::EvaluatedBox) -> Option<Instance> {
@@ -89,32 +82,30 @@ pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
             }
         }
     }
-    for (widget, w) in state.widgets().iter().enumerate() {
-        if visible_widget(w) && state.controls.list.can_focus(widget, state) {
-            ordered.push((
-                w.traversal,
-                Stop {
-                    focus: KeyboardFocus::Widget(WidgetFocus {
-                        widget,
-                        visible: true,
-                    }),
-                    definition: None,
-                    keys: match w.spec {
-                        WidgetSpec::TextInput { .. } => KeyUse::Text,
-                    },
-                },
-            ));
-        }
-    }
     ordered.sort_by_key(|(order, _)| *order);
     let mut seen = std::collections::HashSet::new();
     ordered
         .into_iter()
-        .filter_map(|(_, stop)| match &stop.focus {
-            KeyboardFocus::Instance(owner) if !seen.insert(owner.clone()) => None,
-            _ => Some(stop),
+        .filter_map(|(_, stop)| {
+            let KeyboardFocus::Instance(owner) = &stop.focus;
+            seen.insert(owner.clone()).then_some(stop)
         })
         .collect()
+}
+
+pub(crate) fn reconcile(state: &mut ChartAppState, time: i64) {
+    let stops = stops(state);
+    let next = state.keyboard.clone().filter(|focus| {
+        let Some(next) = stops.iter().find(|s| s.focus.same(focus)) else {
+            return false;
+        };
+        state
+            .stops
+            .iter()
+            .any(|old| old.focus.same(focus) && old.definition == next.definition)
+    });
+    state.stops = stops;
+    crate::events::move_focus(state, next, None, time);
 }
 
 pub(crate) fn instance_at(plot: &EvaluatedPlot, name: Option<&str>) -> Option<Instance> {
@@ -141,29 +132,18 @@ pub(crate) fn instance_at(plot: &EvaluatedPlot, name: Option<&str>) -> Option<In
 }
 
 impl KeyboardFocus {
-    pub(crate) fn owner<'a>(&'a self, state: &'a ChartAppState) -> Option<&'a Instance> {
-        match self {
-            Self::Instance(id) => Some(id),
-            Self::Widget(f) => state
-                .widgets()
-                .get(f.widget)
-                .filter(|w| w.delegated)
-                .map(|w| &w.occurrence),
-        }
+    pub(crate) fn owner<'a>(&'a self, _state: &'a ChartAppState) -> Option<&'a Instance> {
+        let Self::Instance(id) = self;
+        Some(id)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Widget(a), Self::Widget(b)) => a.widget == b.widget,
-            _ => self == other,
-        }
+        self == other
     }
 
-    pub(crate) fn occurrence<'a>(&'a self, state: &'a ChartAppState) -> Option<&'a Instance> {
-        match self {
-            Self::Instance(id) => Some(id),
-            Self::Widget(f) => state.widgets().get(f.widget).map(|w| &w.occurrence),
-        }
+    pub(crate) fn occurrence<'a>(&'a self, _state: &'a ChartAppState) -> Option<&'a Instance> {
+        let Self::Instance(id) = self;
+        Some(id)
     }
 }
 
@@ -247,37 +227,4 @@ pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
     keys.select(position(state));
     keys.expanded = state.popup.is_open();
     keys
-}
-
-/// The focus host of the widgets tool of a chart app, which keeps the focus of the widgets in
-/// the app beside the focus of the instances.
-pub(crate) struct Host;
-
-impl FocusHost<ChartAppState> for Host {
-    fn focus(&self, app: &ChartAppState) -> HostFocus {
-        if let Some(widget) = app.capture.widget {
-            return widget.map_or(HostFocus::Nothing, HostFocus::Widget);
-        }
-        match &app.keyboard {
-            None => HostFocus::Nothing,
-            Some(KeyboardFocus::Widget(focus)) => HostFocus::Widget(*focus),
-            Some(KeyboardFocus::Instance(_)) => HostFocus::Elsewhere,
-        }
-    }
-
-    fn set(&self, app: &mut ChartAppState, focus: Option<WidgetFocus>) {
-        // Widget callbacks run during dispatch. Commit the move after logging the input.
-        app.capture.widget = Some(focus);
-    }
-
-    fn tab_widget(&self, app: &ChartAppState, forward: bool) -> Option<usize> {
-        match next(app, forward)? {
-            KeyboardFocus::Widget(f) => Some(f.widget),
-            KeyboardFocus::Instance(_) => None,
-        }
-    }
-
-    fn canceled_key(&self, app: &ChartAppState, key: &avenger_eventstream::window::KeyId) -> bool {
-        app.capture.canceled(key)
-    }
 }

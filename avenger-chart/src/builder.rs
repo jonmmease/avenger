@@ -212,7 +212,6 @@ pub(crate) struct Parts {
     pub(crate) values: Vec<ArrayRef>,
     pub(crate) selections: Vec<proto::Selection>,
     pub(crate) modes: Vec<proto::Mode>,
-    pub(crate) variables: Vec<proto::Variable>,
     pub(crate) syntaxes: Vec<Syntaxes>,
     pub(crate) errors: Vec<(String, String)>,
     /// The path of the first table, value, or chart, for the error of a `build` below `Chart`.
@@ -276,7 +275,6 @@ impl Parts {
             values: own_values,
             selections,
             modes,
-            variables,
             syntaxes,
             errors,
             datum,
@@ -294,10 +292,6 @@ impl Parts {
         for mut selection in selections {
             selection.renumber(values, 0);
             self.selections.push(selection);
-        }
-        for mut variable in variables {
-            variable.renumber(values, 0);
-            self.variables.push(variable);
         }
         self.syntaxes
             .extend(syntaxes.into_iter().map(|syntaxes| Syntaxes {

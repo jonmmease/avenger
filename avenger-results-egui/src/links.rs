@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use arrow::array::{ArrayRef, RecordBatch};
+use arrow::array::RecordBatch;
 use avenger_chart::events::Event;
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_selection::{Clause, Focus};
@@ -76,8 +76,6 @@ pub(crate) struct Links {
     pub(crate) managed: Vec<String>,
     /// The clauses of each selection, as the last change that wrote it left them.
     clauses: BTreeMap<String, Vec<Clause>>,
-    /// The value of each variable, as the last change that set it left it.
-    variables: BTreeMap<String, ArrayRef>,
     /// The changes that the live charts reported, by the id of the chart that reported each.
     changes: (Sender<Reported>, Receiver<Reported>),
     /// The host's callback of the focus of the live charts that build from now on.
@@ -91,7 +89,6 @@ impl Default for Links {
         Self {
             clauses: BTreeMap::new(),
             managed: Vec::new(),
-            variables: BTreeMap::new(),
             changes: channel(),
             on_focus: None,
             events: Events::default(),
@@ -150,14 +147,10 @@ impl Links {
         }))
     }
 
-    /// Gives `chart`, which just built, the clauses of every selection and the value of every
-    /// variable.
+    /// Gives `chart`, which just built, the clauses of every selection.
     pub(crate) fn join(&self, chart: &LiveChart) {
         for (name, clauses) in &self.clauses {
             chart.set_clauses(name, clauses.clone());
-        }
-        for (name, value) in &self.variables {
-            chart.set_variable(name, value.clone());
         }
     }
 
@@ -184,9 +177,6 @@ impl Links {
         for (name, clauses) in &change.selections {
             self.clauses.insert(name.clone(), clauses.clone());
         }
-        for (name, value) in &change.variables {
-            self.variables.insert(name.clone(), value.clone());
-        }
     }
 
     pub(crate) fn writer_state(&self) -> Option<ChartChange> {
@@ -200,22 +190,16 @@ impl Links {
             selections: (self.clauses.iter())
                 .map(|(name, clauses)| (name.clone(), clauses.clone()))
                 .collect(),
-            variables: (self.variables.iter())
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
             ..ChartChange::default()
         }
     }
 }
 
-/// Gives `charts` the clauses of the selections of `change` and the values of its variables.
+/// Gives `charts` the clauses of the selections of `change`.
 pub(crate) fn give<'c>(change: &ChartChange, charts: impl Iterator<Item = &'c LiveChart>) {
     for chart in charts {
         for (name, clauses) in &change.selections {
             chart.set_clauses(name, clauses.clone());
-        }
-        for (name, value) in &change.variables {
-            chart.set_variable(name, value.clone());
         }
     }
 }

@@ -779,12 +779,11 @@ fn evaluator_of(chart: avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluat
 fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     use avenger_query_graph::chart_graph::ChartGraph;
     use avenger_selection::{Clause, Condition};
-    use datafusion::common::ScalarValue;
     use std::{collections::BTreeMap, sync::Arc};
     let (_directory, root) = project();
     let document = root.join("widgets.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins_text STRING DEFAULT '20';\nDECLARE bins INT64;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.controls.slider;\nSET bins = CAST(bins_text AS INT64);\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&bins_text) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins_text STRING DEFAULT '20';\nDECLARE bins INT64;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&bins_text) AS controls\n```\n\n```{avenger-sql}\nSET bins = CAST(bins_text AS INT64);\nSET twice = bins * 2;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -813,16 +812,26 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let bytes = std::fs::read(root.join("_avenger/published/graphs").join(&graphs[0])).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
-    let read: Vec<String> = graph.variable_reads().into_iter().collect();
-    assert_eq!(read, ["bins_text"]);
     let chart = |batches: &[arrow::array::RecordBatch]| {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
     let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let moved = BTreeMap::from([("bins_text".to_string(), ScalarValue::from("10"))]);
-    let moved = block(graph.run(&BTreeMap::new(), &moved, None));
-    for (cell, follows) in [false, true, false, true, false].into_iter().enumerate() {
+    let edit = avenger_chart::events::frame(&[avenger_chart::events::Event {
+        ty: avenger_chart::events::types::INPUT.into(),
+        mark_id: Some("text_input_1.editor".into()),
+        key_texts: vec![Some("10".into())],
+        ..Default::default()
+    }]);
+    assert!(block(graph.update(
+        vec![edit],
+        None,
+        false,
+        &Default::default(),
+        &Default::default(),
+    )));
+    let moved = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
+    for (cell, follows) in [false, true, true, true, false].into_iter().enumerate() {
         let same = chart(&first[cell]) == chart(&moved[cell]);
         assert_eq!(same, !follows, "cell {}", cell + 1);
     }
@@ -837,8 +846,8 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     });
     let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
     let brushed = block(graph.run(&brushed, &BTreeMap::new(), None));
-    for (cell, follows) in [false, true, false, false, true].into_iter().enumerate() {
-        let same = chart(&first[cell]) == chart(&brushed[cell]);
+    for (cell, follows) in [false, false, true, false, true].into_iter().enumerate() {
+        let same = chart(&moved[cell]) == chart(&brushed[cell]);
         assert_eq!(same, !follows, "cell {}", cell + 1);
     }
 
@@ -874,21 +883,26 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let widget = |cell: usize| {
+    let field_id = |cell: usize| {
         use arrow::array::AsArray;
         let bytes = ran[cell][0].column(0).as_binary_view().value(0).to_vec();
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         let mut evaluator = evaluator_of(chart);
         let host = avenger_style::HostInputs::sized(640.0, 400.0);
         let evaluated = evaluator.evaluate(&host).unwrap();
-        let [widget] = evaluated.widgets.as_slice() else {
-            panic!("one widget: {:#?}", evaluated.widgets);
+        let fields: Vec<_> = evaluated
+            .boxes
+            .iter()
+            .filter_map(|b| b.text_input.as_ref().map(|f| f.owner.id.clone()))
+            .collect();
+        let [id] = fields.as_slice() else {
+            panic!("one text_input: {fields:#?}");
         };
-        widget.id.clone()
+        id.clone()
     };
     assert_eq!(
-        [widget(0), widget(1)],
-        ["text_input_1.line", "text_input_2.line"]
+        [field_id(0), field_id(1)],
+        ["text_input_1.editor", "text_input_2.editor"]
     );
 }
 
@@ -899,7 +913,6 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
 #[test]
 fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     use avenger_query_graph::chart_graph::ChartGraph;
-    use datafusion::common::ScalarValue;
     use std::collections::BTreeMap;
     let (_directory, root) = project();
     let document = root.join("beside.av.qmd");
@@ -927,8 +940,20 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
     let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let moved = BTreeMap::from([("bins_text".to_string(), ScalarValue::from("30"))]);
-    let moved = block(graph.run(&BTreeMap::new(), &moved, None));
+    let edit = avenger_chart::events::frame(&[avenger_chart::events::Event {
+        ty: avenger_chart::events::types::INPUT.into(),
+        mark_id: Some("text_input_1.editor".into()),
+        key_texts: vec![Some("30".into())],
+        ..Default::default()
+    }]);
+    assert!(block(graph.update(
+        vec![edit],
+        None,
+        false,
+        &Default::default(),
+        &Default::default(),
+    )));
+    let moved = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     assert_ne!(chart(&first[0]), chart(&moved[0]));
 }
 
@@ -1274,8 +1299,6 @@ fn rows_of(bytes: &[u8]) -> String {
 #[test]
 fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     use arrow::array::AsArray;
-    use avenger_chart_eval::WidgetValue;
-    use datafusion::common::ScalarValue;
     use std::collections::BTreeMap;
     let (_directory, root) = project();
     let first = [
@@ -1288,48 +1311,11 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     ];
     let first_bytes = graph_bytes_of(&root, &widgets_document(first));
     let baked = avenger_sql::bake::baked_session().unwrap();
-    let graph =
-        avenger_query_graph::chart_graph::ChartGraph::decode(&first_bytes, &baked.state()).unwrap();
     let chart = |batches: &[arrow::array::RecordBatch]| {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
-    let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
-    let mut evaluator = evaluator_of(controls);
-    let host = avenger_style::HostInputs::sized(640.0, 400.0);
-    // Each native widget gesture, with the `DEFAULT` that gives its value.
-    let gestures = [("search", WidgetValue::Text("Japan".into()), 5, "'Japan'")];
-    for (name, value, place, default) in gestures {
-        let evaluated = evaluator.evaluate(&host).unwrap();
-        let widget = (evaluated.widgets.iter())
-            .find(|widget| widget.id == name || widget.id == format!("{name}.line"))
-            .unwrap_or_else(|| panic!("the widget `{name}` draws"));
-        evaluator.write_widget(widget, &value);
-        let reported = evaluator.variables()[name].clone();
-        let reported = ScalarValue::try_from_array(&reported, 0).unwrap();
-        let values = BTreeMap::from([(name.to_string(), reported.clone())]);
-        let ran = block(graph.run(&BTreeMap::new(), &values, None));
-        let mut defaults = first;
-        defaults[place] = default;
-        let expected = graph_of(&root, &widgets_document(defaults));
-        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new(), None));
-        for cell in [1, 2] {
-            assert_eq!(
-                rows_of(&chart(&ran[cell])),
-                rows_of(&chart(&expected[cell])),
-                "cell {} for `{name}` = {reported:?}",
-                cell + 1
-            );
-        }
-        // Each gesture changes the histogram, which reads every variable.
-        assert_ne!(
-            chart(&ran[1]),
-            chart(&started[1]),
-            "`{name}` = {reported:?}"
-        );
-    }
 
-    // SQL controls receive keyboard input through the event stream.
+    // SQL controls receive input through the event stream.
     use avenger_chart::events::{frame, types, Event};
     for (id, place, default) in [
         ("bins", 0, "5"),
@@ -1337,11 +1323,12 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         ("cyl", 3, "3"),
         ("by_origin", 4, "FALSE"),
         ("origins", 2, "['Japan', 'USA']"),
+        ("search", 5, "'Japan'"),
     ] {
         let graph =
             avenger_query_graph::chart_graph::ChartGraph::decode(&first_bytes, &baked.state())
                 .unwrap();
-        block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
+        let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
         let key = |ty: &str, key: &str| Event {
             ty: ty.into(),
             key: Some(key.into()),
@@ -1355,6 +1342,12 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
                 key(types::KEY_RELEASE, "Space"),
             ],
             "power" => vec![key(types::KEY_PRESS, "PageUp")],
+            "search" => vec![Event {
+                ty: types::INPUT.into(),
+                mark_id: Some("search.editor".into()),
+                key_texts: vec![Some("Japan".into())],
+                ..Default::default()
+            }],
             _ => vec![key(types::KEY_PRESS, "ArrowRight")],
         };
         assert!(block(graph.update(

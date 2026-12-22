@@ -7,7 +7,7 @@
 //! arrived as the frame started.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -117,52 +117,17 @@ pub(crate) struct PreparedUpdate {
     pub(crate) options: UpdateOptions,
 }
 
-// Track text-field lifetimes when charts arrive. A newer chart can overtake
-// preparation of an intermediate chart where the editor was absent.
+// Track the latest chart edit_revision so local drafts are not overwritten by older frames.
 #[derive(Clone, Default)]
-pub(crate) struct Editors(Arc<BTreeMap<String, Editor>>, u64);
-
-#[derive(Clone)]
-struct Editor {
-    binding: (String, Option<String>, bool, bool),
-    generation: u64,
-}
+pub(crate) struct Editors(u64);
 
 impl Editors {
-    fn next(chart: &Chart, previous: &Self, generation: u64) -> Self {
-        use avenger_chart::proto::{widget::Kind, TextInputUpdate};
-        let mut editors = BTreeMap::new();
-        for declaration in chart.tree().widgets {
-            let widget = declaration.widget;
-            let Some(Kind::TextInput(input)) = &widget.kind else {
-                continue;
-            };
-            let binding = (
-                input.variable.clone(),
-                input.submissions.clone(),
-                input.update() == TextInputUpdate::Submit,
-                input.clear_on_submit(),
-            );
-            let editor = previous
-                .0
-                .get(&declaration.id)
-                .filter(|old| old.binding == binding)
-                .cloned()
-                .unwrap_or(Editor {
-                    binding,
-                    generation,
-                });
-            editors.insert(declaration.id, editor);
-        }
-        Self(Arc::new(editors), chart.message().edit_revision)
+    fn next(chart: &Chart, _previous: &Self, _generation: u64) -> Self {
+        Self(chart.message().edit_revision)
     }
 
     pub(crate) fn revision(&self) -> u64 {
-        self.1
-    }
-
-    pub(crate) fn generation(&self, id: &str) -> Option<u64> {
-        self.0.get(id).map(|e| e.generation)
+        self.0
     }
 }
 
@@ -180,8 +145,6 @@ enum Command {
     Selection(String, Option<SelectionState>),
     /// The clauses of a selection, with the resolution that the chart gives it.
     Clauses(String, Vec<Clause>),
-    /// The value of a variable.
-    Variable(String, ArrayRef),
     /// The modes that are on, which turn off the chart's other toggles.
     ModesOn(Vec<String>),
     /// The domains of scale views by the identity of their scale.
@@ -204,7 +167,6 @@ pub(crate) enum Applied {
     Mode(String, bool),
     Selection(String, Option<SelectionState>),
     Clauses(String, Vec<Clause>),
-    Variable(String, ArrayRef),
     ModesOn(Vec<String>),
     Views(Vec<(ScaleIdentity, ArrayRef)>),
     ResetViews,
@@ -273,10 +235,6 @@ impl ChartUpdates {
             queue.editors = initial.clone();
         }
         initial
-    }
-
-    pub(crate) fn current_editor(&self, id: &str, installed: &Editors) -> bool {
-        self.queue().editors.generation(id) == installed.generation(id)
     }
 
     /// Sends `update`, such as a bare chart with the default options.
@@ -362,16 +320,6 @@ impl ChartUpdates {
     /// app draws its brushes and styles its rows, and reports no change.
     pub fn set_clauses(&self, name: &str, clauses: Vec<Clause>) {
         self.command(Command::Clauses(name.to_string(), clauses));
-    }
-
-    /// Sets the variable `name` to `value`, a scalar of the type of the variable, such as the
-    /// value of a [`ChartChange`](crate::ChartChange) from another app or a saved state. The
-    /// widgets of the variable draw the value, and the extent of a slider holds a value outside
-    /// its domain. A variable that the chart does not declare, and a value of another type than
-    /// the variable's, set nothing, so a host can send one chart's variables to another that
-    /// declares only some of them. The app reports no change.
-    pub fn set_variable(&self, name: &str, value: ArrayRef) {
-        self.command(Command::Variable(name.to_string(), value));
     }
 
     /// Turns on the modes `names`, as the modes of a [`ChartChange`](crate::ChartChange) or a saved
@@ -508,7 +456,6 @@ impl ChartUpdates {
                 Command::Mode(mode, on) => applied.push(Applied::Mode(mode, on)),
                 Command::Selection(name, state) => applied.push(Applied::Selection(name, state)),
                 Command::Clauses(name, clauses) => applied.push(Applied::Clauses(name, clauses)),
-                Command::Variable(name, value) => applied.push(Applied::Variable(name, value)),
                 Command::ModesOn(names) => applied.push(Applied::ModesOn(names)),
                 Command::Views(views) => applied.push(Applied::Views(views)),
                 Command::ResetViews => applied.push(Applied::ResetViews),

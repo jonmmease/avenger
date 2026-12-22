@@ -138,7 +138,6 @@ pub(crate) struct Ancestor<'a> {
 
 /// One item in a host's declaration order. Compound views share one slot.
 pub enum ControlRef<'a> {
-    Widget(&'a proto::Widget),
     View {
         slot: String,
         node: &'a proto::Node,
@@ -189,10 +188,7 @@ impl PlotRef<'_> {
     /// A requested scale stays local when the host has no matching channel.
     pub(crate) fn scale_host(&self, tree: &Tree<'_>, channel: Channel) -> Option<usize> {
         let host = self.host?;
-        let ControlRef::View { placement, .. } = &tree.plots[host].controls[self.control_index?]
-        else {
-            return None;
-        };
+        let ControlRef::View { placement, .. } = &tree.plots[host].controls[self.control_index?];
         (placement.inherit_scales.contains(&(channel as i32))
             && tree.plots[host].layers.clone().any(|i| {
                 tree.layers[i]
@@ -263,42 +259,6 @@ pub struct Layer<'a> {
 pub struct NodeRef {
     pub path: String,
     pub identity: Identity,
-}
-
-/// A widget leaf of a chart, by its place in the tree.
-pub struct LeafRef<'a> {
-    /// Its path, such as `root.concat.children[1].widget`.
-    pub path: String,
-    pub leaf: &'a proto::WidgetNode,
-    /// Its partition: the values that its ancestors declare.
-    pub partition: BTreeMap<String, ArrayRef>,
-}
-
-/// Where a chart declares a widget.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WidgetSite {
-    /// A plot, by its position in `Tree::plots`, which declares the widget in `Plot.controls`.
-    Plot(usize),
-    /// A widget leaf, by its position in `Tree::leaves`.
-    Leaf(usize),
-}
-
-/// A declaration of a widget: a widget of a plot or of a leaf.
-pub struct WidgetRef<'a> {
-    pub traversal: usize,
-    pub panel: Option<Vec<u8>>,
-    pub site: WidgetSite,
-    /// The position of the widget among the widgets of its plot, and 0 for a leaf.
-    pub index: usize,
-    /// Its path, such as `root.plot.controls[0]` or `root.concat.children[1].widget.widget`.
-    pub path: String,
-    pub widget: &'a proto::Widget,
-    /// Physical widget identity for editor state and hit testing.
-    pub id: String,
-    /// Panels of one writer share its name, even when each draws a separate leaf.
-    pub(crate) writer: String,
-    /// Component that exposes this editor to focus events.
-    delegate: Option<String>,
 }
 
 /// A logical control. Only the columns of repeated calls identify an occurrence.
@@ -373,11 +333,7 @@ pub struct Tree<'a> {
     pub boxes: Vec<BoxRef<'a>>,
     pub plots: Vec<PlotRef<'a>>,
     pub layers: Vec<Layer<'a>>,
-    /// The widget leaves.
-    pub leaves: Vec<LeafRef<'a>>,
-    /// The declarations of widgets: those of each plot, and the widget of each leaf.
-    pub widgets: Vec<WidgetRef<'a>>,
-    /// The concats, the wraps, and the widget leaves with ids.
+    /// The concats and wraps with ids.
     pub nodes: Vec<NodeRef>,
     /// The facets with ids, each with the partition of its concat or wrap.
     pub facets: Vec<NodeRef>,
@@ -400,8 +356,6 @@ impl<'a> Tree<'a> {
                 boxes: Vec::new(),
                 plots: Vec::new(),
                 layers: Vec::new(),
-                leaves: Vec::new(),
-                widgets: Vec::new(),
                 nodes: Vec::new(),
                 facets: Vec::new(),
                 partitions: HashMap::new(),
@@ -418,7 +372,7 @@ impl<'a> Tree<'a> {
         Ok(tree)
     }
 
-    /// The identities of the plots, the layers, and the concats, the wraps, the widget leaves, and
+    /// The identities of the plots, the layers, and the concats, the wraps, and
     /// the facets with ids, with their paths.
     pub fn identities(&self) -> impl Iterator<Item = (&Identity, &str)> {
         (self.plots.iter())
@@ -428,22 +382,6 @@ impl<'a> Tree<'a> {
                 (self.nodes.iter().chain(&self.facets))
                     .map(|node| (&node.identity, node.path.as_str())),
             )
-    }
-
-    /// The path of the node that declares a widget at `site`: its plot or its leaf.
-    pub fn site_path(&self, site: WidgetSite) -> &str {
-        match site {
-            WidgetSite::Plot(plot) => &self.plots[plot].path,
-            WidgetSite::Leaf(leaf) => &self.leaves[leaf].path,
-        }
-    }
-
-    /// The path of the widget at `index` among the widgets of `site`.
-    pub fn widget_path(&self, site: WidgetSite, index: usize) -> String {
-        match site {
-            WidgetSite::Leaf(_) => format!("{}.widget", self.site_path(site)),
-            _ => format!("{}.controls[{index}]", self.site_path(site)),
-        }
     }
 }
 
@@ -492,23 +430,7 @@ impl<'a> Walk<'a> {
 
     // All three kinds of node share one pre-order, independent of their paint order.
     fn traversal(&self) -> usize {
-        self.tree.plots.len() + self.tree.boxes.len() + self.tree.widgets.len()
-    }
-
-    fn widget_id(id: &str, panel: Option<&[u8]>) -> String {
-        let Some(panel) = panel else {
-            return id.to_owned();
-        };
-        // Widget state is keyed by a string. Preserve the typed panel key,
-        // including the distinction between null, strings and numbers.
-        use std::fmt::Write;
-        let mut key = id.to_owned();
-        key.push('[');
-        for b in panel {
-            write!(key, "{b:02x}").unwrap();
-        }
-        key.push(']');
-        key
+        self.tree.plots.len() + self.tree.boxes.len()
     }
 
     /// `partition` with `values` added, failing for a column that it holds with another value.
@@ -623,37 +545,19 @@ impl<'a> Walk<'a> {
         });
         for (position, node) in plot.controls.iter().enumerate() {
             let slot = format!("{path}.controls[{position}]");
-            let control = if let Some(Node::Widget(leaf)) = &node.node {
-                let widget = leaf.widget.as_ref().expect("validated widget");
-                let writer = self.qualify(&widget.id);
-                let panel = scope_panel(self.components(), &partition);
-                self.tree.widgets.push(WidgetRef {
-                    site: WidgetSite::Plot(index),
-                    delegate: None,
-                    index: position,
-                    path: slot,
-                    widget,
-                    id: Self::widget_id(&writer, panel.as_deref()),
-                    traversal: self.traversal(),
-                    panel,
-                    writer,
-                });
-                ControlRef::Widget(widget)
-            } else {
-                let placement = node.guide.as_ref().expect("validated control");
-                self.control = Some((index, position));
-                self.node(
-                    node,
-                    slot.clone(),
-                    format!("{place}.controls[{position}]"),
-                    &partition,
-                )?;
-                self.control = None;
-                ControlRef::View {
-                    slot,
-                    node,
-                    placement,
-                }
+            let placement = node.guide.as_ref().expect("validated control");
+            self.control = Some((index, position));
+            self.node(
+                node,
+                slot.clone(),
+                format!("{place}.controls[{position}]"),
+                &partition,
+            )?;
+            self.control = None;
+            let control = ControlRef::View {
+                slot,
+                node,
+                placement,
             };
             self.tree.plots[index].controls.push(control);
         }
@@ -680,39 +584,6 @@ impl<'a> Walk<'a> {
                 let path = format!("{path}.empty");
                 let partition = self.add(inherited, &empty.partition, &path)?;
                 self.tree.partitions.insert(path, partition.clone());
-                Ok(vec![partition])
-            }
-            // A widget leaf holds its place as an empty cell does, with the partition of its
-            // ancestors, so no ancestor takes a value that the leaf does not hold.
-            Node::Widget(leaf) => {
-                let path = format!("{path}.widget");
-                let partition = inherited.clone();
-                self.tree.partitions.insert(path.clone(), partition.clone());
-                if let Some(widget) = &leaf.widget {
-                    let writer = self.qualify(&widget.id);
-                    let panel = scope_panel(self.components(), &partition);
-                    let delegate = self
-                        .components()
-                        .last()
-                        .filter(|s| s.focus() == proto::Focus::Delegated)
-                        .map(|_| self.qualify(""));
-                    self.tree.widgets.push(WidgetRef {
-                        delegate,
-                        site: WidgetSite::Leaf(self.tree.leaves.len()),
-                        index: 0,
-                        path: format!("{path}.widget"),
-                        widget,
-                        id: Self::widget_id(&writer, panel.as_deref()),
-                        traversal: self.traversal(),
-                        panel,
-                        writer,
-                    });
-                }
-                self.tree.leaves.push(LeafRef {
-                    path,
-                    leaf,
-                    partition: partition.clone(),
-                });
                 Ok(vec![partition])
             }
             Node::Text(text) => {
@@ -854,9 +725,7 @@ pub(crate) fn sharing(node: &Node, channel: Channel) -> Sharing {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
         Node::Plot(plot) => return rule(plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared),
-        Node::Component(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => {
-            return Sharing::Shared
-        }
+        Node::Component(_) | Node::Empty(_) | Node::Text(_) => return Sharing::Shared,
         Node::Layout(_) => return Sharing::Independent,
     };
     let default = match channel {
@@ -882,7 +751,7 @@ pub(crate) fn projection_sharing(node: &Node) -> Sharing {
     let (resolve, facet) = match node {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
-        Node::Plot(_) | Node::Component(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => {
+        Node::Plot(_) | Node::Component(_) | Node::Empty(_) | Node::Text(_) => {
             return Sharing::Shared
         }
         Node::Layout(_) => return Sharing::Independent,
@@ -1527,14 +1396,11 @@ pub struct Resolved<'a> {
     pub tables: Tables,
     /// The tracks whose lengths the plots of shared position scales and projections match.
     pub matches: Matches,
-    /// The widgets: the declarations of each id, which are one widget, with the declaration that
-    /// merges theirs.
-    pub widgets: Vec<WidgetGroup>,
 }
 
 /// The models of `chart`, whose messages are each valid, from its tree. It fails for a chart whose
-/// shared scales, projections, or tracks conflict, for an axis or a legend whose identity is
-/// another part's, and for a widget whose id is the id of another part.
+/// shared scales, projections, or tracks conflict, or for an axis or a legend whose identity is
+/// another part's.
 pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resolved<'a>> {
     let scales = groups(chart, &tree)?;
     check_groups(&tree, &scales)?;
@@ -1553,29 +1419,6 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
         ),
     )?;
     let projections = projections(&tree)?;
-    let widgets = widgets(chart, &tree)?;
-    // The id of a widget is the id of no other part, whatever the partition of the part. The
-    // declarations of one widget on several plots are one widget, so they are no conflict.
-    for declaration in &tree.widgets {
-        let mut parts = tree.identities().chain(
-            guides
-                .iter()
-                .map(|(identity, path)| (identity, path.as_str())),
-        );
-        let named =
-            parts.find(|(identity, _)| identity.given_id() == Some(declaration.writer.as_str()));
-        if let Some((_, path)) = named {
-            return Err(ChartError::invalid(
-                format!("{}.id", declaration.path),
-                format!(
-                    "the id `{}` of the widget is the id of `{path}`, and an id names one part \
-                     of a chart{}",
-                    declaration.writer,
-                    declaration.widget.default_id_hint()
-                ),
-            ));
-        }
-    }
     let tables = table::tables(chart)?;
     let matches = table::matches(&tree, &scales, &projections, &tables)?;
     Ok(Resolved {
@@ -1584,7 +1427,6 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
         projections,
         tables,
         matches,
-        widgets,
     })
 }
 
@@ -1697,196 +1539,4 @@ fn check_alignment(tree: &Tree, group: &ScaleGroup, alignment: &Alignment) -> Re
         }
     }
     Ok(())
-}
-
-/// One widget: the declarations of one id, as `Widget` describes, and the declaration that
-/// merges theirs.
-pub struct WidgetGroup {
-    pub delegated: bool,
-    pub occurrence: Occurrence,
-    pub traversal: usize,
-    /// The id of the widget.
-    pub id: String,
-    /// The shared declaration. Members retain their own summaries so the
-    /// evaluator can fit one domain over all copies.
-    pub widget: proto::Widget,
-    pub item: Option<proto::LayoutItem>,
-    /// The copies, in tree order.
-    pub members: Vec<WidgetMember>,
-    /// The path of the innermost node that holds every plot and leaf of the group, whose part
-    /// rules decide how many times the widget draws.
-    pub owner: String,
-}
-
-/// A copy of a widget: the plot or the leaf that declares it.
-pub struct WidgetMember {
-    /// The plot or the leaf that declares the copy.
-    pub site: WidgetSite,
-    /// The position of the copy among the widgets of its plot, and 0 for a leaf.
-    pub index: usize,
-}
-
-/// The scalar type of the variable set by `widget`, if any.
-fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::datatypes::DataType> {
-    let name = widget.variable()?;
-    let variable = chart.variables().iter().find(|v| v.name == name)?;
-    let data_type = chart.value(variable.initial.as_ref()?).data_type().clone();
-    Some(crate::validate::dictionary_values(&data_type).clone())
-}
-
-/// The widgets of `tree`. The declarations of one id are one group, wherever they stand. The
-/// copies of each group must agree, and their values have one type.
-pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
-    let same = |a: proto::ValueRef, b: proto::ValueRef| {
-        chart.value(&a).as_ref() == chart.value(&b).as_ref()
-    };
-    let mut groups: Vec<WidgetGroup> = Vec::new();
-    let mut group_of: HashMap<&str, usize> = HashMap::new();
-    for declaration in &tree.widgets {
-        let declared = declaration.widget;
-        let site = declaration.site;
-        let item = match site {
-            WidgetSite::Plot(i) => tree.plots[i].plot.controls[declaration.index]
-                .guide
-                .as_ref()
-                .and_then(|g| g.item.as_ref()),
-            WidgetSite::Leaf(_) => None,
-        };
-        let member = WidgetMember {
-            site,
-            index: declaration.index,
-        };
-        match group_of.get(declaration.id.as_str()) {
-            Some(&group) => {
-                let merged = &mut groups[group];
-                if merged.item.as_ref() != item {
-                    return Err(ChartError::invalid(
-                        &declaration.path,
-                        "shared widget declarations need the same placement",
-                    ));
-                }
-                let first = &merged.members[0];
-                let first_path = tree.widget_path(first.site, first.index);
-                // The plots of a widget hold it together, and a leaf holds it alone.
-                if matches!(first.site, WidgetSite::Leaf(_)) || matches!(site, WidgetSite::Leaf(_))
-                {
-                    return Err(ChartError::invalid(
-                        declaration.path.clone(),
-                        format!(
-                            "the widget `{}` at `{first_path}` and here would draw twice, and a \
-                             widget draws in one place of its chart: declare it on the plots \
-                             that hold it together, or in one widget leaf",
-                            declared.id
-                        ),
-                    ));
-                }
-                // The first copy keeps its own column and domain in the merged declaration, so
-                // its type is the type of the group.
-                let types = (
-                    widget_value_type(chart, member_widget(tree, first)),
-                    widget_value_type(chart, declared),
-                );
-                if types.0 != types.1 {
-                    return Err(ChartError::invalid(
-                        declaration.path.clone(),
-                        format!(
-                            "the copies of the widget `{}` at `{first_path}` and here are one \
-                             widget, and their values have different types{}",
-                            declared.id,
-                            declared.default_id_hint()
-                        ),
-                    ));
-                }
-                if let Err(reason) = merge::merge_widget(&mut merged.widget, declared, &same) {
-                    return Err(ChartError::invalid(
-                        declaration.path.clone(),
-                        format!(
-                            "the copies of the widget `{}` at `{first_path}` and here are one \
-                             widget and {reason}{}",
-                            declared.id,
-                            declared.default_id_hint()
-                        ),
-                    ));
-                }
-                merged.owner = common_path(&merged.owner, tree.site_path(site));
-                merged.members.push(member);
-            }
-            None => {
-                group_of.insert(declaration.id.as_str(), groups.len());
-                groups.push(WidgetGroup {
-                    traversal: declaration.traversal,
-                    delegated: declaration.delegate.is_some(),
-                    occurrence: Occurrence {
-                        id: declaration
-                            .delegate
-                            .clone()
-                            .unwrap_or_else(|| declaration.writer.clone()),
-                        panel: declaration.panel.clone(),
-                    },
-                    id: declaration.id.clone(),
-                    widget: declared.clone(),
-                    item: item.cloned(),
-                    members: vec![member],
-                    owner: tree.site_path(site).to_string(),
-                });
-            }
-        }
-    }
-    Ok(groups)
-}
-
-/// The declaration of the copy `member` in `tree`.
-fn member_widget<'a>(tree: &Tree<'a>, member: &WidgetMember) -> &'a proto::Widget {
-    (tree.widgets.iter())
-        .find(|declaration| declaration.site == member.site && declaration.index == member.index)
-        .map(|declaration| declaration.widget)
-        .expect("a member is a declaration of the tree")
-}
-
-impl proto::widget::Kind {
-    /// The field name used in validation paths and the CSS widget type selector.
-    pub fn field_name(&self) -> &'static str {
-        match self {
-            Self::TextInput(_) => "text_input",
-        }
-    }
-}
-
-impl proto::Widget {
-    /// The variable set by the widget, or None for controlled editors.
-    pub fn variable(&self) -> Option<&str> {
-        use proto::widget::Kind;
-        match self.kind.as_ref()? {
-            Kind::TextInput(w) if w.value.is_some() => None,
-            Kind::TextInput(w) => Some(&w.variable),
-        }
-    }
-
-    /// Variables written by this widget, primary first.
-    pub fn variable_names(&self) -> impl Iterator<Item = &str> {
-        let output = match &self.kind {
-            Some(proto::widget::Kind::TextInput(input)) => input.submissions.as_deref(),
-            _ => None,
-        };
-        self.variable().into_iter().chain(output)
-    }
-
-    /// The id defaults to the variable name.
-    pub fn default_id(&self) -> &str {
-        self.variable().unwrap_or("")
-    }
-
-    /// The end of an error about the id of this widget, when its id is its default id: what the
-    /// default stands for, and the advice to give each widget an explicit `id`. Empty for a
-    /// widget whose id is not its default.
-    pub(crate) fn default_id_hint(&self) -> String {
-        if self.id.is_empty() || self.id != self.default_id() {
-            return String::new();
-        }
-        format!(
-            ", and `{}` is the default id of a widget of the variable `{}`, so give each widget an explicit `id`",
-            self.id,
-            self.default_id()
-        )
-    }
 }

@@ -1,4 +1,3 @@
-IMPORT MODULE avenger.controls.text_input;
 DECLARE caption STRING DEFAULT 'Orders';
 
 CREATE COMPONENT title_editor(INOUT title STRING)
@@ -41,7 +40,11 @@ BEGIN
   |> SELECT popup(
        text_box('Edit title'),
        layout(
-         text_input(value => IF(active IS NULL, IFNULL(title, ''), draft), id => 'field', title => 'Chart title'),
+         layout(
+           text_box('Chart title', syntax => 'plain'),
+           text_field(IF(active IS NULL, IFNULL(title, ''), draft), id => 'field'),
+           flex_direction => 'column', gap => 4
+         ),
          text_box(IF(TRIM(draft) = '', 'Enter a title or choose Clear.', 'Press Enter to apply.')),
          layout(
            button(text_box('Apply'), id => 'apply'),

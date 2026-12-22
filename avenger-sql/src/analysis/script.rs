@@ -23,7 +23,6 @@
 //! are visible too. An error in a module is reported at the import, or at the call of the
 //! module's function.
 
-use avenger_chart::functions::WidgetKind;
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope as CreateScope},
     FunctionRole, TextRange,
@@ -64,35 +63,8 @@ pub(crate) struct Variable {
     /// The field of its type, without a name: a geometry has its extension.
     pub ty: Field,
     pub definition: TextRange,
-    /// Whether its `DECLARE` gives it a `DEFAULT`.
-    pub default: bool,
     /// The `description` of its `OPTIONS`.
     pub description: Option<String>,
-}
-
-/// A widget call whose target is a variable, which it sets.
-#[derive(Clone, Debug)]
-pub(super) struct VariableWidget {
-    pub statement: usize,
-    pub output: Option<&'static avenger_chart::functions::WidgetOutput>,
-    /// The name of the variable, as its `DECLARE` writes it.
-    pub variable: String,
-    /// The id of the widget, its own or the one that the pass generated.
-    pub id: String,
-    pub kind: WidgetKind,
-    /// The range of the call, and of its target.
-    pub call: TextRange,
-    pub target: TextRange,
-    /// The instance of a component or tool whose view holds the widget, which writes the
-    /// instance's target as the instance does.
-    pub instance: Option<usize>,
-}
-
-/// A variable that a widget of a script sets: its name, as its `DECLARE` writes it, and its type.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WidgetVariable {
-    pub name: String,
-    pub data_type: DataType,
 }
 
 /// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
@@ -154,7 +126,6 @@ pub(super) struct Checked<'c> {
     pub defaults: Vec<(String, TextRange, Option<usize>)>,
     pub previous: Vec<(String, TextRange, Option<usize>)>,
     pub sets: &'c [(String, TextRange, Option<usize>)],
-    pub widgets: &'c [VariableWidget],
 }
 
 /// The prefix of the name of the placeholder of a variable's value.
@@ -812,7 +783,6 @@ impl Pass<'_> {
                 id: id.clone(),
                 ty: ty.clone(),
                 definition,
-                default: declare.expr().is_some(),
                 description: description.clone(),
             });
             plans.push(StatementPlan::Variable {
@@ -1216,72 +1186,8 @@ impl Pass<'_> {
     /// may start as NULL except for a text input, which requires a string. The
     /// checks run after the pass, so a widget in one statement or one Quarto cell checks the
     /// `SET`s and the widgets of every other.
-    pub(super) fn check_variables(
-        &mut self,
-        statements: &mut [super::Statement],
-    ) -> Vec<WidgetVariable> {
-        let widgets = std::mem::take(&mut self.variable_widgets);
+    pub(super) fn check_variables(&mut self) {
         let sets = std::mem::take(&mut self.variable_sets);
-        let mut targeted: Vec<(WidgetVariable, &VariableWidget)> = Vec::new();
-        for widget in &widgets {
-            let name = &widget.variable;
-            let first = targeted.iter().find(|(variable, _)| &variable.name == name);
-            if let Some((_, first)) = first {
-                if !first.id.eq_ignore_ascii_case(&widget.id) {
-                    let (at, message) = self.check_span(
-                        widget.instance,
-                        widget.target,
-                        format!(
-                            "the widgets `{}` and `{}` set `{name}`, and one widget sets a \
-                             variable. Give this widget a variable of its own",
-                            first.id, widget.id
-                        ),
-                    );
-                    self.error(at, message);
-                }
-                continue;
-            }
-            let Some(variable) = (self.variables.iter()).find(|variable| &variable.name == name)
-            else {
-                continue;
-            };
-            let declared = WidgetVariable {
-                name: variable.name.clone(),
-                data_type: variable.ty.data_type().clone(),
-            };
-            if let Some(output) = widget.output {
-                let initial = (output.initial)();
-                let inout = self
-                    .component_targets
-                    .iter()
-                    .any(|t| &t.variable == name && t.inout);
-                if variable.default || variable.ty.data_type() != initial.data_type() || inout {
-                    let ty = Ty::of_arrow(initial.data_type()).expect("widget output type");
-                    let hint = if inout {
-                        " Forward it through OUT instead of INOUT."
-                    } else {
-                        ""
-                    };
-                    let (at,message) = self.check_span(widget.instance,widget.target,format!(
-                        "`{}` requires an OUT {ty} variable without DEFAULT, as `DECLARE {name} {ty};`.{hint}",output.name
-                    ));
-                    self.error(at, message);
-                    continue;
-                }
-            } else if !variable.default && widget.kind == WidgetKind::TextInput {
-                let (at, message) = self.check_span(
-                    widget.instance,
-                    widget.target,
-                    format!(
-                        "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
-                         of text_input: give its `DECLARE` the first value of the widget with \
-                         `DEFAULT`"
-                    ),
-                );
-                self.error(at, message);
-            }
-            targeted.push((declared, widget));
-        }
         // The checks of the schedules and of the `DEFAULT`s of the script, then those of the body
         // of each instance, whose ranges are in the text of its component.
         let checked = Checked {
@@ -1289,7 +1195,6 @@ impl Pass<'_> {
             defaults: std::mem::take(&mut self.defaults),
             previous: std::mem::take(&mut self.previous_reads),
             sets: &sets,
-            widgets: &widgets,
         };
         let names = self.model.names.clone();
         self.check_schedules(None, &checked, &names);
@@ -1302,78 +1207,19 @@ impl Pass<'_> {
             self.check_schedules(Some(instance), &checked, &names);
         }
         let targets = std::mem::take(&mut self.component_targets);
-        self.check_component_targets(&targets, &targeted, &sets);
-        for &(ref name, at, instance) in &sets {
-            let widget = targeted.iter().find(|(variable, _)| &variable.name == name);
-            let Some((_, widget)) = widget else {
-                continue;
-            };
-            match instance {
-                None => self.error(
-                    at,
-                    format!(
-                        "the widget `{}` sets `{name}`, so SET can't assign it: give `{name}` \
-                         its first value with the `DEFAULT` of its `DECLARE`, and SET another \
-                         variable to a value that reads `{name}`",
-                        widget.id
-                    ),
-                ),
-                // A widget of another instance or of the script writes the target, which the
-                // check of the instance's targets reports.
-                Some(instance) if widget.instance != Some(instance) => {}
-                // The widget of the instance's own view writes its target.
-                Some(instance) => {
-                    let (prefix, call) = self.instance_errors(instance);
-                    self.error(
-                        call,
-                        format!(
-                            "{prefix}the widget `{}` of the view sets `{name}`, so a SET of the \
-                             body can't assign it: SET another variable to a value that reads it",
-                            widget.id
-                        ),
-                    );
-                }
-            }
-        }
-        // A bound output supplies the initial value of its declaration, including
-        // private OUT variables synthesized for omitted component arguments.
-        for (variable, widget) in &targeted {
-            let Some(output) = widget.output else {
-                continue;
-            };
-            let Some(declared) = self.variables.iter().find(|v| v.name == variable.name) else {
-                continue;
-            };
-            if sets.iter().any(|(name, _, _)| name == &variable.name)
-                || widgets
-                    .iter()
-                    .any(|other| other.variable == variable.name && other.id != widget.id)
-            {
-                continue;
-            }
-            let stmt = statements.iter_mut().map(|s|&mut s.plan).find(|s|matches!(s,StatementPlan::Variable{name,id,default:true,..} if name==&variable.name && id==&declared.id));
-            if let Some(StatementPlan::Variable { plan, .. }) = stmt {
-                let initial = ScalarValue::try_from_array(&(output.initial)(), 0)
-                    .expect("typed widget initial value");
-                if let Some(value) = self.value_plan(Expr::Literal(initial, None), widget.target) {
-                    *plan = value;
-                }
-            }
-        }
-        targeted.into_iter().map(|(variable, _)| variable).collect()
+        self.check_component_targets(&targets, &sets);
     }
 
     /// The errors of the targets of the instances of components, by the rule of one writer:
-    /// a variable that an instance writes is written by no other instance, no widget, and no
+    /// a variable that an instance writes is written by no other instance and no
     /// `SET` of the script. A part writes a target that its parent passes it for the parent,
     /// which writes it through the part alone: two parts of one target are two writers, as are
-    /// a part and a `SET` or a widget of a component above it. Each error stands at the first
+    /// a part and a `SET` of a component above it. Each error stands at the first
     /// call of the later writer, or at the script's `SET`, and the error of a part at the call of
     /// its instance of the script, with the prefix of its parents.
     fn check_component_targets(
         &mut self,
         targets: &[super::component::Target],
-        widgets: &[(WidgetVariable, &VariableWidget)],
         sets: &[(String, TextRange, Option<usize>)],
     ) {
         let mut writers: Vec<&super::component::Target> = Vec::new();
@@ -1440,33 +1286,6 @@ impl Pass<'_> {
                 );
                 continue;
             }
-            // A widget of the instance's own view, or of the view of one of its parts, writes
-            // its target for the instance.
-            let widget = (widgets.iter()).find(|(variable, widget)| {
-                let own = widget
-                    .instance
-                    .is_some_and(|of| of == target.instance || is_ancestor(target.instance, of));
-                &variable.name == name && !own
-            });
-            if let Some((_, widget)) = widget {
-                let message = match parent {
-                    // The view of the parent names the widget by its own id.
-                    Some(parent) => format!(
-                        "the widget `{}` sets `{written}`, and the instance `{local}` writes it, \
-                         and one writer sets a variable: give the instance a variable of its own",
-                        (widget.id.strip_prefix(self.instances[parent].id.as_str()))
-                            .and_then(|rest| rest.strip_prefix('.'))
-                            .unwrap_or(&widget.id)
-                    ),
-                    None => format!(
-                        "the widget `{}` sets `{name}`, and the instance `{id}` writes it, and \
-                         one writer sets a variable: give the instance a variable of its own",
-                        widget.id
-                    ),
-                };
-                self.error(at, format!("{prefix}{message}"));
-                continue;
-            }
             writers.push(target);
             // A SET of the script writes the target of an instance of the script, which the
             // instance reports, and a part, whose target its instance passes, reports nothing.
@@ -1500,7 +1319,6 @@ impl Pass<'_> {
             .filter(|(_, _, instance)| *instance == scope)
             .map(|(name, at, _)| (name, *at))
             .collect();
-        let widgets = checked.widgets;
         let mut first: Vec<(&str, TextRange, bool)> = Vec::new();
         for set in (checked.scheduled.iter()).filter(|set| set.instance == scope) {
             for name in &set.names {
@@ -1590,7 +1408,6 @@ impl Pass<'_> {
                 let above = used.range.end() <= statement.start();
                 let declares = *definition == Some(used.range);
                 let assigned = sets.iter().any(|(_, at)| *at == used.range)
-                    || widgets.iter().any(|widget| widget.target == used.range)
                     || previous.iter().any(|(_, at)| *at == used.range);
                 if variable == name && !declares && !assigned {
                     if let Some(default) = default_of(used.range) {
@@ -2179,7 +1996,6 @@ impl Pass<'_> {
                             name: text,
                             ty: ty.clone(),
                             definition,
-                            default: declare.expr().is_some(),
                             description: description.clone(),
                         }),
                         None => self.waiting_variables.push(text),

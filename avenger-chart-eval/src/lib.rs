@@ -31,8 +31,8 @@ mod registry;
 mod state;
 mod style;
 mod variants;
-mod widgets;
 
+pub use boxes::FocusRing;
 pub use error::{EvalError, EvalWarning};
 pub use evaluator::{
     ChartEvaluator, EvaluatedChart, EvaluatedLayer, EvaluatedPlot, EvaluatedScale, FocusDefinition,
@@ -44,10 +44,6 @@ pub use registry::Registry;
 pub use state::{
     Carry, Fit, Fitted, Layout, ProjectionIdentity, ScaleIdentity, ScaleNavigation, UpdateOptions,
     Views,
-};
-pub use widgets::{
-    Control, ControlState, ControlView, EditorLine, EvaluatedWidget, FocusRing, WidgetSpec,
-    WidgetTarget, WidgetValue,
 };
 
 /// Compiles the README's examples.

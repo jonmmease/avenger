@@ -183,7 +183,7 @@ impl Interaction {
         changes: Vec<(u64, ChartChange)>,
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         let mut selections = BTreeSet::new();
-        let mut variables = BTreeSet::new();
+        let variables = BTreeSet::new();
         for (id, change) in changes {
             for (name, clauses) in change.selections {
                 self.resync |= self.delivered.contains_key(&name);
@@ -196,13 +196,6 @@ impl Interaction {
                     *held = clauses;
                 }
                 selections.insert(name);
-            }
-            for (name, value) in change.variables {
-                let value = avenger_sql::analysis::widget_value(&name, &value)?;
-                if self.variables.get(&name) != Some(&value) {
-                    variables.insert(name.clone());
-                    self.variables.insert(name, value);
-                }
             }
         }
         Ok((selections, variables))
@@ -1510,59 +1503,6 @@ mod tests {
             .first()
             .unwrap()
             .contains("bad"));
-    }
-
-    #[tokio::test]
-    async fn a_pending_widget_report_supersedes_the_candidate_without_repeating_the_update() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
-        std::fs::create_dir(dir.path().join("charts")).unwrap();
-        let path = dir.path().join("charts/writer.av.sql");
-        let sql = "IMPORT MODULE avenger.controls.text_input;
-            DECLARE b SELECTION;
-            DECLARE n STRING DEFAULT '1';
-            DECLARE runs INT64 DEFAULT 0;
-            SET runs = avenger.previous.runs + CAST(n AS INT64);
-            SET b = x >= runs OPTIONS (id = 'cutoff');
-            FROM UNNEST([1,2,3]) AS x
-            |> AGGREGATE
-                mark_symbol(x => x, y => x, opacity => IF(b, value(1.0), value(0.1)), controls => [text_input(&n)]) AS chart";
-        std::fs::write(&path, sql).unwrap();
-        let (mut session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
-        if let Outcome::Failed(errors) = first {
-            panic!("{errors:?}");
-        }
-        let (send, pending) = crossbeam_channel::unbounded();
-        session.listen(pending.clone());
-        let change = |n: i64| ChartChange {
-            variables: vec![(
-                "n".into(),
-                Arc::new(arrow::array::StringArray::from(vec![n.to_string()])),
-            )],
-            settled: true,
-            ..Default::default()
-        };
-        send.send(super::super::Batch {
-            changes: vec![(1, change(3))],
-            frames: vec![],
-        })
-        .unwrap();
-        assert!(session.gestured(vec![change(2)]).await.is_none());
-        assert!(session.inputs.deferred);
-        assert_eq!(
-            session.graph().unwrap().scheduled_values()["runs"],
-            ScalarValue::from(3_i64)
-        );
-        let batch = pending.try_recv().unwrap();
-        assert!(session
-            .pass_from(batch.changes, vec![], None)
-            .await
-            .is_some());
-        assert!(!session.inputs.deferred);
-        assert_eq!(
-            session.graph().unwrap().scheduled_values()["runs"],
-            ScalarValue::from(6_i64)
-        );
     }
 
     #[tokio::test]

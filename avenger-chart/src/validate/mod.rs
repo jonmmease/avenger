@@ -6,7 +6,6 @@ mod encoding;
 mod selection;
 mod shared;
 mod tree;
-mod widget;
 
 pub use encoding::FitKind;
 pub(crate) use encoding::{is_position, scaled, scales_numbers, scales_strings, takes_scale};
@@ -89,7 +88,6 @@ pub(crate) fn check(chart: &Chart) -> Result<()> {
         values: Values(&chart.values),
         selections,
     };
-    checker.variables()?;
     checker.root(root)?;
     checker.initial_clauses()?;
     Ok(())
@@ -136,21 +134,7 @@ pub(crate) fn change(message: &proto::ChartChange, values: &[ArrayRef]) -> Resul
             values.clause(clause, &format!("selections[{index}].clauses[{position}]"))?;
         }
     }
-    let mut variables = Vec::with_capacity(message.variables.len());
-    for (index, variable) in message.variables.iter().enumerate() {
-        let path = format!("variables[{index}].value");
-        variables.push((
-            variable.name.as_str(),
-            values.key(variable.value.as_ref(), &path)?,
-        ));
-    }
-    keyed(
-        &variables,
-        |(name, _)| *name,
-        |a, b| a.1 == b.1,
-        "variables",
-        "variables",
-    )
+    Ok(())
 }
 
 /// Checks a focus, with the values that its references refer to: its required fields and its

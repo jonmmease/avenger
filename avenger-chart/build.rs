@@ -42,14 +42,12 @@ mod model;
 mod options;
 #[path = "codegen/parameters.rs"]
 mod parameters;
-#[path = "codegen/widget_functions.rs"]
-mod widget_functions;
 use prost_types::{
     field_descriptor_proto::{Label, Type},
     DescriptorProto, EnumDescriptorProto, FieldDescriptorProto, FileDescriptorSet,
 };
 
-const PROTOS: [&str; 29] = [
+const PROTOS: [&str; 28] = [
     "annotation",
     "attribution",
     "axis",
@@ -78,7 +76,6 @@ const PROTOS: [&str; 29] = [
     "side",
     "style",
     "value",
-    "widget",
 ];
 
 const PACKAGE: &str = ".avenger.chart.v1";
@@ -200,10 +197,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(
             out.join("mark_functions.rs"),
             mark_functions::mark_functions(&set, &messages, &annotations)?,
-        )?;
-        std::fs::write(
-            out.join("widget_functions.rs"),
-            widget_functions::widget_functions(&model)?,
         )?;
     }
     Ok(())
