@@ -55,17 +55,10 @@ pub(crate) struct Stop {
 
 /// The first appearance of an owner fixes its position, even across inner facets.
 pub(crate) fn stops(state: &ChartAppState) -> Arc<[Stop]> {
-    let dropdowns: std::collections::HashSet<_> = state
-        .boxes
-        .iter()
-        .filter_map(|b| b.dropdown.as_deref())
-        .filter(|d| !d.disabled)
-        .map(|d| &d.owner)
-        .collect();
     let mut ordered = Vec::new();
     for b in state.boxes.iter().filter(|b| !b.delegated) {
         if let Some(owner) = component(b) {
-            let keys = if dropdowns.contains(&owner) {
+            let keys = if b.listbox.as_ref().is_some_and(|list| !list.inline) {
                 KeyUse::Dropdown
             } else {
                 KeyUse::Navigation
@@ -255,7 +248,7 @@ pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
         ..KeptKeys::default()
     };
     keys.select(position(state));
-    keys.expanded = state.popup.list().is_some();
+    keys.expanded = state.popup.is_open();
     keys
 }
 

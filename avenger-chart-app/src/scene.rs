@@ -126,7 +126,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.reconcile_controls(Vec::new(), scenes.time());
                 state.capture.reconcile(&[], &[], || scenes.time());
                 selections::refocus(state);
-                crate::dropdown::reconcile(state, scenes.size());
+                crate::listbox::reconcile(state, scenes.size(), scenes.time());
                 state.content_size = None;
                 state.min_width = None;
                 state.warnings = vec![avenger_chart_eval::EvalWarning::NotDrawn {
@@ -154,7 +154,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
             .reconcile(&state.plots, &state.boxes, || scenes.time());
         state.warnings = evaluated.warnings;
         selections::refocus(state);
-        crate::dropdown::reconcile(state, scenes.size());
+        crate::listbox::reconcile(state, scenes.size(), scenes.time());
         scenes.set(
             CHART_SCENE,
             BuiltScene {

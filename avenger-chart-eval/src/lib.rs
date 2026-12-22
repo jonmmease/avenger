@@ -8,9 +8,9 @@
 
 mod bins;
 mod boxes;
-mod dropdown;
+mod listbox;
 pub use boxes::EvaluatedBox;
-pub use dropdown::Select;
+pub use listbox::Select;
 pub mod change;
 mod convert;
 mod encode;

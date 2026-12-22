@@ -241,7 +241,7 @@ pub(super) fn written_ids(
                     Some(Family::Composition)
                         if matches!(
                             name.to_ascii_lowercase().as_str(),
-                            "layout" | "layout_agg"
+                            "layout" | "layout_agg" | "listbox"
                         ) =>
                     {
                         Some(Part::Mark)
@@ -473,6 +473,11 @@ impl Pass<'_> {
                 Some((key, data_type))
             })
             .collect();
+        let keys = if function.eq_ignore_ascii_case("listbox") {
+            vec![("token".into(), DataType::Utf8)]
+        } else {
+            keys
+        };
         // A layout exposes its keys without offering plot coordinates.
         let positions = avenger_chart::functions::mark(function)
             .into_iter()

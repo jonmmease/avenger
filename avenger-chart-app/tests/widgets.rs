@@ -956,6 +956,59 @@ async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
     assert!(!app.state().kept_keys().focused);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn popups_hide_tooltips_until_the_pointer_moves_after_dismissal() {
+    use avenger_chart::proto::{ListBox, ListOption};
+    use avenger_chart_app::TOOLTIP_SCENE;
+    use avenger_eventstream::window::NamedKey::*;
+
+    for select in [true, false] {
+        let panel = if select {
+            Layout::builder()
+                .id("choices")
+                .interactive(true)
+                .listbox(ListBox::builder().options([ListOption::builder().token("a").label("A")]))
+        } else {
+            Layout::builder()
+                .classes(["popup-panel"])
+                .children([TextBox::new("Body")])
+        };
+        let menu = Layout::builder()
+            .id("menu")
+            .interactive(true)
+            .role("popup")
+            .action(Action::builder().popup(true).select_mode(select))
+            .children([NodeBuilder::from(TextBox::new("Show")), panel.into()]);
+        let plot = Plot::cartesian([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )])
+        .tools([ToolBuilder::from(
+            Tooltip::builder().nearest(true).max_radius(1000.),
+        )]);
+        let chart =
+            Chart::builder(Layout::builder().children([NodeBuilder::from(menu), plot.into()]))
+                .build()
+                .unwrap();
+        let (mut app, _, _) = app(chart).await;
+        let visible =
+            |app: &AvengerApp<ChartAppState>| !app.scene(TOOLTIP_SCENE).unwrap().marks.is_empty();
+        let at = center(&app, 0);
+        send(&mut app, [keypress(Tab), moved(at)]).await;
+        assert!(visible(&app));
+        send(&mut app, [keypress(Enter)]).await;
+        assert!(app.state().popup_bounds().is_some());
+        assert!(!visible(&app), "opening a popup must clear the tooltip");
+        send(&mut app, [moved([at[0] + 1., at[1]])]).await;
+        assert!(!visible(&app));
+        send(&mut app, [keypress(Escape)]).await;
+        assert!(app.state().popup_bounds().is_none());
+        assert!(!visible(&app), "do not reuse the pre-popup pointer");
+        send(&mut app, [moved(at)]).await;
+        assert!(visible(&app));
+    }
+}
+
 fn keypress(key: NamedKey) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
         physical: None,

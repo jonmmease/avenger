@@ -777,7 +777,7 @@ fn a_geo_plot_has_a_sphere() {
 
 #[test]
 fn dropdown_states_can_repaint_without_changing_geometry() {
-    let (_,diagnostics)=parse("component:open layout#popup {background:white} layout.dropdown-option:checked:disabled text-box {color:gray}");
+    let (_,diagnostics)=parse("layout.popup-select:open layout.listbox {background:white} layout.listbox-option:checked:disabled text-box {color:gray}");
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     for state in ["open", "checked", "disabled"] {
         assert!(!parse(&format!("layout:{state} {{padding:10px}}"))

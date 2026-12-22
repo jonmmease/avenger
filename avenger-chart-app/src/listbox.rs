@@ -1,4 +1,4 @@
-//! Transient state of a select-only popup. Input is claimed above every tool,
+//! Navigation for an inline list or a select popup. Input is claimed above every tool,
 //! then processed in capture order so focus and confirmations have the app clock.
 use crate::{
     focus::{Instance, KeyboardFocus},
@@ -19,6 +19,7 @@ pub(crate) struct Popup {
     size: [f32; 2],
     open: Option<Open>,
     press: Option<Press>,
+    session: Option<(Instance, String)>,
 }
 struct Open {
     field: Arc<Select>,
@@ -42,7 +43,7 @@ pub(crate) fn field(state: &ChartAppState, id: &Instance) -> Option<Arc<Select>>
     state
         .boxes
         .iter()
-        .filter_map(|b| b.dropdown.as_ref())
+        .filter_map(|b| b.listbox.as_ref())
         .find(|d| &d.owner == id && !d.disabled)
         .cloned()
 }
@@ -57,19 +58,20 @@ fn trigger(state: &ChartAppState, p: [f32; 2]) -> Option<Arc<Select>> {
         .boxes
         .iter()
         .rev()
-        .filter(|b| b.contains(p))
-        .find_map(|b| {
-            b.dropdown
-                .clone()
-                .or_else(|| field(state, b.component.as_ref()?))
-        })
+        .filter(|b| b.contains(p) && !state.form.covers(p, b.order))
+        .find_map(|b| b.listbox.clone())
 }
 impl Popup {
     pub(crate) fn showing(&self, id: &Instance) -> bool {
-        self.open.as_ref().is_some_and(|o| &o.field.owner == id)
+        self.open
+            .as_ref()
+            .is_some_and(|o| !o.field.inline && &o.field.owner == id)
     }
     pub(crate) fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.as_ref().is_some_and(|o| !o.field.inline)
+    }
+    pub(crate) fn session(&self) -> Option<String> {
+        self.session.as_ref().map(|(_, s)| s.clone())
     }
     pub(crate) fn list(&self) -> Option<[f32; 4]> {
         self.open.as_ref().map(|o| o.field.list(self.size))
@@ -86,14 +88,14 @@ impl Popup {
             return;
         };
         let size = field.list(self.size)[3];
-        if size < field.height {
+        if size < field.height && !field.inline {
             return;
         }
         let mut open = Open {
+            scroll: field.initial_scroll(size),
             field,
             cursor,
             hover: None,
-            scroll: 0.,
             prefix: String::new(),
             last: 0,
         };
@@ -102,24 +104,76 @@ impl Popup {
     }
 }
 
-pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2]) {
+pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2], time: i64) {
+    update(state, size);
+    sync(state, time);
+}
+
+// Inline lists follow focus. Only detached lists have an independent lifetime.
+pub(crate) fn sync(state: &mut ChartAppState, time: i64) {
+    let next = focused(state);
+    let p = &mut state.popup;
+    if p.open
+        .as_ref()
+        .is_some_and(|o| next.as_ref().is_none_or(|f| f.owner != o.field.owner))
+    {
+        p.open = None;
+    }
+    if let Some(f) = next.filter(|f| f.inline && p.open.is_none()) {
+        p.show(f, false);
+    }
+    let active = p
+        .open
+        .as_ref()
+        .filter(|o| !o.field.inline)
+        .map(|o| &o.field.owner);
+    if p.session.as_ref().map(|(id, _)| id) == active {
+        return;
+    }
+    if let Some((owner, session)) = p.session.take() {
+        state.capture.action(
+            &owner,
+            avenger_chart::events::types::POPUP_CLOSE,
+            Some(session),
+            time,
+        );
+    }
+    if let Some(owner) = active {
+        let session = state.form.ticket(time);
+        state.capture.action(
+            owner,
+            avenger_chart::events::types::POPUP_OPEN,
+            Some(session.clone()),
+            time,
+        );
+        p.session = Some((owner.clone(), session));
+    }
+}
+
+fn update(state: &mut ChartAppState, size: [f32; 2]) {
     let next = focused(state);
     let was = state.popup.size;
     let popup = &mut state.popup;
     popup.size = size;
     if let Some(Press::Trigger(old) | Press::Row(old, _)) = &popup.press {
-        if next
-            .as_ref()
-            .is_none_or(|f| f.owner != old.owner || f.menu != old.menu || f.rect != old.rect)
-        {
+        if next.as_ref().is_none_or(|f| {
+            f.owner != old.owner
+                || f.source != old.source
+                || f.menu != old.menu
+                || f.rect != old.rect
+                || f.list(size) != old.list(was)
+        }) {
             popup.press = Some(Press::Dismiss);
         }
     }
     let Some(open) = popup.open.as_mut() else {
         return;
     };
-    let Some(next) = next.filter(|f| f.owner == open.field.owner && f.list(size)[3] >= f.height)
-    else {
+    let Some(next) = next.filter(|f| {
+        f.owner == open.field.owner
+            && f.source == open.field.source
+            && (f.inline || f.list(size)[3] >= f.height)
+    }) else {
         popup.open = None;
         return;
     };
@@ -205,30 +259,42 @@ impl Open {
 }
 
 fn accept(state: &mut ChartAppState, i: usize, time: i64) {
-    let Some(open) = state.popup.open.take() else {
+    let Some(open) = &state.popup.open else {
         return;
     };
     let f = &open.field;
-    if !f.menu.options[i].disabled && f.selected != Some(i) {
+    if !f.menu.options[i].disabled {
+        let session = state.popup.session().or_else(|| state.form.session());
         state
             .capture
-            .choose(&f.owner, i, f.menu.options[i].token.clone(), time);
+            .activate_row(&f.source, f.menu.options[i].token.clone(), session, time);
+    }
+    if !f.inline {
+        state.popup.open = None;
     }
 }
 
 pub(crate) fn claims(state: &ChartAppState, event: &E) -> bool {
-    if state.form.is_open() {
-        return false;
-    }
     let p = &state.popup;
-    let open = p.open.is_some();
+    let open = p.is_open();
     match event {
         E::MouseDown(e) => {
             open || (e.button == MouseButton::Left && trigger(state, e.position).is_some())
         }
         E::MouseUp(_) | E::Click(_) | E::DoubleClick(_) => p.press.is_some(),
-        E::MouseWheel(e) => p.list().is_some_and(|b| contains(b, e.position)),
-        E::CursorMoved(_) => open || p.press.is_some(),
+        E::MouseWheel(e) => {
+            if open {
+                p.list().is_some_and(|b| contains(b, e.position))
+            } else {
+                trigger(state, e.position).is_some_and(|f| f.inline && !f.disabled)
+            }
+        }
+        E::CursorMoved(e) => {
+            open || p.press.is_some()
+                || p.open
+                    .as_ref()
+                    .is_some_and(|o| o.hover.is_some() || contains(o.field.rect, e.position))
+        }
         E::KeyPress(e) => {
             focused(state).is_some()
                 && ((e.modifiers.alt
@@ -242,7 +308,8 @@ pub(crate) fn claims(state: &ChartAppState, event: &E) -> bool {
                                 K::Space | K::Enter | K::ArrowUp | K::ArrowDown | K::Home | K::End,
                             )
                             | Key::Character(_) => true,
-                            Key::Named(K::Escape | K::PageUp | K::PageDown) => open,
+                            Key::Named(K::Escape) => open || p.press.is_some(),
+                            Key::Named(K::PageUp | K::PageDown) => p.open.is_some(),
                             _ => false,
                         })
         }
@@ -256,8 +323,14 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             state.popup.open = None;
             state.popup.press = None;
         }
-        E::KeyPress(e) if e.traverses_focus() => {
-            state.popup.open = None;
+        E::KeyPress(e) if e.traverses_focus() || claimed => {
+            if e.traverses_focus() {
+                state.popup.open = None;
+            }
+            // A held pointer must not commit over a newer keyboard choice.
+            if state.popup.press.is_some() {
+                state.popup.press = Some(Press::Dismiss);
+            }
         }
         E::CursorLeft => {
             if let Some(o) = &mut state.popup.open {
@@ -269,6 +342,22 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
     if !claimed {
         return false;
     }
+    if !state.popup.is_open() && matches!(event, E::MouseDown(_) | E::MouseWheel(_)) {
+        if let Some(f) = event
+            .position()
+            .and_then(|at| trigger(state, at))
+            .filter(|f| f.inline && !f.disabled)
+        {
+            crate::events::move_focus(
+                state,
+                Some(KeyboardFocus::Instance(f.owner.clone())),
+                None,
+                time,
+            );
+            state.visible = false;
+            sync(state, time);
+        }
+    }
     let list = state.popup.list();
     match event {
         E::MouseDown(e) => {
@@ -278,16 +367,17 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
                 let o = state.popup.open.as_mut().unwrap();
                 o.hover = o.field.hit(pos[1] - list.unwrap()[1] + o.scroll);
                 let [x, y, w, h] = list.unwrap();
-                if pos[0] >= x + w - 10. && o.field.extent > h {
-                    let thumb = h * h / o.field.extent;
-                    let offset = pos[1] - y - o.scroll * h / o.field.extent;
+                if let Some((thumb_y, thumb)) = (pos[0] >= x + w - 10.)
+                    .then(|| o.field.scrollbar_thumb(h, o.scroll))
+                    .flatten()
+                {
+                    let offset = pos[1] - y - thumb_y;
                     let grab = if (0.0..=thumb).contains(&offset) {
                         offset
                     } else {
                         thumb / 2.
                     };
-                    o.scroll =
-                        ((pos[1] - y - grab) * o.field.extent / h).clamp(0., o.field.extent - h);
+                    o.scroll = o.field.scroll_for_thumb(h, pos[1] - y - grab);
                     press = Press::Scroll(grab);
                     o.hover = None;
                 } else if let Some(i) = o.hover {
@@ -305,7 +395,7 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
                         time,
                     );
                     state.visible = false;
-                    if previous.is_none_or(|o| o.field.owner != f.owner) {
+                    if !f.inline && previous.is_none_or(|o| o.field.owner != f.owner) {
                         press = Press::Trigger(f);
                     }
                 }
@@ -340,8 +430,7 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
         E::CursorMoved(e) => {
             if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
                 if let Some(Press::Scroll(grab)) = state.popup.press {
-                    o.scroll = ((e.position[1] - b[1] - grab) * o.field.extent / b[3])
-                        .clamp(0., (o.field.extent - b[3]).max(0.));
+                    o.scroll = o.field.scroll_for_thumb(b[3], e.position[1] - b[1] - grab);
                     return true;
                 }
                 o.hover = if contains(b, e.position) {
@@ -380,7 +469,9 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
             }
             let activate = matches!(e.key, Key::Named(K::Enter | K::Space) | Key::Character(' '));
             if e.key == Key::Named(K::Escape) {
-                state.popup.open = None;
+                if state.popup.is_open() {
+                    state.popup.open = None;
+                }
             } else if !(activate && e.repeat) {
                 if let (Some(o), Some(b)) = (&mut state.popup.open, list) {
                     if activate {
@@ -416,13 +507,26 @@ pub(crate) fn paint(state: &ChartAppState, scenes: &mut Scenes<'_>) -> Result<()
         return scenes.clear(SCENE);
     };
     let [width, height] = scenes.size();
-    let marks = o.field.paint(
+    let mut marks = o.field.paint(
         o.field.list(scenes.size()),
         o.scroll,
         o.cursor,
         o.hover,
         state.popup.press.is_some(),
     );
+    if o.field.inline {
+        if let Some(clip) = state
+            .boxes
+            .iter()
+            .find(|b| b.component.as_ref() == Some(&o.field.owner))
+            .and_then(|b| b.clip)
+        {
+            marks = marks
+                .into_iter()
+                .map(|m| avenger_geometry::place_mark(m, 0, Some(clip)))
+                .collect();
+        }
+    }
     scenes.set(
         SCENE,
         SceneGraph {
@@ -457,7 +561,7 @@ impl DropdownSnapshot {
 
 impl ChartAppState {
     pub fn focused_dropdown(&self) -> Option<DropdownSnapshot> {
-        let field = focused(self)?;
+        let field = focused(self).filter(|f| !f.inline)?;
         let mut cursor = None;
         let mut visible = 0..0;
         if let Some(o) = self
@@ -468,10 +572,7 @@ impl ChartAppState {
         {
             let height = field.list(self.popup.size)[3];
             cursor = Some(o.cursor);
-            visible = field
-                .tops
-                .partition_point(|t| *t + field.height <= o.scroll)
-                ..field.tops.partition_point(|t| *t < o.scroll + height);
+            visible = field.visible(o.scroll, height);
         }
         Some(DropdownSnapshot {
             field,

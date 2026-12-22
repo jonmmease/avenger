@@ -828,16 +828,7 @@ impl Pass<'_> {
                 }
             })
             .collect();
-        // A confirmation is private even to a script which counts every input.
-        // Filter before projecting the local names of an instance.
         let field = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
-        let choose = field(events::TYPE).eq(lit(events::types::CHOOSE));
-        let delivery = if let Some(i) = self.instance.filter(|_| self.in_dropdown()) {
-            let owner = field(events::MARK_ID).eq(lit(self.instances[i].id.clone()));
-            self.local_event(&qualifier, events::PANEL, choose.and(owner))
-        } else {
-            choose.is_not_true()
-        };
         // Match the declaring scope before projecting its local ids. The
         // script and other components continue to receive the real raw input.
         let owner = self.instance.map_or("", |i| self.instances[i].id.as_str());
@@ -847,7 +838,7 @@ impl Pass<'_> {
             events::PANEL,
             actions.clone().eq(lit(owner.to_owned())),
         );
-        let delivery = actions.is_null().and(delivery).or(own);
+        let delivery = actions.is_null().or(own);
         let rows_of = [
             Some(delivery),
             self.instance_set_rows(&qualifier),

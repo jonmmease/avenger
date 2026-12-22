@@ -639,8 +639,8 @@ message Layout {
   optional float border_width = 38;
   // Corner radius in CSS pixels. Zero gives square corners.
   optional float border_radius = 39;
-  // Compact rows for a select-only component. The trigger stays in flow.
-  Dropdown dropdown = 40;
+  // Single-select rows, in display order.
+  ListBox listbox = 40;
   // A button wraps its visual child. A popup has a second, out-of-flow child.
   Action action = 41;
 }
@@ -648,23 +648,23 @@ message Layout {
 message Action {
   bool popup = 1;
   bool disabled = 2;
+  bool select_mode = 3;
 }
 
-message DropdownOption {
+message ListOption {
     string token = 1;
     string label = 2;
     string group = 3;
     bool disabled = 4;
 }
 
-message Dropdown {
-  repeated DropdownOption options = 1;
-  string selected = 2;
-  string fallback = 3;
-  string placeholder = 4;
-  string empty_label = 5;
-  string name = 6;
-  bool disabled = 7;
+message ListBox {
+  repeated ListOption options = 1;
+  optional string selected = 2;
+  string value_label = 3;
+  string name = 4;
+  bool disabled = 5;
+  string empty_label = 6;
 }
 
 // A scalar label with an intrinsic size and optional measurement candidates.

@@ -133,9 +133,6 @@ pub mod types {
     pub const MOUSE_WHEEL: &str = "mouse_wheel";
     pub const KEY_PRESS: &str = "key_press";
     pub const KEY_RELEASE: &str = "key_release";
-    /// Private confirmation for one select-only component. The position and
-    /// value token travel in `instance` and `key` of the internal log.
-    pub const CHOOSE: &str = "choose";
     pub const ACTIVATE: &str = "activate";
     pub const POPUP_OPEN: &str = "popup_open";
     pub const POPUP_CLOSE: &str = "popup_close";

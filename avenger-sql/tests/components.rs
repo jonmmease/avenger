@@ -668,6 +668,7 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
 fn fitted_controls_require_a_column_or_domain_even_with_a_title() {
     for (control, ty) in [
         ("radio", "INT64"),
+        ("dropdown", "INT64"),
         ("checkboxes", "ARRAY<INT64>"),
         ("slider", "INT64"),
         ("range_slider", "STRUCT<low INT64, high INT64>"),
@@ -4735,7 +4736,7 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
 }
 
 #[tokio::test]
-async fn popup_rejects_a_second_trigger_owner_and_nested_popups() {
+async fn popup_and_listbox_reject_invalid_children_and_options() {
     for (expr, reason) in [
         (
             "popup(button(text_box('Open')), text_box('Contents'))",
@@ -4745,6 +4746,9 @@ async fn popup_rejects_a_second_trigger_owner_and_nested_popups() {
             "popup(text_box('Open'), popup(text_box('More'), text_box('Contents')))",
             "a popup cannot contain another popup",
         ),
+        ("popup(text_box('Open'),text_box('Content'),mode=>'select')","requires one direct listbox"),
+        ("listbox([STRUCT('a' AS token,'A' AS label,NULL AS group_label,FALSE AS disabled), STRUCT('a' AS token,'B' AS label,NULL AS group_label,FALSE AS disabled)])","conflicting option metadata"),
+        ("listbox([STRUCT(1 AS token,'A' AS label,NULL AS group_label,FALSE AS disabled)])","listbox expects STRUCT"),
     ] {
         let sql = format!("FROM one_row |> SELECT {expr} AS chart");
         let errors = pass::run(&sql).await.unwrap_err().join(" ");

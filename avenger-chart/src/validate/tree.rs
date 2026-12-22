@@ -180,7 +180,7 @@ impl Checker<'_> {
             Some(Node::Layout(p)) => {
                 let path = &format!("{path}.layout");
                 p.check_options(path)?;
-                if let Some(menu) = &p.dropdown {
+                if let Some(menu) = &p.listbox {
                     let mut keys = std::collections::HashSet::new();
                     if !p.interactive()
                         || p.id.is_empty()
@@ -192,7 +192,7 @@ impl Checker<'_> {
                     {
                         return Err(fail(
                             path,
-                            "a dropdown requires a named trigger and distinct, labeled choices",
+                            "listbox requires an id, distinct nonempty tokens and nonblank labels",
                         ));
                     }
                 }
@@ -207,16 +207,19 @@ impl Checker<'_> {
                     return Err(fail(path, "each layout key needs one non-null value"));
                 }
                 let mut scope = scope.with(&p.partition, false);
-                if scope.in_popup && p.dropdown.is_some() {
-                    return Err(fail(path, "a popup cannot contain a dropdown"));
-                }
                 if let Some(action) = &p.action {
                     if !p.interactive()
                         || p.id.is_empty()
-                        || p.dropdown.is_some()
+                        || p.listbox.is_some()
                         || p.children.len() != if action.popup { 2 } else { 1 }
                     {
                         return Err(fail(path,"a named button needs one child and a popup needs a trigger and content"));
+                    }
+                    if action.select_mode && (!action.popup || p.select_list().is_none()) {
+                        return Err(fail(
+                            path,
+                            "popup mode 'select' requires one direct listbox as its content",
+                        ));
                     }
                     if action.popup && scope.in_popup {
                         return Err(fail(path, "a popup cannot contain another popup"));
@@ -1381,6 +1384,17 @@ fn facet_labels(labels: Option<&proto::Labels>, path: &str) -> Result<()> {
 }
 
 impl proto::Layout {
+    /// Only an explicit select popup delegates focus to its trigger.
+    pub fn select_list(&self) -> Option<&Self> {
+        if !self.action.as_ref()?.select_mode {
+            return None;
+        }
+        let Node::Layout(child) = self.children.get(1)?.node.as_ref()? else {
+            return None;
+        };
+        child.listbox.as_ref().map(|_| child)
+    }
+
     /// Check declarations shared by SQL binding and chart validation. The
     /// active direction and wrapping combination depends on the cascade.
     pub(crate) fn check_options(&self, path: &str) -> Result<()> {

@@ -348,7 +348,12 @@ impl BoxRef<'_> {
         let Node::Layout(layout) = self.node else {
             return None;
         };
-        if layout.action.as_ref()?.disabled {
+        if layout
+            .action
+            .as_ref()
+            .map(|a| a.disabled)
+            .or_else(|| layout.listbox.as_ref().map(|l| l.disabled))?
+        {
             return None;
         }
         Some(Occurrence {

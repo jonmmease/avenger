@@ -151,7 +151,7 @@ pub(super) fn functions() -> Vec<Function> {
         }));
     }
     functions.push(text_box());
-    functions.extend([action(false), action(true)]);
+    functions.extend([action(false), action(true), listbox()]);
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -1164,6 +1164,53 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
     })
 }
 
+fn listbox() -> Function {
+    let mut f = Function::scalar(
+        "listbox",
+        "Show a single-select list. Activating a row exposes its token in `keys`.",
+    )
+    .family(Family::Composition)
+    .param(
+        "rows",
+        "Ordered records with token, label, group_label and disabled fields.",
+    );
+    let mut args = vec![any("rows", true)];
+    for (name, ty, doc) in [
+        ("id", Ty::String, "Local source of row activations."),
+        ("selected", Ty::String, "Selected token, or NULL."),
+        ("name", Ty::String, "Accessible list name."),
+        (
+            "value_label",
+            Ty::String,
+            "Description when no row matches.",
+        ),
+        ("empty_label", Ty::String, "Text for an empty list."),
+        ("disabled", Ty::Bool, "Disable all choices."),
+    ] {
+        f = f.param(name, doc);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(name, Accept::Value(ty), false)
+        });
+    }
+    let udf = crate::functions::listbox::udf();
+    f.with_signature(
+        Signature {
+            args,
+            result: Ty::Chart,
+            vars: Vec::new(),
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
 /// Both actions expose a local event source and one keyboard stop.
 fn action(popup: bool) -> Function {
     let (name, doc, first) = if popup {
@@ -1186,6 +1233,14 @@ fn action(popup: bool) -> Function {
     if popup {
         f = f.param("content", "Chart to show while open.");
         args.push(any("content", true));
+        f = f.param(
+            "mode",
+            "Use 'form' for normal children or 'select' with a single listbox.",
+        );
+        args.push(FormArg {
+            named_only: true,
+            ..arg("mode", Accept::Value(Ty::String), false)
+        });
     }
     f = f
         .param("id", "Local name in events.")

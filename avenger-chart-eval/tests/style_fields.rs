@@ -143,8 +143,23 @@ const CONTENT: &[(&str, &[&str])] = &[
             "keys",
             "key_values",
             "partition",
+            "action",
+            "listbox",
         ],
     ),
+    ("Action", &["popup", "disabled", "select_mode"]),
+    (
+        "ListBox",
+        &[
+            "options",
+            "selected",
+            "value_label",
+            "name",
+            "disabled",
+            "empty_label",
+        ],
+    ),
+    ("ListOption", &["token", "label", "group", "disabled"]),
     ("LayoutItem", &["reserve", "classes"]),
     (
         "TextBox",

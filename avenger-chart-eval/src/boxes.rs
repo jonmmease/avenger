@@ -89,7 +89,7 @@ pub(crate) fn labels(
 #[derive(Clone, Debug)]
 pub struct EvaluatedBox {
     pub action: Option<avenger_chart::proto::Action>,
-    pub dropdown: Option<std::sync::Arc<crate::Select>>,
+    pub listbox: Option<std::sync::Arc<crate::Select>>,
     pub path: String,
     pub traversal: usize,
     pub order: usize,
@@ -120,7 +120,7 @@ impl EvaluatedBox {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
-    popup: Option<&crate::dropdown::OpenStyles>,
+    popup: Option<&crate::listbox::OpenStyles>,
     chart: &Chart,
     resolved: &Resolved,
     labels: &Labels,
@@ -148,6 +148,14 @@ pub(crate) fn draw(
             Node::Text(_) => {
                 let label = &labels[path];
                 let mut mark = label.mark.clone();
+                if styles[nodes.nodes[path].plot]
+                    .number(Property::MinWidth)
+                    .is_some()
+                    && r.width + 0.5 < label.size.width
+                {
+                    mark.width = avenger_typst_label::LabelWidth::Max(r.width.max(1.)).into();
+                    mark.ellipsis = true;
+                }
                 mark.x = scalar(r.x + label.anchor * r.width);
                 mark.y = scalar(r.y + r.height * 0.5);
                 marks.push((*id, mark.into()));
@@ -171,9 +179,9 @@ pub(crate) fn draw(
                 partition,
             )
         });
-        let action = target.and_then(|p| p.action);
+        let action = target.and_then(|p| p.action).filter(|a| !a.select_mode);
         let component = component.or_else(|| item.action_owner(&resolved.tree));
-        let show_ring = action.is_some()
+        let show_ring = component.is_some() && scope.is_none()
             || scope.is_some_and(|s| {
                 matches!(
                     s.focus(),
@@ -208,23 +216,65 @@ pub(crate) fn draw(
                 .into(),
             ));
         }
-        let dropdown = target.and_then(|l| l.dropdown.as_ref()).map(|menu| {
-            let owner =
-                avenger_chart::resolve::Occurrence::of(item.components.iter().copied(), partition);
-            let select = crate::Select::new(
+        let listbox = target.and_then(|p| {
+            let content = p.select_list().unwrap_or(p);
+            let menu = content.listbox.as_ref()?;
+            let tree = &resolved.tree;
+            let owner = avenger_chart::resolve::Occurrence {
+                id: tree.nodes[item.target?].identity.given_id()?.to_owned(),
+                panel: avenger_chart::resolve::scope_panel(
+                    item.components.iter().copied(),
+                    partition,
+                ),
+            };
+            let (source, parts) = if p.select_list().is_some() {
+                let id = item
+                    .components
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .chain([content.id.as_str()])
+                    .collect::<Vec<_>>()
+                    .join(".");
+                (
+                    avenger_chart::resolve::Occurrence {
+                        id,
+                        panel: owner.panel.clone(),
+                    },
+                    &nodes.nodes[&format!("{path}.children[1].layout")],
+                )
+            } else {
+                (owner.clone(), &nodes.nodes[path])
+            };
+            let mut select = crate::Select::new(
                 owner,
+                source,
                 menu,
                 rect,
                 styles,
-                nodes.nodes[path].dropdown.as_ref().unwrap(),
+                parts.listbox.as_ref().unwrap(),
                 popup.unwrap(),
             );
-            marks.extend(select.face(false).map(|mark| (*id, mark)));
-            std::sync::Arc::new(select)
+            select.disabled |= p.action.is_some_and(|a| a.disabled);
+            if select.inline {
+                marks.extend(
+                    select
+                        .paint(
+                            rect,
+                            select.initial_scroll(rect[3]),
+                            usize::MAX,
+                            None,
+                            false,
+                        )
+                        .into_iter()
+                        .map(|mark| (*id, mark)),
+                );
+            }
+            Some(std::sync::Arc::new(select))
         });
+        let component = component.filter(|_| !listbox.as_ref().is_some_and(|l| l.disabled));
         boxes.push(EvaluatedBox {
             action,
-            dropdown,
+            listbox,
             path: path.clone(),
             traversal: item.traversal,
             order,
@@ -248,17 +298,6 @@ pub(crate) fn draw(
             delegated: scope.is_some_and(|s| s.focus() == avenger_chart::proto::Focus::Delegated),
             ring,
         });
-    }
-    let disabled: Vec<_> = boxes
-        .iter()
-        .filter_map(|b| b.dropdown.as_ref())
-        .filter(|d| d.disabled)
-        .map(|d| d.owner.clone())
-        .collect();
-    for b in &mut boxes {
-        if b.component.as_ref().is_some_and(|id| disabled.contains(id)) {
-            b.component = None;
-        }
     }
     boxes
 }

@@ -39,7 +39,7 @@ pub(crate) enum GuideNodes {
 /// The style element of a plot or composition, its title and its supporting nodes.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
-    pub(crate) dropdown: Option<Box<crate::dropdown::Parts>>,
+    pub(crate) listbox: Option<Box<crate::listbox::Parts>>,
     pub(crate) plot: NodeId,
     pub(crate) title: Option<NodeId>,
     pub(crate) subtitle: Option<NodeId>,
@@ -536,7 +536,11 @@ fn composition(
         Node::Layout(p) => {
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
-            if p.action.as_ref().is_some_and(|a| a.disabled) {
+            if p.action.as_ref().is_some_and(|a| a.disabled)
+                || p.select_list()
+                    .and_then(|l| l.listbox.as_ref())
+                    .is_some_and(|m| m.disabled || m.options.iter().all(|r| r.disabled))
+            {
                 tree.set_attribute(plot_node, "disabled", "");
             }
             inline::layout(tree, plot_node, p);
@@ -577,11 +581,11 @@ fn composition(
     nodes.insert(
         path.clone(),
         NodeNodes {
-            dropdown: match kind {
+            listbox: match kind {
                 Node::Layout(l) => l
-                    .dropdown
+                    .listbox
                     .as_ref()
-                    .map(|menu| Box::new(crate::dropdown::Parts::build(tree, plot_node, menu))),
+                    .map(|menu| Box::new(crate::listbox::Parts::build(tree, plot_node, menu))),
                 _ => None,
             },
             plot: plot_node,
@@ -623,6 +627,16 @@ fn composition(
                     nodes[&child_path].plot
                 }
             };
+            if index == 1 && matches!(kind,Node::Layout(p) if p.select_list().is_some()) {
+                // Only an explicit select popup lends its trigger to the list.
+                let list = nodes
+                    .get_mut(&child_path)
+                    .unwrap()
+                    .listbox
+                    .as_mut()
+                    .unwrap();
+                list.trigger = plot_node;
+            }
             if let Some(item) = &child.item {
                 inline::item(tree, id, item);
             }

@@ -470,23 +470,26 @@ An `@palette` rule defines a palette, and of two rules with one name, the one wi
 
 `std:base.css` is the base stylesheet. It gives Avenger's default look on a white background with the font Lato, and many of its values, such as the palettes and the ranges of scales, come from Vega-Lite 6, and its `env()` names are `background`, `foreground`, `accent`, and `font-family`. It is in the user-agent origin whichever stylesheet imports it, so the host theme and the author stylesheets win over it, and it reads the `env()` values of the stylesheet that imports it. Its colors that mix the foreground with the background follow `env(background)` in either color scheme, and in the dark color scheme it gives the sphere of a geo plot a dark fill. It counts a plot without a size at 200 pixels each way, and a Cartesian plot that is alone in its chart at a height of 300, 375, or 450 pixels in a host box that is at least 450, 600, or 720 pixels wide, so such a plot is taller in a wider host that leaves its height free. Its import takes no layer. `std:reset.css` sets every property of every node to its inherited or initial value in the layer `avenger.reset`, so a document that imports it removes the normal declarations of the base stylesheet and the host theme. `std:vegalite.css` gives the looks of Vega-Lite 6 that the base stylesheet does not, such as hollow symbols and labels of a discrete x axis that always turn.
 
-## Dropdown fields
+## Lists and dropdown fields
 
 Use the component ID to scope the field, for example `dropdown(&market, region, id => 'market')`.
 The popup keeps the component's ancestry when it draws above the rest of the chart.
 
 ```css
 component#market layout#trigger { width: 220px; padding: 6px 10px; border-radius: 8px; }
-component#market:open layout#trigger { border-color: #155b83; }
-component#market layout#popup { max-height: 180px; padding: 4px; background: white; }
-component#market layout.dropdown-option { padding: 8px; }
-component#market layout.dropdown-option:checked { background: #d9f1ef; }
-component#market layout.dropdown-option:hover { background: #edf4fa; }
-component#market layout.dropdown-option:disabled text-box { color: gray; }
+component#market layout#trigger:open { border-color: #155b83; }
+component#market layout.listbox { max-height: 180px; padding: 4px; background: white; }
+component#market layout.listbox-option { padding: 8px; }
+component#market layout.listbox-option:checked { background: #d9f1ef; }
+component#market layout.listbox-option:hover { background: #edf4fa; }
+component#market layout.listbox-option:disabled text-box { color: gray; }
 ```
 
-Use `text-box#caption` for the title. The field contains `text-box#value`, `text-box#placeholder` or `text-box#empty`.
-Use `text-box.dropdown-group` for section headings and `text-box.dropdown-label` for the rows. The clear row also matches `layout.dropdown-clear`.
-The indicator marks have roles `dropdown-chevron`, `dropdown-check`, `dropdown-cursor` and `dropdown-unavailable`. Set their `stroke`.
-Use `:disabled` for an unavailable field or row, `:open` for the expanded component and `:checked` for the committed option.
+The SQL dropdown puts `text-box#caption` and `text-box#value` inside the trigger.
+For a custom field, give the value text box `min-width: 0` so it can shrink and show an ellipsis when space runs out. This preserves the full value in SQL.
+Use `layout.popup-select` for a select trigger and `layout.listbox` for a floating or inline list.
+Set `height` for inline lists and `max-height` to limit a floating list.
+Use `text-box.listbox-group` for section headings and `text-box.listbox-label` for the rows.
+Set `stroke` on `mark[role=listbox-check]` and `mark[role=listbox-cursor]` for the indicators.
+Use `:disabled` for an unavailable field or row, `:open` for the expanded trigger and `:checked` for the committed option.
 Dynamic rules change paint only. Each option uses the same templates. Positional selectors do not identify individual values.

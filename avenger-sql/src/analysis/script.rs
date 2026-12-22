@@ -2432,6 +2432,9 @@ impl Pass<'_> {
             };
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
+            if let Some((_, at)) = options.excludes.first() {
+                self.error(*at, "`excludes` applies only to components and tools");
+            }
             if options.values.is_some() && matches!(&ty,ParamTy::Value(t) if generic::symbolic(t)) {
                 self.error(
                     parameter.range(),

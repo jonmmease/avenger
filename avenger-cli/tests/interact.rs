@@ -2934,6 +2934,97 @@ fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
 }
 
 #[test]
+fn listbox_cancels_a_press_when_rows_reorder_before_release() {
+    let trace=replay_at(
+        "DECLARE reverse_order BOOL DEFAULT FALSE;
+DECLARE picked STRING DEFAULT 'none';
+SET reverse_order = IF((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT reverse_order, reverse_order);
+SET picked = COALESCE((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.sizes.token), picked);
+FROM one_row
+|> SELECT listbox(ARRAY(
+  FROM UNNEST(['a','b']) AS code
+  |> ORDER BY IF(reverse_order,code,NULL) DESC, code
+  |> SELECT STRUCT(code AS token, code AS label, '' AS group_label, FALSE AS disabled)
+), id=>'sizes') AS chart;",
+        "move 40 18\ndown\nup\nshow variables\nkey Home\nkey Enter\nshow variables",
+        &["--size","320x260"]);
+    let vars = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .collect::<Vec<_>>();
+    assert_eq!(vars[0]["reverse_order"], true);
+    assert_eq!(vars[0]["picked"], "none");
+    assert_eq!(vars[1]["picked"], "b");
+}
+
+#[test]
+fn listbox_activations_work_inline_in_a_form_and_in_select_mode() {
+    let inline = include_str!("../../examples/popups/sizes.av.sql");
+    let trace = replay_at(
+        inline,
+        "key Tab\nmove 32 36\ndown\nkey End\nkey Enter\nup\nshow variables\nclick 32 36\nshow variables",
+        &["--size", "320x240"],
+    );
+    let values = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .map(|v| v["size"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(values, ["xl", "s"], "{trace:?}");
+
+    for (mode, steps, expected) in [
+        (
+            "",
+            "key Enter\nkey End\nkey Enter\nkey Home\nkey Enter\nkey Escape",
+            vec!["popup_open", "activate", "activate", "popup_close"],
+        ),
+        (
+            ", mode => 'select'",
+            "key e\nkey Enter",
+            vec!["popup_open", "activate", "popup_close"],
+        ),
+    ] {
+        let sql = inline
+            .replace("listbox([", "popup(text_box('Pick'), listbox([")
+            .replace(
+                "id => 'sizes'),",
+                &format!("id => 'sizes'), id => 'menu'{mode}),"),
+            );
+        let trace = replay_at(
+            &sql,
+            &format!("key Tab\n{steps}\nshow variables\nshow events"),
+            &["--size", "320x300"],
+        );
+        let value = trace.iter().find_map(|r| r.get("variables")).unwrap();
+        assert_eq!(
+            value["size"],
+            if mode.is_empty() { "s" } else { "xl" },
+            "{trace:?}"
+        );
+        let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
+        let actions = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row["type"].as_str(),
+                    Some("activate" | "popup_open" | "popup_close")
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions
+                .iter()
+                .map(|r| r["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected,
+            "{trace:?}"
+        );
+        let session = &actions[0]["popup_session"];
+        assert!(session.is_string() && actions.iter().all(|row| row["popup_session"] == *session));
+    }
+}
+
+#[test]
 fn dropdown_previews_cancel_and_clicks_over_an_editor_belong_to_the_popup() {
     let trace = replay_at(
         include_str!("../../examples/dropdown/filters.av.sql"),
@@ -3008,6 +3099,42 @@ show variable airport",
         serde_json::json!([4, 1]),
         "{trace:?}"
     );
+}
+
+#[test]
+fn dropdown_long_labels_fit_the_same_trigger_and_empty_lists_skip_focus() {
+    let dir = project();
+    let shot = |name: &str| dir.path().join(name);
+    let sql="IMPORT MODULE avenger.controls.dropdown;
+        DECLARE empty, picked STRING;
+        FROM one_row |> AGGREGATE layout(
+          dropdown(&empty,domain=>ARRAY<STRING>[],id=>'empty'),
+          dropdown(&picked,domain=>['A very long option that cannot possibly fit in one field without truncation'],id=>'field'),
+          flex_direction=>'column',align_items=>'start',gap=>8
+        ) AS chart";
+    let trace = replay_at(
+        sql,
+        &format!(
+            "shot {}\nkey Tab\nkey Enter\nkey Enter\nshow variable picked\nshot {}",
+            shot("before.png").display(),
+            shot("after.png").display()
+        ),
+        &["--size", "380x180"],
+    );
+    let picked = trace
+        .iter()
+        .find_map(|r| r["variables"]["picked"].as_str())
+        .unwrap();
+    assert!(picked.ends_with("truncation"));
+    for file in ["before.png", "after.png"] {
+        let pixels = image::open(shot(file)).unwrap().to_rgb8();
+        assert!(
+            !pixels
+                .enumerate_pixels()
+                .any(|(x, _, p)| x > 200 && p[0] < 245),
+            "{file}"
+        );
+    }
 }
 
 #[test]

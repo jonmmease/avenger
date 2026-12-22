@@ -1188,7 +1188,7 @@ impl ChartEvaluator {
                 .labels(plot, fit, guide.labels[side].0, slot);
             parts.extend(labels.map(|label| (*id, SceneMark::from(label))));
         }
-        let popup = crate::dropdown::open_styles(&self.nodes, &self.tree, &self.cascade, host);
+        let popup = crate::listbox::open_styles(&self.nodes, &self.tree, &self.cascade, host);
         let boxes = crate::boxes::draw(
             popup.as_ref(),
             chart,

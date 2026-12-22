@@ -36,6 +36,7 @@ pub(crate) enum Mode {
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
+    excludes: Vec<(String, TextRange)>,
     pattern: Option<Ty>,
     pub definition: TextRange,
     pub name: String,
@@ -1227,7 +1228,10 @@ impl super::Pass<'_> {
                 }
                 None => None,
             };
+            let options =
+                crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
             params.push(ComponentParam {
+                excludes: options.excludes,
                 pattern,
                 definition: parameter
                     .name()
@@ -1242,6 +1246,17 @@ impl super::Pass<'_> {
                 ty,
                 default,
             });
+        }
+        for param in &params {
+            for (name, range) in &param.excludes {
+                if !params
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case(name) && p.name != param.name)
+                {
+                    self.error(*range, "`excludes` must name another parameter");
+                    valid = false;
+                }
+            }
         }
         if !valid {
             return;
@@ -1864,28 +1879,6 @@ impl super::Pass<'_> {
         Some((component, param))
     }
 
-    /// Match the declaration, independent of the import alias and the instance id.
-    pub(super) fn in_dropdown(&self) -> bool {
-        let Some(def) = self
-            .instance
-            .and_then(|i| self.instances[i].definition.as_ref())
-        else {
-            return false;
-        };
-        Self::is_dropdown(def)
-    }
-
-    fn is_dropdown(def: &Component) -> bool {
-        def.name.eq_ignore_ascii_case("dropdown")
-            && def
-                .body
-                .syntax()
-                .ancestors()
-                .find_map(ast::Module::cast)
-                .and_then(|m| m.module_stmt()?.path()?.names())
-                .is_some_and(|path| path.join(".").eq_ignore_ascii_case("avenger.controls"))
-    }
-
     /// The component or tool of `instance`, which its head finds: one that the script defines
     /// above its defining call, or one of an imported module.
     pub(super) fn instance_component(&self, instance: usize) -> Option<Component> {
@@ -2264,21 +2257,26 @@ impl super::Pass<'_> {
         ) else {
             return Vec::new();
         };
-        if Self::is_dropdown(&component) {
-            let provided = |name: &str| {
-                component
+        for (param, arg) in component.params.iter().zip(&args) {
+            if arg.is_none() {
+                continue;
+            }
+            for (name, _) in &param.excludes {
+                if component
                     .params
                     .iter()
                     .zip(&args)
-                    .any(|(p, v)| p.name == name && v.is_some())
-            };
-            if provided("domain")
-                && ["label", "option_disabled", "group_label"]
-                    .into_iter()
-                    .any(provided)
-            {
-                self.error(call.syntax().text_range(), "Use FROM UNNEST with label, group_label or option_disabled instead of a dropdown domain");
-                return Vec::new();
+                    .any(|(p, v)| p.name.eq_ignore_ascii_case(name) && v.is_some())
+                {
+                    self.error(
+                        call.syntax().text_range(),
+                        format!(
+                            "Arguments `{}` and `{name}` cannot be supplied together",
+                            param.name
+                        ),
+                    );
+                    return Vec::new();
+                }
             }
         }
         // Account for all target markers even if another argument cannot be typed.

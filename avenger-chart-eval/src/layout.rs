@@ -528,7 +528,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
     let mut panels = Vec::new();
     for b in &lowering.resolved.tree.boxes {
         let Node::Layout(p) = b.node else { continue };
-        if !p.action.as_ref().is_some_and(|a| a.popup) {
+        if !p.action.as_ref().is_some_and(|a| a.popup && !a.select_mode) {
             continue;
         }
         let Some(owner) = b.action_owner(&lowering.resolved.tree) else {
@@ -1121,6 +1121,8 @@ impl Lowering<'_> {
                 let size = self.labels[&path].size;
                 // Keep the full advance for max-content. A definite box or
                 // upper bound can be smaller than an unwrapped label.
+                // An explicit min-width lets a flex item shrink its text
+                // while preserving its natural advance for max-content.
                 let style = self.plot_style(&path);
                 let minimum = |natural: f32, size, max| {
                     natural
@@ -1132,7 +1134,14 @@ impl Lowering<'_> {
                         .padding(padding(style))
                         .border(border(style))
                         .id(ids.node(&path))
-                        .min_width(minimum(size.width, Property::Width, Property::MaxWidth))
+                        .min_width(minimum(
+                            style
+                                .number(Property::MinWidth)
+                                .unwrap_or(size.width)
+                                .min(size.width),
+                            Property::Width,
+                            Property::MaxWidth
+                        ))
                         .min_height(minimum(size.height, Property::Height, Property::MaxHeight))
                         .max_content(size),
                     [Direction::Horizontal, Direction::Vertical]
