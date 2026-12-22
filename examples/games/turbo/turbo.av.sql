@@ -79,39 +79,41 @@ CREATE TABLE one_row (id INT64) AS (
     |> SELECT id
 );
 
--- Prebuilt perspective road scanline bands (0 = horizon far, 17 = bottom near).
+-- Prebuilt perspective trapezoid band endpoints (0 = horizon far, 11 = bottom near).
 CREATE TABLE road_slices (
     idx INT64,
-    y FLOAT64,
-    h FLOAT64,
-    p FLOAT64,
-    z_far FLOAT64,
-    road_hw FLOAT64,
-    curb_w FLOAT64,
-    lane_w FLOAT64,
+    y0 FLOAT64,
+    y1 FLOAT64,
+    e0 FLOAT64,
+    e1 FLOAT64,
+    hw0 FLOAT64,
+    hw1 FLOAT64,
+    curb0 FLOAT64,
+    curb1 FLOAT64,
+    lw0 FLOAT64,
+    lw1 FLOAT64,
     depth_d FLOAT64,
 ) AS (
-    FROM UNNEST(generate_array(0, 17)) AS i
+    FROM UNNEST(generate_array(0, 11)) AS i
     |> EXTEND
-        CAST(i AS FLOAT64) / 18.0 AS t0,
-        CAST(i + 1 AS FLOAT64) / 18.0 AS t1,
+        CAST(i AS FLOAT64) / 12.0 AS t0,
+        CAST(i + 1 AS FLOAT64) / 12.0 AS t1,
     |> EXTEND
-        pow(t0, 1.48) AS e0,
-        pow(t1, 1.48) AS e1,
-    |> EXTEND
-        horizon_y + e0 * (field_height - horizon_y) AS y0,
-        horizon_y + e1 * (field_height - horizon_y) AS y1,
-        (e0 + e1) * 0.5 AS p,
+        pow(t0, 1.55) AS e0,
+        pow(t1, 1.55) AS e1,
     |> SELECT
         i AS idx,
-        y0 AS y,
-        (y1 - y0) + 0.9 AS h,
-        p AS p,
-        1.0 / (0.12 + p * 0.88) AS z_far,
-        24.0 + p * 188.0 AS road_hw,
-        3.0 + p * 14.0 AS curb_w,
-        1.2 + p * 4.2 AS lane_w,
-        12.0 / (0.09 + p * 0.91) AS depth_d,
+        horizon_y + e0 * (field_height - horizon_y) AS y0,
+        horizon_y + e1 * (field_height - horizon_y) + 1.0 AS y1,
+        e0 AS e0,
+        e1 AS e1,
+        24.0 + e0 * 188.0 AS hw0,
+        24.0 + e1 * 188.0 AS hw1,
+        3.0 + e0 * 14.0 AS curb0,
+        3.0 + e1 * 14.0 AS curb1,
+        1.0 + e0 * 4.2 AS lw0,
+        1.0 + e1 * 4.2 AS lw1,
+        10.0 / (0.09 + (e0 + e1) * 0.455) AS depth_d,
 );
 
 -- Four distinct atmospheric stage palettes (Daylight, Golden Sunset, Night Synthwave, Dawn).
@@ -799,17 +801,17 @@ BEGIN
             ),
             mark_canvas_rect(
                 x => 0,
-                y => 74.0,
+                y => 102.0,
                 width => field_width,
-                height => horizon_y - 70.0,
+                height => horizon_y - 98.0,
                 fill => value(pal.sky_mid),
                 interactive => FALSE,
             ),
             mark_canvas_rect(
                 x => 0,
-                y => 142.0,
+                y => 152.0,
                 width => field_width,
-                height => horizon_y - 138.0,
+                height => horizon_y - 148.0,
                 fill => value(pal.sky_bot),
                 opacity => 0.72,
                 interactive => FALSE,
@@ -842,61 +844,205 @@ BEGIN
            ) AS mtn_marks
        )
     |> CROSS JOIN (
-        -- Pseudo-3D highway slices: grass shoulders, rumble curbs, asphalt, dashed center lane.
-        FROM road_slices AS s
-        |> CROSS JOIN stage_palettes AS pal
-        |> WHERE pal.idx = mod(game.stage - 1, 4)
+        -- Smooth continuous perspective highway built from tapered PostGIS polygons (zero stair-stepping).
+        FROM (
+            FROM road_slices AS s
+            |> CROSS JOIN stage_palettes AS pal
+            |> WHERE pal.idx = mod(game.stage - 1, 4)
+            |> EXTEND
+                240.0 + road.curve * pow(1.0 - s.e0, 2.0) * 112.0 - player.x * s.e0 * 28.0 AS cx0,
+                240.0 + road.curve * pow(1.0 - s.e1, 2.0) * 112.0 - player.x * s.e1 * 28.0 AS cx1,
+                mod(CAST(floor(s.depth_d + road.dist / 26.0) AS INT64), 2) = 0 AS stripe_a,
+            |> SELECT
+                s.idx AS idx,
+                s.y0 AS y0,
+                s.y1 AS y1,
+                cx0,
+                cx1,
+                s.hw0,
+                s.hw1,
+                s.curb0,
+                s.curb1,
+                s.lw0,
+                s.lw1,
+                stripe_a,
+                pal.grass_a,
+                pal.grass_b,
+                pal.curb_a,
+                pal.curb_b,
+                pal.road_a,
+                pal.road_b,
+                pal.lane,
+        ) AS r
+        |> CROSS JOIN UNNEST([0, 1, 2, 3, 4, 5]) AS part
+        |> WHERE part < 4 OR r.stripe_a
         |> EXTEND
-            240.0 + road.curve * pow(1.0 - s.p, 2.0) * 112.0 - player.x * s.p * 28.0 AS cx,
-            mod(CAST(floor(s.depth_d + road.dist / 26.0) AS INT64), 2) = 0 AS stripe_a,
-        |> AGGREGATE layer(
-            -- Grass shoulder band
-            mark_canvas_rect(
-                x => 0,
-                y => s.y,
-                width => field_width,
-                height => s.h,
-                fill => value(if(stripe_a, pal.grass_a, pal.grass_b)),
-                interactive => FALSE,
-                coord => canvas(view_box => [field_width, field_height]),
-            ),
-            -- Alternating rumble curb band
-            mark_canvas_rect(
-                x => cx - s.road_hw - s.curb_w,
-                y => s.y,
-                width => (s.road_hw + s.curb_w) * 2.0,
-                height => s.h,
-                fill => value(if(stripe_a, pal.curb_a, pal.curb_b)),
-                interactive => FALSE,
-            ),
-            -- Asphalt deck
-            mark_canvas_rect(
-                x => cx - s.road_hw,
-                y => s.y,
-                width => s.road_hw * 2.0,
-                height => s.h,
-                fill => value(if(stripe_a, pal.road_a, pal.road_b)),
-                interactive => FALSE,
-            ),
-            -- Left & right dashed lane dividers
-            mark_canvas_rect(
-                x => cx - s.road_hw * 0.34 - s.lane_w / 2.0,
-                y => s.y,
-                width => s.lane_w,
-                height => s.h,
-                fill => value(pal.lane),
-                opacity => value(if(stripe_a, 0.85, 0.0)),
-                interactive => FALSE,
-            ),
-            mark_canvas_rect(
-                x => cx + s.road_hw * 0.34 - s.lane_w / 2.0,
-                y => s.y,
-                width => s.lane_w,
-                height => s.h,
-                fill => value(pal.lane),
-                opacity => value(if(stripe_a, 0.85, 0.0)),
-                interactive => FALSE,
-            ),
+            CASE part
+                -- 0: Grass band
+                WHEN 0 THEN st_geomfromtext(
+                    concat(
+                        'POLYGON((0 ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(field_width AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(field_width AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', 0 ',
+                        CAST(r.y1 AS STRING),
+                        ', 0 ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+                -- 1: Left rumble curb ribbon (separate from asphalt so zero bleed-through)
+                WHEN 1 THEN st_geomfromtext(
+                    concat(
+                        'POLYGON((',
+                        CAST(r.cx0 - r.hw0 - r.curb0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx0 - r.hw0 + 0.8 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx1 - r.hw1 + 0.8 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx1 - r.hw1 - r.curb1 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx0 - r.hw0 - r.curb0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+                -- 2: Right rumble curb ribbon (separate from asphalt so zero bleed-through)
+                WHEN 2 THEN st_geomfromtext(
+                    concat(
+                        'POLYGON((',
+                        CAST(r.cx0 + r.hw0 - 0.8 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx0 + r.hw0 + r.curb0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx1 + r.hw1 + r.curb1 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx1 + r.hw1 - 0.8 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx0 + r.hw0 - 0.8 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+                -- 3: Tapered smooth asphalt highway deck
+                WHEN 3 THEN st_geomfromtext(
+                    concat(
+                        'POLYGON((',
+                        CAST(r.cx0 - r.hw0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx0 + r.hw0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx1 + r.hw1 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx1 - r.hw1 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx0 - r.hw0 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+                -- 4: Tapered left dashed lane marker
+                WHEN 4 THEN st_geomfromtext(
+                    concat(
+                        'POLYGON((',
+                        CAST(r.cx0 - r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx0 - r.hw0 * 0.34 + r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx1 - r.hw1 * 0.34 + r.lw1 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx1 - r.hw1 * 0.34 - r.lw1 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx0 - r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+                -- 5: Tapered right dashed lane marker
+                ELSE st_geomfromtext(
+                    concat(
+                        'POLYGON((',
+                        CAST(r.cx0 + r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx0 + r.hw0 * 0.34 + r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        ', ',
+                        CAST(r.cx1 + r.hw1 * 0.34 + r.lw1 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx1 + r.hw1 * 0.34 - r.lw1 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y1 AS STRING),
+                        ', ',
+                        CAST(r.cx0 + r.hw0 * 0.34 - r.lw0 * 0.5 AS STRING),
+                        ' ',
+                        CAST(r.y0 AS STRING),
+                        '))',
+                    ),
+                )
+            END AS geom,
+            CASE part
+                WHEN 0 THEN if(r.stripe_a, r.grass_a, r.grass_b)
+                WHEN 1 THEN if(r.stripe_a, r.curb_a, r.curb_b)
+                WHEN 2 THEN if(r.stripe_a, r.curb_a, r.curb_b)
+                WHEN 3 THEN if(r.stripe_a, r.road_a, r.road_b)
+                ELSE r.lane
+            END AS fill,
+        |> ORDER BY part, r.idx
+        |> AGGREGATE mark_canvas_shape(
+            geometry => geom,
+            fill => value(fill),
+            stroke_width => 0.0,
+            interactive => FALSE,
+            coord => canvas(view_box => [field_width, field_height]),
            ) AS road_marks
        )
     |> CROSS JOIN (
