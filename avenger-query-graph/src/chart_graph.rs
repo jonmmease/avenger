@@ -40,12 +40,18 @@ use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
-use avenger_streaming::{producer::Producer, EventQueue};
+use avenger_streaming::{
+    constant_origin_array,
+    declaration::StreamSource,
+    origin_array_from_bytes,
+    producer::{Delivery, Producer, StepOutcome},
+    EventQueue, Provenance,
+};
 use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{
-        array::{AsArray, RecordBatch},
-        compute::{cast, SortOptions},
+        array::{Array, ArrayRef, AsArray, FixedSizeBinaryArray, RecordBatch},
+        compute::{cast, concat_batches, interleave, SortOptions},
         datatypes::{DataType, Field, Schema, SchemaRef},
         ipc::{reader::StreamReader, writer::StreamWriter},
     },
@@ -77,8 +83,9 @@ use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
     graph::{Nodes, QueryGraph, QueryNode},
     proto::{
-        self, ChartFile, ChartGraphFile, OrderFile, ResultFile, ScheduleFile, ScheduledTableFile,
-        SelectionFile, TableFile, ValueFile, VariableFile,
+        self, ChartFile, ChartGraphFile, DagStepFile, InsertFile, OrderFile, ResultFile,
+        ScheduleFile, ScheduledTableFile, SelectionFile, StreamChangesFile, TableFile, ValueFile,
+        VariableFile,
     },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
@@ -94,7 +101,7 @@ pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
-pub const FILE_VERSION: u32 = 0;
+pub const FILE_VERSION: u32 = 1;
 
 /// The bytes of the results that a baked graph's store keeps, and of the largest that it keeps.
 const STORE: StoreConfig = StoreConfig {
@@ -356,6 +363,43 @@ pub struct ChartSchedule {
     pub events: bool,
     pub previous: Option<String>,
     pub new_events: Option<NewEvents>,
+    pub skip_initial_if_empty: bool,
+}
+
+/// An `INSERT [INTO]` statement targeting a writable stream.
+#[derive(Clone, Debug)]
+pub struct ChartInsert {
+    pub statement: usize,
+    pub target: Arc<Producer>,
+    pub plan: LogicalPlan,
+    /// Whether the plan's trailing output column is `__avenger_origin: FixedSizeBinary(16)`.
+    pub has_origin_col: bool,
+    pub period: Period,
+    pub enabled: Option<LogicalPlan>,
+    pub immediate: bool,
+    pub new_events: Option<NewEvents>,
+    pub writer_order: usize,
+    pub skip_initial_if_empty: bool,
+}
+
+/// A `STREAM_CHANGES(expr)` emitter targeting a change stream `(value T)`.
+#[derive(Clone, Debug)]
+pub struct ChartChanges {
+    pub statement: usize,
+    pub target: Arc<Producer>,
+    pub plan: LogicalPlan,
+}
+
+/// One step in the unified topological DAG schedule of a [`ChartGraph`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DagStep {
+    Stream(usize),
+    Insert(usize),
+    FlushStream(usize),
+    Changes(usize),
+    Value(usize),
+    Table(usize),
+    Writer(usize),
 }
 
 /// A script table and its query. `values` counts the values that precede the
@@ -378,7 +422,6 @@ pub struct ChartTable {
     pub period: Period,
     pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
-    pub values: usize,
     pub new_events: Option<NewEvents>,
 }
 
@@ -792,8 +835,24 @@ struct Table {
     first: Option<Vec<RecordBatch>>,
     graph: Option<QueryGraph>,
     schedule: Schedule,
-    values: usize,
     new_events: Option<NewEvents>,
+}
+
+#[derive(Clone)]
+struct Insert {
+    target_stream: usize,
+    graph: Option<QueryGraph>,
+    has_origin_col: bool,
+    schedule: Schedule,
+    new_events: Option<NewEvents>,
+    writer_order: usize,
+}
+
+#[derive(Clone)]
+struct StreamChanges {
+    statement: usize,
+    target_stream: usize,
+    graph: Option<QueryGraph>,
 }
 
 /// The schedule of a statement: the position of the statement among the statements on a
@@ -807,6 +866,7 @@ struct Schedule {
     enabled: Option<usize>,
     immediate: bool,
     events: bool,
+    skip_initial_if_empty: bool,
 }
 
 /// The period of a statement, as [`Period`] is, with the position among the graph's values of
@@ -846,6 +906,7 @@ struct Held {
     restored: HashMap<usize, InputState>,
     timed_sample: HashMap<Of, bool>,
     started: bool,
+    tick_id: i64,
     // A failed evaluation leaves its cursor and change key untouched.
     pending: Option<Pending>,
     log: i64,
@@ -857,6 +918,7 @@ struct Held {
     lengths: HashMap<usize, Duration>,
     values: HashMap<String, ScalarValue>,
     previous: HashMap<String, ScalarValue>,
+    change_values: HashMap<usize, ScalarValue>,
     moved: BTreeSet<usize>,
     ticked: Option<Ticked>,
 }
@@ -980,6 +1042,8 @@ enum Source {
         plans: Vec<LogicalPlan>,
         values: Vec<LogicalPlan>,
         scheduled: Vec<LogicalPlan>,
+        inserts: Vec<LogicalPlan>,
+        changes: Vec<LogicalPlan>,
     },
     /// The graph's own tables `tables`, which its plans `plans` scan in `state`, the plans
     /// `values` of its values, one for each value, or none for a value without a plan, and the
@@ -990,6 +1054,8 @@ enum Source {
         plans: Vec<LogicalPlan>,
         values: Vec<Option<LogicalPlan>>,
         scheduled: Vec<Option<LogicalPlan>>,
+        inserts: Vec<Option<LogicalPlan>>,
+        changes: Vec<Option<LogicalPlan>>,
     },
 }
 
@@ -997,21 +1063,8 @@ enum Source {
 enum Of {
     Value(usize),
     Table(usize),
-}
-
-#[derive(Clone)]
-struct Events {
-    log: EventQueue,
-    producers: Arc<[Arc<Producer>]>,
-}
-
-impl Events {
-    fn new(log: EventQueue) -> Self {
-        Self {
-            log,
-            producers: Arc::default(),
-        }
-    }
+    Insert(usize),
+    Changes(usize),
 }
 
 /// The final binding of a script variable at the point being inspected.
@@ -1045,12 +1098,17 @@ pub struct ChartGraph {
     values: Vec<Value>,
     /// The temporary tables with a schedule, in the order of their statements.
     tables: Vec<Table>,
+    /// All streams (derived, writable, and change streams) in topological order.
+    streams: Vec<Arc<Producer>>,
+    inserts: Vec<Insert>,
+    changes: Vec<StreamChanges>,
+    steps: Vec<DagStep>,
     params: ParamValues,
     source: Source,
     /// The store of the graphs of the plans.
     store: ResultStore,
-    /// The events of a graph that took a log.
-    events: Option<Events>,
+    /// Raw `avenger.events` log, when the graph reads host events.
+    events: Option<EventQueue>,
     /// The values of the statements on a schedule, which the clones share.
     held: Arc<Mutex<Held>>,
     /// Only hosts that inspect live variables keep the bindings of the last successful run.
@@ -1157,7 +1215,7 @@ impl ChartGraph {
         let mut registered = state.clone();
         let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
-        let events = events.cloned().map(Events::new);
+        let events = events.cloned();
         let joined = plans
             .into_iter()
             .map(subqueries_as_joins)
@@ -1185,6 +1243,10 @@ impl ChartGraph {
             empty: Arc::default(),
             values: Vec::new(),
             tables: Vec::new(),
+            streams: Vec::new(),
+            inserts: Vec::new(),
+            changes: Vec::new(),
+            steps: Vec::new(),
             params,
             source: Source::Live {
                 store: store.clone(),
@@ -1192,6 +1254,8 @@ impl ChartGraph {
                 plans: joined,
                 values: Vec::new(),
                 scheduled: Vec::new(),
+                inserts: Vec::new(),
+                changes: Vec::new(),
             },
             store: store.clone(),
             events,
@@ -1248,7 +1312,7 @@ impl ChartGraph {
                 .schedule
                 .as_ref()
                 .and_then(|schedule| schedule.new_events.as_ref());
-            if reads.is_some() && self.events.is_none() {
+            if reads.is_some_and(|r| r.source.is_none()) && self.events.is_none() {
                 return plan_err!(
                     "the value of `{}` reads the events since its last tick, and the graph has no log of events",
                     value.name
@@ -1281,6 +1345,7 @@ impl ChartGraph {
                     enabled,
                     immediate: of.immediate,
                     events: of.events,
+                    skip_initial_if_empty: of.skip_initial_if_empty,
                 });
                 first = Some(of.first);
                 previous = of.previous;
@@ -1349,19 +1414,7 @@ impl ChartGraph {
         else {
             return plan_err!("a baked graph holds its tables, and takes no others");
         };
-        // The values that a caller gave the graph, before which the tables stand.
-        let given = (self.values.iter())
-            .filter(|value| value.auxiliary.is_none())
-            .count();
         for table in tables {
-            let after = self.tables.last().map_or(0, |before| before.values);
-            if table.values > given || table.values < after {
-                return plan_err!(
-                    "the table `{}` stands after {} values, which the graph does not hold in the order of its tables",
-                    table.name,
-                    table.values
-                );
-            }
             if table.period == Period::Input && (table.enabled.is_some() || table.immediate) {
                 return plan_err!("invalid input schedule for table `{}`", table.name);
             }
@@ -1373,7 +1426,12 @@ impl ChartGraph {
                     table.name
                 );
             }
-            if table.new_events.is_some() && self.events.is_none() {
+            if table
+                .new_events
+                .as_ref()
+                .is_some_and(|r| r.source.is_none())
+                && self.events.is_none()
+            {
                 return plan_err!(
                     "the table `{}` reads the events since its last tick, and the graph has no log of events",
                     table.name
@@ -1429,8 +1487,8 @@ impl ChartGraph {
                     enabled,
                     immediate: table.immediate,
                     events: false,
+                    skip_initial_if_empty: false,
                 },
-                values: table.values,
                 new_events: table.new_events,
             });
             plans.push(plan);
@@ -1439,11 +1497,269 @@ impl ChartGraph {
         Ok(self)
     }
 
+    /// Register explicit streams (writable, change, or derived) so they participate in
+    /// serialization, reload sequence preservation, and DAG execution even without a direct reader.
+    pub fn with_streams(mut self, streams: Vec<Arc<Producer>>) -> Self {
+        for source in streams {
+            source.register(&mut self.streams);
+        }
+        self.rebuild_default_steps();
+        self
+    }
+
+    /// Add `INSERT [INTO]` statements targeting writable streams.
+    pub fn with_inserts(mut self, inserts: Vec<ChartInsert>) -> Result<Self> {
+        if inserts.is_empty() {
+            return Ok(self);
+        }
+        self.name_params()?;
+        let mut targets = Vec::with_capacity(inserts.len());
+        for ins in &inserts {
+            if ins.target.source() != StreamSource::Writable {
+                return plan_err!(
+                    "INSERT INTO targets non-writable stream `{}`",
+                    ins.target.spec.name
+                );
+            }
+            if ins.new_events.as_ref().is_some_and(|r| r.source.is_none()) && self.events.is_none()
+            {
+                return plan_err!(
+                    "INSERT INTO `{}` reads avenger.events, and the graph has no log of events",
+                    ins.target.spec.name
+                );
+            }
+            ins.target.register(&mut self.streams);
+            let idx = self
+                .streams
+                .iter()
+                .position(|s| Arc::ptr_eq(s, &ins.target))
+                .expect("registered stream");
+            targets.push(idx);
+        }
+        let Source::Live {
+            store,
+            state,
+            values: options,
+            inserts: insert_plans,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("a baked graph holds its inserts, and takes no others");
+        };
+        for (ins, target_stream) in inserts.into_iter().zip(targets) {
+            if ins.period == Period::OnChange {
+                return plan_err!("INSERT INTO does not support OnChange period");
+            }
+            if ins.period == Period::Input && (ins.enabled.is_some() || ins.immediate) {
+                return plan_err!(
+                    "invalid input schedule for INSERT INTO `{}`",
+                    ins.target.spec.name
+                );
+            }
+            let (graph, plan) = compiled(store, state, ins.plan)?;
+            let mut option = |option: &'static str, plan: LogicalPlan| -> Result<usize> {
+                let position = self.values.len();
+                let (graph, plan) = compiled(store, state, plan)?;
+                self.values.push(Value {
+                    name: ins.target.spec.name.clone(),
+                    placeholder: format!("__{option}_{}", ins.statement),
+                    first: None,
+                    graph: Some(graph),
+                    schedule: None,
+                    previous: None,
+                    new_events: None,
+                    auxiliary: Some(Auxiliary::Schedule(option)),
+                });
+                options.push(plan);
+                Ok(position)
+            };
+            let every = match ins.period {
+                Period::OnChange => unreachable!(),
+                Period::Millis(millis) => Every::Millis(millis),
+                Period::Frame => Every::Frame,
+                Period::Input => Every::Input,
+                Period::Plan(plan) => Every::Value(option("every", plan)?),
+            };
+            let enabled = ins
+                .enabled
+                .map(|plan| option("enabled", plan))
+                .transpose()?;
+            self.inserts.push(Insert {
+                target_stream,
+                graph: Some(graph),
+                has_origin_col: ins.has_origin_col,
+                schedule: Schedule {
+                    statement: ins.statement,
+                    every,
+                    enabled,
+                    immediate: ins.immediate,
+                    events: false,
+                    skip_initial_if_empty: ins.skip_initial_if_empty,
+                },
+                new_events: ins.new_events,
+                writer_order: ins.writer_order,
+            });
+            insert_plans.push(plan);
+        }
+        self.bind_streams();
+        Ok(self)
+    }
+
+    /// Add `STREAM_CHANGES(expr)` emitters targeting change streams.
+    pub fn with_changes(mut self, changes: Vec<ChartChanges>) -> Result<Self> {
+        if changes.is_empty() {
+            return Ok(self);
+        }
+        self.name_params()?;
+        let mut targets = Vec::with_capacity(changes.len());
+        for ch in &changes {
+            if ch.target.source() != StreamSource::Changes {
+                return plan_err!(
+                    "STREAM_CHANGES targets non-change stream `{}`",
+                    ch.target.spec.name
+                );
+            }
+            ch.target.register(&mut self.streams);
+            let idx = self
+                .streams
+                .iter()
+                .position(|s| Arc::ptr_eq(s, &ch.target))
+                .expect("registered stream");
+            targets.push(idx);
+        }
+        let Source::Live {
+            store,
+            state,
+            changes: change_plans,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("a baked graph holds its change emitters, and takes no others");
+        };
+        for (ch, target_stream) in changes.into_iter().zip(targets) {
+            let (graph, plan) = compiled(store, state, ch.plan)?;
+            self.changes.push(StreamChanges {
+                statement: ch.statement,
+                target_stream,
+                graph: Some(graph),
+            });
+            change_plans.push(plan);
+        }
+        self.bind_streams();
+        Ok(self)
+    }
+
+    /// Supply an explicit topological DAG execution schedule across streams, inserts,
+    /// writable stream flushes, `STREAM_CHANGES` emitters, values, tables, and writers.
+    pub fn with_dag_steps(mut self, steps: Vec<DagStep>) -> Result<Self> {
+        self.validate_steps(&steps)?;
+        self.steps = steps;
+        Ok(self)
+    }
+
+    fn validate_steps(&self, steps: &[DagStep]) -> Result<()> {
+        let mut seen = std::collections::HashSet::with_capacity(steps.len());
+        let mut writers_seen = 0usize;
+        for &step in steps {
+            if !seen.insert(step) {
+                return Err(invalid("duplicate DAG step"));
+            }
+            match step {
+                DagStep::Stream(i) => {
+                    let Some(s) = self.streams.get(i) else {
+                        return Err(invalid(format!("DAG step stream index {i} out of bounds")));
+                    };
+                    if s.source() != StreamSource::Derived {
+                        return Err(invalid("DAG stream step targets non-derived stream"));
+                    }
+                }
+                DagStep::FlushStream(i) => {
+                    let Some(s) = self.streams.get(i) else {
+                        return Err(invalid(format!("DAG step stream index {i} out of bounds")));
+                    };
+                    if s.source() != StreamSource::Writable {
+                        return Err(invalid("DAG flush step targets non-writable stream"));
+                    }
+                }
+                DagStep::Insert(i) if i >= self.inserts.len() => {
+                    return Err(invalid(format!("DAG step insert index {i} out of bounds")));
+                }
+                DagStep::Changes(i) if i >= self.changes.len() => {
+                    return Err(invalid(format!("DAG step changes index {i} out of bounds")));
+                }
+                DagStep::Value(i) => {
+                    let Some(v) = self.values.get(i) else {
+                        return Err(invalid(format!("DAG step value index {i} out of bounds")));
+                    };
+                    if v.auxiliary.is_some() {
+                        return Err(invalid("DAG value step targets auxiliary value"));
+                    }
+                }
+                DagStep::Table(i) if i >= self.tables.len() => {
+                    return Err(invalid(format!("DAG step table index {i} out of bounds")));
+                }
+                DagStep::Writer(i) => {
+                    if i >= self.writers.len() {
+                        return Err(invalid(format!("DAG step writer index {i} out of bounds")));
+                    }
+                    writers_seen += 1;
+                }
+                _ => {}
+            }
+        }
+        if writers_seen != self.writers.len() {
+            return Err(invalid("DAG steps omit a selection writer"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn rebuild_default_steps(&mut self) {
+        let mut steps = Vec::new();
+        for (i, stream) in self.streams.iter().enumerate() {
+            if stream.source() == StreamSource::Derived {
+                steps.push(DagStep::Stream(i));
+            }
+        }
+        let mut flushed = BTreeSet::new();
+        for (i, ins) in self.inserts.iter().enumerate() {
+            steps.push(DagStep::Insert(i));
+            flushed.insert(ins.target_stream);
+        }
+        for s in flushed {
+            steps.push(DagStep::FlushStream(s));
+        }
+        let mut position = 0;
+        while let Some(value) = self.values.get(position) {
+            if value.auxiliary.is_some() {
+                position += 1;
+                continue;
+            }
+            steps.push(DagStep::Value(position));
+            if let Some(schedule) = value.schedule {
+                let same = |other: &&Value| other.schedule == Some(schedule);
+                position += self.values[position..].iter().take_while(same).count();
+            } else {
+                position += 1;
+            }
+        }
+        for i in 0..self.tables.len() {
+            steps.push(DagStep::Table(i));
+        }
+        for i in 0..self.writers.len() {
+            steps.push(DagStep::Writer(i));
+        }
+        for i in 0..self.changes.len() {
+            steps.push(DagStep::Changes(i));
+        }
+        self.steps = steps;
+    }
+
     fn readers(&self) -> impl Iterator<Item = &NewEvents> {
         self.values
             .iter()
             .filter_map(|v| v.new_events.as_ref())
             .chain(self.tables.iter().filter_map(|t| t.new_events.as_ref()))
+            .chain(self.inserts.iter().filter_map(|i| i.new_events.as_ref()))
     }
 
     /// One binding per statement. A tuple can share the same binding.
@@ -1457,20 +1773,24 @@ impl ChartGraph {
         found
     }
 
-    /// The dependency order changes only when the graph acquires readers.
+    /// The dependency order changes only when the graph acquires readers or streams.
     /// Share it across all subsequent deliveries, draws and reloads.
     fn bind_streams(&mut self) {
-        let mut order = vec![];
+        let mut order = std::mem::take(&mut self.streams);
         for source in self.readers().filter_map(|reader| reader.source.as_ref()) {
             source.register(&mut order);
         }
-        if let Some(events) = &mut self.events {
-            events.producers = order.into();
-        }
+        self.streams = order;
+        self.rebuild_default_steps();
     }
 
     fn producers(&self) -> &[Arc<Producer>] {
-        self.events.as_ref().map_or(&[], |events| &events.producers)
+        &self.streams
+    }
+
+    /// Look up the index of a registered stream by `Arc::ptr_eq`.
+    pub fn stream_index(&self, producer: &Arc<Producer>) -> Option<usize> {
+        self.streams.iter().position(|s| Arc::ptr_eq(s, producer))
     }
 
     /// Root failures persist for the lifetime of the session. Descendants
@@ -1496,15 +1816,30 @@ impl ChartGraph {
             .collect()
     }
 
-    /// Whether this document has a reader of raw or derived events.
+    /// Whether this document has a reader of raw or derived events, or any stream.
     pub fn reads_events(&self) -> bool {
         self.readers().next().is_some()
     }
-    async fn append(&self, frames: Vec<RecordBatch>) -> Result<bool> {
-        let Some(events) = &self.events else {
+
+    /// Whether any reader or derived stream consumes raw `avenger.events`.
+    fn reads_raw_events(&self) -> bool {
+        self.readers().any(|r| r.source.is_none())
+            || self
+                .streams
+                .iter()
+                .any(|s| s.source() == StreamSource::Derived && s.inputs().is_empty())
+    }
+
+    /// Append raw host event frames to `events`, stamping `(tick_id, host_seq)`.
+    /// Returns the accepted numbered frames and any frame-rejection error.
+    fn append_raw_frames(
+        &self,
+        frames: Vec<RecordBatch>,
+        tick_id: i64,
+    ) -> Result<(Vec<RecordBatch>, Option<DataFusionError>)> {
+        let Some(log) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        let producers = &events.producers;
         let mut accepted = vec![];
         let mut refused = None;
         for mut frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
@@ -1515,15 +1850,13 @@ impl ChartGraph {
                     .schema_metadata_mut()
                     .remove(avenger_chart::events::EDIT_REVISION);
             }
-            match events.log.append_numbered(frame) {
-                Ok(rows) => {
+            match log.append_host_events(frame, tick_id) {
+                Ok((rows, _)) => {
                     if revision != 0 {
                         let mut held = self.held();
                         held.edit_revision = held.edit_revision.max(revision);
                     }
-                    if !producers.is_empty() {
-                        accepted.push(rows);
-                    }
+                    accepted.push(rows);
                 }
                 Err(error) => {
                     refused = Some(error);
@@ -1531,19 +1864,10 @@ impl ChartGraph {
                 }
             }
         }
-        // A bad frame cannot undo an earlier append. Install any faults in
-        // the accepted prefix before the model or a later clock can run.
-        let faulted = avenger_streaming::producer::deliver(producers, &accepted).await?;
-        if faulted {
-            self.block_dependents();
-        }
-        if self.has_writers() {
+        if self.has_writers() && !accepted.is_empty() {
             self.invalidate();
         }
-        match refused {
-            Some(error) => Err(error),
-            None => Ok(faulted),
-        }
+        Ok((accepted, refused))
     }
 
     /// Whether the graph is baked, so its plans read no source and it encodes.
@@ -1552,7 +1876,7 @@ impl ChartGraph {
     }
 
     /// The ids of the placeholders that a run binds: those of the variables, of the values,
-    /// and of the values that the variables with a schedule held when the latest tick began.
+    /// of the previous snapshots, and of any `INSERT INTO` tick-origin fallback placeholders.
     fn bound(&self) -> BTreeSet<String> {
         (self.variables.iter().map(|variable| &variable.placeholder))
             .chain(self.values.iter().map(|value| &value.placeholder))
@@ -1589,11 +1913,17 @@ impl ChartGraph {
         if self.is_baked() {
             return Ok(self.clone());
         }
-        if !self.reads_events() && self.tables.is_empty() && !self.immediate_writes() {
+        if !self.reads_events()
+            && self.tables.is_empty()
+            && self.inserts.is_empty()
+            && self.changes.is_empty()
+            && self.streams.is_empty()
+            && !self.immediate_writes()
+        {
             return self.bake_live(session, None).await;
         }
         let image = self.fresh()?;
-        let log = image.events.as_ref().map(|e| e.log.clone());
+        let log = image.events.clone();
         image.bake_live(session, log).await
     }
 
@@ -1615,6 +1945,8 @@ impl ChartGraph {
             plans,
             values,
             scheduled,
+            inserts: insert_plans,
+            changes: change_plans,
         } = &self.source
         else {
             return plan_err!("a fresh live graph requires live plans");
@@ -1624,18 +1956,29 @@ impl ChartGraph {
         let log = self
             .events
             .as_ref()
-            .filter(|_| !read.is_empty())
-            .map(|events| EventQueue::new(events.log.input_schema()))
+            .filter(|_| self.reads_raw_events())
+            .map(|log| EventQueue::new(log.input_schema()))
             .transpose()?;
         let mut producers = avenger_streaming::producer::Producers::default();
+        let mut fresh_streams = Vec::with_capacity(self.streams.len());
+        for old in &self.streams {
+            fresh_streams.push(producers.resolve(&old.spec)?);
+        }
         let mut new_events = Vec::with_capacity(read.len());
         for old in &read {
-            let Some(log) = &log else {
-                return internal_err!("a statement reads the events of a graph without a log");
-            };
             let new = match &old.source {
-                Some(source) => NewEvents::derived(producers.resolve(&source.spec)?)?,
-                None => NewEvents::new(log)?,
+                Some(source) => NewEvents::derived_with_origin(
+                    producers.resolve(&source.spec)?,
+                    old.with_origin(),
+                )?,
+                None => {
+                    let Some(log) = &log else {
+                        return internal_err!(
+                            "a statement reads the events of a graph without a log"
+                        );
+                    };
+                    NewEvents::new_with_origin(log, old.with_origin())?
+                }
             };
             swaps.push((old.table(), new.table()));
             new_events.push(new);
@@ -1682,6 +2025,7 @@ impl ChartGraph {
                         events: schedule.events,
                         previous: value.previous.clone(),
                         new_events: renewed(&value.new_events),
+                        skip_initial_if_empty: schedule.skip_initial_if_empty,
                     }),
                     (Some(_), None) => {
                         return internal_err!(
@@ -1709,18 +2053,51 @@ impl ChartGraph {
                     period: period(table.schedule.every)?,
                     enabled: enabled(table.schedule.enabled)?,
                     immediate: table.schedule.immediate,
-                    values: table.values,
                     new_events: renewed(&table.new_events),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let chart_inserts = (self.inserts.iter().zip(insert_plans))
+            .map(|(ins, plan)| {
+                Ok(ChartInsert {
+                    statement: ins.schedule.statement,
+                    target: fresh_streams[ins.target_stream].clone(),
+                    plan: over(plan)?,
+                    has_origin_col: ins.has_origin_col,
+                    period: period(ins.schedule.every)?,
+                    enabled: enabled(ins.schedule.enabled)?,
+                    immediate: ins.schedule.immediate,
+                    new_events: renewed(&ins.new_events),
+                    writer_order: ins.writer_order,
+                    skip_initial_if_empty: ins.schedule.skip_initial_if_empty,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let chart_changes = (self.changes.iter().zip(change_plans))
+            .map(|(ch, plan)| {
+                Ok(ChartChanges {
+                    statement: ch.statement,
+                    target: fresh_streams[ch.target_stream].clone(),
+                    plan: over(plan)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         let (params, selections) = (self.params.clone(), self.selections.clone());
         let mut graph = Self::new(store, state, plans, params, selections, log.as_ref())?;
+        if !fresh_streams.is_empty() {
+            graph = graph.with_streams(fresh_streams);
+        }
         if !self.variables.is_empty() || !chart_values.is_empty() {
             graph = graph.with_variables(self.variables.clone(), chart_values)?;
         }
         if !tables.is_empty() {
             graph = graph.with_tables(tables)?;
+        }
+        if !chart_inserts.is_empty() {
+            graph = graph.with_inserts(chart_inserts)?;
+        }
+        if !chart_changes.is_empty() {
+            graph = graph.with_changes(chart_changes)?;
         }
         let writers = self
             .writers
@@ -1733,12 +2110,12 @@ impl ChartGraph {
                         .iter()
                         .map(over)
                         .collect::<Result<_>>()?,
-                    values_before: writer.values_before,
-                    tables_before: writer.tables_before,
                 })
             })
             .collect::<Result<_>>()?;
-        Ok((graph.with_writers(writers, FirstDraw::default())?, swaps))
+        graph = graph.with_writers(writers, FirstDraw::default())?;
+        graph = graph.with_dag_steps(self.steps.clone())?;
+        Ok((graph, swaps))
     }
 
     /// The tables that the graph holds between the ticks of its statements on a schedule, as
@@ -1765,6 +2142,8 @@ impl ChartGraph {
             plans,
             values,
             scheduled,
+            inserts: insert_plans,
+            changes: change_plans,
         } = &self.source
         else {
             return internal_err!("the bake of a graph that is not live");
@@ -1785,8 +2164,9 @@ impl ChartGraph {
                 .map(|t| t.rows.previous()),
         );
         let mut live_tables = Vec::new();
-        let mut writers = self.writers.clone();
+        let writers = self.writers.clone();
         let mut live_plans = Vec::new();
+        let mut table_remap = vec![None; self.tables.len()];
         for (index, (table, plan)) in self.tables.iter().zip(scheduled).enumerate() {
             let dynamic = table.schedule.every != Every::OnChange
                 || table.graph.as_ref().is_some_and(|graph| {
@@ -1798,22 +2178,21 @@ impl ChartGraph {
                             })
                     })
                 });
-            for (writer, original) in writers.iter_mut().zip(&self.writers) {
-                if original.tables_before == index {
-                    writer.tables_before = live_tables.len();
-                }
-            }
             if dynamic {
+                table_remap[index] = Some(live_tables.len());
                 moving.push(table.rows.now());
                 live_tables.push(table.clone());
                 live_plans.push(plan.clone());
             }
         }
-        for (writer, original) in writers.iter_mut().zip(&self.writers) {
-            if original.tables_before == self.tables.len() {
-                writer.tables_before = live_tables.len();
-            }
-        }
+        let baked_steps = self
+            .steps
+            .iter()
+            .filter_map(|&step| match step {
+                DagStep::Table(idx) => table_remap[idx].map(DagStep::Table),
+                other => Some(other),
+            })
+            .collect::<Vec<_>>();
         let scheduled = &live_plans;
         // The first state: empty selections, the first value of each variable, the value of
         // each statement on a schedule before its first run, and the values that the document
@@ -1825,7 +2204,9 @@ impl ChartGraph {
             self.start(&none, &first, Some(Duration::ZERO)).await?;
             self.inputs(&none, &first).await?.0
         } else {
-            self.walk(&none, &first, Pass::First, &mut done).await?
+            let mut delivery = Delivery::default();
+            self.walk(&none, &first, Pass::First, &mut done, &mut delivery, 0)
+                .await?
         };
         for table in &mut live_tables {
             if table.schedule.every == Every::OnChange {
@@ -1833,9 +2214,16 @@ impl ChartGraph {
             }
         }
         let params = &inputs.params;
-        let all: Vec<LogicalPlan> = (plans.iter().chain(values).chain(scheduled))
+        let all: Vec<LogicalPlan> = plans
+            .iter()
+            .chain(values)
+            .chain(scheduled)
+            .chain(insert_plans)
+            .chain(change_plans)
             .cloned()
             .collect();
+        let inserts_start = plans.len() + values.len() + scheduled.len();
+        let changes_start = inserts_start + insert_plans.len();
         let cut = store.compile_cut_scans(state, all)?;
         let inner = &cut.inner;
         let selections = &self.selections;
@@ -1844,7 +2232,7 @@ impl ChartGraph {
         let fields = fields(selections);
         // A node follows when a run can give it other rows: it reads a selection, a variable or
         // a value that a run binds, or the events or the rows of a table with a schedule, whose
-        // scan is a node that follows too. The plan of a value or of a table with a schedule
+        // scan is a node that follows too. The plan of a value, table, insert, or change emitter
         // follows its ticks, and so does the plan of an option of a schedule.
         let mut follows: Vec<bool> = (nodes.nodes.iter())
             .map(|node| {
@@ -1865,8 +2253,14 @@ impl ChartGraph {
         for position in 0..scheduled.len() {
             follows[nodes.tops[plans.len() + values.len() + position]] = true;
         }
-        // Writer plans travel even if their guard is initially false. Retain
-        // every expression below them and snapshot only the fixed source scans.
+        for position in 0..insert_plans.len() {
+            follows[nodes.tops[inserts_start + position]] = true;
+        }
+        for position in 0..change_plans.len() {
+            follows[nodes.tops[changes_start + position]] = true;
+        }
+        // Writer, insert, and change-emitter plans travel lazily. Retain every
+        // expression below them and snapshot only the fixed source scans.
         let first_writer = writers.first().map_or(values.len(), |w| w.first_input);
         let lazy = if initialize {
             // The disposable graph already executed the schedules. Do not
@@ -1875,8 +2269,12 @@ impl ChartGraph {
         } else {
             plans.len() + first_writer..plans.len() + values.len()
         };
+        let extra_lazy = inserts_start..nodes.tops.len();
         let mut deferred = vec![false; count];
         for &top in &nodes.tops[lazy.clone()] {
+            deferred[top] = true;
+        }
+        for &top in &nodes.tops[extra_lazy.clone()] {
             deferred[top] = true;
         }
         for i in (0..count).rev() {
@@ -1987,7 +2385,17 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra, lazy.clone(), None).await?;
+        // Skip evaluating lazy writer/insert/change tops during resolve.
+        let resolve_skip = if initialize {
+            plans.len()..nodes.tops.len()
+        } else if !extra_lazy.is_empty() && lazy.is_empty() {
+            extra_lazy.clone()
+        } else if !extra_lazy.is_empty() && lazy.end == inserts_start {
+            lazy.start..nodes.tops.len()
+        } else {
+            lazy.clone()
+        };
+        let resolved = resolve(&cut, &inputs, &extra, resolve_skip, None).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2000,10 +2408,12 @@ impl ChartGraph {
         let mut baked = Vec::new();
         let mut baked_values = Vec::with_capacity(values.len());
         let mut baked_scheduled = Vec::with_capacity(scheduled.len());
+        let mut baked_inserts = Vec::with_capacity(insert_plans.len());
+        let mut baked_changes = Vec::with_capacity(change_plans.len());
         let mut firsts = Vec::with_capacity(values.len());
         for (position, top) in nodes.tops.iter().enumerate() {
             let node = &nodes.nodes[*top];
-            if lazy.contains(&position) {
+            if lazy.contains(&position) || extra_lazy.contains(&position) {
                 let plan = with_params(bake.assemble(*top, &mut tables)?, constant(node), params)?;
                 if position < plans.len() + values.len() {
                     // The disposable first pass already computed ordinary
@@ -2018,8 +2428,12 @@ impl ChartGraph {
                         None => ScalarValue::try_from(plan.schema().field(0).data_type())?,
                     });
                     baked_values.push(Some(plan));
-                } else {
+                } else if position < inserts_start {
                     baked_scheduled.push(Some(plan));
+                } else if position < changes_start {
+                    baked_inserts.push(Some(plan));
+                } else {
+                    baked_changes.push(Some(plan));
                 }
                 continue;
             }
@@ -2049,8 +2463,12 @@ impl ChartGraph {
                 let batches = first.project(&columns, schema.clone())?;
                 firsts.push(first_value(&batches, &schema)?);
                 baked_values.push(plan);
-            } else {
+            } else if position < inserts_start {
                 baked_scheduled.push(plan);
+            } else if position < changes_start {
+                baked_inserts.push(plan);
+            } else {
+                baked_changes.push(plan);
             }
         }
         let mut values: Vec<_> = (self.values.iter().zip(firsts))
@@ -2064,6 +2482,9 @@ impl ChartGraph {
                 ..value.clone()
             })
             .collect();
+        let mut live_streams = self.streams.clone();
+        let mut live_inserts = self.inserts.clone();
+        let mut live_changes = self.changes.clone();
         // Keep the picture but open on cold providers. The live and decoded
         // cases start from the same DECLARE values and empty event sources.
         let mut log = log;
@@ -2073,6 +2494,8 @@ impl ChartGraph {
                 .iter_mut()
                 .chain(baked_values.iter_mut().flatten())
                 .chain(baked_scheduled.iter_mut().flatten())
+                .chain(baked_inserts.iter_mut().flatten())
+                .chain(baked_changes.iter_mut().flatten())
             {
                 *plan = scans_replaced(plan.clone(), &swaps)?;
             }
@@ -2091,7 +2514,12 @@ impl ChartGraph {
                     t.first = Some(Vec::new());
                 }
             }
-            log = cold.events.map(|e| e.log);
+            live_streams = cold.streams;
+            for (ins, initial) in live_inserts.iter_mut().zip(cold.inserts) {
+                ins.new_events = initial.new_events;
+            }
+            live_changes = cold.changes;
+            log = cold.events;
         }
         Self::baked(
             session,
@@ -2104,6 +2532,12 @@ impl ChartGraph {
             baked_values,
             live_tables,
             baked_scheduled,
+            live_streams,
+            live_inserts,
+            baked_inserts,
+            live_changes,
+            baked_changes,
+            baked_steps,
             writers,
             log,
         )
@@ -2126,6 +2560,12 @@ impl ChartGraph {
         value_plans: Vec<Option<LogicalPlan>>,
         mut scheduled: Vec<Table>,
         scheduled_plans: Vec<Option<LogicalPlan>>,
+        streams: Vec<Arc<Producer>>,
+        mut inserts: Vec<Insert>,
+        insert_plans: Vec<Option<LogicalPlan>>,
+        mut changes: Vec<StreamChanges>,
+        change_plans: Vec<Option<LogicalPlan>>,
+        steps: Vec<DagStep>,
         writers: Vec<Writer>,
         log: Option<EventQueue>,
     ) -> Result<Self> {
@@ -2133,7 +2573,6 @@ impl ChartGraph {
         let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
         let store = ResultStore::new(STORE);
-        let events = log.map(Events::new);
         for index in 0..plans.len() {
             if !charts.iter().any(|chart| chart.plan == Some(index)) {
                 return internal_err!("the plan {index} of a baked graph is of no chart");
@@ -2151,6 +2590,12 @@ impl ChartGraph {
         for (table, plan) in scheduled.iter_mut().zip(&scheduled_plans) {
             table.graph = plan.as_ref().map(compile).transpose()?;
         }
+        for (ins, plan) in inserts.iter_mut().zip(&insert_plans) {
+            ins.graph = plan.as_ref().map(compile).transpose()?;
+        }
+        for (ch, plan) in changes.iter_mut().zip(&change_plans) {
+            ch.graph = plan.as_ref().map(compile).transpose()?;
+        }
         let mut graph = ChartGraph {
             wasm_owner,
             graph,
@@ -2161,6 +2606,10 @@ impl ChartGraph {
             tuples: Arc::new(tuples::compile(&values, &store, state)?),
             values,
             tables: scheduled,
+            streams,
+            inserts,
+            changes,
+            steps: Vec::new(),
             params: ParamValues::Map(HashMap::new()),
             source: Source::Baked {
                 state: state.clone(),
@@ -2168,6 +2617,8 @@ impl ChartGraph {
                 plans,
                 values: value_plans,
                 scheduled: scheduled_plans,
+                inserts: insert_plans,
+                changes: change_plans,
             },
             store,
             events: None,
@@ -2176,13 +2627,15 @@ impl ChartGraph {
             serial: Arc::default(),
             inspection: None,
         };
-        // The log stays for the statements that read the events since their last tick.
+        // The log stays for the statements that read raw host events.
         graph.writers = writers;
         for writer in &mut graph.writers {
             writer.reset_inputs();
         }
-        graph.events = events.filter(|_| graph.reads_events());
+        graph.events = log.filter(|_| graph.reads_raw_events());
         graph.bind_streams();
+        graph.validate_steps(&steps)?;
+        graph.steps = steps;
         graph.seed()?;
         Ok(graph)
     }
@@ -2198,6 +2651,8 @@ impl ChartGraph {
             plans,
             values,
             scheduled,
+            inserts,
+            changes,
             ..
         } = &mut self.source
         else {
@@ -2207,7 +2662,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(values.iter().flatten())
-                .chain(scheduled.iter().flatten()),
+                .chain(scheduled.iter().flatten())
+                .chain(inserts.iter().flatten())
+                .chain(changes.iter().flatten()),
         )?;
         if !modules.is_empty() {
             crate::javascript::install(state, modules.clone(), None, policy)?;
@@ -2226,6 +2683,8 @@ impl ChartGraph {
             plans,
             values,
             scheduled,
+            inserts,
+            changes,
             ..
         } = &mut self.source
         else {
@@ -2235,7 +2694,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(values.iter().flatten())
-                .chain(scheduled.iter().flatten()),
+                .chain(scheduled.iter().flatten())
+                .chain(inserts.iter().flatten())
+                .chain(changes.iter().flatten()),
         )?;
         if !modules.is_empty() {
             wasm::install(state, modules.clone(), None, policy)?;
@@ -2256,6 +2717,8 @@ impl ChartGraph {
             plans,
             values: value_plans,
             scheduled: scheduled_plans,
+            inserts: insert_plans,
+            changes: change_plans,
         } = &self.source
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
@@ -2264,7 +2727,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(value_plans.iter().flatten())
-                .chain(scheduled_plans.iter().flatten()),
+                .chain(scheduled_plans.iter().flatten())
+                .chain(insert_plans.iter().flatten())
+                .chain(change_plans.iter().flatten()),
         )?;
         if !wasm_modules.is_empty()
             && !state
@@ -2278,7 +2743,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(value_plans.iter().flatten())
-                .chain(scheduled_plans.iter().flatten()),
+                .chain(scheduled_plans.iter().flatten())
+                .chain(insert_plans.iter().flatten())
+                .chain(change_plans.iter().flatten()),
         )?;
         if !modules.is_empty()
             && !state
@@ -2291,7 +2758,7 @@ impl ChartGraph {
         let fields = fields(&self.selections);
         // The tables of the file, by their positions among the graph's.
         let mut used: Vec<usize> = Vec::new();
-        let log = self.events.as_ref().map(|events| &events.log);
+        let log = self.events.as_ref();
         let new_events = self.new_events();
         let (streams, readers) = streams::encode(self.producers(), &new_events, state)?;
         // The position of the events since the last tick of a statement among the file's.
@@ -2378,7 +2845,13 @@ impl ChartGraph {
                     immediate: schedule.immediate,
                     every: every(schedule.every),
                     enabled: schedule.enabled.map(|position| position as u32),
+                    skip_initial_if_empty: schedule.skip_initial_if_empty,
                 }),
+                previous: if value.schedule.is_none() {
+                    value.previous.clone()
+                } else {
+                    None
+                },
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
                 match travel
@@ -2419,7 +2892,6 @@ impl ChartGraph {
                 plan: None,
                 statement: table.schedule.statement as u32,
                 millis: millis(table.schedule.every),
-                values: table.values as u32,
                 new_events: events_at(&table.new_events),
                 immediate: table.schedule.immediate,
                 every: every(table.schedule.every),
@@ -2439,6 +2911,80 @@ impl ChartGraph {
             }
             scheduled.push(file);
         }
+        let mut encoded_inserts = Vec::with_capacity(self.inserts.len());
+        for (ins, plan) in self.inserts.iter().zip(insert_plans) {
+            let mut file = InsertFile {
+                statement: ins.schedule.statement as u32,
+                target_stream: ins.target_stream as u32,
+                plan: None,
+                has_origin_col: ins.has_origin_col,
+                writer_order: ins.writer_order as u32,
+                millis: millis(ins.schedule.every),
+                new_events: events_at(&ins.new_events),
+                immediate: ins.schedule.immediate,
+                every: every(ins.schedule.every),
+                enabled: ins.schedule.enabled.map(|p| p as u32),
+                input: ins.schedule.every == Every::Input,
+                skip_initial_if_empty: ins.schedule.skip_initial_if_empty,
+            };
+            if let Some(plan) = plan {
+                match travel.of(plan, &used, true).await {
+                    Ok((bytes, with_ins)) => {
+                        file.plan = Some(bytes);
+                        used = with_ins;
+                    }
+                    Err(error) => {
+                        return Err(invalid(format!(
+                            "cannot encode INSERT INTO {}: {error}",
+                            self.streams[ins.target_stream].spec.name
+                        )));
+                    }
+                }
+            }
+            encoded_inserts.push(file);
+        }
+        let mut encoded_changes = Vec::with_capacity(self.changes.len());
+        for (ch, plan) in self.changes.iter().zip(change_plans) {
+            let mut file = StreamChangesFile {
+                statement: ch.statement as u32,
+                target_stream: ch.target_stream as u32,
+                plan: None,
+            };
+            if let Some(plan) = plan {
+                match travel.of(plan, &used, true).await {
+                    Ok((bytes, with_ch)) => {
+                        file.plan = Some(bytes);
+                        used = with_ch;
+                    }
+                    Err(error) => {
+                        return Err(invalid(format!(
+                            "cannot encode STREAM_CHANGES {}: {error}",
+                            self.streams[ch.target_stream].spec.name
+                        )));
+                    }
+                }
+            }
+            encoded_changes.push(file);
+        }
+        let encoded_steps = self
+            .steps
+            .iter()
+            .map(|&step| {
+                let (kind, index) = match step {
+                    DagStep::Stream(i) => (proto::dag_step_file::Kind::DagStepStream, i),
+                    DagStep::Insert(i) => (proto::dag_step_file::Kind::DagStepInsert, i),
+                    DagStep::FlushStream(i) => (proto::dag_step_file::Kind::DagStepFlushStream, i),
+                    DagStep::Changes(i) => (proto::dag_step_file::Kind::DagStepChanges, i),
+                    DagStep::Value(i) => (proto::dag_step_file::Kind::DagStepValue, i),
+                    DagStep::Table(i) => (proto::dag_step_file::Kind::DagStepTable, i),
+                    DagStep::Writer(i) => (proto::dag_step_file::Kind::DagStepWriter, i),
+                };
+                DagStepFile {
+                    kind: kind.into(),
+                    index: index as u32,
+                }
+            })
+            .collect();
 
         let tables = (used.iter())
             .map(|table| {
@@ -2491,6 +3037,9 @@ impl ChartGraph {
                 .collect::<Result<_>>()?,
             new_events: readers,
             streams,
+            inserts: encoded_inserts,
+            changes: encoded_changes,
+            steps: encoded_steps,
         };
         Ok(Encoded {
             has_writers: self.has_writers(),
@@ -2558,7 +3107,8 @@ impl ChartGraph {
             let holder = TableRows::with_rows(schema, first.clone().unwrap_or_default())?;
             rows.push((holder, first));
         }
-        let new_events = streams::decode(&file.streams, &file.new_events, log.as_ref(), state)?;
+        let (decoded_streams, new_events) =
+            streams::decode(&file.streams, &file.new_events, log.as_ref(), state)?;
         let events_at = |position: Option<u32>| match position {
             Some(position) => match new_events.get(position as usize) {
                 Some(events) => Ok(Some(events.clone())),
@@ -2653,8 +3203,11 @@ impl ChartGraph {
                     enabled: schedule.enabled.map(|position| position as usize),
                     immediate: schedule.immediate,
                     events: schedule.events,
+                    skip_initial_if_empty: schedule.skip_initial_if_empty,
                 }),
-                previous: schedule.and_then(|schedule| schedule.previous.clone()),
+                previous: schedule
+                    .and_then(|schedule| schedule.previous.clone())
+                    .or_else(|| value.previous.clone()),
                 new_events: events_at(schedule.and_then(|schedule| schedule.new_events))?,
                 auxiliary: None,
             });
@@ -2664,14 +3217,12 @@ impl ChartGraph {
             });
         }
         let mut names = BTreeSet::new();
-        let mut preceding = 0;
         let mut scheduled = Vec::with_capacity(file.scheduled.len());
         let mut scheduled_plans = Vec::with_capacity(file.scheduled.len());
         for (table, (rows, first)) in file.scheduled.iter().zip(rows) {
-            if !names.insert(table.name.to_lowercase()) || table.values < preceding {
-                return Err(invalid("duplicate or out-of-order table declaration"));
+            if !names.insert(table.name.to_lowercase()) {
+                return Err(invalid("duplicate table declaration"));
             }
-            preceding = table.values;
             if !table.on_change && groups.insert(table.statement, table.input).is_some() {
                 return Err(invalid("duplicate statement for a scheduled table"));
             }
@@ -2695,11 +3246,6 @@ impl ChartGraph {
                     "a table without a schedule cannot use timer options",
                 ));
             }
-            if table.values as usize > file.values.len() {
-                return Err(invalid(
-                    "a table with a schedule stands after a value of no place",
-                ));
-            }
             scheduled.push(Table {
                 name: table.name.clone(),
                 rows,
@@ -2717,8 +3263,8 @@ impl ChartGraph {
                     enabled: table.enabled.map(|position| position as usize),
                     immediate: table.immediate,
                     events: false,
+                    skip_initial_if_empty: false,
                 },
-                values: table.values as usize,
                 new_events: events_at(table.new_events)?,
             });
             scheduled_plans.push(match &table.plan {
@@ -2742,9 +3288,94 @@ impl ChartGraph {
                 None => None,
             });
         }
+        let mut decoded_inserts = Vec::with_capacity(file.inserts.len());
+        let mut insert_plans = Vec::with_capacity(file.inserts.len());
+        for ins in &file.inserts {
+            let target_stream = ins.target_stream as usize;
+            if decoded_streams
+                .get(target_stream)
+                .is_none_or(|s| s.source() != StreamSource::Writable)
+            {
+                return Err(invalid(
+                    "INSERT INTO targets invalid or non-writable stream",
+                ));
+            }
+            if ins.input
+                && (ins.millis.is_some()
+                    || ins.every.is_some()
+                    || ins.enabled.is_some()
+                    || ins.immediate)
+            {
+                return Err(invalid("invalid input schedule for INSERT INTO"));
+            }
+            decoded_inserts.push(Insert {
+                target_stream,
+                graph: None,
+                has_origin_col: ins.has_origin_col,
+                schedule: Schedule {
+                    statement: ins.statement as usize,
+                    every: if ins.input {
+                        Every::Input
+                    } else {
+                        period(ins.millis, ins.every)
+                    },
+                    enabled: ins.enabled.map(|p| p as usize),
+                    immediate: ins.immediate,
+                    events: false,
+                    skip_initial_if_empty: ins.skip_initial_if_empty,
+                },
+                new_events: events_at(ins.new_events)?,
+                writer_order: ins.writer_order as usize,
+            });
+            insert_plans.push(match &ins.plan {
+                Some(bytes) => Some(codec.decode(bytes, &context)?),
+                None => None,
+            });
+        }
+        let mut decoded_changes = Vec::with_capacity(file.changes.len());
+        let mut change_plans = Vec::with_capacity(file.changes.len());
+        for ch in &file.changes {
+            let target_stream = ch.target_stream as usize;
+            if decoded_streams
+                .get(target_stream)
+                .is_none_or(|s| s.source() != StreamSource::Changes)
+            {
+                return Err(invalid(
+                    "STREAM_CHANGES targets invalid or non-change stream",
+                ));
+            }
+            decoded_changes.push(StreamChanges {
+                statement: ch.statement as usize,
+                target_stream,
+                graph: None,
+            });
+            change_plans.push(match &ch.plan {
+                Some(bytes) => Some(codec.decode(bytes, &context)?),
+                None => None,
+            });
+        }
+        let mut decoded_steps = Vec::with_capacity(file.steps.len());
+        for step in &file.steps {
+            let kind = proto::dag_step_file::Kind::try_from(step.kind)
+                .map_err(|_| invalid("unknown DAG step kind"))?;
+            let idx = step.index as usize;
+            decoded_steps.push(match kind {
+                proto::dag_step_file::Kind::DagStepStream => DagStep::Stream(idx),
+                proto::dag_step_file::Kind::DagStepInsert => DagStep::Insert(idx),
+                proto::dag_step_file::Kind::DagStepFlushStream => DagStep::FlushStream(idx),
+                proto::dag_step_file::Kind::DagStepChanges => DagStep::Changes(idx),
+                proto::dag_step_file::Kind::DagStepValue => DagStep::Value(idx),
+                proto::dag_step_file::Kind::DagStepTable => DagStep::Table(idx),
+                proto::dag_step_file::Kind::DagStepWriter => DagStep::Writer(idx),
+                proto::dag_step_file::Kind::DagStepUnspecified => {
+                    return Err(invalid("unspecified DAG step kind"));
+                }
+            });
+        }
         // The values that the schedules name as the plans of their options.
         let schedules = (values.iter().filter_map(|value| value.schedule))
             .chain(scheduled.iter().map(|table| table.schedule))
+            .chain(decoded_inserts.iter().map(|ins| ins.schedule))
             .collect::<Vec<_>>();
         for schedule in schedules {
             let every = match schedule.every {
@@ -2777,7 +3408,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(value_plans.iter().flatten())
-                .chain(scheduled_plans.iter().flatten()),
+                .chain(scheduled_plans.iter().flatten())
+                .chain(insert_plans.iter().flatten())
+                .chain(change_plans.iter().flatten()),
         )?;
         if !modules.keys().eq(file.wasm.iter()) {
             return plan_err!("Wasm inventory mismatch");
@@ -2786,7 +3419,9 @@ impl ChartGraph {
             plans
                 .iter()
                 .chain(value_plans.iter().flatten())
-                .chain(scheduled_plans.iter().flatten()),
+                .chain(scheduled_plans.iter().flatten())
+                .chain(insert_plans.iter().flatten())
+                .chain(change_plans.iter().flatten()),
         )?;
         if !modules.keys().eq(file.javascript.iter()) {
             return plan_err!("JavaScript inventory mismatch");
@@ -2802,6 +3437,12 @@ impl ChartGraph {
             value_plans,
             scheduled,
             scheduled_plans,
+            decoded_streams,
+            decoded_inserts,
+            insert_plans,
+            decoded_changes,
+            change_plans,
+            decoded_steps,
             writers,
             log,
         )
@@ -2931,7 +3572,18 @@ impl ChartGraph {
             }
         }
         let mut done = Walked::default();
-        let inputs = self.walk(clauses, variables, Pass::Hold, &mut done).await?;
+        let mut delivery = Delivery::default();
+        let tick_id = self.held().tick_id;
+        let inputs = self
+            .walk(
+                clauses,
+                variables,
+                Pass::Hold,
+                &mut done,
+                &mut delivery,
+                tick_id,
+            )
+            .await?;
         if self.has_writers() {
             self.held().ticked = Some(Ticked {
                 clauses: fingerprints(clauses),
@@ -3011,12 +3663,17 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         pass: Pass,
         done: &mut Walked,
+        delivery: &mut Delivery,
+        tick_id: i64,
     ) -> Result<Inputs> {
         let mut selections = self.states(clauses);
         if self.variables.is_empty()
             && self.values.is_empty()
             && self.tables.is_empty()
             && self.writers.is_empty()
+            && self.streams.is_empty()
+            && self.inserts.is_empty()
+            && self.changes.is_empty()
         {
             return Ok(Inputs {
                 params: self.params.clone(),
@@ -3042,226 +3699,437 @@ impl ChartGraph {
                         .variables
                         .iter()
                         .all(|v| variables.get(&v.name).is_none_or(|x| *x == v.value))
-                    && self.events.as_ref().is_none_or(|e| e.log.position() == 0)
+                    && self.events.as_ref().is_none_or(|log| log.position() == 0)
             })
         };
-        let blocked = self.held().blocked.clone();
-        let mut outputs = Vec::with_capacity(self.writers.len());
-        let mut index = 0;
-        let mut position = 0;
-        loop {
-            // A table and a writer may have the same preceding value count.
-            // The second coordinate fixes their order even for consecutive writers.
-            if let Some(w) = self
-                .writers
-                .get(outputs.len())
-                .filter(|w| w.values_before == position && w.tables_before == index)
-            {
-                if blocked.writers.contains(&outputs.len()) {
-                    outputs.push(self.retained_writer(w));
-                    continue;
-                }
-                let clause = match &handoff {
-                    Some(draw) => {
-                        let output = &draw.outputs[outputs.len()];
-                        output.clone()
-                    }
-                    None => self.evaluate_writer(w, &params, &selections).await?,
-                };
-                outputs.push(clause);
-                continue;
-            }
-            if let Some(table) = self
-                .tables
-                .get(index)
-                .filter(|table| table.values == position)
-            {
-                if blocked.statements.contains(&table.schedule.statement) {
-                    index += 1;
-                    continue;
-                }
-                let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
-                if table.schedule.every == Every::OnChange {
-                    done.changed |= self.step(index, &params, &selections, seed).await?;
-                } else if table.schedule.every == Every::Input {
-                    if matches!(pass, Pass::Tick(_) | Pass::Input) {
-                        let key = self
-                            .input_key(
-                                table.schedule.statement,
-                                std::iter::once(Of::Table(index)),
-                                &params,
-                                &selections,
-                            )
-                            .await?;
-                        let id = table.schedule.statement;
-                        if self.input_due(id, &key).await {
-                            self.freeze_input(done, &mut params).await?;
-                            done.changed |= self.step(index, &params, &selections, seed).await?;
-                            self.held().input_keys.insert(id, key);
-                        }
-                    }
-                } else if let Pass::Tick(at) = pass {
-                    let events = table.new_events.as_ref();
-                    if self
-                        .turn(table.schedule, events, at, &mut params, &selections, done)
-                        .await?
-                    {
-                        if done.deferred_input && self.samples_input(Of::Table(index)) {
-                            self.freeze_input(done, &mut params).await?;
-                        }
-                        done.changed |= self.step(index, &params, &selections, seed).await?;
-                        self.renew(table.schedule, at, &params, &selections).await?;
-                    }
-                } else if matches!(pass, Pass::Input) && table.new_events.is_some() {
-                    self.arm_reader(table.schedule, &params, &selections)
-                        .await?;
-                }
-                index += 1;
-                continue;
-            }
-            let Some(value) = self.values.get(position) else {
-                break;
-            };
-            if value.auxiliary.is_some() {
-                // Schedule options and writer inputs have already had their turn.
-                position += 1;
-                continue;
-            }
-            let Some(schedule) = value.schedule else {
-                let computed = match handoff
-                    .as_ref()
-                    .and_then(|draw| draw.values.get(&value.placeholder))
-                {
-                    Some(seed) => seed.clone(),
-                    None => self.computed(position, &params, &selections, None).await?,
-                };
-                params.insert(value.placeholder.clone(), computed.into());
-                position += 1;
-                continue;
-            };
-            // The values of one statement stand side by side.
-            let same = |other: &&Value| other.schedule == Some(schedule);
-            let end = position + self.values[position..].iter().take_while(same).count();
-            let group = &self.values[position..end];
-            for value in group {
-                let Some(current) = held.get(&value.placeholder).or(value.first.as_ref()) else {
-                    return internal_err!(
-                        "the value of `{}` on a schedule has no value",
-                        value.name
-                    );
-                };
-                params.insert(value.placeholder.clone(), current.clone().into());
-            }
-            let events = group.iter().find_map(|value| value.new_events.as_ref());
-            if blocked.statements.contains(&schedule.statement) {
-                position = end;
-                continue;
-            }
-            let mut input = None;
-            let turn = match pass {
-                Pass::Tick(_) | Pass::Input if schedule.every == Every::Input => {
-                    let key = self
-                        .input_key(
-                            schedule.statement,
-                            (position..end).map(Of::Value),
-                            &params,
-                            &selections,
-                        )
-                        .await?;
-                    if !self.input_due(schedule.statement, &key).await {
-                        None
-                    } else {
-                        self.freeze_input(done, &mut params).await?;
-                        input = Some(key);
-                        Some(None)
-                    }
-                }
-                Pass::Tick(at) => {
-                    let due = self
-                        .turn(schedule, events, at, &mut params, &selections, done)
-                        .await?;
-                    if due
-                        && done.deferred_input
-                        && (position..end).any(|i| self.samples_input(Of::Value(i)))
-                    {
-                        self.freeze_input(done, &mut params).await?;
-                    }
-                    due.then_some(at)
-                }
-                Pass::Input if events.is_some() => {
-                    self.arm_reader(schedule, &params, &selections).await?;
-                    None
-                }
-                Pass::Input | Pass::First | Pass::Hold => None,
-            };
-            if let Some(at) = turn {
-                let read = match events {
-                    Some(events) => Some(events.fill(&self.store)?),
-                    None => None,
-                };
-                // All output graphs of one SET see the same CURRENT_TIMESTAMP().
-                let statement_time = (group.len() > 1).then(Utc::now);
-                let tuple = self.tuples.get(&position).filter(|_| {
-                    !handoff.as_ref().is_some_and(|d| {
-                        group.iter().any(|v| d.values.contains_key(&v.placeholder))
-                    })
-                });
-                let empty = read
-                    .as_ref()
-                    .and_then(|binding| self.empty.get(&position)?.result(binding));
-                let next = if let Some(tuple) = tuple {
-                    let inputs = Self::statement_inputs(&tuple.graph, &params, &selections);
-                    let run = crate::run::run(&tuple.graph, &inputs, statement_time).await?;
-                    tuple.values(&run.batches[0])?
-                } else {
-                    let mut next = Vec::with_capacity(end - position);
-                    for position in position..end {
-                        let seeded = handoff
-                            .as_ref()
-                            .and_then(|d| d.values.get(&self.values[position].placeholder));
-                        let cached = seeded.or_else(|| empty.and_then(|entry| entry.get()));
-                        let result = if let Some(value) = cached {
-                            value.clone()
-                        } else {
-                            let value = self
-                                .computed(position, &params, &selections, statement_time)
-                                .await?;
-                            if let Some(entry) = empty.filter(|_| value.size() <= 64 * 1024) {
-                                let _ = entry.set(value.clone());
+        let mut blocked = self.held().blocked.clone();
+        let mut outputs: Vec<Option<Clause>> = vec![None; self.writers.len()];
+        let mut staged: HashMap<usize, Vec<StagedWrite>> = HashMap::new();
+        let result: Result<()> = async {
+            for &step in &self.steps {
+                match step {
+                    DagStep::Stream(s) => {
+                        if matches!(pass, Pass::Tick(_) | Pass::Input) {
+                            let stream = &self.streams[s];
+                            if stream.source() == StreamSource::Derived && !stream.blocked() {
+                                let was_blocked =
+                                    stream.inputs().iter().any(|p| p.fault().is_some());
+                                if delivery.step(stream).await? == StepOutcome::Faulted
+                                    && !was_blocked
+                                {
+                                    self.block_dependents();
+                                    blocked = self.held().blocked.clone();
+                                }
                             }
-                            value
-                        };
-                        next.push(result);
-                    }
-                    next
-                };
-                let mut assigned = Vec::with_capacity(next.len());
-                for (value, next) in group.iter().zip(next) {
-                    let was = params.insert(value.placeholder.clone(), next.clone().into());
-                    if was.is_none_or(|was| was.value != next) {
-                        done.changed = true;
-                        if schedule.events {
-                            done.rows.push((value.name.clone(), next.clone()));
                         }
                     }
-                    assigned.push((value.placeholder.clone(), next));
-                }
-                self.held().values.extend(assigned);
-                if let Some(binding) = read {
-                    binding.commit();
-                }
-                if let Some(key) = input {
-                    self.held().input_keys.insert(schedule.statement, key);
-                } else {
-                    self.renew(schedule, at, &params, &selections).await?;
+                    DagStep::Insert(idx) => {
+                        let ins = &self.inserts[idx];
+                        if blocked.statements.contains(&ins.schedule.statement) {
+                            continue;
+                        }
+                        let mut input_key_to_save = None;
+                        let turn = match pass {
+                            Pass::Tick(_) | Pass::Input if ins.schedule.every == Every::Input => {
+                                let key = self
+                                    .input_key(
+                                        ins.schedule.statement,
+                                        std::iter::once(Of::Insert(idx)),
+                                        &params,
+                                        &selections,
+                                        false,
+                                    )
+                                    .await?;
+                                if self.skip_empty_initial(
+                                    ins.schedule,
+                                    ins.new_events.as_ref(),
+                                    &key,
+                                ) || !self.input_due(ins.schedule.statement, &key).await
+                                {
+                                    None
+                                } else {
+                                    self.freeze_input(done, &mut params).await?;
+                                    input_key_to_save = Some(key);
+                                    Some(None)
+                                }
+                            }
+                            Pass::Tick(at) => {
+                                let due = self
+                                    .turn(
+                                        ins.schedule,
+                                        ins.new_events.as_ref(),
+                                        at,
+                                        &mut params,
+                                        &selections,
+                                        done,
+                                    )
+                                    .await?;
+                                if due && done.deferred_input && self.samples_input(Of::Insert(idx))
+                                {
+                                    self.freeze_input(done, &mut params).await?;
+                                }
+                                due.then_some(at)
+                            }
+                            Pass::Input if ins.new_events.is_some() => {
+                                self.arm_reader(ins.schedule, &params, &selections).await?;
+                                None
+                            }
+                            Pass::Input | Pass::First | Pass::Hold => None,
+                        };
+                        if let Some(at) = turn {
+                            if let Some(graph) = &ins.graph {
+                                let read = match &ins.new_events {
+                                    Some(events) => Some(events.fill(&self.store)?),
+                                    None => None,
+                                };
+                                let stmt_prov = match read
+                                    .as_ref()
+                                    .map(|b| b.max_origin())
+                                    .transpose()?
+                                    .flatten()
+                                {
+                                    Some(orig) => orig,
+                                    None if ins.schedule.every != Every::Input => {
+                                        Provenance::timer(tick_id)
+                                    }
+                                    None => Provenance::reactive(tick_id),
+                                };
+                                let inputs = Self::statement_inputs(graph, &params, &selections);
+                                let run = graph.run(&inputs).await?;
+                                let target_schema =
+                                    self.streams[ins.target_stream].log.input_schema();
+                                if let Some((payload, origins)) = extract_insert_batch(
+                                    &run.batches[0],
+                                    &target_schema,
+                                    ins.has_origin_col,
+                                    stmt_prov,
+                                )? {
+                                    staged.entry(ins.target_stream).or_default().push(
+                                        StagedWrite {
+                                            payload,
+                                            origins,
+                                            writer_order: ins.writer_order,
+                                        },
+                                    );
+                                }
+                                if let Some(binding) = read {
+                                    binding.commit();
+                                }
+                                if let Some(key) = input_key_to_save {
+                                    self.held().input_keys.insert(ins.schedule.statement, key);
+                                } else {
+                                    self.renew(ins.schedule, at, &params, &selections).await?;
+                                }
+                            }
+                        }
+                    }
+                    DagStep::FlushStream(s) => {
+                        if let Some(writes) = staged.remove(&s) {
+                            flush_staged(&self.streams[s], writes, delivery)?;
+                        }
+                    }
+                    DagStep::Changes(idx) => {
+                        let ch = &self.changes[idx];
+                        if blocked.statements.contains(&ch.statement) {
+                            continue;
+                        }
+                        let Some(graph) = &ch.graph else {
+                            continue;
+                        };
+                        let initialized = self.held().change_values.contains_key(&idx);
+                        if first || !initialized {
+                            let key = self
+                                .input_key(
+                                    ch.statement,
+                                    std::iter::once(Of::Changes(idx)),
+                                    &params,
+                                    &selections,
+                                    true,
+                                )
+                                .await?;
+                            let inputs = Self::statement_inputs(graph, &params, &selections);
+                            let run = graph.run(&inputs).await?;
+                            let schema = graph.inner.direct.nodes[graph.inner.direct.tops[0]]
+                                .plan
+                                .schema()
+                                .as_arrow()
+                                .clone();
+                            let val = first_value(&run.batches[0], &Arc::new(schema))?;
+                            let mut held = self.held();
+                            held.change_values.insert(idx, val);
+                            held.input_keys.insert(ch.statement, key);
+                        } else if matches!(pass, Pass::Tick(_) | Pass::Input) {
+                            let key = self
+                                .input_key(
+                                    ch.statement,
+                                    std::iter::once(Of::Changes(idx)),
+                                    &params,
+                                    &selections,
+                                    true,
+                                )
+                                .await?;
+                            if self.input_due(ch.statement, &key).await {
+                                let inputs = Self::statement_inputs(graph, &params, &selections);
+                                let run = graph.run(&inputs).await?;
+                                let schema = graph.inner.direct.nodes[graph.inner.direct.tops[0]]
+                                    .plan
+                                    .schema()
+                                    .as_arrow()
+                                    .clone();
+                                let val = first_value(&run.batches[0], &Arc::new(schema))?;
+                                let distinct = {
+                                    let mut held = self.held();
+                                    let changed =
+                                        held.change_values.get(&idx).is_none_or(|p| p != &val);
+                                    held.change_values.insert(idx, val.clone());
+                                    held.input_keys.insert(ch.statement, key);
+                                    changed
+                                };
+                                if distinct {
+                                    let target = &self.streams[ch.target_stream];
+                                    let col = val.to_array()?;
+                                    let batch =
+                                        RecordBatch::try_new(target.log.input_schema(), vec![col])?;
+                                    let origins =
+                                        constant_origin_array(Provenance::reactive(tick_id), 1);
+                                    delivery.append_writable(target, batch, origins)?;
+                                }
+                            }
+                        }
+                    }
+                    DagStep::Writer(w_idx) => {
+                        let w = &self.writers[w_idx];
+                        if blocked.writers.contains(&w_idx) {
+                            outputs[w_idx] = Some(self.retained_writer(w));
+                            continue;
+                        }
+                        let clause = match &handoff {
+                            Some(draw) => draw.outputs[w_idx].clone(),
+                            None => self.evaluate_writer(w, &params, &selections).await?,
+                        };
+                        outputs[w_idx] = Some(clause);
+                    }
+                    DagStep::Table(index) => {
+                        let table = &self.tables[index];
+                        if blocked.statements.contains(&table.schedule.statement) {
+                            continue;
+                        }
+                        let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
+                        if table.schedule.every == Every::OnChange {
+                            done.changed |= self.step(index, &params, &selections, seed).await?;
+                        } else if table.schedule.every == Every::Input {
+                            if matches!(pass, Pass::Tick(_) | Pass::Input) {
+                                let key = self
+                                    .input_key(
+                                        table.schedule.statement,
+                                        std::iter::once(Of::Table(index)),
+                                        &params,
+                                        &selections,
+                                        false,
+                                    )
+                                    .await?;
+                                let id = table.schedule.statement;
+                                if !self.skip_empty_initial(
+                                    table.schedule,
+                                    table.new_events.as_ref(),
+                                    &key,
+                                ) && self.input_due(id, &key).await
+                                {
+                                    self.freeze_input(done, &mut params).await?;
+                                    done.changed |=
+                                        self.step(index, &params, &selections, seed).await?;
+                                    self.held().input_keys.insert(id, key);
+                                }
+                            }
+                        } else if let Pass::Tick(at) = pass {
+                            let events = table.new_events.as_ref();
+                            if self
+                                .turn(table.schedule, events, at, &mut params, &selections, done)
+                                .await?
+                            {
+                                if done.deferred_input && self.samples_input(Of::Table(index)) {
+                                    self.freeze_input(done, &mut params).await?;
+                                }
+                                done.changed |=
+                                    self.step(index, &params, &selections, seed).await?;
+                                self.renew(table.schedule, at, &params, &selections).await?;
+                            }
+                        } else if matches!(pass, Pass::Input) && table.new_events.is_some() {
+                            self.arm_reader(table.schedule, &params, &selections)
+                                .await?;
+                        }
+                    }
+                    DagStep::Value(position) => {
+                        let value = &self.values[position];
+                        if value.auxiliary.is_some() {
+                            continue;
+                        }
+                        let Some(schedule) = value.schedule else {
+                            let computed = match handoff
+                                .as_ref()
+                                .and_then(|draw| draw.values.get(&value.placeholder))
+                            {
+                                Some(seed) => seed.clone(),
+                                None => self.computed(position, &params, &selections, None).await?,
+                            };
+                            params.insert(value.placeholder.clone(), computed.into());
+                            continue;
+                        };
+                        // The values of one statement stand side by side. Execute the tuple group
+                        // once at its first member; later members in the same statement would
+                        // otherwise overwrite `params` with stale start-of-tick `held` values.
+                        if position > 0 && self.values[position - 1].schedule == Some(schedule) {
+                            continue;
+                        }
+                        let same = |other: &&Value| other.schedule == Some(schedule);
+                        let end =
+                            position + self.values[position..].iter().take_while(same).count();
+                        let group = &self.values[position..end];
+                        for value in group {
+                            let Some(current) =
+                                held.get(&value.placeholder).or(value.first.as_ref())
+                            else {
+                                return internal_err!(
+                                    "the value of `{}` on a schedule has no value",
+                                    value.name
+                                );
+                            };
+                            params.insert(value.placeholder.clone(), current.clone().into());
+                        }
+                        let events = group.iter().find_map(|value| value.new_events.as_ref());
+                        if blocked.statements.contains(&schedule.statement) {
+                            continue;
+                        }
+                        let mut input = None;
+                        let turn = match pass {
+                            Pass::Tick(_) | Pass::Input if schedule.every == Every::Input => {
+                                let key = self
+                                    .input_key(
+                                        schedule.statement,
+                                        (position..end).map(Of::Value),
+                                        &params,
+                                        &selections,
+                                        false,
+                                    )
+                                    .await?;
+                                if self.skip_empty_initial(schedule, events, &key)
+                                    || !self.input_due(schedule.statement, &key).await
+                                {
+                                    None
+                                } else {
+                                    self.freeze_input(done, &mut params).await?;
+                                    input = Some(key);
+                                    Some(None)
+                                }
+                            }
+                            Pass::Tick(at) => {
+                                let due = self
+                                    .turn(schedule, events, at, &mut params, &selections, done)
+                                    .await?;
+                                if due
+                                    && done.deferred_input
+                                    && (position..end).any(|i| self.samples_input(Of::Value(i)))
+                                {
+                                    self.freeze_input(done, &mut params).await?;
+                                }
+                                due.then_some(at)
+                            }
+                            Pass::Input if events.is_some() => {
+                                self.arm_reader(schedule, &params, &selections).await?;
+                                None
+                            }
+                            Pass::Input | Pass::First | Pass::Hold => None,
+                        };
+                        if let Some(at) = turn {
+                            let read = match events {
+                                Some(events) => Some(events.fill(&self.store)?),
+                                None => None,
+                            };
+                            // All output graphs of one SET see the same CURRENT_TIMESTAMP().
+                            let statement_time = (group.len() > 1).then(Utc::now);
+                            let tuple = self.tuples.get(&position).filter(|_| {
+                                !handoff.as_ref().is_some_and(|d| {
+                                    group.iter().any(|v| d.values.contains_key(&v.placeholder))
+                                })
+                            });
+                            let empty = read
+                                .as_ref()
+                                .and_then(|binding| self.empty.get(&position)?.result(binding));
+                            let next = if let Some(tuple) = tuple {
+                                let inputs =
+                                    Self::statement_inputs(&tuple.graph, &params, &selections);
+                                let run =
+                                    crate::run::run(&tuple.graph, &inputs, statement_time).await?;
+                                tuple.values(&run.batches[0])?
+                            } else {
+                                let mut next = Vec::with_capacity(end - position);
+                                for position in position..end {
+                                    let seeded = handoff.as_ref().and_then(|d| {
+                                        d.values.get(&self.values[position].placeholder)
+                                    });
+                                    let cached =
+                                        seeded.or_else(|| empty.and_then(|entry| entry.get()));
+                                    let result = if let Some(value) = cached {
+                                        value.clone()
+                                    } else {
+                                        let value = self
+                                            .computed(
+                                                position,
+                                                &params,
+                                                &selections,
+                                                statement_time,
+                                            )
+                                            .await?;
+                                        if let Some(entry) =
+                                            empty.filter(|_| value.size() <= 64 * 1024)
+                                        {
+                                            let _ = entry.set(value.clone());
+                                        }
+                                        value
+                                    };
+                                    next.push(result);
+                                }
+                                next
+                            };
+                            let mut assigned = Vec::with_capacity(next.len());
+                            for (value, next) in group.iter().zip(next) {
+                                let was =
+                                    params.insert(value.placeholder.clone(), next.clone().into());
+                                if was.is_none_or(|was| was.value != next) {
+                                    done.changed = true;
+                                    if schedule.events {
+                                        done.rows.push((value.name.clone(), next.clone()));
+                                    }
+                                }
+                                assigned.push((value.placeholder.clone(), next));
+                            }
+                            self.held().values.extend(assigned);
+                            if let Some(binding) = read {
+                                binding.commit();
+                            }
+                            if let Some(key) = input {
+                                self.held().input_keys.insert(schedule.statement, key);
+                            } else {
+                                self.renew(schedule, at, &params, &selections).await?;
+                            }
+                        }
+                    }
                 }
             }
-            position = end;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            // Preserve rows from earlier succeeded INSERT INTO statements in this tick.
+            for (s, writes) in staged {
+                let _ = flush_staged(&self.streams[s], writes, delivery);
+            }
+            return Err(err);
         }
         if self.has_writers() {
-            if outputs.len() != self.writers.len() {
+            let Some(outputs): Option<Vec<Clause>> = outputs.into_iter().collect() else {
                 return Err(invalid("unreachable selection writer"));
-            }
+            };
             self.publish(clauses, &mut selections, outputs, done, first);
         }
         Ok(Inputs {
@@ -3271,6 +4139,33 @@ impl ChartGraph {
         })
     }
 
+    /// On script open (when no input key has been recorded yet), skip evaluating an unscheduled
+    /// stream-consuming statement if its stream has 0 unread rows, preserving its `DEFAULT` value.
+    fn skip_empty_initial(
+        &self,
+        schedule: Schedule,
+        events: Option<&NewEvents>,
+        key: &InputKey,
+    ) -> bool {
+        if !schedule.skip_initial_if_empty {
+            return false;
+        }
+        let Some(reader) = events else {
+            return false;
+        };
+        if reader.read() != reader.log.position() {
+            return false;
+        }
+        let mut held = self.held();
+        if held.input_keys.contains_key(&schedule.statement)
+            || held.restored.contains_key(&schedule.statement)
+        {
+            return false;
+        }
+        held.input_keys.insert(schedule.statement, key.clone());
+        true
+    }
+
     /// Check only plans that actually run this tick. A slower timer that
     /// samples input state must not move the snapshot on a faster timer's tick.
     fn samples_input(&self, of: Of) -> bool {
@@ -3278,6 +4173,8 @@ impl ChartGraph {
             let graph = match of {
                 Of::Value(i) => &self.values[i].graph,
                 Of::Table(i) => &self.tables[i].graph,
+                Of::Insert(i) => &self.inserts[i].graph,
+                Of::Changes(i) => &self.changes[i].graph,
             };
             let input = |id: &String| {
                 self.values.iter().any(|v| {
@@ -3356,21 +4253,42 @@ impl ChartGraph {
         true
     }
 
-    fn input_reads(&self, statement: usize, plans: impl Iterator<Item = Of>) -> InputReads {
+    fn input_reads(
+        &self,
+        statement: usize,
+        plans: impl Iterator<Item = Of>,
+        include_previous: bool,
+    ) -> InputReads {
         use std::hash::{Hash, Hasher};
         let mut inputs = InputReads::default();
         let mut definition = std::collections::hash_map::DefaultHasher::new();
         for of in plans {
             let (name, graph, delta) = match of {
                 Of::Value(i) => (
-                    &self.values[i].name,
+                    self.values[i].name.as_str(),
                     &self.values[i].graph,
                     &self.values[i].new_events,
                 ),
                 Of::Table(i) => (
-                    &self.tables[i].name,
+                    self.tables[i].name.as_str(),
                     &self.tables[i].graph,
                     &self.tables[i].new_events,
+                ),
+                Of::Insert(i) => (
+                    self.streams[self.inserts[i].target_stream]
+                        .spec
+                        .name
+                        .as_str(),
+                    &self.inserts[i].graph,
+                    &self.inserts[i].new_events,
+                ),
+                Of::Changes(i) => (
+                    self.streams[self.changes[i].target_stream]
+                        .spec
+                        .name
+                        .as_str(),
+                    &self.changes[i].graph,
+                    &None,
                 ),
             };
             name.hash(&mut definition);
@@ -3386,10 +4304,11 @@ impl ChartGraph {
                     if delta
                         .as_ref()
                         .is_some_and(|d| Arc::ptr_eq(source, &d.table()))
-                        || self
-                            .tables
-                            .iter()
-                            .any(|t| Arc::ptr_eq(source, &t.rows.previous()))
+                        || (!include_previous
+                            && self
+                                .tables
+                                .iter()
+                                .any(|t| Arc::ptr_eq(source, &t.rows.previous())))
                     {
                         continue;
                     }
@@ -3407,14 +4326,16 @@ impl ChartGraph {
                 }
             }
         }
-        inputs.reads.params.retain(|id| {
-            let name = id.trim_start_matches('$');
-            !self.values.iter().any(|v| {
-                v.previous.as_deref() == Some(name)
-                    || (v.placeholder == name
-                        && v.schedule.is_some_and(|s| s.statement == statement))
-            })
-        });
+        if !include_previous {
+            inputs.reads.params.retain(|id| {
+                let name = id.trim_start_matches('$');
+                !self.values.iter().any(|v| {
+                    v.previous.as_deref() == Some(name)
+                        || (v.placeholder == name
+                            && v.schedule.is_some_and(|s| s.statement == statement))
+                })
+            });
+        }
         inputs.definition = definition.finish();
         inputs
     }
@@ -3427,13 +4348,14 @@ impl ChartGraph {
         plans: impl Iterator<Item = Of>,
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
+        include_previous: bool,
     ) -> Result<InputKey> {
         use std::hash::{Hash, Hasher};
         let inputs = self
             .held()
             .input_reads
             .entry(statement)
-            .or_insert_with(|| Arc::new(self.input_reads(statement, plans)))
+            .or_insert_with(|| Arc::new(self.input_reads(statement, plans, include_previous)))
             .clone();
         let mut key = InputKey::default();
         if inputs.log {
@@ -3441,7 +4363,7 @@ impl ChartGraph {
                 .reader
                 .as_ref()
                 .map(|r| r.log.position())
-                .or_else(|| self.events.as_ref().map(|events| events.log.position()));
+                .or_else(|| self.events.as_ref().map(|log| log.position()));
         }
         for name in &inputs.reads.params {
             if let Some(value) = params.get(name.trim_start_matches('$')) {
@@ -3697,10 +4619,10 @@ impl ChartGraph {
     /// Complete the host boundary only after every statement installed its
     /// claim. An error leaves the old floor in place for the next attempt.
     fn finish_delivery(&self) {
-        let Some(events) = &self.events else { return };
-        let end = events.log.position();
         let mut held = self.held();
-        held.log = end;
+        if let Some(log) = &self.events {
+            held.log = log.position();
+        }
         let values = self
             .values
             .iter()
@@ -3709,8 +4631,15 @@ impl ChartGraph {
             .tables
             .iter()
             .filter_map(|t| Some((t.schedule, t.new_events.as_ref()?, t.name.as_str())));
+        let inserts = self.inserts.iter().filter_map(|i| {
+            Some((
+                i.schedule,
+                i.new_events.as_ref()?,
+                self.streams[i.target_stream].spec.name.as_str(),
+            ))
+        });
         let mut floors = HashMap::new();
-        for (schedule, reader, name) in values.chain(tables) {
+        for (schedule, reader, name) in values.chain(tables).chain(inserts) {
             let end = reader.log.position();
             let (_, through, holder) = floors
                 .entry(reader.source.as_ref().map(Arc::as_ptr))
@@ -3736,7 +4665,7 @@ impl ChartGraph {
 
     /// Shared capacity retained for unread statements, excluding history and recordings.
     pub fn unread_retention(&self) -> Option<avenger_streaming::Retention> {
-        self.events.as_ref()?.log.retention()
+        self.events.as_ref()?.retention()
     }
 
     /// Runs the statement of the table at `index`, with the parameters `params` and the states
@@ -3880,7 +4809,22 @@ impl ChartGraph {
             });
         }
         let writes = frame(&events);
-        if let Err(error) = self.append(vec![writes.clone()]).await {
+        let tick_id = {
+            let mut held = self.held();
+            held.tick_id += 1;
+            held.tick_id
+        };
+        let (accepted, refused) = match self.append_raw_frames(vec![writes.clone()], tick_id) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.held().pending = Some(Pending {
+                    snapshot: true,
+                    writes: Some(writes),
+                });
+                return Err(error);
+            }
+        };
+        if let Some(error) = refused {
             // These values have already committed. Never replay the clock
             // walk to recover them or let later host input overtake them.
             self.held().pending = Some(Pending {
@@ -3888,6 +4832,14 @@ impl ChartGraph {
                 writes: Some(writes),
             });
             return Err(error);
+        }
+        if !accepted.is_empty() && !self.streams.is_empty() {
+            let faulted =
+                avenger_streaming::producer::deliver_tick(&self.streams, &accepted, tick_id)
+                    .await?;
+            if faulted {
+                self.block_dependents();
+            }
         }
         Ok(true)
     }
@@ -3913,7 +4865,17 @@ impl ChartGraph {
                 .filter(|t| !t.new_events.as_ref().is_some_and(NewEvents::blocked))
                 .map(|table| table.schedule),
         )
+        .chain(
+            self.inserts
+                .iter()
+                .filter(|i| !i.new_events.as_ref().is_some_and(NewEvents::blocked))
+                .map(|ins| ins.schedule),
+        )
         .filter(|s| s.every != Every::OnChange)
+    }
+
+    fn needs_start(&self) -> bool {
+        self.schedules().next().is_some() || !self.changes.is_empty()
     }
 
     /// When the graph next wants a tick, or `None` for a graph without a statement on a
@@ -3977,6 +4939,8 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         pass: Pass,
         fresh: bool,
+        mut delivery: Delivery,
+        tick_id: i64,
     ) -> Result<bool> {
         let pending = {
             let mut held = self.held();
@@ -3992,7 +4956,9 @@ impl ChartGraph {
             ),
             ..Default::default()
         };
-        let walked = self.walk(clauses, variables, pass, &mut done).await;
+        let walked = self
+            .walk(clauses, variables, pass, &mut done, &mut delivery, tick_id)
+            .await;
         // Successful writers before a failure already committed. Publish their
         // rows exactly once even though evaluation of the suffix has to wait.
         let wrote = self.write_rows(std::mem::take(&mut done.rows)).await?;
@@ -4009,8 +4975,17 @@ impl ChartGraph {
                 deferred_input: self.has_input_statements(),
                 ..Default::default()
             };
+            let mut follow_delivery = Delivery::default();
+            let follow_tick = self.held().tick_id;
             inputs = self
-                .walk(clauses, variables, Pass::Input, &mut done)
+                .walk(
+                    clauses,
+                    variables,
+                    Pass::Input,
+                    &mut done,
+                    &mut follow_delivery,
+                    follow_tick,
+                )
                 .await
                 .inspect_err(|_| {
                     self.held().pending = Some(Pending {
@@ -4033,34 +5008,39 @@ impl ChartGraph {
         Ok(changed)
     }
 
-    /// The start of the graph, when the graph has not started: its first tick, which its first
-    /// run or its first call of [`ChartGraph::tick`] is, at the time `at` of that call. The
-    /// first tick enables each statement that the graph did not take as enabled from the
-    /// graph before it: it runs each such statement with `immediate`, and each statement of
-    /// each frame, and a statement of a period without `immediate` waits for the end of its
-    /// first period. The start of a run has no time: the periods start at the first tick with
-    /// a time. Returns `None` after the start, or whether the rows of a chart can differ.
     async fn start(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
         at: Option<Duration>,
     ) -> Result<Option<bool>> {
-        if self.schedules().next().is_none() {
+        self.start_with_delivery(clauses, variables, at, Delivery::default(), 0)
+            .await
+    }
+
+    async fn start_with_delivery(
+        &self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+        at: Option<Duration>,
+        delivery: Delivery,
+        tick_id: i64,
+    ) -> Result<Option<bool>> {
+        if !self.needs_start() {
             return Ok(None);
         }
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
         Ok(Some(
-            self.ticked(clauses, variables, Pass::Tick(at), true)
+            self.ticked(clauses, variables, Pass::Tick(at), true, delivery, tick_id)
                 .await?,
         ))
     }
 
     /// Whether the host must deliver input batches even without a timer.
     pub fn has_input_statements(&self) -> bool {
-        self.schedules().any(|s| s.every == Every::Input)
+        self.schedules().any(|s| s.every == Every::Input) || !self.changes.is_empty()
     }
 
     /// A tick of the graph at the time `at`: runs the statements on a schedule that are due,
@@ -4150,26 +5130,73 @@ impl ChartGraph {
             let _lane = lane;
             let writes = graph.held().pending.as_ref().and_then(|p| p.writes.clone());
             if let Some(writes) = writes {
-                graph.append(vec![writes]).await?;
+                let tick_id = {
+                    let mut held = graph.held();
+                    held.tick_id += 1;
+                    held.tick_id
+                };
+                let (accepted, refused) = graph.append_raw_frames(vec![writes], tick_id)?;
+                if !accepted.is_empty() && !graph.streams.is_empty() {
+                    let faulted = avenger_streaming::producer::deliver_tick(
+                        &graph.streams,
+                        &accepted,
+                        tick_id,
+                    )
+                    .await?;
+                    if faulted {
+                        graph.block_dependents();
+                    }
+                }
+                if let Some(err) = refused {
+                    return Err(err);
+                }
                 graph.held().pending.as_mut().unwrap().writes = None;
             }
-            let before = graph.events.as_ref().map(|e| e.log.position());
-            let appended = if frames.is_empty() {
-                Ok(false)
-            } else {
-                graph.append(frames).await
+            let tick_id = {
+                let mut held = graph.held();
+                if !frames.is_empty() || input || at.is_some() || held.pending.is_some() {
+                    held.tick_id += 1;
+                }
+                held.tick_id
             };
-            let accepted = before != graph.events.as_ref().map(|e| e.log.position());
+            let before = graph.events.as_ref().map(|log| log.position());
+            let (accepted_frames, refused) = if frames.is_empty() {
+                (Vec::new(), None)
+            } else {
+                graph.append_raw_frames(frames, tick_id)?
+            };
+            let accepted = before != graph.events.as_ref().map(|log| log.position());
             // A schema error after a valid prefix must not strand the prefix.
             // Changes already submitted by widgets and a due clock are
             // independent of a refused frame, including a full unread queue.
-            if appended.is_err() && !accepted && !input && at.is_none() {
-                return appended;
+            if let Some(err) = refused {
+                if !accepted && !input && at.is_none() {
+                    return Err(err);
+                }
+                let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
+                let _ = graph
+                    .advance_locked(
+                        at,
+                        input || accepted,
+                        &clauses,
+                        &variables,
+                        delivery,
+                        tick_id,
+                    )
+                    .await?;
+                return Err(err);
             }
-            let changed = graph
-                .advance_locked(at, input || accepted, &clauses, &variables)
-                .await?;
-            appended.map(|pushed| changed || pushed)
+            let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
+            graph
+                .advance_locked(
+                    at,
+                    input || accepted,
+                    &clauses,
+                    &variables,
+                    delivery,
+                    tick_id,
+                )
+                .await
         })
         .await?
     }
@@ -4180,6 +5207,8 @@ impl ChartGraph {
         input: bool,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
+        mut delivery: Delivery,
+        tick_id: i64,
     ) -> Result<bool> {
         let clock = at.is_some_and(|t| !self.idle(t));
         let arm = || {
@@ -4190,6 +5219,10 @@ impl ChartGraph {
                     .tables
                     .iter()
                     .any(|t| t.new_events.is_some() && t.schedule.enabled.is_some())
+                || self
+                    .inserts
+                    .iter()
+                    .any(|i| i.new_events.is_some() && i.schedule.enabled.is_some())
         };
         let idle = !(clock
             || input && (self.has_input_statements() || arm())
@@ -4198,6 +5231,18 @@ impl ChartGraph {
             // An idle poll of the very same inputs must not supersede a
             // candidate that the host has yet to accept.
             if idle {
+                let mut faulted = false;
+                for stream in &self.streams {
+                    if stream.source() == StreamSource::Derived && !stream.blocked() {
+                        let was_blocked = stream.inputs().iter().any(|p| p.fault().is_some());
+                        if delivery.step(stream).await? == StepOutcome::Faulted && !was_blocked {
+                            faulted = true;
+                        }
+                    }
+                }
+                if faulted {
+                    self.block_dependents();
+                }
                 let changes = self.store.changes();
                 let held = self.held();
                 if let Some(t) = held
@@ -4205,7 +5250,7 @@ impl ChartGraph {
                     .as_ref()
                     .filter(|t| t.matches(changes, clauses, variables))
                 {
-                    let changed = t.history.differs(&held.accepted);
+                    let changed = t.history.differs(&held.accepted) || faulted;
                     drop(held);
                     self.finish_delivery();
                     return Ok(changed);
@@ -4213,23 +5258,40 @@ impl ChartGraph {
             }
             self.invalidate();
         }
-        if let Some(changed) = self.start(clauses, variables, at).await? {
-            return Ok(changed);
+        let should_start = self.needs_start() && !std::mem::replace(&mut self.held().started, true);
+        if should_start {
+            return self
+                .ticked(clauses, variables, Pass::Tick(at), true, delivery, tick_id)
+                .await;
         }
         if idle {
+            let mut faulted = false;
+            for stream in &self.streams {
+                if stream.source() == StreamSource::Derived && !stream.blocked() {
+                    let was_blocked = stream.inputs().iter().any(|p| p.fault().is_some());
+                    if delivery.step(stream).await? == StepOutcome::Faulted && !was_blocked {
+                        faulted = true;
+                    }
+                }
+            }
+            if faulted {
+                self.block_dependents();
+            }
             self.finish_delivery();
             if self.has_writers() {
                 let (_, pending) = self.inputs(clauses, variables).await?;
-                return Ok(pending.differs(&self.held().accepted));
+                return Ok(pending.differs(&self.held().accepted) || faulted);
             }
             self.held().ticked = None;
-            return Ok(false);
+            return Ok(faulted);
         }
         self.ticked(
             clauses,
             variables,
             if clock { Pass::Tick(at) } else { Pass::Input },
             clock || input,
+            delivery,
+            tick_id,
         )
         .await
     }
@@ -4344,11 +5406,8 @@ impl ChartGraph {
             previous_inputs.insert(statement, self.input_state(statement, key).await);
         }
         let mut kept = Scheduled {
-            event_seq: Some(
-                self.events
-                    .as_ref()
-                    .map_or(0, |events| events.log.position()),
-            ),
+            event_seq: Some(self.events.as_ref().map_or(0, |log| log.position())),
+            tick_id: self.held().tick_id,
             streams: self
                 .producers()
                 .iter()
@@ -4400,6 +5459,36 @@ impl ChartGraph {
             };
             kept.rows.insert(table.name.clone(), held);
         }
+        for insert in &self.inserts {
+            if matches!(insert.schedule.every, Every::OnChange | Every::Input) {
+                continue;
+            }
+            let Some(stream) = self.streams.get(insert.target_stream) else {
+                continue;
+            };
+            let statement = insert.schedule.statement;
+            let held = KeptStatement {
+                input: previous_inputs.get(&statement).cloned(),
+                held: (),
+                previous: None,
+                enabled: enabled.contains(&statement),
+                start: starts.get(&statement).copied(),
+                period: lengths.get(&statement).copied(),
+            };
+            kept.inserts
+                .insert((stream.spec.name.clone(), insert.writer_order), held);
+        }
+        {
+            let held = self.held();
+            for (idx, ch) in self.changes.iter().enumerate() {
+                let Some(stream) = self.streams.get(ch.target_stream) else {
+                    continue;
+                };
+                if let Some(val) = held.change_values.get(&idx) {
+                    kept.changes.insert(stream.spec.name.clone(), val.clone());
+                }
+            }
+        }
         kept
     }
 
@@ -4408,21 +5497,25 @@ impl ChartGraph {
     /// so that no unread input or partial gesture crosses the edit.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
         let _lane = self.serial.lock().await;
-        if let (Some(events), Some(position)) = (&self.events, kept.event_seq) {
-            events.log.resume_at(position);
-            for source in self.producers() {
-                if let Some(seq) = kept.streams.get(&source.spec.name) {
-                    source.resume_at(*seq);
-                }
-            }
-            for reader in self.readers() {
-                reader.set_read(reader.log.position());
-            }
+        {
+            let mut held = self.held();
+            held.tick_id = held.tick_id.max(kept.tick_id);
+        }
+        if let (Some(log), Some(position)) = (&self.events, kept.event_seq) {
+            log.resume_at(position);
             let mut held = self.held();
             // The host delivers `reload` as input before the first draw.
             // That delivery must not advance frame schedules.
             held.started = self.reads_events();
             held.log = position;
+        }
+        for source in self.producers() {
+            if let Some(seq) = kept.streams.get(&source.spec.name) {
+                source.resume_at(*seq);
+            }
+        }
+        for reader in self.readers() {
+            reader.set_read(reader.log.position());
         }
         self.invalidate();
         if !kept.values.is_empty() || !kept.rows.is_empty() {
@@ -4468,6 +5561,38 @@ impl ChartGraph {
                 }
             }
             self.keep_schedule(table.schedule, kept);
+        }
+        for insert in &self.inserts {
+            if matches!(insert.schedule.every, Every::OnChange | Every::Input) {
+                continue;
+            }
+            let Some(stream) = self.streams.get(insert.target_stream) else {
+                continue;
+            };
+            let Some(kept) = kept
+                .inserts
+                .get(&(stream.spec.name.clone(), insert.writer_order))
+            else {
+                continue;
+            };
+            self.keep_schedule(insert.schedule, kept);
+        }
+        for (idx, ch) in self.changes.iter().enumerate() {
+            let Some(stream) = self.streams.get(ch.target_stream) else {
+                continue;
+            };
+            let Some(val) = kept.changes.get(&stream.spec.name) else {
+                continue;
+            };
+            if stream
+                .log
+                .input_schema()
+                .fields()
+                .first()
+                .is_some_and(|field| val.data_type() == *field.data_type())
+            {
+                self.held().change_values.insert(idx, val.clone());
+            }
         }
     }
 
@@ -4548,12 +5673,14 @@ impl ChartGraph {
         &self.variables
     }
 
-    /// The query graphs of charts, computed values and held tables.
+    /// The query graphs of charts, computed values, held tables, inserts, and change emitters.
     fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
         (self.graph.iter())
             .chain(self.tuples.values().map(|tuple| &tuple.graph))
             .chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
             .chain(self.tables.iter().filter_map(|t| t.graph.as_ref()))
+            .chain(self.inserts.iter().filter_map(|i| i.graph.as_ref()))
+            .chain(self.changes.iter().filter_map(|c| c.graph.as_ref()))
     }
 
     /// The error of each node that stopped preparing its plan or reusing its physical plan, as
@@ -4601,6 +5728,18 @@ impl ChartGraph {
                 if let Some(graph) = &table.graph {
                     read.extend(params(graph));
                 }
+            }
+        }
+        for ins in &self.inserts {
+            if ins.schedule.every == Every::Input {
+                if let Some(graph) = &ins.graph {
+                    read.extend(params(graph));
+                }
+            }
+        }
+        for ch in &self.changes {
+            if let Some(graph) = &ch.graph {
+                read.extend(params(graph));
             }
         }
         // A value reads the variables and the values before it.
@@ -4687,7 +5826,7 @@ impl ChartGraph {
         if self.held().pending.is_some() {
             return plan_err!("input evaluation is unfinished. Retry the update before drawing");
         }
-        if self.held().started || self.schedules().next().is_none() {
+        if self.held().started || !self.needs_start() {
             return Ok(lane);
         }
         let graph = self.clone();
@@ -4775,18 +5914,140 @@ impl ChartGraph {
                 plans,
                 values,
                 scheduled,
+                inserts,
+                changes,
                 ..
-            } => plans.iter().chain(values).chain(scheduled).any(has),
+            } => plans
+                .iter()
+                .chain(values)
+                .chain(scheduled)
+                .chain(inserts)
+                .chain(changes)
+                .any(has),
             Source::Baked {
                 plans,
                 values,
                 scheduled,
+                inserts,
+                changes,
                 ..
             } => plans
                 .iter()
                 .chain(values.iter().flatten())
                 .chain(scheduled.iter().flatten())
+                .chain(inserts.iter().flatten())
+                .chain(changes.iter().flatten())
                 .any(has),
         }
     }
+}
+
+struct StagedWrite {
+    payload: RecordBatch,
+    origins: FixedSizeBinaryArray,
+    writer_order: usize,
+}
+
+fn extract_insert_batch(
+    batches: &[RecordBatch],
+    target_schema: &SchemaRef,
+    has_origin_col: bool,
+    stmt_prov: Provenance,
+) -> Result<Option<(RecordBatch, FixedSizeBinaryArray)>> {
+    let non_empty: Vec<&RecordBatch> = batches.iter().filter(|b| b.num_rows() > 0).collect();
+    if non_empty.is_empty() {
+        return Ok(None);
+    }
+    let one = if non_empty.len() == 1 {
+        non_empty[0].clone()
+    } else {
+        concat_batches(&non_empty[0].schema(), non_empty)?
+    };
+    if has_origin_col {
+        let n_payload = target_schema.fields().len();
+        if one.num_columns() != n_payload + 1 {
+            return internal_err!(
+                "INSERT INTO origin-propagating plan returned {} columns, expected {}",
+                one.num_columns(),
+                n_payload + 1
+            );
+        }
+        let raw_origins = one
+            .column(n_payload)
+            .as_fixed_size_binary_opt()
+            .ok_or_else(|| {
+                exec_datafusion_err!(
+                    "INSERT INTO trailing provenance column must be FixedSizeBinary(16)"
+                )
+            })?;
+        let origins = if raw_origins.null_count() == 0 {
+            raw_origins.clone()
+        } else {
+            let fallback = stmt_prov.encode();
+            origin_array_from_bytes((0..raw_origins.len()).map(|i| {
+                if raw_origins.is_null(i) {
+                    fallback
+                } else {
+                    raw_origins.value(i).try_into().expect("16-byte provenance")
+                }
+            }))
+        };
+        let payload =
+            RecordBatch::try_new(target_schema.clone(), one.columns()[..n_payload].to_vec())?;
+        Ok(Some((payload, origins)))
+    } else {
+        let payload = RecordBatch::try_new(target_schema.clone(), one.columns().to_vec())?;
+        let origins = constant_origin_array(stmt_prov, payload.num_rows());
+        Ok(Some((payload, origins)))
+    }
+}
+
+fn flush_staged(
+    target: &Arc<Producer>,
+    mut staged: Vec<StagedWrite>,
+    delivery: &mut Delivery,
+) -> Result<bool> {
+    staged.retain(|w| w.payload.num_rows() > 0);
+    if staged.is_empty() {
+        return Ok(false);
+    }
+    let total_rows: usize = staged.iter().map(|w| w.payload.num_rows()).sum();
+    let mut entries: Vec<(usize, usize, usize)> = Vec::with_capacity(total_rows);
+    for (s_idx, w) in staged.iter().enumerate() {
+        for r in 0..w.payload.num_rows() {
+            entries.push((s_idx, r, w.writer_order));
+        }
+    }
+    entries.sort_by(|&(s1, r1, w1), &(s2, r2, w2)| {
+        staged[s1]
+            .origins
+            .value(r1)
+            .cmp(staged[s2].origins.value(r2))
+            .then_with(|| w1.cmp(&w2))
+            .then_with(|| r1.cmp(&r2))
+    });
+    if staged.len() == 1 && entries.iter().enumerate().all(|(pos, &(_, r, _))| pos == r) {
+        let single = staged.pop().unwrap();
+        return delivery.append_writable(target, single.payload, single.origins);
+    }
+    let indices: Vec<(usize, usize)> = entries.iter().map(|&(s, r, _)| (s, r)).collect();
+    let schema = target.log.input_schema();
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
+    for c in 0..schema.fields().len() {
+        let arrays: Vec<&dyn Array> = staged
+            .iter()
+            .map(|w| w.payload.column(c).as_ref())
+            .collect();
+        columns.push(interleave(&arrays, &indices)?);
+    }
+    let payload = RecordBatch::try_new(schema, columns)?;
+    let origins = origin_array_from_bytes(entries.iter().map(|&(s, r, _)| {
+        let bytes: [u8; 16] = staged[s]
+            .origins
+            .value(r)
+            .try_into()
+            .expect("16-byte provenance");
+        bytes
+    }));
+    delivery.append_writable(target, payload, origins)
 }

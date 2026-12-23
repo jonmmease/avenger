@@ -610,7 +610,7 @@ fn evaluator_of(chart: &avenger_chart::Chart) -> avenger_chart_eval::ChartEvalua
 
 /// The latest click on the bars of a chart, as a query of one row.
 const CLICKED: &str =
-    "FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
+    "FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
@@ -714,7 +714,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
         (
             format!(
                 "DECLARE picked STRING;\n\
-                 SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.Origin), picked);\n\
+                 SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.Origin), avenger.previous.picked);\n\
                  IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
                  |> {BARS}\n"
             ),
@@ -828,7 +828,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_statement_stays_enabled_through_an_edit() {
     let text = "DECLARE beat INT64 DEFAULT 0;\n\
-                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
                 CREATE TABLE steps (n INT64)\n\
                 OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
                     FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
@@ -892,11 +892,11 @@ title: Cars
 ```{avenger-sql}
 #| label: power
 #| fig-cap: The least power of a car
-DECLARE least STRING DEFAULT '100';
+DECLARE least STRING DEFAULT '100' WITH STREAM;
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.*;
 IMPORT MODULE avenger.controls.text_input;
-IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS controls
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(least, &least) AS controls
 ```
 
 ## Charts
@@ -1227,9 +1227,9 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
 
 /// A chart script of a slider, a chart that reads its variable, and a chart that shares nothing.
 const QUERIES: &str = "\
-DECLARE least STRING DEFAULT '100';
+DECLARE least STRING DEFAULT '100' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
-IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS controls;
+IMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(least, &least) AS controls;
 
 FROM vega_datasets.cars
 |> WHERE Horsepower >= CAST(least AS INT64)
@@ -1432,7 +1432,7 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
 const COUNTED: &str = "\
 DECLARE n INT64 DEFAULT 0;
 DECLARE every_origin BOOL;
-SET n = n + 1 OPTIONS (every = 1000);
+SET n = avenger.previous.n + 1 OPTIONS (every = 1000);
 SET every_origin = n > 2;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
@@ -1495,7 +1495,7 @@ async fn a_tick_of_a_column_shows_the_sections_whose_rows_changed() {
 DECLARE n INT64 DEFAULT 0;
 DECLARE wide BOOL;
 DECLARE wider BOOL;
-SET n = n + 1 OPTIONS (every = 'frame');
+SET n = avenger.previous.n + 1 OPTIONS (every = 'frame');
 SET wide = n > 1;
 SET wider = n > 2;
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE wide OR Origin = 'Japan'
@@ -1588,8 +1588,8 @@ async fn a_selected_cell_shares_a_writer_with_a_control_and_a_paged_reader() {
     let path = root.join("reports/writer.av.qmd");
     let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.text_input;
 DECLARE b SELECTION;
-DECLARE n STRING DEFAULT '1';
-FROM one_row |> SELECT text_input(&n) AS control\n```\n
+DECLARE n STRING DEFAULT '1' WITH STREAM;
+FROM one_row |> SELECT text_input(n, &n) AS control\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x\n```\n
 ```{avenger-sql}\nSET b = x >= CAST(n AS INT64) OPTIONS (id='cutoff')\n```\n";
@@ -1633,7 +1633,7 @@ async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_ac
     let path = "charts/writer.av.sql";
     let source = "DECLARE b SELECTION OPTIONS (resolution='global');
         DECLARE n INT64 DEFAULT 1;
-        SET n = n + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
         SET b = x >= n OPTIONS (id='cutoff');
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     let step = || {
@@ -1724,8 +1724,8 @@ async fn a_paged_output_follows_a_writer_without_a_chart() {
     let text = "DECLARE b SELECTION;
         DECLARE n INT64 DEFAULT 0;
         DECLARE presses INT64 DEFAULT 0;
-        SET n = n + 1 OPTIONS (every='frame');
-        SET presses = presses + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET n = avenger.previous.n + 1 OPTIONS (every='frame');
+        SET presses = avenger.previous.presses + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
         SET b = x <= n + presses;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x";
     std::fs::write(&path, text).unwrap();

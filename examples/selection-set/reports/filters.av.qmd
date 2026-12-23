@@ -7,10 +7,10 @@ Drag either end of the price range, or tab to the slider and use the arrows. Pre
 ```{avenger-sql}
 IMPORT MODULE avenger.controls.*;
 
-DECLARE use_price BOOL DEFAULT FALSE;
-DECLARE prices STRUCT<low FLOAT64, high FLOAT64>;
-DECLARE use_origin BOOL DEFAULT FALSE;
-DECLARE origins ARRAY<STRING>;
+DECLARE use_price BOOL DEFAULT FALSE WITH STREAM;
+DECLARE prices STRUCT<low FLOAT64, high FLOAT64> WITH STREAM;
+DECLARE use_origin BOOL DEFAULT FALSE WITH STREAM;
+DECLARE origins ARRAY<STRING> WITH STREAM;
 DECLARE filters SELECTION;
 
 CREATE TABLE cars AS (
@@ -23,10 +23,10 @@ CREATE TABLE cars AS (
 
 FROM cars
 |> AGGREGATE layout(
-     checkbox(&use_price, id => 'price_gate', label => 'Filter by price'),
-     range_slider(&prices, price, title => 'Price'),
-     checkbox(&use_origin, id => 'origin_gate', label => 'Filter by origin'),
-     checkboxes(&origins, origin, title => 'Origin'),
+     checkbox(use_price, &use_price, id => 'price_gate', label => 'Filter by price'),
+     range_slider(prices, &prices, price, title => 'Price'),
+     checkbox(use_origin, &use_origin, id => 'origin_gate', label => 'Filter by origin'),
+     checkboxes(origins, &origins, origin, title => 'Origin'),
      flex_direction => 'column', gap => 10
    ) AS panel;
 ```

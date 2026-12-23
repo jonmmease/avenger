@@ -1,19 +1,72 @@
 //! Immutable, resolved descriptions shared by SQL and the execution graph.
-use datafusion::{arrow::datatypes::SchemaRef, logical_expr::LogicalPlan};
+use datafusion::{
+    arrow::datatypes::SchemaRef,
+    common::DFSchema,
+    logical_expr::{EmptyRelation, LogicalPlan},
+};
 use std::sync::Arc;
+
+/// How a stream receives its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamSource {
+    /// Derived from `avenger.events` (when `inputs` is empty) or upstream streams (`inputs`).
+    #[default]
+    Derived,
+    /// Writable stream populated directly via `INSERT INTO` or component `OUT` stream bindings.
+    Writable,
+    /// Read-only `(value T)` stream populated by a `STREAM_CHANGES(expr)` emitter.
+    Changes,
+}
 
 #[derive(Clone, Debug)]
 pub struct Stream {
     pub name: String,
-    /// Empty for raw input. Other edges point to earlier declarations.
+    pub source: StreamSource,
+    /// Empty for raw input, writable, or change streams. Other edges point to earlier declarations.
     pub inputs: Vec<Arc<Stream>>,
-    /// One projection for each argument of MERGE_EVENTS, in source order.
+    /// One projection for each argument of `STREAM_MERGE`, in source order.
     pub align: Vec<LogicalPlan>,
     /// Row-local operations over a single typed input. The final projection
     /// produces only the payload. The runtime supplies the sequence.
     pub plan: LogicalPlan,
     pub recognition: Option<Recognition>,
     pub schema: SchemaRef,
+}
+
+impl Stream {
+    /// Construct a writable stream declaration whose `schema` begins with non-null `seq INT64`.
+    pub fn writable(name: impl Into<String>, schema: SchemaRef) -> Self {
+        let empty = LogicalPlan::EmptyRelation(EmptyRelation {
+            produce_one_row: false,
+            schema: Arc::new(DFSchema::empty()),
+        });
+        Self {
+            name: name.into(),
+            source: StreamSource::Writable,
+            inputs: vec![],
+            align: vec![],
+            plan: empty,
+            recognition: None,
+            schema,
+        }
+    }
+
+    /// Construct a `STREAM_CHANGES` declaration whose `schema` begins with non-null `seq INT64`.
+    pub fn changes(name: impl Into<String>, schema: SchemaRef) -> Self {
+        let empty = LogicalPlan::EmptyRelation(EmptyRelation {
+            produce_one_row: false,
+            schema: Arc::new(DFSchema::empty()),
+        });
+        Self {
+            name: name.into(),
+            source: StreamSource::Changes,
+            inputs: vec![],
+            align: vec![],
+            plan: empty,
+            recognition: None,
+            schema,
+        }
+    }
 }
 
 pub const MAX_PREV_OFFSET: usize = 16;

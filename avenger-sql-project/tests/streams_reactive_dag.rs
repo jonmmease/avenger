@@ -1,0 +1,1120 @@
+//! End-to-end integration tests for Avenger-Lang Streams and Reactive DAG
+//! (syntax -> analysis -> DAG sort -> ChartGraph live + baked + protobuf v1 execution).
+
+use std::{collections::BTreeMap, time::Duration};
+
+use avenger_chart::events::{frame as event_frame, types as event_types, Event};
+use avenger_query_graph::{chart_graph::ChartGraph, proto::ChartGraphFile};
+use avenger_selection::Clause;
+use avenger_sql_project::{LoadedProject, ProjectFiles};
+use datafusion::{
+    arrow::array::{Int64Array, RecordBatch},
+    common::ScalarValue,
+    prelude::SessionContext,
+};
+
+async fn empty_project() -> (tempfile::TempDir, LoadedProject) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
+    let files = ProjectFiles::find(dir.path()).await.unwrap();
+    let project = LoadedProject::load(files, SessionContext::new())
+        .await
+        .unwrap();
+    (dir, project)
+}
+
+async fn run_graph(sql: &str) -> (tempfile::TempDir, ChartGraph) {
+    let (dir, project) = empty_project().await;
+    let query = project
+        .run_chart("test.av.sql", sql)
+        .await
+        .unwrap_or_else(|e| panic!("failed to compile/plan:\n{sql}\nerror: {e}"));
+    let graph = query
+        .chart_graph()
+        .unwrap_or_else(|e| panic!("failed to build chart graph:\n{sql}\nerror: {e}"));
+    (dir, graph)
+}
+
+fn analyze_diagnostics(sql: &str) -> Vec<String> {
+    let parsed = avenger_sql_syntax::parse(sql);
+    let mut errors: Vec<String> = parsed
+        .diagnostics()
+        .iter()
+        .map(|e| e.message.clone())
+        .collect();
+    let root = parsed.syntax();
+    let catalog = avenger_sql::catalog::MemoryCatalog::default();
+    let library = avenger_sql::library::Library::new();
+    let options = avenger_sql::analysis::Options::default();
+    let analysis = avenger_sql::analysis::analyze(&root, &catalog, &library, &options);
+    for d in &analysis.diagnostics {
+        let mut msg = d.message.clone();
+        if let Some(help) = &d.help {
+            msg.push_str(" | help: ");
+            msg.push_str(help);
+        }
+        errors.push(msg);
+    }
+    errors
+}
+
+fn activate_event(mark_id: &str) -> Event {
+    Event {
+        ty: event_types::ACTIVATE.to_owned(),
+        mark_id: Some(mark_id.to_owned()),
+        ..Default::default()
+    }
+}
+
+async fn step(graph: &ChartGraph, events: &[Event], tick: u64) -> Vec<Vec<RecordBatch>> {
+    let clauses: BTreeMap<String, Vec<Clause>> = BTreeMap::new();
+    let vars: BTreeMap<String, ScalarValue> = BTreeMap::new();
+    let frames = if events.is_empty() {
+        Vec::new()
+    } else {
+        vec![event_frame(events)]
+    };
+    graph
+        .update(
+            frames,
+            Some(Duration::from_millis(tick * 16)),
+            true,
+            &clauses,
+            &vars,
+        )
+        .await
+        .unwrap();
+    graph.run(&clauses, &vars, None).await.unwrap()
+}
+
+fn first_i64(batches: &[RecordBatch]) -> i64 {
+    let b = batches.iter().find(|b| b.num_rows() > 0).expect("a row");
+    b.column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .expect("Int64Array")
+        .value(0)
+}
+
+#[tokio::test]
+async fn with_stream_default_and_custom_reducer_and_null_clear() {
+    let sql = r#"
+        DECLARE bins INT64 DEFAULT 20 WITH STREAM;
+        DECLARE title STRING DEFAULT 'Orders'
+          WITH STREAM REDUCE (cur, next) -> IF(TRIM(next) != '', TRIM(next), cur);
+
+        INSERT INTO bins
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'set_50'
+        |> SELECT 50;
+
+        INSERT INTO bins
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'clear_bins'
+        |> SELECT CAST(NULL AS INT64);
+
+        INSERT INTO title
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'blank'
+        |> SELECT '   ';
+
+        INSERT INTO title
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'rename'
+        |> SELECT '  Sales  ';
+
+        FROM one_row
+        |> SELECT bins, title;
+    "#;
+    let (_dir, graph) = run_graph(sql).await;
+
+    // Tick 0: initial defaults.
+    let mut run = step(&graph, &[], 0).await;
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(0), 0).unwrap(),
+        ScalarValue::Int64(Some(20))
+    );
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(1), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("Orders")
+    );
+
+    // Tick 1: set_50 then blank (ignored by custom reducer) then rename ('Sales').
+    run = step(
+        &graph,
+        &[
+            activate_event("set_50"),
+            activate_event("blank"),
+            activate_event("rename"),
+        ],
+        1,
+    )
+    .await;
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(0), 0).unwrap(),
+        ScalarValue::Int64(Some(50))
+    );
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(1), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("Sales")
+    );
+
+    // Tick 2: explicit NULL clears bins, while title stays 'Sales' on quiet stream.
+    run = step(&graph, &[activate_event("clear_bins")], 2).await;
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(0), 0).unwrap(),
+        ScalarValue::Int64(None)
+    );
+    assert_eq!(
+        ScalarValue::try_from_array(run[0][0].column(1), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("Sales")
+    );
+}
+
+#[tokio::test]
+async fn section_10_2_shared_action_stream_out_params_and_bake_roundtrip() {
+    // Section 10.2: multiple components writing to one shared multi-column stream
+    // with contravariant subset-of-columns matching and chronological provenance ordering!
+    let sql = r#"
+        DECLARE count INT64 DEFAULT 0;
+        CREATE STREAM actions (delta INT64, reset BOOL);
+
+        CREATE COMPONENT click_button(
+          count INT64 NOT AGGREGATE,
+          OUT clicks STREAM (delta INT64)
+        )
+        BEGIN
+          INSERT INTO clicks
+          FROM STREAM_NEW(avenger.events)
+          |> WHERE type = 'activate' AND mark_id = 'btn'
+          |> SELECT 1 AS delta;
+
+          FROM one_row
+          |> SELECT button(text_box(FORMAT('Clicks: %d', count)), id => 'btn') AS chart;
+        END;
+
+        CREATE COMPONENT reset_button(
+          OUT resets STREAM (reset BOOL)
+        )
+        BEGIN
+          INSERT INTO resets
+          FROM STREAM_NEW(avenger.events)
+          |> WHERE type = 'activate' AND mark_id = 'btn'
+          |> SELECT TRUE AS reset;
+
+          FROM one_row
+          |> SELECT button(text_box('Reset'), id => 'btn') AS chart;
+        END;
+
+        SET count = STREAM_REDUCE(
+          actions,
+          avenger.previous.count,
+          (n, a) -> IF(IFNULL(a.reset, FALSE), 0, n + IFNULL(a.delta, 0))
+        );
+
+        FROM one_row
+        |> SELECT layout(
+             click_button(count, &actions, id => 'inc'),
+             reset_button(&actions, id => 'reset'),
+             text_box(FORMAT('Total: %d', count))
+           ) AS chart,
+           count;
+    "#;
+
+    let (_dir, live_graph) = run_graph(sql).await;
+
+    // Bake and encode/decode through protobuf v1!
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = live_graph.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    assert_eq!(file.version, 1);
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+
+    // Run identical multi-writer sequence on BOTH live and decoded v1 graphs:
+    // Frame 1: inc.btn (+1), inc.btn (+1), reset.btn (=0), inc.btn (+1) -> total MUST be 1!
+    for graph in [&live_graph, &decoded] {
+        let r0 = step(graph, &[], 0).await;
+        let c0 = ScalarValue::try_from_array(r0[0][0].column(1), 0).unwrap();
+        assert_eq!(c0, ScalarValue::Int64(Some(0)));
+
+        let r1 = step(
+            graph,
+            &[
+                activate_event("inc.btn"),
+                activate_event("inc.btn"),
+                activate_event("reset.btn"),
+                activate_event("inc.btn"),
+            ],
+            1,
+        )
+        .await;
+        let c1 = ScalarValue::try_from_array(r1[0][0].column(1), 0).unwrap();
+        assert_eq!(c1, ScalarValue::Int64(Some(1)));
+
+        // Frame 2: quiet frame (unrelated event) -> count stays 1 without resetting.
+        let r2 = step(graph, &[activate_event("unrelated")], 2).await;
+        let c2 = ScalarValue::try_from_array(r2[0][0].column(1), 0).unwrap();
+        assert_eq!(c2, ScalarValue::Int64(Some(1)));
+    }
+}
+
+#[tokio::test]
+async fn section_10_5_in_stream_with_stream_changes_and_cross_component_dag_order() {
+    let sql = r#"
+        CREATE COMPONENT recorder(
+          IN samples STREAM (value FLOAT64),
+          max_points INT64 DEFAULT 10 NOT AGGREGATE
+        )
+        BEGIN
+          CREATE TABLE buf (seq INT64, value FLOAT64) AS (
+            FROM avenger.previous.buf
+            |> UNION ALL (FROM STREAM_NEW(samples) |> SELECT seq, value)
+            |> ORDER BY seq DESC
+            |> LIMIT max_points
+          );
+
+          FROM one_row
+          |> SELECT text_box(FORMAT(
+               '%s:%d',
+               IFNULL(ARGUMENT_TITLE(samples), 'none'),
+               (FROM buf |> AGGREGATE COUNT(*))
+             )) AS chart;
+        END;
+
+        DECLARE level FLOAT64 DEFAULT 50.0 WITH STREAM;
+
+        INSERT INTO level
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'set_75'
+        |> SELECT 75.0;
+
+        INSERT INTO level
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'set_50'
+        |> SELECT 50.0;
+
+        CREATE TABLE hist (seq INT64, v FLOAT64) AS (
+          FROM avenger.previous.hist
+          |> UNION ALL (FROM STREAM_NEW(STREAM_CHANGES(level)) |> SELECT seq, value AS v)
+        );
+
+        FROM one_row
+        |> SELECT
+             recorder(STREAM_CHANGES(level)) AS chart,
+             (FROM hist |> AGGREGATE COUNT(*)) AS n,
+             level;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+
+    // Tick 0: STREAM_CHANGES emits 0 rows on script open!
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r0[0][0].column(1), 0).unwrap(),
+        ScalarValue::Int64(Some(0))
+    );
+
+    // Tick 1: level changes 50 -> 75. hist gets 1 row IN THE SAME TICK!
+    let r1 = step(&graph, &[activate_event("set_75")], 1).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r1[0][0].column(1), 0).unwrap(),
+        ScalarValue::Int64(Some(1))
+    );
+
+    // Tick 2: set_75 again (same value 75 -> 75): STREAM_CHANGES emits 0 rows!
+    let r2 = step(&graph, &[activate_event("set_75")], 2).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r2[0][0].column(1), 0).unwrap(),
+        ScalarValue::Int64(Some(1))
+    );
+
+    // Tick 3: set_50 (75 -> 50): STREAM_CHANGES emits 1 row (total 2)!
+    let r3 = step(&graph, &[activate_event("set_50")], 3).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r3[0][0].column(1), 0).unwrap(),
+        ScalarValue::Int64(Some(2))
+    );
+}
+
+#[tokio::test]
+async fn section_10_6_reactive_intermediate_table_and_sparse_event_bus() {
+    let sql = r#"
+        DECLARE trigger_n INT64 DEFAULT 0 WITH STREAM;
+
+        INSERT INTO trigger_n
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'hit'
+        |> SELECT avenger.previous.trigger_n + 1;
+
+        CREATE TABLE brick_hits AS (
+          FROM one_row
+          |> WHERE trigger_n > 0
+          |> SELECT trigger_n * 10 AS points
+        );
+
+        CREATE STREAM fx_events (points INT64);
+
+        INSERT INTO fx_events
+        FROM brick_hits
+        |> SELECT points;
+
+        DECLARE score INT64 DEFAULT 0;
+        SET score = STREAM_REDUCE(
+          fx_events,
+          avenger.previous.score,
+          (s, e) -> s + IFNULL(e.points, 0)
+        );
+
+        FROM one_row |> SELECT score;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(first_i64(&r0[0]), 0);
+
+    let r1 = step(&graph, &[activate_event("hit")], 1).await;
+    assert_eq!(first_i64(&r1[0]), 10);
+
+    let r2 = step(&graph, &[activate_event("noop")], 2).await;
+    assert_eq!(first_i64(&r2[0]), 10);
+
+    let r3 = step(&graph, &[activate_event("hit")], 3).await;
+    assert_eq!(first_i64(&r3[0]), 30);
+}
+
+#[tokio::test]
+async fn order_independent_declarations_and_not_aggregate_previous() {
+    let sql = r#"
+        SET doubled = base * 2;
+        DECLARE doubled INT64;
+        DECLARE base INT64 DEFAULT seed + 5;
+        DECLARE seed INT64 DEFAULT 10;
+
+        CREATE COMPONENT echo(
+          label STRING NOT AGGREGATE
+        )
+        BEGIN
+          FROM one_row
+          |> SELECT text_box(CONCAT(IFNULL(avenger.previous.label, 'init'), '|', label)) AS chart;
+        END;
+
+        FROM one_row
+        |> SELECT
+             doubled,
+             avenger.previous.seed AS prev_seed,
+             echo(IF(doubled > 20, 'big', 'small')) AS chart;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+    let r = step(&graph, &[], 0).await;
+    assert_eq!(first_i64(&r[0]), 30);
+    assert_eq!(
+        ScalarValue::try_from_array(r[0][0].column(1), 0).unwrap(),
+        ScalarValue::Int64(Some(10))
+    );
+}
+
+#[tokio::test]
+async fn standalone_tick0_values_insert_into_and_stream_reduce() {
+    let sql = r#"
+        CREATE STREAM nums (v INT64);
+        INSERT INTO nums VALUES (10), (20), (12);
+        DECLARE total INT64 DEFAULT 0;
+        SET total = STREAM_REDUCE(nums, avenger.previous.total, (s, e) -> s + e.v);
+        FROM one_row |> SELECT total;
+    "#;
+    let (_dir, graph) = run_graph(sql).await;
+    let r = step(&graph, &[], 0).await;
+    assert_eq!(first_i64(&r[0]), 42);
+}
+
+#[tokio::test]
+async fn array_type_with_stream_works() {
+    let sql = r#"
+        DECLARE tags ARRAY<STRING> DEFAULT [] WITH STREAM;
+        INSERT INTO tags
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'pick'
+        |> SELECT ['a', 'b'];
+
+        FROM one_row |> SELECT ARRAY_LENGTH(tags) AS n;
+    "#;
+    let (_dir, graph) = run_graph(sql).await;
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(first_i64(&r0[0]), 0);
+
+    let r1 = step(&graph, &[activate_event("pick")], 1).await;
+    assert_eq!(first_i64(&r1[0]), 2);
+}
+
+#[test]
+fn static_cycle_detection_and_diagnostics() {
+    // 1. Direct variable self-cycle
+    let errs = analyze_diagnostics("DECLARE count INT64 DEFAULT 0; SET count = count + 1;");
+    assert!(
+        errs.iter().any(|e| e.contains("avenger.previous.count")),
+        "expected avenger.previous.count hint, got: {errs:?}"
+    );
+
+    // 2. Direct table self-cycle
+    let errs = analyze_diagnostics("CREATE TABLE buf (x INT64) AS (FROM buf);");
+    assert!(
+        errs.iter().any(|e| e.contains("avenger.previous.buf")),
+        "expected avenger.previous.buf hint, got: {errs:?}"
+    );
+
+    // 3. Component OUT stream reading current-tick value (checkbox cycle)
+    let errs = analyze_diagnostics(
+        r#"
+        DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
+        CREATE COMPONENT bad_cb(
+          value BOOL NOT AGGREGATE,
+          OUT on_change STREAM (value BOOL)
+        )
+        BEGIN
+          INSERT INTO on_change
+          FROM STREAM_NEW(avenger.events)
+          |> WHERE type = 'activate'
+          |> SELECT NOT value AS value;
+          FROM one_row |> SELECT text_box('cb') AS chart;
+        END;
+        FROM one_row |> SELECT bad_cb(flag, &flag) AS chart;
+        "#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("cycle") || e.contains("Cycle")),
+        "expected reactive cycle error, got: {errs:?}"
+    );
+
+    // 4. OPTIONS (enabled = x < 10) self-cycle
+    let errs = analyze_diagnostics(
+        "DECLARE x INT64 DEFAULT 0; SET x = avenger.previous.x + 1 OPTIONS (every = 100, enabled = x < 10);",
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("avenger.previous.x")),
+        "expected avenger.previous.x hint, got: {errs:?}"
+    );
+
+    // 5. STREAM_CHANGES cycle
+    let errs = analyze_diagnostics(
+        r#"
+        DECLARE a INT64 DEFAULT 0;
+        DECLARE b INT64 DEFAULT 1;
+        SET a = STREAM_REDUCE(STREAM_CHANGES(a + b), avenger.previous.a, (s, e) -> s + e.value);
+        "#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("cycle") || e.contains("Cycle")),
+        "expected cycle error for STREAM_CHANGES(a + b), got: {errs:?}"
+    );
+
+    // 6. Pure stream cycle (no avenger.previous suggestion)
+    let errs = analyze_diagnostics(
+        r#"
+        CREATE STREAM a (x INT64);
+        CREATE STREAM b (x INT64);
+        INSERT INTO a FROM STREAM_NEW(b) |> SELECT x;
+        INSERT INTO b FROM STREAM_NEW(a) |> SELECT x;
+        "#,
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("Stream cycle")),
+        "expected Stream cycle error, got: {errs:?}"
+    );
+
+    // 7. avenger.previous.<view> error
+    let errs = analyze_diagnostics(
+        "CREATE VIEW v AS (FROM one_row |> SELECT 1 AS x); FROM avenger.previous.v;",
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("Views do not materialize snapshots")),
+        "expected view snapshot error, got: {errs:?}"
+    );
+
+    // 8. Bare variable in STREAM_NEW / INSERT INTO
+    let errs = analyze_diagnostics(
+        "DECLARE v INT64 DEFAULT 0; SET v = (FROM STREAM_NEW(v) |> AGGREGATE COUNT(*));",
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("STREAM_CHANGES(v)")),
+        "expected STREAM_CHANGES(v) hint, got: {errs:?}"
+    );
+
+    let errs = analyze_diagnostics("DECLARE v INT64 DEFAULT 0; INSERT INTO v VALUES (1);");
+    assert!(
+        errs.iter().any(|e| e.contains("WITH STREAM")),
+        "expected WITH STREAM hint, got: {errs:?}"
+    );
+
+    // 9. Duplicate SET and SET on WITH STREAM variable
+    let errs = analyze_diagnostics("DECLARE x INT64 DEFAULT 0; SET x = 1; SET x = 2;");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("already has a defining SET")),
+        "expected duplicate SET error, got: {errs:?}"
+    );
+
+    let errs = analyze_diagnostics("DECLARE x INT64 DEFAULT 0 WITH STREAM; SET x = 1;");
+    assert!(
+        errs.iter().any(|e| e.contains("WITH STREAM")),
+        "expected WITH STREAM SET error, got: {errs:?}"
+    );
+
+    // 10. Two STREAM_NEW calls in one statement
+    let errs = analyze_diagnostics(
+        r#"
+        CREATE STREAM s (x INT64);
+        DECLARE n INT64 DEFAULT 0;
+        SET n = (FROM STREAM_NEW(s) |> AGGREGATE COUNT(*)) + (FROM STREAM_NEW(s) |> AGGREGATE COUNT(*));
+        "#,
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("at most one STREAM_NEW")),
+        "expected single-source error, got: {errs:?}"
+    );
+
+    // 11. INSERT INTO with SELECT * carrying seq suggests DROP seq
+    let errs = analyze_diagnostics(
+        r#"
+        CREATE STREAM a (x INT64, y INT64);
+        CREATE STREAM b (x INT64, y INT64);
+        INSERT INTO b FROM STREAM_NEW(a) |> SELECT *;
+        "#,
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("DROP seq")),
+        "expected DROP seq hint, got: {errs:?}"
+    );
+
+    // 12. DECLARE DEFAULT cycle and reactive dependency
+    let errs = analyze_diagnostics("DECLARE a INT64 DEFAULT b; DECLARE b INT64 DEFAULT a;");
+    assert!(
+        errs.iter().any(|e| e.contains("Cycle in DECLARE DEFAULT")),
+        "expected DEFAULT cycle error, got: {errs:?}"
+    );
+}
+
+#[tokio::test]
+async fn faceted_component_same_provenance_tiebreaks_by_sorted_facet_key() {
+    // Section 7.4: grouped/faceted component writing into one shared caller OUT stream.
+    // Both facets emit a row at tick 0 with identical provenance (tick 0, pos 0).
+    // Even though input lists 'beta' before 'alpha', sorted facet domain key order
+    // orders 'alpha' before 'beta'.
+    let sql = r#"
+        DECLARE order_log STRING DEFAULT '';
+        CREATE STREAM emits (who STRING);
+
+        CREATE COMPONENT facet_seed(
+          label STRING,
+          OUT out_emits STREAM (who STRING)
+        )
+        BEGIN
+          INSERT INTO out_emits
+          FROM GROUP ROWS
+          |> AGGREGATE ANY_VALUE(label) AS who;
+
+          FROM GROUP ROWS
+          |> AGGREGATE text_box(ANY_VALUE(label)) AS chart;
+        END;
+
+        SET order_log = STREAM_REDUCE(
+          emits,
+          avenger.previous.order_log,
+          (acc, e) -> IF(acc = '', e.who, CONCAT(acc, ',', e.who))
+        );
+
+        FROM UNNEST(['beta', 'alpha']) AS grp
+        |> AGGREGATE facet_seed(grp, &emits, id => 'f') AS chart GROUP BY grp
+        |> AGGREGATE facet_wrap(chart, grp) AS chart, ANY_VALUE(order_log) AS order_log;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r0[0][0].column(1), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("alpha,beta")
+    );
+}
+
+#[tokio::test]
+async fn scheduled_frame_stream_reduce_resets_edge_flag_on_quiet_frames() {
+    // Section 5.2 / 10.6: STREAM_REDUCE inside a scheduled SET (OPTIONS (every = 'frame'))
+    // runs on EVERY frame, so a quiet stream resets edge flags back to the initial value FALSE!
+    let sql = r#"
+        CREATE STREAM pings (ok BOOL);
+
+        INSERT INTO pings
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate' AND mark_id = 'ping'
+        |> SELECT TRUE AS ok;
+
+        DECLARE flashed BOOL DEFAULT FALSE;
+        SET flashed = STREAM_REDUCE(pings, FALSE, (acc, e) -> acc OR e.ok)
+          OPTIONS (every = 'frame');
+
+        FROM one_row |> SELECT flashed;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r0[0][0].column(0), 0).unwrap(),
+        ScalarValue::Boolean(Some(false))
+    );
+
+    let r1 = step(&graph, &[activate_event("ping")], 1).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r1[0][0].column(0), 0).unwrap(),
+        ScalarValue::Boolean(Some(true))
+    );
+
+    // Quiet frame resets flashed back to FALSE!
+    let r2 = step(&graph, &[], 2).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r2[0][0].column(0), 0).unwrap(),
+        ScalarValue::Boolean(Some(false))
+    );
+}
+
+#[tokio::test]
+async fn provenance_ordering_across_join_aggregate_and_cte_self_join() {
+    // Statement-level `(tick_id, max_input_pos)` provenance:
+    // - Writers reading distinct derived streams order by each stream's max_input_pos.
+    // - Writers reading the same stream tie-break by `writer_order` (document order).
+    // - Outer joins, aggregates, and CTE self-joins execute cleanly without plan rewriting.
+    let sql = r#"
+        CREATE STREAM ab_events AS (
+          FROM avenger.events
+          |> WHERE type = 'activate' AND mark_id IN ('a', 'b')
+        );
+        CREATE STREAM c_events AS (
+          FROM avenger.events
+          |> WHERE type = 'activate' AND mark_id = 'c'
+        );
+
+        CREATE STREAM out_s (tag STRING);
+
+        -- Writer 1: LEFT OUTER JOIN against static lookup table over `ab_events`
+        INSERT INTO out_s
+        FROM STREAM_NEW(ab_events) AS e
+        |> LEFT JOIN (FROM one_row |> SELECT 'a' AS k, 'A_hit' AS lbl) AS lut ON e.mark_id = lut.k
+        |> SELECT IFNULL(lut.lbl, 'B_miss') AS tag;
+
+        -- Writer 2: AGGREGATE over `ab_events` (same max_input_pos as Writer 1, higher writer_order)
+        INSERT INTO out_s
+        FROM STREAM_NEW(ab_events)
+        |> AGGREGATE COUNT(*) AS n
+        |> WHERE n > 0
+        |> SELECT FORMAT('agg:%d', n) AS tag;
+
+        -- Writer 3: CTE self-join over `c_events` (max_input_pos from 'c' alone)
+        INSERT INTO out_s
+        FROM one_row
+        |> WITH ev AS (
+             FROM STREAM_NEW(c_events)
+           )
+        |> JOIN ev AS l ON TRUE
+        |> JOIN ev AS r ON l.mark_id = r.mark_id
+        |> SELECT 'self_c' AS tag;
+
+        DECLARE trace STRING DEFAULT '';
+        SET trace = STREAM_REDUCE(
+          out_s,
+          avenger.previous.trace,
+          (acc, r) -> IF(acc = '', r.tag, CONCAT(acc, '|', r.tag))
+        );
+
+        FROM one_row |> SELECT trace;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+    let r0 = step(&graph, &[], 0).await;
+    assert_eq!(
+        ScalarValue::try_from_array(r0[0][0].column(0), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("")
+    );
+
+    // Events in chronological order: 'a' (pos 0), 'c' (pos 1), 'b' (pos 2).
+    // - Writer 1 (LEFT JOIN over ab_events): 'A_hit' carries pos 0, 'B_miss' carries pos 2.
+    // - Writer 3 (CTE self-join over c_events): 'self_c' carries GREATEST(1, 1) = pos 1.
+    // - Writer 2 (AGGREGATE over ab_events): 'agg:2' carries MAX(0, 2) = pos 2 (after Writer 1).
+    let r1 = step(
+        &graph,
+        &[
+            activate_event("a"),
+            activate_event("c"),
+            activate_event("b"),
+        ],
+        1,
+    )
+    .await;
+    assert_eq!(
+        ScalarValue::try_from_array(r1[0][0].column(0), 0)
+            .unwrap()
+            .try_as_str()
+            .flatten(),
+        Some("A_hit|self_c|B_miss|agg:2")
+    );
+}
+
+#[tokio::test]
+async fn standard_controls_and_tools_compile_plan_and_bake() {
+    let sql = r#"
+        IMPORT MODULE avenger.controls.*;
+        IMPORT MODULE avenger.tools.*;
+
+        DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
+        DECLARE kind STRING DEFAULT 'a' WITH STREAM;
+        DECLARE picked STRING DEFAULT 'a' WITH STREAM;
+        DECLARE many ARRAY<STRING> DEFAULT [] WITH STREAM;
+        DECLARE num INT64 DEFAULT 5 WITH STREAM;
+        DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2, 8) WITH STREAM;
+        DECLARE yr FLOAT64 DEFAULT 10.0 WITH STREAM;
+        DECLARE ink STRING DEFAULT '#356ad4' WITH STREAM;
+        DECLARE caption STRING DEFAULT 'Orders' WITH STREAM;
+        DECLARE cx FLOAT64 WITH STREAM;
+        DECLARE cy FLOAT64 WITH STREAM;
+
+        FROM UNNEST([
+          STRUCT('a' AS cat, 1 AS n, 10.0 AS y),
+          STRUCT('b' AS cat, 10 AS n, 30.0 AS y)
+        ])
+        |> AGGREGATE layout(
+             checkbox(flag, &flag, id => 'cb'),
+             dropdown(kind, &kind, cat, id => 'dd'),
+             radio(picked, &picked, cat, id => 'rd'),
+             checkboxes(many, &many, cat, id => 'cbs'),
+             slider(num, &num, n, id => 'sl'),
+             range_slider(span, &span, n, id => 'rs'),
+             playback(yr, &yr, y, step => 5.0, every => 200, id => 'pb'),
+             fps(id => 'fps'),
+             color_picker(ink, &ink, id => 'cp'),
+             text_input(caption, &caption, id => 'ti'),
+             mark_symbol(x => n, y => y, tools => [crosshair(&cx, &cy, id => 'ch')]),
+             flex_direction => 'column', gap => 6
+           ) AS chart;
+    "#;
+
+    let (_dir, graph) = run_graph(sql).await;
+    let _r0 = step(&graph, &[], 0).await;
+
+    // Also verify Section 10.3 title_editor pattern with text_input OUT on_input + OUT on_submit!
+    let title_sql = r#"
+        IMPORT MODULE avenger.controls.text_input;
+        DECLARE caption STRING DEFAULT 'Orders' WITH STREAM;
+
+        CREATE COMPONENT title_editor(
+          value STRING NOT AGGREGATE,
+          OUT on_commit STREAM (value STRING)
+        )
+        BEGIN
+          DECLARE draft STRING DEFAULT '';
+          DECLARE active STRING;
+          DECLARE finished STRING;
+          DECLARE committed STRING;
+          DECLARE should_commit BOOL DEFAULT FALSE;
+
+          CREATE STREAM field_edits (value STRING);
+          CREATE STREAM field_submits (value STRING);
+
+          CREATE STREAM actions AS (
+            FROM STREAM_MERGE(
+              (FROM field_edits |> SELECT 'input' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+              (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+              (FROM avenger.events
+               |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close', 'activate')
+               |> SELECT IF(type = 'activate', mark_id, type) AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+            )
+          );
+
+          CREATE STREAM updates (
+            line STRING,
+            opened STRING,
+            receipt STRING,
+            saved STRING,
+            emit BOOL
+          );
+
+          INSERT INTO updates
+          FROM STREAM_NEW(actions)
+          |> AGGREGATE ARRAY_AGG(STRUCT(cmd, text, ticket) ORDER BY seq) AS batch
+          |> WHERE ARRAY_LENGTH(batch) > 0
+          |> EXTEND (batch).ARRAY_REDUCE(
+               STRUCT(
+                 avenger.previous.draft AS line,
+                 avenger.previous.active AS opened,
+                 avenger.previous.finished AS receipt,
+                 avenger.previous.value AS saved,
+                 FALSE AS emit
+               ),
+               (s, e) -> CASE
+                 WHEN e.cmd = 'popup_open'
+                   THEN STRUCT(IFNULL(s.saved, ''), e.ticket, NULL, s.saved, s.emit)
+                 WHEN s.opened IS NULL THEN s
+                 WHEN e.ticket IS NOT NULL AND e.ticket != s.opened THEN s
+                 WHEN e.cmd = 'input' THEN REPLACE_FIELDS(s, e.text AS line)
+                 WHEN e.cmd = 'reset' THEN REPLACE_FIELDS(s, 'Orders' AS line)
+                 WHEN e.cmd = 'clear' THEN STRUCT('', NULL, s.opened, CAST(NULL AS STRING), TRUE)
+                 WHEN e.cmd IN ('cancel', 'popup_close')
+                   THEN STRUCT(IFNULL(s.saved, ''), NULL, s.opened, s.saved, s.emit)
+                 WHEN e.cmd IN ('submit', 'apply') AND TRIM(s.line) != ''
+                   THEN STRUCT(TRIM(s.line), NULL, s.opened, TRIM(s.line), TRUE)
+                 ELSE s
+               END
+             ) AS res
+          |> SELECT res.line, res.opened, res.receipt, res.saved, res.emit;
+
+          SET (draft, active, finished, committed, should_commit) = STREAM_REDUCE(
+            updates,
+            STRUCT(
+              avenger.previous.draft,
+              avenger.previous.active,
+              avenger.previous.finished,
+              avenger.previous.committed,
+              FALSE
+            ),
+            (_, u) -> STRUCT(u.line, u.opened, u.receipt, u.saved, u.emit)
+          );
+
+          INSERT INTO on_commit
+          FROM STREAM_NEW(updates)
+          |> WHERE emit
+          |> SELECT saved AS value;
+
+          FROM one_row
+          |> SELECT popup(
+               text_box('Edit title'),
+               layout(
+                 text_input(
+                   value => IF(active IS NULL, IFNULL(value, ''), draft),
+                   on_input => &field_edits,
+                   on_submit => &field_submits,
+                   id => 'field',
+                   title => 'Chart title'
+                 ),
+                 text_box(IF(TRIM(draft) = '', 'Enter a title or choose Clear.', 'Press Enter to apply.')),
+                 layout(
+                   button(text_box('Apply'), id => 'apply'),
+                   button(text_box('Reset'), id => 'reset'),
+                   button(text_box('Clear'), id => 'clear'),
+                   button(text_box('Cancel'), id => 'cancel'),
+                   gap => 6
+                 ),
+                 flex_direction => 'column', gap => 8, padding => 12
+               ),
+               close_session => finished, id => 'menu'
+             ) AS chart;
+        END;
+
+        FROM one_row
+        |> SELECT layout(
+             title_editor(caption, &caption, id => 'editor'),
+             text_box(IFNULL(caption, '(empty)')),
+             gap => 8, align_items => 'center'
+           ) AS chart;
+    "#;
+    let (_dir2, graph2) = run_graph(title_sql).await;
+    let _r = step(&graph2, &[], 0).await;
+}
+
+#[tokio::test]
+async fn insert_provenance_interleaves_across_all_sql_operators() {
+    // Sibling writers with complex SQL operators (Join, outer Join, CTE self-join / SharedNode,
+    // Aggregate, 0-row Aggregate, Window, Unnest, Union, mixed Union, Sort, Limit, Distinct)
+    // must interleave causally with a plain sibling writer in the same event frame.
+    let run_log = |writer_a: &str, events: &[Event]| {
+        let sql = format!(
+            r#"
+            CREATE TABLE labels AS (
+              FROM UNNEST([
+                STRUCT('a1' AS id, 'A1' AS label),
+                STRUCT('a2' AS id, 'A2' AS label),
+                STRUCT('extra' AS id, 'EXTRA' AS label)
+              ])
+            );
+            CREATE STREAM log (tag STRING);
+            DECLARE trace STRING DEFAULT '';
+
+            -- Writer A (complex operator under test)
+            INSERT INTO log
+            {writer_a};
+
+            -- Writer B (plain sibling writer interleaved between a1 and a2)
+            INSERT INTO log
+            FROM STREAM_NEW(avenger.events)
+            |> WHERE type = 'activate' AND mark_id = 'b'
+            |> SELECT 'B' AS tag;
+
+            SET trace = STREAM_REDUCE(
+              log,
+              avenger.previous.trace,
+              (acc, row) -> IF(acc = '', row.tag, CONCAT(acc, ',', row.tag))
+            );
+            FROM one_row |> SELECT trace AS out;
+            "#
+        );
+        let events = events.to_vec();
+        async move {
+            let (_dir, graph) = run_graph(&sql).await;
+            let _ = step(&graph, &[], 0).await;
+            let out = step(&graph, &events, 1).await;
+            let batch = out[0].iter().find(|b| b.num_rows() > 0).unwrap();
+            datafusion::arrow::util::display::array_value_to_string(batch.column(0).as_ref(), 0)
+                .unwrap()
+        }
+    };
+
+    let seq = [
+        activate_event("a1"),
+        activate_event("b"),
+        activate_event("a2"),
+    ];
+
+    // 1. Inner JOIN against a lookup table
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events) AS e
+             |> WHERE e.type = 'activate' AND e.mark_id IN ('a1', 'a2')
+             |> JOIN labels AS l ON e.mark_id = l.id
+             |> SELECT l.label AS tag",
+            &seq,
+        )
+        .await,
+        "A1,B,A2"
+    );
+
+    // 2. RIGHT OUTER JOIN: matched rows carry per-row origin (A1 < B < A2), unmatched row
+    //    ('EXTRA') gets NULL origin -> runtime fills (tick_id, max_input_pos) and sorts after A2.
+    assert_eq!(
+        run_log(
+            "FROM (FROM STREAM_NEW(avenger.events) |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')) AS e
+             |> RIGHT JOIN labels AS l ON e.mark_id = l.id
+             |> SELECT l.label AS tag",
+            &seq,
+        )
+        .await,
+        "A1,B,A2,EXTRA"
+    );
+
+    // 3. Window function + Sort + Limit
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS rn
+             |> ORDER BY rn DESC
+             |> LIMIT 2
+             |> SELECT CONCAT(mark_id, ':', CAST(rn AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1:1,B,a2:2"
+    );
+
+    // 4. Unnest preserves parent event's origin on expanded rows
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> CROSS JOIN UNNEST([1, 2]) AS k
+             |> SELECT CONCAT(mark_id, '-', CAST(k AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1-1,a1-2,B,a2-1,a2-2"
+    );
+
+    // 5. Grouped Aggregate (MAX origin per group)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> AGGREGATE COUNT(*) AS n GROUP BY mark_id
+             |> SELECT CONCAT(mark_id, '=', CAST(n AS STRING)) AS tag",
+            &seq,
+        )
+        .await,
+        "a1=1,B,a2=1"
+    );
+
+    // 6. Distinct (GROUP BY payload with MAX origin)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> SELECT DISTINCT mark_id AS tag",
+            &[
+                activate_event("a1"),
+                activate_event("a1"),
+                activate_event("b"),
+                activate_event("a2"),
+            ],
+        )
+        .await,
+        "a1,B,a2"
+    );
+
+    // 7. Mixed UNION ALL (STREAM_NEW branch + static row -> static row gets NULL origin -> max_input_pos)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+             |> SELECT mark_id AS tag
+             |> UNION ALL (FROM one_row |> SELECT 'STATIC' AS tag)",
+            &seq,
+        )
+        .await,
+        "a1,B,a2,STATIC"
+    );
+
+    // 8. CTE self-join (SharedNode + two-sided Join taking GREATEST)
+    assert_eq!(
+        run_log(
+            "FROM one_row
+             |> WITH ev AS (
+                  FROM STREAM_NEW(avenger.events)
+                  |> WHERE type = 'activate' AND mark_id IN ('a1', 'a2')
+                  |> SELECT mark_id, seq
+                )
+             |> JOIN ev AS l ON TRUE
+             |> JOIN ev AS r ON l.mark_id = r.mark_id
+             |> SELECT l.mark_id AS tag",
+            &seq,
+        )
+        .await,
+        "a1,B,a2"
+    );
+
+    // 9. 0-row ungrouped Aggregate (MAX(origin) is NULL -> runtime fills stmt_prov)
+    assert_eq!(
+        run_log(
+            "FROM STREAM_NEW(avenger.events)
+             |> WHERE type = 'activate' AND mark_id = 'none'
+             |> AGGREGATE CONCAT('cnt=', CAST(COUNT(*) AS STRING)) AS tag",
+            &[activate_event("b")],
+        )
+        .await,
+        "cnt=0,B"
+    );
+}

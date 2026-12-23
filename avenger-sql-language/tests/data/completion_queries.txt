@@ -100,10 +100,10 @@ CREATE TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); F
 scripts
 CREATE TABLE FUNCTION tf2(src ANY TABLE, x COLUMN OF src, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, x, 2) |> AGGREGATE COUNT(*) AS n
 scripts
-DECLARE k INT64 DEFAULT 2; SET k = k + 1; FROM t |> WHERE x >= k
+DECLARE k INT64 DEFAULT 2; SET k = avenger.previous.k + 1; FROM t |> WHERE x >= k
 highlight
 DECLARE lo FLOAT64 DEFAULT 3000;
-SET lo = lo + 1;
+SET lo = avenger.previous.lo + 1;
 CREATE FUNCTION half(v FLOAT64) AS (v / 2);
 CREATE TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 CREATE FUNCTION heavy(v FLOAT64) AS (v > lo);

@@ -52,7 +52,7 @@ impl Pass<'_> {
         inputs: &[(Rows, String, TextRange)],
         range: TextRange,
     ) -> Option<Vec<LogicalPlan>> {
-        let text = "MERGE_EVENTS";
+        let text = "STREAM_MERGE";
         let layout = if inputs.iter().all(|(rows, _, _)| rows.columns.is_empty()) {
             Layout {
                 names: vec![],
@@ -131,7 +131,7 @@ impl Pass<'_> {
                         .collect();
                     self.error(
                         if merge {inputs.iter().zip(&layout.columns).rfind(|(_, c)|c[position].is_some()).map_or(range,|((_,_,at),_)|*at)} else {range},
-                        if merge { format!("{what} in MERGE_EVENTS({}) has incompatible types {}. Cast or rename the column.", inputs.iter().map(|(_,name,_)|name.as_str()).collect::<Vec<_>>().join(", "),shown.join(", ")) } else {format!("{what} in {text} has incompatible types: {}",shown.join(", "))},
+                        if merge { format!("{what} in STREAM_MERGE({}) has incompatible types {}. Cast or rename the column.", inputs.iter().map(|(_,name,_)|name.as_str()).collect::<Vec<_>>().join(", "),shown.join(", ")) } else {format!("{what} in {text} has incompatible types: {}",shown.join(", "))},
                     );
                     return None;
                 }

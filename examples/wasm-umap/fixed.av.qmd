@@ -42,7 +42,7 @@ CREATE TABLE embedding AS (
 );
 
 SET focus = IFNULL((
-    FROM NEW_EVENTS(avenger.events)
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'click' AND mark_id = 'birds'
     |> ORDER BY seq DESC |> LIMIT 1
     |> SELECT keys.birds.sample_id

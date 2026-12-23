@@ -48,7 +48,7 @@ enum Key {
 
 impl Key {
     /// The key of `definition`, when the script's text defines it.
-    fn of(definition: &Definition) -> Option<Key> {
+    fn of(root: &SyntaxNode, definition: &Definition) -> Option<Key> {
         Some(match definition {
             Definition::Column(column) => Key::Column {
                 range: column.definition?,
@@ -57,7 +57,16 @@ impl Key {
             Definition::TypeParameter { definition, .. } => Key::TypeParameter(*definition),
             Definition::TypeAlias { definition, .. } => Key::TypeParameter((*definition)?),
             Definition::RangeVariable { definition, .. } => Key::RangeVariable((*definition)?),
-            Definition::Query { definition, .. } => Key::Query((*definition)?),
+            Definition::Query { definition, .. } => {
+                let range = (*definition)?;
+                // A `DECLARE x ... WITH STREAM` shares one declaration token for both the
+                // variable and its paired writable stream, so unify their navigation/rename key.
+                if in_declare(root, range) {
+                    Key::Variable(range)
+                } else {
+                    Key::Query(range)
+                }
+            }
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
                 Key::Variable((*definition)?)
             }
@@ -104,7 +113,8 @@ impl Document {
     /// [`crate::Project`] defines a table and a module in the files of its project.
     pub fn definition(&self, offset: Offset) -> Option<DefinitionLink> {
         let name = self.model().name_at(self.clamp(offset))?;
-        let key = Key::of(&name.definition)?;
+        let root = self.root();
+        let key = Key::of(&root, &name.definition)?;
         if name.range == key.range() {
             return None;
         }
@@ -253,10 +263,11 @@ impl Document {
                     .filter_map(|p| p.children().find_map(ast::Name::cast)?.text())
                     .filter(|n| n.eq_ignore_ascii_case(name))
                     .count();
+                let renamed_root = renamed_document.root();
                 if count != 1
                     || !renamed_document.model().names.iter().any(|n| {
                         n.range == renamed.range()
-                            && Key::of(&n.definition).as_ref() == Some(&renamed)
+                            && Key::of(&renamed_root, &n.definition).as_ref() == Some(&renamed)
                     })
                 {
                     return Err(format!("Invalid or duplicate type parameter `{name}`"));
@@ -267,10 +278,11 @@ impl Document {
             .filter(|reference| !reference.definition)
             .map(|reference| moved(reference.range))
             .collect();
+        let renamed_root = renamed_document.root();
         let resolved: Vec<TextRange> = (renamed_document.model().names.iter())
             .filter(|name| {
                 name.range != renamed.range()
-                    && Key::of(&name.definition).as_ref() == Some(&renamed)
+                    && Key::of(&renamed_root, &name.definition).as_ref() == Some(&renamed)
             })
             .map(|name| name.range)
             .collect();
@@ -288,13 +300,13 @@ impl Document {
     fn key_at(&self, root: &SyntaxNode, offset: Offset) -> Option<(TextRange, Key)> {
         let model = &self.model();
         if let Some(name) = model.name_at(offset) {
-            return Some((name.range, Key::of(&name.definition)?));
+            return Some((name.range, Key::of(root, &name.definition)?));
         }
         let defined = (model.names.iter())
-            .filter_map(|name| Key::of(&name.definition))
+            .filter_map(|name| Key::of(root, &name.definition))
             .chain((model.operators.iter()).flat_map(|scope| {
                 (scope.output.iter())
-                    .filter_map(|column| Key::of(&Definition::Column(column.clone())))
+                    .filter_map(|column| Key::of(root, &Definition::Column(column.clone())))
             }))
             .find(|key| {
                 key.range().contains_inclusive(offset) && defining_name(root, key.range())
@@ -432,10 +444,26 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
+fn in_declare(root: &SyntaxNode, range: TextRange) -> bool {
+    if range.end() > root.text_range().end() {
+        return false;
+    }
+    let covering = root.covering_element(range);
+    let node = match covering {
+        avenger_sql_syntax::SyntaxElement::Node(n) => n,
+        avenger_sql_syntax::SyntaxElement::Token(t) => match t.parent() {
+            Some(n) => n,
+            None => return false,
+        },
+    };
+    node.ancestors()
+        .any(|a| a.kind() == SyntaxKind::DECLARE_STMT)
+}
+
 /// The uses of `key` in `model`, and its defining name, in the order of the text.
 fn references(root: &SyntaxNode, model: &Model, key: &Key) -> Vec<Reference> {
     let mut references: Vec<Reference> = (model.names.iter())
-        .filter(|name| Key::of(&name.definition).as_ref() == Some(key))
+        .filter(|name| Key::of(root, &name.definition).as_ref() == Some(key))
         .map(|name| Reference {
             range: name.range,
             definition: false,
@@ -465,6 +493,7 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
                     // Only a bound element alias has a definition at this path.
                     SyntaxKind::REPLACEMENT_PATH
                         | SyntaxKind::CREATE_TABLE_STMT
+                        | SyntaxKind::CREATE_STREAM_STMT
                         | SyntaxKind::CREATE_VIEW_STMT
                         | SyntaxKind::CREATE_FUNCTION_STMT
                         | SyntaxKind::CREATE_TYPE_STMT

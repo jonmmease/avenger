@@ -817,12 +817,6 @@ pub(crate) async fn resolve(
     };
 
     let versions = versions(inner);
-    let keys = (nodes.nodes.iter())
-        .map(|node| match node.kept && !javascript && !wasm {
-            true => node_key(inner, node, inputs, &versions).map(Some),
-            false => Ok(None),
-        })
-        .collect::<Result<Vec<_>>>()?;
 
     // The first pass: resolve the nodes from the top down, so each node's readers have requested
     // their columns before it resolves.
@@ -866,8 +860,12 @@ pub(crate) async fn resolve(
                 columns.insert(0);
             }
             let reads_cells = forced && node.inputs.iter().any(|input| nodes.nodes[*input].cells);
+            let key = match node.kept && !javascript && !wasm {
+                true => Some(node_key(inner, node, inputs, &versions)?),
+                false => None,
+            };
             let mut store = inner.store.state();
-            if let Some(key) = &keys[index] {
+            if let Some(key) = &key {
                 let found = match store.hit(key, &columns) {
                     Some(kept) => Some(Resolution::Hit(kept)),
                     None => store.flight(key, &columns).map(|flight| {
@@ -889,7 +887,7 @@ pub(crate) async fn resolve(
             // A miss: compute the requested columns, and the columns that the result or the
             // computations of the key hold, so the new result replaces them.
             let mut widened = Vec::new();
-            if let Some(key) = &keys[index] {
+            if let Some(key) = &key {
                 if let Some(kept) = store.kept_columns(key) {
                     widened = names(node, columns.iter().copied().filter(|c| !kept.contains(c)));
                     columns.extend(kept);
@@ -909,7 +907,6 @@ pub(crate) async fn resolve(
             }
             store.next_flight += 1;
             let id = store.next_flight;
-            let key = keys[index].clone();
             let (result, handoff) = result();
             // Every computation is in the store, so the next run can stop it, and only a kept
             // node's computation is under its key, which other runs can join. It is registered

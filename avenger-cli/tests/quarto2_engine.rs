@@ -783,7 +783,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("widgets.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins_text STRING DEFAULT '20';\nDECLARE bins INT64;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&bins_text) AS controls\n```\n\n```{avenger-sql}\nSET bins = CAST(bins_text AS INT64);\nSET twice = bins * 2;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins_text STRING DEFAULT '20' WITH STREAM;\nDECLARE bins INT64;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(bins_text, &bins_text) AS controls\n```\n\n```{avenger-sql}\nSET bins = CAST(bins_text AS INT64);\nSET twice = bins * 2;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100 WITH STREAM;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(least, &least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -868,7 +868,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let (_directory, root) = project();
     let document = root.join("ids.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE origin_q STRING DEFAULT ''; DECLARE name_q STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; SET f = IF(origin_q != '', Origin = origin_q, NULL) OPTIONS (id='origin_filter'); SET f = IF(name_q != '', Name = name_q, NULL) OPTIONS (id='name_filter'); FROM one_row |> SELECT text_input(&origin_q) AS controls\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&name_q) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE origin_q STRING DEFAULT '' WITH STREAM; DECLARE name_q STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; SET f = IF(origin_q != '', Origin = origin_q, NULL) OPTIONS (id='origin_filter'); SET f = IF(name_q != '', Name = name_q, NULL) OPTIONS (id='name_filter'); FROM one_row |> SELECT text_input(origin_q, &origin_q) AS controls\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(name_q, &name_q) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -917,7 +917,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("beside.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins_text STRING DEFAULT '10';\nDECLARE bins INT64;\nIMPORT MODULE avenger.controls.text_input;\nSET bins = CAST(bins_text AS INT64);\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(text_input(&bins_text), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins_text STRING DEFAULT '10' WITH STREAM;\nDECLARE bins INT64;\nIMPORT MODULE avenger.controls.text_input;\nSET bins = CAST(bins_text AS INT64);\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(text_input(bins_text, &bins_text), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -966,7 +966,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
     let document = root.join("sizes.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE slider(&narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10 WITH STREAM;\nDECLARE most INT64 DEFAULT 100 WITH STREAM;\nIMPORT MODULE avenger.controls.slider;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(bins, &bins, domain => [5, 50], step => 5), slider(most, &most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nDECLARE narrow_bins INT64 DEFAULT 10 WITH STREAM;\nFROM vega_datasets.cars |> AGGREGATE slider(narrow_bins, &narrow_bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -1150,22 +1150,22 @@ fn widgets_document(defaults: [&str; 6]) -> String {
     let [bins, power, origins, cyl, by_origin, search] = defaults;
     format!(
         "```{{avenger-sql}}\n\
-         DECLARE bins INT64 DEFAULT {bins};\n\
-         DECLARE power STRUCT<low INT64, high INT64> DEFAULT {power};\n\
-         DECLARE origins ARRAY<STRING> DEFAULT {origins};\n\
-         DECLARE cyl INT64 DEFAULT {cyl};\n\
-         DECLARE by_origin BOOL DEFAULT {by_origin};\n\
-         DECLARE search STRING DEFAULT {search};\n\
+         DECLARE bins INT64 DEFAULT {bins} WITH STREAM;\n\
+         DECLARE power STRUCT<low INT64, high INT64> DEFAULT {power} WITH STREAM;\n\
+         DECLARE origins ARRAY<STRING> DEFAULT {origins} WITH STREAM;\n\
+         DECLARE cyl INT64 DEFAULT {cyl} WITH STREAM;\n\
+         DECLARE by_origin BOOL DEFAULT {by_origin} WITH STREAM;\n\
+         DECLARE search STRING DEFAULT {search} WITH STREAM;\n\
          DECLARE widest INT64;\n\
          IMPORT MODULE avenger.controls.*;\n\
          SET widest = power.high - power.low;\n\
          IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
-           slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
-           range_slider(&power, Horsepower, id => 'power'),\n\
-           checkboxes(&origins, Origin, id => 'origins'),\n\
-           radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
-           radio(&by_origin, domain => [FALSE, TRUE], id => 'by_origin'),\n\
-           text_input(&search, id => 'search')) AS controls\n\
+           slider(bins, &bins, domain => [5, 50], step => 5, id => 'bins'),\n\
+           range_slider(power, &power, Horsepower, id => 'power'),\n\
+           checkboxes(origins, &origins, Origin, id => 'origins'),\n\
+           radio(cyl, &cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
+           radio(by_origin, &by_origin, domain => [FALSE, TRUE], id => 'by_origin'),\n\
+           text_input(search, &search, id => 'search')) AS controls\n\
          ```\n\n\
          ```{{avenger-sql}}\n\
          FROM vega_datasets.cars\n\
@@ -1195,8 +1195,8 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
     let (_directory, root) = project();
     let text = "```{avenger-sql}\n\
         DECLARE picked STRING;\n\
-        SET picked = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
-                      |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin),picked);\n\
+        SET picked = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
+                      |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin),avenger.previous.picked);\n\
         IMPORT MODULE vega_datasets; CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
         CREATE TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
         FROM chosen \
@@ -1204,7 +1204,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         ```\n\n\
         ```{avenger-sql}\n\
         CREATE TABLE hits (mark_id STRING) AS (FROM avenger.previous.hits
-        |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT mark_id));
+        |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT mark_id));
         FROM hits \
         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart\n\
@@ -1430,7 +1430,7 @@ fn a_cell_fails_only_for_the_errors_of_its_part() {
 fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
     let (_directory, root) = project();
     let cells = [
-        "DECLARE least STRING DEFAULT '100';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS chart",
+        "DECLARE least STRING DEFAULT '100' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(least, &least) AS chart",
         "SET least = '150';\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> WHERE Horsepower >= CAST(least AS INT64) |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
@@ -1438,11 +1438,17 @@ fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_i
     let ran = outcomes(&root, &cells_document(&cells));
     assert!(ran[0].is_none(), "{ran:?}");
     assert!(
-        ran[1].as_deref().unwrap().contains("SET can't assign it"),
+        ran[1]
+            .as_deref()
+            .unwrap()
+            .contains("cannot be assigned by SET"),
         "{ran:?}"
     );
     assert!(
-        ran[2].as_deref().unwrap().contains("SET can't assign it"),
+        ran[2]
+            .as_deref()
+            .unwrap()
+            .contains("cannot be assigned by SET"),
         "{ran:?}"
     );
     assert!(ran[3].is_none(), "{ran:?}");
@@ -1522,7 +1528,7 @@ fn scheduled_lambdas_in_a_page_read_each_new_step() {
 DECLARE step INT64 DEFAULT -1;
 DECLARE commands DEFAULT [STRUCT('a' AS k,1 AS seq),STRUCT('b',3)];
 DECLARE players DEFAULT [STRUCT(1 AS x),STRUCT(2 AS x)];
-SET step = step + 1 OPTIONS(every = 'frame');
+SET step = avenger.previous.step + 1 OPTIONS(every = 'frame');
 FROM one_row
 |> EXTEND IF(step = 0, 0, step + 1) AS threshold,
     IF(step = 0, 1, 0) AS selected_index, IF(step = 0, 5, -1) AS dx
@@ -1553,7 +1559,7 @@ fn scheduled_array_groups_in_a_page() {
     check_scheduled_labels(
         r#"```{avenger-sql}
 DECLARE step INT64 DEFAULT -1;
-SET step = step + 1 OPTIONS(every = 'frame');
+SET step = avenger.previous.step + 1 OPTIONS(every = 'frame');
 FROM UNNEST([0,1]) AS i
 |> EXTEND IF(i=1 AND step=1, CAST(NULL AS ARRAY<INT64>),
     ARRAY_ZIP([1,2], [step+i], transformation => (id,v) -> id+COALESCE(v,0), mode => 'PAD')) AS chunk,
@@ -1599,10 +1605,10 @@ fn scheduled_reduction_applies_only_this_frames_commands() {
         r#"```{avenger-sql}
 DECLARE step INT64 DEFAULT -1;
 DECLARE player DEFAULT STRUCT(4 AS x, 0 AS moves);
-SET step = step + 1 OPTIONS(every = 'frame');
+SET step = avenger.previous.step + 1 OPTIONS(every = 'frame');
 SET player = ARRAY_REDUCE(
     CASE step WHEN 0 THEN [5, -2] WHEN 1 THEN ARRAY<INT64>[] ELSE [1] END,
-    player,
+    avenger.previous.player,
     (s, dx) -> REPLACE_FIELDS(s, LEAST(6, s.x + dx) AS x, s.moves + 1 AS moves)
 ) OPTIONS(every = 'frame');
 FROM one_row

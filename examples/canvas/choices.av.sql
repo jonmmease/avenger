@@ -1,14 +1,14 @@
 -- Click the square, label or space between them to toggle a choice.
 DECLARE checked ARRAY<STRING> DEFAULT [];
-CREATE EVENT STREAM taps AS (
+CREATE STREAM taps AS (
   FROM avenger.events
   |> WHERE type = 'click' AND mark_id = 'choice'
   |> SELECT keys.choice.item_id AS item
 );
 
 SET checked = ARRAY(
-  FROM NEW_EVENTS(taps)
-  |> UNION ALL (FROM UNNEST(checked) AS item |> SELECT 0 AS seq, item)
+  FROM STREAM_NEW(taps)
+  |> UNION ALL (FROM UNNEST(avenger.previous.checked) AS item |> SELECT 0 AS seq, item)
   |> AGGREGATE COUNT(*) AS clicks GROUP BY item
   |> WHERE MOD(clicks, 2) = 1
   |> SELECT item

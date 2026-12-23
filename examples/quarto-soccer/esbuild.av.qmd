@@ -6,8 +6,8 @@ Blue attacks to the right. Watch the white ball move across the pitch. Can you s
 
 ```{avenger-sql}
 #| echo: false
-DECLARE elapsed FLOAT64 DEFAULT 0.0;
-DECLARE blue BOOL DEFAULT TRUE;
+DECLARE elapsed FLOAT64 DEFAULT 0.0 WITH STREAM;
+DECLARE blue BOOL DEFAULT TRUE WITH STREAM;
 IMPORT MODULE avenger.controls.*;
 
 CREATE FUNCTION in_target_zone(px FLOAT64, py FLOAT64)
@@ -25,9 +25,9 @@ CREATE EXTERNAL TABLE zone OPTIONS (format = 'CSV', uris = ['zone.csv']);
 
 FROM frames
 |> AGGREGATE hconcat(
-    playback(&elapsed, elapsed_s, step => 0.2, domain => [0.0, 10.0],
+    playback(elapsed, &elapsed, elapsed_s, step => 0.2, domain => [0.0, 10.0],
              every => 200, title => 'Time (s)', width => 460),
-    checkbox(&blue, label => 'Highlight Blue (clear for Red)')
+    checkbox(blue, &blue, label => 'Highlight Blue (clear for Red)')
 ) AS controls
 ```
 

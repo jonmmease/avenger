@@ -196,13 +196,13 @@ fn plural_selectors_require_one_type() {
 
 #[test]
 fn state_fixes_the_type_of_component_arguments() {
-    let sql="DECLARE n INT64 DEFAULT 1;
-DECLARE s STRING DEFAULT 'hi';
-CREATE COMPONENT echo<T>(INOUT v T, step T NOT AGGREGATE) BEGIN
-    SET v = step;
+    let sql="DECLARE n INT64 DEFAULT 1 WITH STREAM;
+DECLARE s STRING DEFAULT 'hi' WITH STREAM;
+CREATE COMPONENT echo<T>(v T NOT AGGREGATE, OUT on_change STREAM (value T), step T NOT AGGREGATE) BEGIN
+    INSERT INTO on_change VALUES (step);
     FROM UNNEST([CAST(v AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
 END;
-FROM one_row |> SELECT vconcat(echo(&n, 2, id => 'num'), echo(&s, 'b', id => 'str')) AS chart";
+FROM one_row |> SELECT vconcat(echo(n, &n, 2, id => 'num'), echo(s, &s, 'b', id => 'str')) AS chart";
     let errors = pass::errors(sql);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(!pass::errors(&sql.replace("&n, 2", "&n, 2.5")).is_empty());
@@ -502,8 +502,8 @@ async fn import_generic_module_from_the_daily_chart() {
     assert_eq!(counts, [2, 1]);
     pass::run_in(&ctx, &catalog, chart).await.unwrap();
     let control = "IMPORT MODULE activity.*;
-        DECLARE team STRING DEFAULT 'blue';
-        FROM one_row |> SELECT preset(&team, 'red') AS chart";
+        DECLARE team STRING DEFAULT 'blue' WITH STREAM;
+        FROM one_row |> SELECT preset(team, &team, 'red') AS chart";
     let charts = pass::run_in(&ctx, &catalog, control).await.unwrap();
     assert_eq!(charts[0].num_rows(), 1);
     let mismatch = control.replace("'red'", "42");

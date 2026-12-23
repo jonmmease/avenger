@@ -1,10 +1,11 @@
 //! Number input once and retain only the suffix promised to readers.
+use crate::provenance::{host_origin_array, origin_field};
 use datafusion::{
     arrow::{
-        array::{ArrayRef, Int64Array, RecordBatch},
+        array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
-    common::{Result, plan_err},
+    common::{Result, exec_err, plan_err},
 };
 use std::sync::{
     Arc, Mutex,
@@ -36,6 +37,7 @@ impl EventRecording {
 struct Inner {
     input: SchemaRef,
     schema: SchemaRef,
+    origin_schema: SchemaRef,
     next: AtomicI64,
     unread: Mutex<Option<crate::unread::Unread>>,
     unread_limit: usize,
@@ -56,11 +58,21 @@ impl EventQueue {
         Ok(Arc::new(Schema::new(fields)))
     }
 
+    /// The numbered schema extended with a trailing non-null `__avenger_origin` column.
+    pub fn schema_with_origin(numbered: &SchemaRef) -> SchemaRef {
+        let mut fields = numbered.fields().to_vec();
+        fields.push(Arc::new(origin_field()));
+        Arc::new(Schema::new(fields))
+    }
+
     pub fn with_unread_limit(schema: SchemaRef, unread_limit: usize) -> Result<Self> {
+        let numbered = Self::numbered_schema(&schema)?;
+        let origin_schema = Self::schema_with_origin(&numbered);
         Ok(Self {
             recording: None,
             inner: Arc::new(Inner {
-                schema: Self::numbered_schema(&schema)?,
+                schema: numbered,
+                origin_schema,
                 input: schema,
                 next: AtomicI64::new(1),
                 unread: Mutex::default(),
@@ -80,6 +92,11 @@ impl EventQueue {
     /// The columns of the table `events`: `seq`, then the columns of an event.
     pub fn schema(&self) -> SchemaRef {
         self.inner.schema.clone()
+    }
+
+    /// The columns of the table with trailing hidden `__avenger_origin`.
+    pub fn origin_schema(&self) -> SchemaRef {
+        self.inner.origin_schema.clone()
     }
 
     /// Last public sequence number. Never narrowed to a host index.
@@ -112,13 +129,57 @@ impl EventQueue {
         queue.interval(after, end)
     }
 
+    /// Return unread batches with the trailing `__avenger_origin` column attached.
+    pub fn unread_with_origin(&self, after: i64, end: i64) -> Result<Vec<RecordBatch>> {
+        let pairs = self.unread_with_origins(after, end)?;
+        pairs
+            .into_iter()
+            .map(|(batch, origins)| {
+                let mut columns = batch.columns().to_vec();
+                columns.push(Arc::new(origins) as ArrayRef);
+                Ok(RecordBatch::try_new(
+                    self.inner.origin_schema.clone(),
+                    columns,
+                )?)
+            })
+            .collect()
+    }
+
+    /// Return unread `(batch, origins)` pairs without copying payload columns.
+    pub fn unread_with_origins(
+        &self,
+        after: i64,
+        end: i64,
+    ) -> Result<Vec<(RecordBatch, FixedSizeBinaryArray)>> {
+        let queue = self.inner.unread.lock().unwrap();
+        let Some(queue) = queue.as_ref() else {
+            return plan_err!("avenger.events has no unread reader");
+        };
+        queue.interval_with_origins(after, end)
+    }
+
+    /// Return the maximum stored [`crate::Provenance`] across unread rows in `(after, end]`, if any.
+    pub fn max_origin(&self, after: i64, end: i64) -> Result<Option<crate::Provenance>> {
+        let pairs = self.unread_with_origins(after, end)?;
+        let mut best: Option<[u8; 16]> = None;
+        for (_, origins) in pairs {
+            for i in 0..origins.len() {
+                let bytes: [u8; 16] = origins.value(i).try_into().expect("16-byte provenance");
+                if best.is_none_or(|b| bytes > b) {
+                    best = Some(bytes);
+                }
+            }
+        }
+        Ok(best.map(|b| crate::Provenance::decode(&b)))
+    }
+
     pub fn release(&self, through: i64, reader: &str) {
         if let Some(queue) = self.inner.unread.lock().unwrap().as_mut() {
             queue.release(through, reader);
         }
     }
 
-    pub fn append_numbered(&self, events: RecordBatch) -> Result<RecordBatch> {
+    fn validate_input(&self, events: &RecordBatch) -> Result<()> {
         let input = &self.inner.input;
         let fits = events.num_columns() == input.fields().len()
             && (events.schema().fields().iter().zip(input.fields())).all(|(found, want)| {
@@ -131,13 +192,30 @@ impl EventQueue {
                 input
             );
         }
+        Ok(())
+    }
+
+    /// Append rows stamped with explicit composite provenance `(tick_id, pos)`.
+    pub fn append_with_provenance(
+        &self,
+        events: RecordBatch,
+        origins: FixedSizeBinaryArray,
+    ) -> Result<RecordBatch> {
+        self.validate_input(&events)?;
+        if origins.len() != events.num_rows() || origins.null_count() != 0 {
+            return exec_err!(
+                "stream provenance length ({}) must match row count ({}) with no nulls",
+                origins.len(),
+                events.num_rows()
+            );
+        }
         let mut queue = self.inner.unread.lock().unwrap();
         let first = self.inner.next.load(Ordering::SeqCst);
         let Some(next) = i64::try_from(events.num_rows())
             .ok()
             .and_then(|n| first.checked_add(n))
         else {
-            return datafusion::common::exec_err!("avenger.events sequence exhausted");
+            return exec_err!("avenger.events sequence exhausted");
         };
         let count = next - first;
         if count == 0 {
@@ -149,13 +227,56 @@ impl EventQueue {
         // The table's schema checks that a column that can't be NULL has no NULL.
         let batch = RecordBatch::try_new(self.inner.schema.clone(), columns)?;
         if let Some(queue) = queue.as_mut() {
-            queue.append(&batch)?;
+            queue.append(&batch, &origins)?;
         }
         self.inner.next.store(next, Ordering::SeqCst);
         if let Some(recording) = &self.recording {
             recording.pending.lock().unwrap().push(batch.clone());
         }
         Ok(batch)
+    }
+
+    /// Append host `avenger.events` rows, assigning provenance `(tick_id, host_seq)` atomically.
+    pub fn append_host_events(
+        &self,
+        events: RecordBatch,
+        tick_id: i64,
+    ) -> Result<(RecordBatch, FixedSizeBinaryArray)> {
+        self.validate_input(&events)?;
+        let mut queue = self.inner.unread.lock().unwrap();
+        let first = self.inner.next.load(Ordering::SeqCst);
+        let Some(next) = i64::try_from(events.num_rows())
+            .ok()
+            .and_then(|n| first.checked_add(n))
+        else {
+            return exec_err!("avenger.events sequence exhausted");
+        };
+        let count = next - first;
+        if count == 0 {
+            return Ok((
+                RecordBatch::new_empty(self.schema()),
+                crate::provenance::origin_array(std::iter::empty()),
+            ));
+        }
+        let seq_arr = Int64Array::from_iter_values(first..next);
+        let origins = host_origin_array(tick_id, &seq_arr);
+        let seq: ArrayRef = Arc::new(seq_arr);
+        let mut columns = vec![seq];
+        columns.extend(events.columns().iter().cloned());
+        let batch = RecordBatch::try_new(self.inner.schema.clone(), columns)?;
+        if let Some(queue) = queue.as_mut() {
+            queue.append(&batch, &origins)?;
+        }
+        self.inner.next.store(next, Ordering::SeqCst);
+        if let Some(recording) = &self.recording {
+            recording.pending.lock().unwrap().push(batch.clone());
+        }
+        Ok((batch, origins))
+    }
+
+    /// Append host events at tick 0 (legacy helper for tests and callers without a tick counter).
+    pub fn append_numbered(&self, events: RecordBatch) -> Result<RecordBatch> {
+        self.append_host_events(events, 0).map(|(batch, _)| batch)
     }
 
     /// Continue numbering on a newly built queue. No unread rows cross a reload.

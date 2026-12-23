@@ -15,6 +15,7 @@ mod javascript;
 pub use javascript::JavaScriptInputs;
 mod argument_title;
 mod component;
+mod dag;
 mod data;
 #[cfg(test)]
 mod ddl;
@@ -27,6 +28,7 @@ mod group_rows;
 mod held;
 mod highlight;
 mod inputs;
+mod insert;
 mod lifting;
 mod locals;
 mod match_recognize;
@@ -68,8 +70,8 @@ use datafusion::{
 pub(crate) use data::StatementTarget;
 pub use events::{EventFacet, EventMark};
 pub use held::{
-    reads_new_events, replace_held, scheduled_reads, stream_of, Held, NewEvents, ScheduledRows,
-    Tick, PREVIOUS,
+    reads_new_events, reads_origin, replace_held, scheduled_reads, stream_of, Held, NewEvents,
+    ScheduledRows, Tick, PREVIOUS,
 };
 pub use model::{
     match_recognize_part, AliasTemplate, CallArgument, CallForm, CallSignature, Column,
@@ -215,6 +217,11 @@ pub struct Analysis {
     /// components read, which the model leaves out, each at the range of the read, or of a call
     /// of its instance.
     instance_reads: Vec<(TextRange, TextRange)>,
+    /// All streams needed by the runtime (named writable/derived, inline, `STREAM_CHANGES`).
+    pub streams: Vec<Arc<avenger_streaming::declaration::Stream>>,
+    /// Instance IDs by instance index, used during grouped panel expansion to identify
+    /// instance-private streams.
+    root_instance_ids: Vec<String>,
     /// Expanded statement positions in declaration order for each SQL-written selection.
     writer_positions: std::collections::BTreeMap<String, Vec<usize>>,
     /// Statement indices expanded from component/tool bodies (whose ranges are not in the script).
@@ -243,6 +250,10 @@ pub enum SharedUseKind {
     ReadsSelection,
     /// A widget sets the variable.
     SetsVariable,
+    /// An INSERT INTO or component OUT stream writes the stream.
+    WritesStream,
+    /// A STREAM_NEW or STREAM_REDUCE reads the stream.
+    ReadsStream,
 }
 
 /// The name of the built-in table of one row and no columns, which a query reads where it needs
@@ -337,6 +348,9 @@ pub enum StatementPlan {
         /// script opens, and never again. A `SET` is reactive: a host that keeps the script
         /// open computes it again when a value that it reads changes.
         default: bool,
+        /// When true (unscheduled `STREAM_REDUCE` / `WITH STREAM`), skip tick-0 evaluation
+        /// when the source stream has 0 unread rows and preserve `avenger.previous`.
+        skip_initial_if_empty: bool,
     },
     /// A table holds the rows from one evaluation until its inputs change or its timer fires.
     Table {
@@ -351,6 +365,18 @@ pub enum StatementPlan {
         /// The plan of the condition `enabled` of the schedule, as that of a `SET` is.
         enabled: Option<LogicalPlan>,
     },
+    /// An `INSERT [INTO]` statement appending rows to a writable stream.
+    Insert {
+        target: String,
+        plan: LogicalPlan,
+        has_origin_col: bool,
+        writer_order: u64,
+        every: Option<Every>,
+        immediate: bool,
+        enabled: Option<LogicalPlan>,
+    },
+    /// A `STREAM_CHANGES(expr)` emitter appending distinct scalar changes to a change stream.
+    Changes { target: String, plan: LogicalPlan },
     /// A statement that defines a name for the statements after it: a view, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
     /// [`Analysis::file_tables`] holds.
@@ -375,6 +401,13 @@ impl StatementPlan {
                 enabled,
                 ..
             } => (Some(plan), Some(every), enabled.as_ref()),
+            StatementPlan::Insert {
+                plan,
+                every,
+                enabled,
+                ..
+            } => (Some(plan), every.as_ref(), enabled.as_ref()),
+            StatementPlan::Changes { plan, .. } => (Some(plan), None, None),
             StatementPlan::Definition | StatementPlan::Clause(_) => (None, None, None),
         };
         let every = every.and_then(|every| match every {
@@ -681,12 +714,17 @@ impl Analysis {
             };
             let part = self.query_part(at, inspect);
             let scheduled = self.scheduled(&part.statements);
+            let stream_ops = self.stream_ops(&part.statements);
             needed.extend(&part.statements);
             for (plans, before) in &scheduled {
                 needed.extend(before);
                 needed.extend(plans.clone());
             }
-            outputs.push((at, part, scheduled));
+            for (pos, before) in &stream_ops {
+                needed.extend(before);
+                needed.insert(*pos);
+            }
+            outputs.push((at, part, scheduled, stream_ops));
         }
         let indices: Vec<usize> = needed
             .into_iter()
@@ -695,6 +733,8 @@ impl Analysis {
                     self.statements[i].plan,
                     StatementPlan::Variable { .. }
                         | StatementPlan::Table { .. }
+                        | StatementPlan::Insert { .. }
+                        | StatementPlan::Changes { .. }
                         | StatementPlan::Clause(_)
                 )
             })
@@ -709,8 +749,10 @@ impl Analysis {
             .await?;
         outputs
             .into_iter()
-            .map(|(at, part, scheduled)| {
+            .map(|(at, part, scheduled, stream_ops)| {
                 let schedules = Self::schedules(&scheduled, &indices, &bound);
+                let (inserts, changes) =
+                    self.build_stream_ops(&stream_ops, &indices, &bound, tables)?;
                 let mut writers = Vec::new();
                 let mut variables = Vec::new();
                 let mut held = Vec::new();
@@ -734,6 +776,7 @@ impl Analysis {
                             before: variables.len(),
                             ..table.clone()
                         }),
+                        Bound::StreamOp => {}
                     }
                 }
                 let later = cutoff
@@ -816,6 +859,8 @@ impl Analysis {
                     written_selections,
                     read_selections,
                     set_variables: uses(SharedUseKind::SetsVariable),
+                    written_streams: uses(SharedUseKind::WritesStream),
+                    read_streams: uses(SharedUseKind::ReadsStream),
                     fields,
                     variable_reads: dependencies,
                     output_reads,
@@ -825,6 +870,9 @@ impl Analysis {
                     writers,
                     later,
                     schedules,
+                    streams: self.streams.clone(),
+                    inserts,
+                    changes,
                 })
             })
             .collect()
@@ -904,6 +952,96 @@ impl Analysis {
         scheduled
     }
 
+    /// Collect all reachable (or timer-scheduled) `Insert` and `Changes` statements
+    /// along with the variable statements preceding each one.
+    fn stream_ops(
+        &self,
+        reachable: &std::collections::BTreeSet<usize>,
+    ) -> Vec<(usize, std::collections::BTreeSet<usize>)> {
+        let mut ops = Vec::new();
+        for (pos, stmt) in self.statements.iter().enumerate() {
+            let include = match &stmt.plan {
+                StatementPlan::Insert { every, .. } => reachable.contains(&pos) || every.is_some(),
+                StatementPlan::Changes { .. } => reachable.contains(&pos),
+                _ => false,
+            };
+            if !include {
+                continue;
+            }
+            let mut before = self.part(pos).statements;
+            before.retain(|i| *i < pos);
+            ops.push((pos, before));
+        }
+        ops
+    }
+
+    fn build_stream_ops(
+        &self,
+        ops: &[(usize, std::collections::BTreeSet<usize>)],
+        indices: &[usize],
+        bound: &[Bound],
+        tables: &crate::data::ScriptTables,
+    ) -> datafusion::common::Result<(Vec<PlannedInsert>, Vec<PlannedChanges>)> {
+        let mut inserts = Vec::new();
+        let mut changes = Vec::new();
+        for (pos, before) in ops {
+            let variables: Vec<PlannedVariable> = indices
+                .iter()
+                .zip(bound)
+                .filter(|(idx, _)| before.contains(idx))
+                .filter_map(|(_, b)| match b {
+                    Bound::Variable(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            match &self.statements[*pos].plan {
+                StatementPlan::Insert {
+                    target,
+                    plan,
+                    has_origin_col,
+                    writer_order,
+                    every,
+                    immediate,
+                    enabled,
+                } => {
+                    let plan = with_tables(plan, tables)?;
+                    let enabled = enabled
+                        .as_ref()
+                        .map(|e| with_tables(e, tables))
+                        .transpose()?;
+                    let every = match every {
+                        Some(Every::Plan(p)) => Some(Every::Plan(with_tables(p, tables)?)),
+                        other => other.clone(),
+                    };
+                    let skip_initial_if_empty = every.is_none() && reads_new_events(&plan);
+                    inserts.push(PlannedInsert {
+                        position: *pos,
+                        target: target.clone(),
+                        plan,
+                        has_origin_col: *has_origin_col,
+                        writer_order: *writer_order,
+                        every,
+                        immediate: *immediate,
+                        enabled,
+                        skip_initial_if_empty,
+                        variables,
+                    });
+                }
+                StatementPlan::Changes { target, plan } => {
+                    let plan = with_tables(plan, tables)?;
+                    changes.push(PlannedChanges {
+                        position: *pos,
+                        target: target.clone(),
+                        plan,
+                        variables,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok((inserts, changes))
+    }
+
     /// The statements of the script with a schedule, as [`PlannedQuery::schedules`] holds
     /// them. One run evaluates the statements that they read, and each of them that runs at
     /// the first tick, once, in the order of the script.
@@ -917,7 +1055,7 @@ impl Analysis {
                 .filter(|(index, _)| wanted(**index))
                 .filter_map(|(_, bound)| match bound {
                     Bound::Variable(variable) => Some(variable.clone()),
-                    Bound::Table(_) | Bound::Writer(_) => None,
+                    Bound::Table(_) | Bound::Writer(_) | Bound::StreamOp => None,
                 })
                 .collect()
         };
@@ -938,6 +1076,7 @@ impl Analysis {
                         enabled: table.enabled.clone(),
                         immediate: table.immediate,
                         events: false,
+                        skip_initial_if_empty: false,
                         variables,
                         sets: Vec::new(),
                         table: Some(table),
@@ -950,6 +1089,7 @@ impl Analysis {
                             enabled: sets[0].enabled.clone(),
                             immediate: sets[0].immediate,
                             events: sets[0].events,
+                            skip_initial_if_empty: sets[0].skip_initial_if_empty,
                             variables,
                             sets,
                             table: None,
@@ -1029,6 +1169,51 @@ impl Analysis {
                 }
             }
             for plan in statement.plan.plans() {
+                // Follow stream reads (`STREAM_NEW` / `STREAM_REDUCE`) back to all
+                // upstream `INSERT INTO` and `STREAM_CHANGES` producers.
+                if let Some(stream) = held::stream_of(plan) {
+                    let mut written = std::collections::HashSet::new();
+                    let mut visited = std::collections::HashSet::new();
+                    let mut stack = vec![stream];
+                    while let Some(s) = stack.pop() {
+                        let key = s.name.to_ascii_lowercase();
+                        if !visited.insert(key.clone()) {
+                            continue;
+                        }
+                        match s.source {
+                            avenger_streaming::declaration::StreamSource::Writable
+                            | avenger_streaming::declaration::StreamSource::Changes => {
+                                written.insert(key);
+                            }
+                            avenger_streaming::declaration::StreamSource::Derived => {
+                                for inp in &s.inputs {
+                                    let in_key = inp.name.to_ascii_lowercase();
+                                    if let Some(resolved) = self
+                                        .streams
+                                        .iter()
+                                        .find(|st| st.name.eq_ignore_ascii_case(&in_key))
+                                    {
+                                        stack.push(resolved.clone());
+                                    } else {
+                                        stack.push(inp.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (pos, before) in self.statements[..index].iter().enumerate() {
+                        let writes_it = match &before.plan {
+                            StatementPlan::Insert { target, .. }
+                            | StatementPlan::Changes { target, .. } => {
+                                written.contains(&target.to_ascii_lowercase())
+                            }
+                            _ => false,
+                        };
+                        if writes_it && part.statements.insert(pos) {
+                            queue.push(pos);
+                        }
+                    }
+                }
                 for (name, tick) in held::scheduled_reads(plan) {
                     if tick != Tick::Now {
                         continue;
@@ -1045,22 +1230,24 @@ impl Analysis {
                     let variable = self.statements[..index]
                         .iter()
                         .find_map(|before| match &before.plan {
-                            StatementPlan::Variable { name, id, .. }
-                                if *id == read || previous_id(name) == read =>
-                            {
-                                Some(name)
+                            StatementPlan::Variable { name, id, .. } if *id == read => {
+                                Some((name, false))
+                            }
+                            StatementPlan::Variable { name, .. } if previous_id(name) == read => {
+                                Some((name, true))
                             }
                             _ => None,
                         });
-                    let Some(variable) = variable else {
+                    let Some((variable, is_prev)) = variable else {
                         continue;
                     };
-                    // A table reads the assignments before its own statement.
-                    // A later SET may fail or read this very table.
+                    // A `avenger.previous.x` read needs only the initial DEFAULT of `x`,
+                    // not its current-tick SET. A plain `x` read needs all its assignments.
                     for (index, before) in self.statements[..index].iter().enumerate() {
                         let names = matches!(
                             &before.plan,
-                            StatementPlan::Variable { name, .. } if name == variable
+                            StatementPlan::Variable { name, default, .. }
+                                if name == variable && (!is_prev || *default)
                         );
                         if names && part.statements.insert(index) {
                             queue.push(index);
@@ -1133,7 +1320,14 @@ impl Analysis {
         let part = self.query_part(at, inspect);
         let scheduled = (self.scheduled(&part.statements).into_iter())
             .flat_map(|(plans, before)| before.into_iter().chain(plans));
-        for index in part.statements.into_iter().chain(scheduled) {
+        let stream_ops = (self.stream_ops(&part.statements).into_iter())
+            .flat_map(|(pos, before)| before.into_iter().chain(std::iter::once(pos)));
+        for index in part
+            .statements
+            .into_iter()
+            .chain(scheduled)
+            .chain(stream_ops)
+        {
             for plan in self.statements[index].plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
@@ -1240,7 +1434,7 @@ impl Analysis {
         // at frame zero. Bind types and defaults here without sampling live
         // input or running a dependent expression against a partial snapshot.
         let statements: Vec<_> = statements.collect();
-        let deferred = overrides.is_empty()
+        let defer_eval = overrides.is_empty()
             && statements.iter().any(|statement| match &statement.plan {
                 StatementPlan::Variable {
                     every: Some(every),
@@ -1250,15 +1444,44 @@ impl Analysis {
                 } => every.runs_first(*immediate),
                 _ => false,
             });
+        let deferred = defer_eval
+            || (overrides.is_empty()
+                && statements.iter().any(|statement| match &statement.plan {
+                    StatementPlan::Insert {
+                        plan,
+                        every,
+                        immediate,
+                        ..
+                    } => match every {
+                        Some(every) => every.runs_first(*immediate),
+                        None => !reads_new_events(plan),
+                    },
+                    _ => false,
+                }));
+        // Tick-0 in-memory writable streams for standalone `Analysis::run` / `Analysis::dataframe`
+        // execution (so `INSERT INTO s VALUES (...)` -> `STREAM_NEW(s)` / `STREAM_REDUCE(s, ...)` works
+        // even without constructing a `ChartGraph`).
+        let mut tick0_streams: std::collections::HashMap<
+            String,
+            (
+                datafusion::arrow::datatypes::SchemaRef,
+                Vec<datafusion::arrow::array::RecordBatch>,
+                i64,
+            ),
+        > = Default::default();
         let mut dynamic = std::collections::HashSet::new();
         for statement in statements {
             if at != Some(statement.index) {
                 values.extend(assigned.drain(..));
                 initial.extend(initial_assigned.drain(..));
                 at = Some(statement.index);
-                on = !deferred
+                on = !defer_eval
                     && match &statement.plan {
                         StatementPlan::Variable {
+                            enabled: Some(enabled),
+                            ..
+                        }
+                        | StatementPlan::Insert {
                             enabled: Some(enabled),
                             ..
                         } => {
@@ -1318,6 +1541,72 @@ impl Analysis {
                 .await?;
                 variables.push(Bound::Writer(writer));
             }
+            if let StatementPlan::Insert {
+                target,
+                plan,
+                every,
+                immediate,
+                ..
+            } = &statement.plan
+            {
+                let should_run = on
+                    && match every {
+                        Some(every) => every.runs_first(*immediate),
+                        None => {
+                            !reads_new_events(plan)
+                                || stream_of(plan).is_some_and(|s| {
+                                    tick0_streams
+                                        .get(&s.name.to_ascii_lowercase())
+                                        .is_some_and(|(_, b, _)| !b.is_empty())
+                                })
+                        }
+                    };
+                if should_run {
+                    let bound = with_tick0_streams(
+                        &with_rows(&with_tables(plan, tables)?, &held)?,
+                        &tick0_streams,
+                    )?;
+                    let bound = writer::bind_reads(bound, &initial_selections)?;
+                    let bound = bound.with_param_values(param_values(&values))?;
+                    let batches = initial_rows(ctx, bound).await?;
+                    if let Some(stream) = self
+                        .streams
+                        .iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(target))
+                    {
+                        let key = target.to_ascii_lowercase();
+                        let entry = tick0_streams
+                            .entry(key)
+                            .or_insert_with(|| (stream.schema.clone(), Vec::new(), 1));
+                        let payload_cols = stream.schema.fields().len() - 1;
+                        for batch in batches {
+                            if batch.num_rows() == 0 {
+                                continue;
+                            }
+                            let seq_vals: Vec<i64> =
+                                (entry.2..entry.2 + batch.num_rows() as i64).collect();
+                            entry.2 += batch.num_rows() as i64;
+                            let mut cols: Vec<datafusion::arrow::array::ArrayRef> =
+                                Vec::with_capacity(payload_cols + 1);
+                            cols.push(Arc::new(datafusion::arrow::array::Int64Array::from(
+                                seq_vals,
+                            )));
+                            cols.extend(batch.columns().iter().take(payload_cols).cloned());
+                            let with_seq = datafusion::arrow::array::RecordBatch::try_new(
+                                stream.schema.clone(),
+                                cols,
+                            )?;
+                            entry.1.push(with_seq);
+                        }
+                    }
+                }
+                variables.push(Bound::StreamOp);
+                continue;
+            }
+            if let StatementPlan::Changes { .. } = &statement.plan {
+                variables.push(Bound::StreamOp);
+                continue;
+            }
             if let StatementPlan::Variable {
                 name,
                 id,
@@ -1327,13 +1616,20 @@ impl Analysis {
                 immediate,
                 enabled,
                 default,
+                skip_initial_if_empty,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
+                let has_tick0_rows = stream_of(&plan).is_some_and(|s| {
+                    tick0_streams
+                        .get(&s.name.to_ascii_lowercase())
+                        .is_some_and(|(_, b, _)| !b.is_empty())
+                });
                 // The value of the variable before a `SET` that waits for its first period,
-                // or that is not enabled.
+                // or that is not enabled, or an unscheduled `STREAM_REDUCE` with 0 initial rows.
                 let runs = |every: &Every| on && every.runs_first(*immediate);
-                let waits = every.as_ref().is_some_and(|every| !runs(every));
+                let waits = (*skip_initial_if_empty && !has_tick0_rows)
+                    || every.as_ref().is_some_and(|every| !runs(every));
                 let before = (variables.iter().rev())
                     .find_map(|bound| match bound {
                         Bound::Variable(variable) if variable.name == *name => {
@@ -1342,7 +1638,10 @@ impl Analysis {
                         _ => None,
                     })
                     .filter(|_| waits);
-                let held_plan = writer::bind_reads(with_rows(&plan, &held)?, &initial_selections)?;
+                let held_plan = writer::bind_reads(
+                    with_tick0_streams(&with_rows(&plan, &held)?, &tick0_streams)?,
+                    &initial_selections,
+                )?;
                 // The value without `overrides`, when they could change it.
                 let unchanged = match overrides.is_empty() {
                     true => None,
@@ -1351,16 +1650,17 @@ impl Analysis {
                         Some(one_value(&held_plan, before, &initial, ctx).await?)
                     }
                 };
-                let dependent = deferred
+                let dependent = defer_eval
                     && !*default
                     && (!scheduled_reads(&plan).is_empty()
+                        || reads_new_events(&plan)
                         || self
                             .event_reads
                             .iter()
                             .any(|&r| statement.range.contains_range(r))
                         || placeholders(&plan).iter().any(|p| dynamic.contains(p))
                         || !selection::reads(&plan).is_empty());
-                if deferred && (every.is_some() || dependent) {
+                if defer_eval && (every.is_some() || dependent) {
                     dynamic.insert(id.clone());
                     dynamic.insert(previous_id(name));
                 }
@@ -1377,7 +1677,7 @@ impl Analysis {
                     [(&mut assigned, &value), (&mut initial_assigned, &unchanged)]
                 {
                     assigned.push((id.clone(), value.clone()));
-                    if every.is_none() {
+                    if every.is_none() || *default {
                         // The value of the tick before, before the first tick of a schedule.
                         assigned.push((previous_id(name), value.clone()));
                     }
@@ -1395,6 +1695,7 @@ impl Analysis {
                     immediate: *immediate,
                     enabled: enabled.clone(),
                     default: *default,
+                    skip_initial_if_empty: *skip_initial_if_empty,
                 }));
             }
             if let StatementPlan::Table {
@@ -1409,7 +1710,7 @@ impl Analysis {
                 let plan = with_tables(plan, tables)?;
                 let batches = match on && every.runs_first(*immediate) {
                     true => {
-                        let bound = with_rows(&plan, &held)?;
+                        let bound = with_tick0_streams(&with_rows(&plan, &held)?, &tick0_streams)?;
                         let bound = writer::bind_reads(bound, &initial_selections)?;
                         let bound = bound.with_param_values(param_values(&values))?;
                         initial_rows(ctx, bound).await?
@@ -1501,6 +1802,10 @@ pub struct PlannedQuery {
     pub read_selections: std::collections::BTreeSet<String>,
     /// The names of the variables that the widgets of the statements of the query's part set.
     pub set_variables: std::collections::BTreeSet<String>,
+    /// The names of writable streams written by this query's part (for Quarto cell linking).
+    pub written_streams: std::collections::BTreeSet<String>,
+    /// The names of streams read by this query's part (for Quarto cell linking).
+    pub read_streams: std::collections::BTreeSet<String>,
     /// The columns that each selection's clauses test, by the selection's name, as the script's
     /// tools that write it name them: none when no tool of the script writes it, and `None`
     /// when a tool's columns are unknown. A host that sends the query's plan to a page ships
@@ -1528,6 +1833,36 @@ pub struct PlannedQuery {
     /// All timers plus the tables that this query or a timer needs.
     /// Linked queries share producers at the same statement position.
     pub schedules: Vec<PlannedSchedule>,
+    /// All streams needed by the runtime graph.
+    pub streams: Vec<Arc<avenger_streaming::declaration::Stream>>,
+    /// All reachable or scheduled `INSERT INTO` statements in topological order.
+    pub inserts: Vec<PlannedInsert>,
+    /// All reachable `STREAM_CHANGES(expr)` emitters in topological order.
+    pub changes: Vec<PlannedChanges>,
+}
+
+/// A planned `INSERT [INTO]` statement ready to wire into `ChartGraph`.
+#[derive(Clone, Debug)]
+pub struct PlannedInsert {
+    pub position: usize,
+    pub target: String,
+    pub plan: LogicalPlan,
+    pub has_origin_col: bool,
+    pub writer_order: u64,
+    pub every: Option<Every>,
+    pub immediate: bool,
+    pub enabled: Option<LogicalPlan>,
+    pub skip_initial_if_empty: bool,
+    pub variables: Vec<PlannedVariable>,
+}
+
+/// A planned `STREAM_CHANGES(expr)` emitter ready to wire into `ChartGraph`.
+#[derive(Clone, Debug)]
+pub struct PlannedChanges {
+    pub position: usize,
+    pub target: String,
+    pub plan: LogicalPlan,
+    pub variables: Vec<PlannedVariable>,
 }
 
 /// The value that a `DECLARE` or a `SET` before a query gives a variable.
@@ -1562,6 +1897,9 @@ pub struct PlannedVariable {
     /// Whether the statement is a `DECLARE`, whose value a host computes once, as
     /// [`StatementPlan::Variable`] tells.
     pub default: bool,
+    /// When true (unscheduled `STREAM_REDUCE` / `WITH STREAM`), skip tick-0 evaluation
+    /// when the source stream has 0 unread rows.
+    pub skip_initial_if_empty: bool,
 }
 
 /// A materialized script table and the plan that produces its rows.
@@ -1595,6 +1933,7 @@ enum Bound {
     Writer(writer::PlannedWriter),
     Variable(PlannedVariable),
     Table(PlannedTable),
+    StreamOp,
 }
 
 impl Bound {
@@ -1603,7 +1942,7 @@ impl Bound {
         let (mut variables, mut tables) = (Vec::new(), Vec::new());
         for bound in bound {
             match bound {
-                Bound::Writer(_) => {}
+                Bound::Writer(_) | Bound::StreamOp => {}
                 Bound::Variable(variable) => variables.push(variable),
                 Bound::Table(mut table) => {
                     table.before = variables.len();
@@ -1693,6 +2032,35 @@ fn with_rows(
     })
 }
 
+fn with_tick0_streams(
+    plan: &LogicalPlan,
+    streams: &std::collections::HashMap<
+        String,
+        (
+            datafusion::arrow::datatypes::SchemaRef,
+            Vec<datafusion::arrow::array::RecordBatch>,
+            i64,
+        ),
+    >,
+) -> datafusion::common::Result<LogicalPlan> {
+    if streams.is_empty() {
+        return Ok(plan.clone());
+    }
+    replace_held(plan, |held| {
+        let Held::NewEvents(ne) = held else {
+            return None;
+        };
+        let stream = ne.stream.as_ref()?;
+        let (schema, batches, _) = streams.get(&stream.name.to_ascii_lowercase())?;
+        if batches.is_empty() || ne.with_origin {
+            return None;
+        }
+        datafusion::datasource::MemTable::try_new(schema.clone(), vec![batches.clone()])
+            .ok()
+            .map(|m| Arc::new(m) as Arc<dyn datafusion::catalog::TableProvider>)
+    })
+}
+
 /// The id of the placeholder of the value that the variable `name` held when the latest tick
 /// began, with its `$`.
 fn previous_id(name: &str) -> String {
@@ -1715,6 +2083,9 @@ pub struct PlannedSchedule {
     /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the
     /// `SET`, which its `OPTIONS` ask for with `events = TRUE`.
     pub events: bool,
+    /// When true (unscheduled `STREAM_REDUCE` / `WITH STREAM`), skip tick-0 evaluation
+    /// when the source stream has 0 unread rows.
+    pub skip_initial_if_empty: bool,
     /// The statements before the `SET` that it reads, and those that their values read in
     /// turn, with every statement of its own variables: one for each `DECLARE` and each `SET`,
     /// in the order of the script, as [`PlannedQuery::variables`] holds those of a query. The
@@ -2180,6 +2551,70 @@ pub fn analyze(
             }
         }
     }
+    // Record shared stream writes & reads so multi-cell hosts (Quarto) link cells sharing streams.
+    for stmt in &statements {
+        let inst = instances.get(stmt.index).copied().flatten();
+        match &stmt.plan {
+            StatementPlan::Insert { target, .. } | StatementPlan::Changes { target, .. } => {
+                let is_with_stream = pass.streams.is_with_stream_var(target);
+                record(
+                    inst,
+                    stmt.index,
+                    stmt.range,
+                    target,
+                    SharedUseKind::WritesStream,
+                    None,
+                );
+                if is_with_stream {
+                    record(
+                        inst,
+                        stmt.index,
+                        stmt.range,
+                        target,
+                        SharedUseKind::SetsVariable,
+                        None,
+                    );
+                }
+                if let Some(inst_idx) = inst {
+                    let root_idx = pass.root_instance(inst_idx);
+                    if let Some(root_stmt) = pass.instances[root_idx].statement {
+                        let root_range = pass.instances[root_idx].range();
+                        record(
+                            Some(root_idx),
+                            root_stmt,
+                            root_range,
+                            target,
+                            SharedUseKind::WritesStream,
+                            None,
+                        );
+                        if is_with_stream {
+                            record(
+                                Some(root_idx),
+                                root_stmt,
+                                root_range,
+                                target,
+                                SharedUseKind::SetsVariable,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for plan in stmt.plan.plans() {
+            if let Some(stream) = held::stream_of(plan) {
+                record(
+                    inst,
+                    stmt.index,
+                    stmt.range,
+                    &stream.name,
+                    SharedUseKind::ReadsStream,
+                    None,
+                );
+            }
+        }
+    }
     pass.check_selections(root, &mut statements);
     let mut writer_positions = std::collections::BTreeMap::<String, Vec<usize>>::new();
     for (pos, stmt) in statements.iter().enumerate() {
@@ -2199,6 +2634,8 @@ pub fn analyze(
                 StatementPlan::Variable { .. }
                     | StatementPlan::Table { .. }
                     | StatementPlan::Clause(_)
+                    | StatementPlan::Insert { .. }
+                    | StatementPlan::Changes { .. }
             ) {
                 continue;
             }
@@ -2225,9 +2662,13 @@ pub fn analyze(
         .enumerate()
         .filter_map(|(i, inst)| inst.is_some().then_some(i))
         .collect();
+    let root_instance_ids = pass.instances.iter().map(|i| i.id.clone()).collect();
+    let streams = pass.streams.all_streams();
     Analysis {
         input_statements,
         panels: pass.panels,
+        streams,
+        root_instance_ids,
         writer_positions,
         instance_statements,
         stylesheets: stylesheet_imports(root),
@@ -2302,6 +2743,8 @@ impl<'a> Round<'a> {
             );
             return round;
         };
+        let ordered_stmts = dag::order_scope_statements(stmts);
+        let stmts = ordered_stmts.as_slice();
         let pass = &mut round.pass;
         round.data = DataScript::new(stmts);
         round.data.local = true;
@@ -2315,13 +2758,15 @@ impl<'a> Round<'a> {
             None => callables.clone(),
             Some(module) => component::module_callables(module, &modules, library),
         };
-        let (mut instances, entries) = component::instances(stmts, &callables, &scope, active);
+        let (mut instances, mut entries) = component::instances(stmts, &callables, &scope, active);
+        dag::order_body_entries(&mut entries);
         pass.scheduled = scheduled_tables(&pass.aliases, &entries, &mut instances, active);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library, active);
         pass.bindings = vec![None; instances.len()];
         pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances, active);
         pass.instances = instances;
         round.instances = entries.iter().map(component::Entry::instance).collect();
+        pass.next_synth_index = entries.len();
         pass.row_variables = events::row_variables(stmts);
         if strict {
             pass.shapes = (entries.iter())
@@ -2335,6 +2780,30 @@ impl<'a> Round<'a> {
                 })
                 .collect();
         }
+        // Pre-register typed script-level DECLARE variables so cyclic DEFAULTs
+        // (e.g. `DECLARE a INT64 DEFAULT b; DECLARE b INT64 DEFAULT a;`) resolve
+        // and are reported cleanly by `dag::sort_defaults`.
+        for stmt in stmts {
+            if let ast::Stmt::DeclareStmt(declare) = stmt {
+                if !crate::data::declares_selection(declare) {
+                    if let Some(ty_ast) = declare.ty() {
+                        if let Ok(ty) = pass.aliases.resolve(&ty_ast) {
+                            for name in declare.names() {
+                                if let Some(text) = name.text() {
+                                    pass.predeclared_variables.push(script::Variable {
+                                        id: format!("${}", variable_placeholder(&text)),
+                                        name: text,
+                                        ty: ty.clone(),
+                                        definition: name.range(),
+                                        description: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut script_index = 0;
         for (index, entry) in entries.iter().enumerate() {
             round.data.later(pass, script_index);
@@ -2343,13 +2812,23 @@ impl<'a> Round<'a> {
                 script_index += 1;
             }
         }
+        // Plan synthetic reducers for all `DECLARE ... WITH STREAM [REDUCE ...]` declarations.
+        // Ensure `round.instances` covers any synthetic `Changes` indices allocated during planning.
+        while round.instances.len() < pass.next_synth_index {
+            let idx = round.instances.len();
+            round
+                .instances
+                .push(pass.synth_instances.get(&idx).copied());
+        }
+        pass.flush_with_streams(&mut round.instances, &mut entries);
         round.waits = pass.waits;
         round.statements = std::mem::take(&mut pass.planned);
         round.statements.sort_by_key(|stmt| stmt.index);
         pass.check_input_feedback(&round.statements);
         pass.infer_schedules(&mut round.statements, &entries);
-        for (entry_index, entry) in entries.iter().enumerate() {
-            if let Some(i) = entry.instance() {
+        pass.check_and_sort_dag(&mut round.statements, &round.instances);
+        for (entry_index, inst) in round.instances.iter().enumerate() {
+            if let Some(i) = *inst {
                 let root = pass.root_instance(i);
                 for panel in &mut pass.panels {
                     if panel.roots.contains(&root) {
@@ -2415,6 +2894,16 @@ pub(crate) struct Pass<'a> {
     statement_new_events: Vec<TextRange>,
     streams: streams::Streams,
     new_event_reads: Vec<TextRange>,
+    /// Names of `CREATE VIEW` relations (lowercase), so `avenger.previous.<view>` reports a clear error.
+    view_names: std::collections::HashSet<String>,
+    /// Deferred `DECLARE ... WITH STREAM [REDUCE ...]` reducers planned after all declarations.
+    pending_with_streams: Vec<script::PendingWithStream>,
+    /// Monotonic declaration-order tie-breaker for `INSERT INTO` statements.
+    next_writer_order: u64,
+    /// Next unique statement index for synthetic `StatementPlan::Changes` nodes.
+    next_synth_index: usize,
+    /// Owning component instance for each synthetic statement index (`StatementPlan::Changes`).
+    synth_instances: std::collections::HashMap<usize, usize>,
     /// The reads of the values of the tick before of variables, each with the name of its
     /// variable, its range, and the instance whose body reads it, which `check_variables`
     /// checks after the pass.
@@ -2464,6 +2953,8 @@ pub(crate) struct Pass<'a> {
     with_names: Vec<WithName>,
     /// The script variables, by their `DECLARE`s.
     variables: Vec<script::Variable>,
+    /// Typed `DECLARE`s pre-registered for cycle resolution among `DEFAULT` expressions.
+    predeclared_variables: Vec<script::Variable>,
     /// The script's selections, by their `DECLARE`s.
     selections: Vec<Selection>,
     /// Canonical names for selection SET statements, including forward references.
@@ -2676,6 +3167,11 @@ impl<'a> Pass<'a> {
             statement_new_events: Vec::new(),
             streams: Default::default(),
             new_event_reads: Vec::new(),
+            view_names: Default::default(),
+            pending_with_streams: Vec::new(),
+            next_writer_order: 0,
+            next_synth_index: 0,
+            synth_instances: std::collections::HashMap::new(),
             previous_reads: Vec::new(),
             defaults: Vec::new(),
             target_markers: Vec::new(),
@@ -2696,6 +3192,7 @@ impl<'a> Pass<'a> {
             outers: Vec::new(),
             with_names: Vec::new(),
             variables: Vec::new(),
+            predeclared_variables: Vec::new(),
             selections: Vec::new(),
             selection_set_ids: Default::default(),
             generated_ids: Vec::new(),
@@ -2992,10 +3489,20 @@ impl Pass<'_> {
             if let StatementPlan::Query(query) = &planned {
                 *query_plan = Some(query.clone());
             }
+            let stmt_index = if matches!(planned, StatementPlan::Changes { .. }) {
+                let fresh = pass.next_synth_index;
+                pass.next_synth_index += 1;
+                if let Some(inst) = entry.instance() {
+                    pass.synth_instances.insert(fresh, inst);
+                }
+                fresh
+            } else {
+                index
+            };
             pass.planned.push(Statement {
                 range,
                 plan: planned,
-                index,
+                index: stmt_index,
             });
         }
     }
@@ -3003,28 +3510,122 @@ impl Pass<'_> {
     /// The plans of the statement `stmt` of a script, whose tables of files `data` analyzes.
     fn script_statement(&mut self, stmt: &ast::Stmt, data: &mut DataScript) -> Vec<StatementPlan> {
         let before = self.diagnostics.len();
-        let plans = self.statement_plans(stmt, data);
-        // The events since the last tick are those of a statement with a schedule.
+        self.streams.used_reduce = false;
+        let mut plans = self.statement_plans(stmt, data);
+        // Prepend any synthetic `StatementPlan::Changes` emitted while lowering `STREAM_CHANGES(expr)`.
+        if !self.streams.changes_plans.is_empty() {
+            let mut changes: Vec<StatementPlan> = self
+                .streams
+                .changes_plans
+                .drain(..)
+                .map(|(_, plan)| plan)
+                .collect();
+            changes.append(&mut plans);
+            plans = changes;
+        }
+        // The events since the last tick are those of a statement that keeps stream state.
         let reads = std::mem::take(&mut self.statement_new_events);
         self.streams.reader = None;
+        self.streams.used_reduce = false;
         if self.diagnostics.len() == before
+            && !self.waited
             && !script::has_schedule(stmt)
+            && !matches!(
+                stmt,
+                ast::Stmt::SetStmt(_) | ast::Stmt::CreateTableStmt(_) | ast::Stmt::InsertStmt(_)
+            )
             && !plans.iter().any(|p| {
                 matches!(
                     p,
-                    StatementPlan::Table { .. } | StatementPlan::Variable { default: false, .. }
+                    StatementPlan::Table { .. }
+                        | StatementPlan::Variable { default: false, .. }
+                        | StatementPlan::Insert { .. }
                 )
             })
         {
             for range in &reads {
                 self.error(
                     *range,
-                    "NEW_EVENTS needs a statement that keeps its place in the stream. Read it in a variable SET or a typed CREATE TABLE.",
+                    "STREAM_NEW and STREAM_REDUCE are only allowed in SET, CREATE TABLE, and INSERT INTO",
                 );
             }
         }
         self.new_event_reads.extend(reads);
         plans
+    }
+
+    /// Plan synthetic reducers for every `DECLARE ... WITH STREAM [REDUCE ...]` recorded in this round.
+    fn flush_with_streams(
+        &mut self,
+        round_instances: &mut Vec<Option<usize>>,
+        entries: &mut Vec<component::Entry>,
+    ) {
+        let pending = std::mem::take(&mut self.pending_with_streams);
+        for item in pending {
+            let inst = item.instance;
+            let range = item.range;
+            let errors = self.diagnostics.len();
+            let synth_index = self.next_synth_index;
+            self.next_synth_index += 1;
+            self.statement = synth_index;
+            self.instance = inst;
+            let planned = match inst {
+                None => self.plan_with_stream_reducer(item),
+                Some(i) => {
+                    if self.bindings[i].is_none() {
+                        self.instance = None;
+                        continue;
+                    }
+                    let (prefix, at) = self.instance_errors(i);
+                    let params = self.bindings[i]
+                        .as_ref()
+                        .map(|b| b.params.clone())
+                        .unwrap_or_default();
+                    let saved = std::mem::replace(&mut self.params, params);
+                    let plan = self.in_state_scope(i, |pass| {
+                        pass.inlined(&prefix, at, |pass| pass.plan_with_stream_reducer(item))
+                    });
+                    self.params = saved;
+                    plan
+                }
+            };
+            self.streams.reader = None;
+            self.streams.used_reduce = false;
+            self.new_event_reads
+                .extend(std::mem::take(&mut self.statement_new_events));
+            self.instance = None;
+            if self.diagnostics.len() == errors {
+                if let Some(plan) = planned {
+                    while round_instances.len() < synth_index {
+                        round_instances.push(None);
+                    }
+                    round_instances.push(inst);
+                    while entries.len() < synth_index {
+                        entries.push(component::Entry::Script(
+                            entries[0]
+                                .statement()
+                                .cloned()
+                                .expect("at least one statement"),
+                        ));
+                    }
+                    entries.push(match inst {
+                        Some(i) => component::Entry::Head(i),
+                        None => component::Entry::Script(
+                            // Placeholder entry never re-read as a statement; only `entry.instance()` is inspected.
+                            entries[0]
+                                .statement()
+                                .cloned()
+                                .expect("at least one statement"),
+                        ),
+                    });
+                    self.planned.push(Statement {
+                        range,
+                        plan,
+                        index: synth_index,
+                    });
+                }
+            }
+        }
     }
 
     /// The plans of `stmt`, as [`Pass::script_statement`] gives them.
@@ -3038,7 +3639,8 @@ impl Pass<'_> {
             ast::Stmt::DeclareStmt(declare) => self.declare(declare),
             ast::Stmt::SetStmt(set) => self.set_variable(set),
             ast::Stmt::CreateTableStmt(create) => vec![self.create_table(create)],
-            ast::Stmt::CreateEventStreamStmt(create) => vec![self.create_stream(create)],
+            ast::Stmt::CreateStreamStmt(create) => vec![self.create_stream(create)],
+            ast::Stmt::InsertStmt(insert) => self.insert_into(insert),
             ast::Stmt::CreateFunctionStmt(create) => {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]

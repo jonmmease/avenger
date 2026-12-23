@@ -19,10 +19,14 @@ CREATE PUBLIC TABLE FUNCTION daily_counts<T: DATE | TIMESTAMP>(
     |> AGGREGATE count(*) AS n GROUP BY day
 );
 
--- The state variable determines which values can be written to it.
-CREATE PUBLIC COMPONENT preset<T>(INOUT current_value T, initial T NOT AGGREGATE)
+-- The state stream determines which values can be written to it.
+CREATE PUBLIC COMPONENT preset<T>(
+    current_value T NOT AGGREGATE,
+    OUT on_change STREAM (value T),
+    initial T NOT AGGREGATE
+)
 BEGIN
-    SET current_value = initial;
+    INSERT INTO on_change VALUES (initial);
     FROM UNNEST([CAST(current_value AS STRING)]) AS label
     |> AGGREGATE mark_text(x => label, text => label) AS chart;
 END;

@@ -176,8 +176,20 @@ impl Panel {
         &self,
         stream: &avenger_streaming::declaration::Stream,
     ) -> Result<Arc<avenger_streaming::declaration::Stream>> {
+        let renamed = self.names.get(&stream.name);
+        let inputs_changed = stream
+            .inputs
+            .iter()
+            .any(|s| self.names.contains_key(&s.name));
         let mut bound = stream.clone();
-        bound.name = format!("{}@{:?}", stream.name, self.partition);
+        if let Some(name) = renamed {
+            bound.name = name.clone();
+        } else if inputs_changed {
+            bound.name = format!("{}@{:?}", stream.name, self.partition);
+        } else {
+            // Caller-owned stream (not panel-private): keep shared without renaming.
+            return Ok(Arc::new(bound));
+        }
         bound.inputs = stream
             .inputs
             .iter()
@@ -202,9 +214,11 @@ impl Panel {
     }
 
     fn plan(&self, plan: &LogicalPlan) -> Result<LogicalPlan> {
+        let with_origin = held::reads_origin(plan);
         let source = match held::stream_of(plan) {
-            Some(stream) => Some(Arc::new(held::NewEvents::derived(
+            Some(stream) => Some(Arc::new(held::NewEvents::derived_with_origin(
                 self.bind_stream(&stream)?,
+                with_origin,
             ))),
             None => None,
         };
@@ -314,6 +328,30 @@ impl Panel {
                     *p = self.plan(p)?
                 }
             }
+            StatementPlan::Insert {
+                target,
+                plan,
+                every,
+                enabled,
+                ..
+            } => {
+                if let Some(renamed) = self.names.get(target) {
+                    *target = renamed.clone();
+                }
+                *plan = self.plan(plan)?;
+                if let Some(Every::Plan(p)) = every {
+                    *p = self.plan(p)?;
+                }
+                if let Some(p) = enabled {
+                    *p = self.plan(p)?;
+                }
+            }
+            StatementPlan::Changes { target, plan } => {
+                if let Some(renamed) = self.names.get(target) {
+                    *target = renamed.clone();
+                }
+                *plan = self.plan(plan)?;
+            }
             StatementPlan::Clause(w) => {
                 w.partition = self.partition.clone();
                 for p in w
@@ -387,7 +425,26 @@ impl Template {
                             bind(&previous_id(name));
                         }
                         StatementPlan::Table { name, .. } => bind(name),
+                        StatementPlan::Changes { target, .. } => bind(target),
                         _ => {}
+                    }
+                }
+                // Bind any panel-private streams (owned by one of `self.roots`, or derived
+                // anonymously such as `STREAM_MERGE` from a panel-private stream).
+                for stream in &analysis.streams {
+                    let owned = self.roots.iter().any(|&root| {
+                        let prefix = format!("{}.", analysis.root_instance_ids[root]);
+                        stream.name.starts_with(&prefix)
+                    });
+                    let derived_from_panel = stream
+                        .inputs
+                        .iter()
+                        .any(|src| panel.names.contains_key(&src.name));
+                    if owned || derived_from_panel {
+                        panel.names.insert(
+                            stream.name.clone(),
+                            format!("{}__panel_{suffix}", stream.name),
+                        );
                     }
                 }
                 panels.insert(key, panel);
@@ -473,6 +530,34 @@ impl Analysis {
                 start += group.len();
             }
             result.statements = statements;
+            // Expand panel-private streams in sorted panel order, keeping caller streams shared.
+            let original_streams = std::mem::take(&mut result.streams);
+            let mut expanded_streams = Vec::new();
+            for stream in original_streams {
+                let is_private = template.roots.iter().any(|&root| {
+                    let prefix = format!("{}.", result.root_instance_ids[root]);
+                    stream.name.starts_with(&prefix)
+                }) || panels
+                    .first()
+                    .is_some_and(|p| p.names.contains_key(&stream.name));
+                if is_private {
+                    for panel in &panels {
+                        expanded_streams.push(panel.bind_stream(&stream)?);
+                    }
+                } else {
+                    expanded_streams.push(stream);
+                }
+            }
+            result.streams = expanded_streams;
+            // Renumber `writer_order` densely across all inserts in expanded panel order so
+            // ties across dynamically expanded panels break by sorted facet domain key order.
+            let mut order = 0u64;
+            for stmt in &mut result.statements {
+                if let StatementPlan::Insert { writer_order, .. } = &mut stmt.plan {
+                    *writer_order = order;
+                    order += 1;
+                }
+            }
             result.shared = std::mem::take(&mut result.shared)
                 .into_iter()
                 .flat_map(|usage| {

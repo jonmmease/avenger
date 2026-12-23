@@ -456,6 +456,12 @@ impl Generics {
         result
     }
 
+    pub(super) fn is_subset_of(&self, other: &Self) -> bool {
+        self.names
+            .iter()
+            .all(|(name, _)| other.names.iter().any(|(o, _)| o == name))
+    }
+
     pub(super) fn check_inputs<'a>(
         &self,
         pass: &mut Pass<'_>,

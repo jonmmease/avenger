@@ -43,6 +43,9 @@ message ChartGraphFile {
   repeated string javascript = 12;
   repeated string wasm = 13;
   repeated StreamFile streams = 14;
+  repeated InsertFile inserts = 15;
+  repeated StreamChangesFile changes = 16;
+  repeated DagStepFile steps = 17;
 }
 
 // A table that the plans scan.
@@ -144,6 +147,9 @@ message ValueFile {
   // `OPTIONS (every = ...)` does. `first` is then the value before the first run of the
   // statement, and the plan reads the value that the graph holds by `placeholder`.
   optional ScheduleFile schedule = 5;
+  // Optional start-of-tick snapshot placeholder for unscheduled derived values or
+  // synthetic NOT AGGREGATE parameter bindings read via `avenger.previous.<name>`.
+  optional string previous = 6;
 }
 
 // How the clauses of a selection replace each other and combine.
@@ -175,10 +181,7 @@ message ScheduledTableFile {
   uint32 statement = 4;
   // A fixed period in milliseconds. A frame timer has no millis, every, input or on_change.
   optional uint64 millis = 5;
-  // The number of the values of `ChartGraphFile.values` that stand before the statement: a run
-  // computes them, then the statement runs when it is due, and the values after it read the
-  // rows of the table.
-  uint32 values = 6;
+  reserved 6;
   // The position of the table of the events since the last tick of the statement, among the
   // `ChartGraphFile.new_events` such tables, when the plan of the table scans it.
   optional uint32 new_events = 7;
@@ -233,6 +236,8 @@ message ScheduleFile {
   optional uint32 enabled = 8;
   // Hold state between changes to current inputs.
   bool input = 9;
+  // Skip running on script open (tick 0) when `new_events` has 0 rows (e.g. unscheduled STREAM_REDUCE).
+  bool skip_initial_if_empty = 10;
 }
 
 // A writer runs after both prefixes. Its auxiliary value plans are contiguous,
@@ -240,8 +245,7 @@ message ScheduleFile {
 message WriterFile {
   string selection = 1;
   string owner = 2;
-  uint32 values_before = 3;
-  uint32 tables_before = 4;
+  reserved 3, 4;
   uint32 first_input = 5;
   bool guarded = 6;
   repeated TermFile terms = 7;
@@ -267,10 +271,17 @@ message TermFile {
 message StreamReaderFile {
     // An absent source means raw events.
     optional uint32 source = 1;
+    // Whether the reader exposes the trailing `__avenger_origin` column.
+    bool with_origin = 2;
 }
 message StreamPlanFile {
     bytes input = 1;
     bytes plan = 2;
+}
+enum StreamSourceKind {
+    STREAM_SOURCE_DERIVED = 0;
+    STREAM_SOURCE_WRITABLE = 1;
+    STREAM_SOURCE_CHANGES = 2;
 }
 message StreamFile {
     string name = 1;
@@ -279,6 +290,41 @@ message StreamFile {
     StreamPlanFile projection = 4;
     bytes schema = 5;
     RecognitionFile recognition = 6;
+    StreamSourceKind source_kind = 7;
+}
+message InsertFile {
+    uint32 statement = 1;
+    uint32 target_stream = 2;
+    optional bytes plan = 3;
+    bool has_origin_col = 4;
+    uint32 writer_order = 5;
+    reserved 6;
+    optional uint64 millis = 7;
+    optional uint32 new_events = 8;
+    bool immediate = 9;
+    optional uint32 every = 10;
+    optional uint32 enabled = 11;
+    bool input = 12;
+    bool skip_initial_if_empty = 13;
+}
+message StreamChangesFile {
+    uint32 statement = 1;
+    uint32 target_stream = 2;
+    optional bytes plan = 3;
+}
+message DagStepFile {
+    enum Kind {
+        DAG_STEP_UNSPECIFIED = 0;
+        DAG_STEP_STREAM = 1;
+        DAG_STEP_INSERT = 2;
+        DAG_STEP_FLUSH_STREAM = 3;
+        DAG_STEP_CHANGES = 4;
+        DAG_STEP_VALUE = 5;
+        DAG_STEP_TABLE = 6;
+        DAG_STEP_WRITER = 7;
+    }
+    Kind kind = 1;
+    uint32 index = 2;
 }
 message PreviousColumn {
     uint32 column = 1;

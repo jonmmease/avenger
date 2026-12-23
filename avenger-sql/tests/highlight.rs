@@ -46,7 +46,7 @@ fn function(role: FunctionRole) -> Highlight {
 #[test]
 fn names_take_the_roles_of_their_definitions() {
     let text = "DECLARE lo FLOAT64 DEFAULT 3000;\n\
-                SET lo = lo + 1;\n\
+                SET lo = avenger.previous.lo + 1;\n\
                 CREATE FUNCTION half(v FLOAT64) AS (v / 2);\n\
                 CREATE TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);\n\
                 CREATE FUNCTION heavy(v FLOAT64) AS (v > lo);\n\
@@ -138,9 +138,9 @@ fn avengers_functions_and_their_enum_values() {
 
 #[test]
 fn a_widget_and_its_target() {
-    let text = "DECLARE picks STRING DEFAULT '';\n\
+    let text = "DECLARE picks STRING DEFAULT '' WITH STREAM;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM penguins |> SELECT text_input(&picks, \
+                FROM penguins |> SELECT text_input(picks, &picks, \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
     assert!(
@@ -154,6 +154,7 @@ fn a_widget_and_its_target() {
         function(FunctionRole::Component)
     );
     assert_eq!(class(&ranges, "picks", 1), name(NameRole::Variable));
+    assert_eq!(class(&ranges, "picks", 2), name(NameRole::Query));
     assert_eq!(class(&ranges, "'Mass'", 0), Highlight::String);
 }
 
@@ -268,10 +269,10 @@ fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
 
 #[test]
 fn a_component_and_the_target_that_its_call_writes() {
-    let text = "DECLARE clicks INT64;\n\
-                CREATE COMPONENT tally(OUT n INT64) BEGIN\n\
-                SET n = (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));\n\
-                FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;\n\
+    let text = "DECLARE clicks INT64 DEFAULT 0 WITH STREAM;\n\
+                CREATE COMPONENT tally(OUT n STREAM (value INT64)) BEGIN\n\
+                INSERT INTO n FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*) AS value;\n\
+                FROM one_row |> AGGREGATE mark_text(text => 'tally') AS chart;\n\
                 END;\n\
                 FROM one_row |> SELECT tally(&clicks) AS chart";
     let analysis = pass::analysis(text);

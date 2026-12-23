@@ -90,7 +90,23 @@ impl Pass<'_> {
     /// Capture the caller's spelling once. Forwarded parameters keep the
     /// original binding, including a missing title for an omitted argument.
     pub(super) fn scalar_title(&self, instance: usize, value: &ast::Expr) -> Option<Expr> {
-        let (source, _) = single_name(&super::selection_set::unparen(value.clone())?)?;
+        let inner = super::selection_set::unparen(value.clone())?;
+        // For `IN` stream arguments passed as `STREAM_CHANGES(v)`: return `'v'` for a bare
+        // single variable `v`, or `NULL` for compound expressions.
+        if let ast::Expr::CallExpr(call) = &inner {
+            if let Some(names) = call.path().and_then(|p| p.names()) {
+                if matches!(names.as_slice(), [f] if f.eq_ignore_ascii_case("stream_changes")) {
+                    let arg = call.arg_list()?.arguments().next()?;
+                    if let ast::Argument::Arg(a) = arg {
+                        let expr = a.expr()?;
+                        return self.scalar_title(instance, &expr);
+                    }
+                    return None;
+                }
+            }
+            return None;
+        }
+        let (source, _) = single_name(&inner)?;
         if let Some(parent) = self.instances[instance].parent {
             if let Some(i) = self.instances[parent]
                 .definition

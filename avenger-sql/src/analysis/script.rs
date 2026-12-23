@@ -111,6 +111,7 @@ struct Schedule {
 /// A `SET` with a schedule: the names that it assigns, as their `DECLARE`s write them, and the
 /// range of the statement.
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(super) struct ScheduledSet {
     pub input: bool,
     pub names: Vec<String>,
@@ -121,6 +122,7 @@ pub(super) struct ScheduledSet {
 
 /// What the checks of the schedules and of the `DEFAULT`s read after the pass, for the script
 /// and for the body of each instance.
+#[allow(dead_code)]
 pub(super) struct Checked<'c> {
     pub scheduled: Vec<ScheduledSet>,
     pub defaults: Vec<(String, TextRange, Option<usize>)>,
@@ -179,17 +181,31 @@ pub(super) fn names_every(options: &avenger_sql_syntax::SyntaxNode) -> bool {
         .any(|name| name.eq_ignore_ascii_case("every"))
 }
 
-/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TABLE` whose
+/// Whether `stmt` is a statement with a schedule: a `SET`, `INSERT`, or `CREATE TABLE` whose
 /// `OPTIONS` name `every`.
 pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
     let options = match stmt {
         ast::Stmt::SetStmt(set) => set.options().map(|options| options.syntax().clone()),
+        ast::Stmt::InsertStmt(insert) => insert.options().map(|options| options.syntax().clone()),
         ast::Stmt::CreateTableStmt(create) => {
             create.options().map(|options| options.syntax().clone())
         }
         _ => None,
     };
     options.is_some_and(|options| names_every(&options))
+}
+
+/// Deferred synthetic reducer for `DECLARE x T ... WITH STREAM [REDUCE (cur, next) -> expr]`,
+/// planned in Stage 4 after all declarations, tables, and views in scope are visible.
+#[derive(Clone, Debug)]
+pub(super) struct PendingWithStream {
+    pub name: String,
+    pub id: String,
+    pub ty: Field,
+    pub stream: Arc<avenger_streaming::declaration::Stream>,
+    pub lambda: Option<ast::LambdaArg>,
+    pub range: TextRange,
+    pub instance: Option<usize>,
 }
 
 /// The kind of a temporary function.
@@ -768,6 +784,25 @@ impl Pass<'_> {
             Some(current) if current == *ty.data_type() => value,
             _ => crate::library::form::cast_to_field(value, &ty),
         };
+        let with_stream = declare.with_stream_clause();
+        if with_stream.is_some() {
+            if names.len() != 1 {
+                self.error(
+                    declare.range(),
+                    "DECLARE ... WITH STREAM declares one variable at a time",
+                );
+                return Vec::new();
+            }
+            if declared.is_none()
+                && (declare.expr().is_none() || self.type_of(&value, scope) == Some(DataType::Null))
+            {
+                self.error(
+                    declare.range(),
+                    "DECLARE ... WITH STREAM requires a declared type or a typed DEFAULT",
+                );
+                return Vec::new();
+            }
+        }
         let mut plans = Vec::new();
         for (name, definition) in names {
             let local = name.clone();
@@ -799,6 +834,31 @@ impl Pass<'_> {
                 definition,
                 description: description.clone(),
             });
+            if let Some(ws) = &with_stream {
+                let stream_name = self.created_table(local.clone());
+                if !self.duplicate_relation(&stream_name, definition, std::slice::from_ref(&local))
+                {
+                    let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(vec![
+                        Field::new("seq", DataType::Int64, false),
+                        ty.clone().with_name("value").with_nullable(true),
+                    ]));
+                    let stream = Arc::new(avenger_streaming::declaration::Stream::writable(
+                        stream_name,
+                        schema,
+                    ));
+                    self.streams.register_named(definition, stream.clone());
+                    self.streams.record_with_stream_var(&name);
+                    self.pending_with_streams.push(PendingWithStream {
+                        name: name.clone(),
+                        id: id.clone(),
+                        ty: ty.clone(),
+                        stream,
+                        lambda: ws.lambda_arg(),
+                        range: declare.range(),
+                        instance: self.instance,
+                    });
+                }
+            }
             plans.push(StatementPlan::Variable {
                 name,
                 id,
@@ -808,9 +868,42 @@ impl Pass<'_> {
                 events: false,
                 enabled: None,
                 default: true,
+                skip_initial_if_empty: false,
             });
         }
         plans
+    }
+
+    /// Plan the synthetic reducer `SET` for a `DECLARE ... WITH STREAM [REDUCE ...]`.
+    pub(super) fn plan_with_stream_reducer(
+        &mut self,
+        pending: PendingWithStream,
+    ) -> Option<StatementPlan> {
+        let value = self.with_stream_reduce(
+            pending.stream,
+            &pending.name,
+            &pending.ty,
+            pending.lambda.as_ref(),
+            pending.range,
+        )?;
+        let plan = self.value_plan(value, pending.range)?;
+        self.scheduled_sets.push(ScheduledSet {
+            input: true,
+            names: vec![pending.name.clone()],
+            statement: pending.range,
+            instance: pending.instance,
+        });
+        Some(StatementPlan::Variable {
+            name: pending.name,
+            id: pending.id,
+            plan,
+            every: Some(Every::Input),
+            immediate: false,
+            events: false,
+            enabled: None,
+            default: false,
+            skip_initial_if_empty: true,
+        })
     }
 
     /// The plans of a `SET` of one variable, or of several from the fields of a struct.
@@ -829,6 +922,32 @@ impl Pass<'_> {
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
                 Some(variable) => {
+                    if self.streams.is_with_stream_var(&variable.name) {
+                        self.report(
+                            at,
+                            format!(
+                                "Variable `{name}` is declared WITH STREAM and cannot be assigned by SET"
+                            ),
+                        )
+                        .help(format!(
+                            "write to `{name}` with `INSERT INTO {name} ...` or pass `&{name}` to a component"
+                        ));
+                        return Vec::new();
+                    }
+                    if self
+                        .variable_sets
+                        .iter()
+                        .any(|(known, _, inst)| known == &variable.name && *inst == self.instance)
+                    {
+                        self.report(
+                            at,
+                            format!(
+                                "Variable `{name}` already has a defining SET statement"
+                            ),
+                        )
+                        .help("each variable has at most one SET; combine updates into one SET or use a writable stream with INSERT INTO".to_string());
+                        return Vec::new();
+                    }
                     self.variable_sets
                         .push((variable.name.clone(), at, self.instance));
                     variables.push(variable);
@@ -929,6 +1048,7 @@ impl Pass<'_> {
                 return Vec::new();
             };
             if let Some(plan) = self.value_plan(value, at) {
+                let skip_initial_if_empty = every.is_none() && self.streams.used_reduce;
                 plans.push(StatementPlan::Variable {
                     name: variable.name,
                     id: variable.id,
@@ -938,6 +1058,7 @@ impl Pass<'_> {
                     immediate,
                     enabled: enabled.clone(),
                     default: false,
+                    skip_initial_if_empty,
                 });
             }
         }
@@ -962,7 +1083,7 @@ impl Pass<'_> {
             self.error(
                 *read,
                 format!(
-                    "`{name}` cannot read NEW_EVENTS. Use a variable SET or a typed CREATE TABLE to keep the state this option needs."
+                    "`{name}` cannot read STREAM_NEW or STREAM_REDUCE. Keep the state this option needs in a variable SET or CREATE TABLE."
                 ),
             );
         }
@@ -971,6 +1092,20 @@ impl Pass<'_> {
             true => self.value_plan(value, at),
             false => None,
         }
+    }
+
+    /// Parse `OPTIONS (every = ..., enabled = ..., immediate = ...)` for an `INSERT INTO`.
+    pub(super) fn insert_schedule(
+        &mut self,
+        options: &avenger_sql_syntax::SyntaxNode,
+    ) -> Option<(Every, bool, Option<LogicalPlan>)> {
+        let Schedule {
+            every,
+            immediate,
+            enabled,
+            ..
+        } = self.schedule(options, None)?;
+        Some((every, immediate, enabled))
     }
 
     /// The schedule of a statement, from its `OPTIONS` clause `options`: `every`, a whole
@@ -990,7 +1125,6 @@ impl Pass<'_> {
             None => "table",
         };
         let mut every = None;
-        let mut events = None;
         let mut immediate = None;
         // The plan of `enabled`, or `None` for `TRUE` and after an error.
         let mut enabled: Option<Option<LogicalPlan>> = None;
@@ -1003,14 +1137,6 @@ impl Pass<'_> {
                 continue;
             };
             let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
-            if text.eq_ignore_ascii_case("events") && variables.is_none() {
-                self.error(
-                    at,
-                    "the rows of a table with a schedule are no rows of the events: `events` \
-                     is an option of a SET with a schedule",
-                );
-                continue;
-            }
             // The value of an option that takes TRUE or FALSE, and its range.
             let flag = || {
                 let value = match entry.expr() {
@@ -1054,37 +1180,18 @@ impl Pass<'_> {
                 continue;
             }
             if text.eq_ignore_ascii_case("events") {
-                let variables = variables.unwrap_or_default();
-                let (value, value_at) = flag();
-                match (value, events) {
-                    (_, Some(_)) => self.error(at, "a SET sets `events` once"),
-                    (None, None) => self.error(value_at, "`events` is TRUE or FALSE"),
-                    (Some(value), None) => events = Some(value),
-                }
-                // A row holds the value as text, which the read of the row casts back.
-                for variable in variables.iter().filter(|_| value == Some(true)) {
-                    if !super::events::row_type(variable.ty.data_type())
-                        || types::is_geometry(&variable.ty)
-                    {
-                        self.error(
-                            value_at,
-                            format!(
-                                "A row of the events holds no value of the type {}, the type \
-                                 of `{}`: the rows hold numbers, strings, booleans, dates, \
-                                 and timestamps",
-                                crate::types::field_name(&variable.ty),
-                                variable.name
-                            ),
-                        );
-                    }
-                }
+                self.report(
+                    at,
+                    "`OPTIONS (events = ...)` has been removed; observe variable changes with `STREAM_CHANGES(<var>)`",
+                )
+                .help("remove `events = ...` and read `STREAM_NEW(STREAM_CHANGES(<var>))`");
+                unknown = true;
                 continue;
             }
             if !text.eq_ignore_ascii_case("every") {
                 let message = match variables {
                     Some(_) => format!(
-                        "a SET takes the options `every`, `enabled`, `immediate`, and \
-                         `events`, not `{text}`"
+                        "a SET takes the options `every`, `enabled`, and `immediate`, not `{text}`"
                     ),
                     None => format!(
                         "a temporary table takes the options `every`, `enabled`, and \
@@ -1139,7 +1246,7 @@ impl Pass<'_> {
         }
         every.map(|every| Schedule {
             every,
-            events: events == Some(true),
+            events: false,
             immediate: immediate == Some(true),
             enabled: enabled.flatten(),
         })
@@ -1159,6 +1266,13 @@ impl Pass<'_> {
         };
         let variable = (self.variables.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                (self.instance.is_none() && self.module_context.is_empty()).then(|| {
+                    self.predeclared_variables
+                        .iter()
+                        .find(|v| v.name.eq_ignore_ascii_case(name))
+                })?
+            })
             .cloned();
         let Some(variable) = variable else {
             // The variable of a statement that waits has no type in this round.
@@ -1329,170 +1443,18 @@ impl Pass<'_> {
         checked: &Checked,
         names: &[super::model::NameUse],
     ) {
-        let sets: Vec<(&String, TextRange)> = (checked.sets.iter())
-            .filter(|(_, _, instance)| *instance == scope)
-            .map(|(name, at, _)| (name, *at))
-            .collect();
-        let mut first: Vec<(&str, TextRange, bool)> = Vec::new();
-        for set in (checked.scheduled.iter()).filter(|set| set.instance == scope) {
-            for name in &set.names {
-                if !first.iter().any(|(known, _, _)| known == name) {
-                    first.push((name, set.statement, set.input));
-                }
-            }
-        }
-        let mut errors = Vec::new();
-        // The name of a variable as the text that the errors stand for reads it: the name that a
-        // body declares, without its instance's id.
-        let prefix = scope.map(|instance| format!("{}.", self.instances[instance].id));
-        let shown = |name: &str| -> String {
-            match &prefix {
-                Some(prefix)
-                    if name.len() > prefix.len()
-                        && name.is_char_boundary(prefix.len())
-                        && name[..prefix.len()].eq_ignore_ascii_case(prefix) =>
-                {
-                    name[prefix.len()..].to_string()
-                }
-                _ => name.to_string(),
-            }
-        };
-        // A `DEFAULT` is computed once, when the script opens, so it reads nothing that changes
-        // while the script is open.
-        let defaults: Vec<&(String, TextRange, Option<usize>)> = (checked.defaults.iter())
-            .filter(|(_, _, instance)| *instance == scope)
-            .collect();
-        let default_of = |at: TextRange| {
-            (defaults.iter())
-                .find(|(_, default, _)| default.contains_range(at))
-                .map(|(variable, _, _)| variable.as_str())
-        };
-        let mut changing: Vec<(TextRange, &str, String)> = Vec::new();
-        // The value of a tick before is that of a variable with a schedule.
-        let previous: Vec<(&String, TextRange)> = (checked.previous.iter())
-            .filter(|(_, _, instance)| *instance == scope)
-            .map(|(name, at, _)| (name, *at))
-            .collect();
-        for (name, at) in &previous {
-            let local = shown(name);
-            if let Some(variable) = default_of(*at) {
-                let what = format!("`avenger.previous.{local}`, which changes at each tick");
-                changing.push((*at, variable, what));
-                continue;
-            }
-            if !first.iter().any(|(known, _, _)| known == *name) {
-                errors.push((
-                    *at,
-                    format!(
-                        "`{local}` has no SET to supply its previous value. Assign it with SET or read `{local}` directly."
-                    ),
-                ));
-            }
-        }
-        for (name, statement, input) in first {
-            let local = shown(name);
-            for (set, at) in &sets {
-                if *set == name && !statement.contains_range(*at) {
-                    if input {
-                        errors.push((*at,format!(
-                            "`{local}` keeps its value between input changes and can have only one SET. Give it an initial value with DEFAULT in DECLARE or assign another variable."
-                        )));
-                        continue;
-                    }
-                    errors.push((
-                        *at,
-                        format!(
-                            "`{local}` has a SET with a schedule, which is its one SET, since \
-                             `{local}` keeps its value between the runs of the schedule: give \
-                             `{local}` its first value with the `DEFAULT` of its `DECLARE`, or \
-                             SET another variable"
-                        ),
-                    ));
-                }
-            }
-            for used in names {
-                let Definition::Variable {
-                    name: variable,
-                    definition,
-                    ..
-                } = &used.definition
-                else {
-                    continue;
-                };
-                let above = used.range.end() <= statement.start();
-                let declares = *definition == Some(used.range);
-                let assigned = sets.iter().any(|(_, at)| *at == used.range)
-                    || previous.iter().any(|(_, at)| *at == used.range);
-                if variable == name && !declares && !assigned {
-                    if let Some(default) = default_of(used.range) {
-                        let what = if input {
-                            format!("`{local}`, which a SET changes on input")
-                        } else {
-                            format!("`{local}`, which a SET with a schedule changes")
-                        };
-                        changing.push((used.range, default, what));
-                        continue;
-                    }
-                    if above && input {
-                        errors.push((used.range, format!("`{local}` is read above its input-driven SET. Move the read below the SET or use `avenger.previous.{local}` to read its earlier value.")));
-                    } else if above {
-                        errors.push((
-                            used.range,
-                            format!(
-                                "`{local}` is read above its SET with a schedule, where it has \
-                                 the value of its `DECLARE` only: move the read below the SET"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        // The events, and the rows of a table with a schedule.
-        for used in names {
-            let Some(variable) = default_of(used.range) else {
-                continue;
-            };
-            let what = match &used.definition {
-                Definition::Query { name, .. }
-                    if (self.scheduled.iter())
-                        .any(|table| table.name.eq_ignore_ascii_case(name)) =>
-                {
-                    format!("`{name}`, whose rows change at each tick of its schedule")
-                }
-                _ => continue,
-            };
-            changing.push((used.range, variable, what));
-        }
-        // The errors of a body stand at the first call of its instance.
-        let (prefix, call) = match scope {
-            Some(instance) => {
-                let (prefix, call) = self.instance_errors(instance);
-                (prefix, Some(call))
-            }
-            None => (String::new(), None),
-        };
-        for (at, message) in errors {
-            self.error(call.unwrap_or(at), format!("{prefix}{message}"));
-        }
-        for (at, variable, what) in changing {
-            self.report(
-                call.unwrap_or(at),
-                format!(
-                    "{prefix}the `DEFAULT` of `{variable}` reads {what}, and a `DEFAULT` is \
-                     computed once, when the script opens"
-                ),
-            )
-            .help(format!(
-                "declare `{variable}` with its type and no `DEFAULT`, and give it its value with \
-                 a SET below, which follows what it reads: `SET {variable} = ...`"
-            ));
-        }
+        // Under the unified reactive DAG:
+        // - `avenger.previous.<v>` is valid even on constant variables (evaluates to DEFAULT).
+        // - Plain `name` reads are order-independent (no `above` error).
+        // - Single-SET-per-variable is enforced in `set_variable`.
+        // - `DEFAULT` purity & cycle checks run in `dag::sort_defaults`.
+        let _ = (scope, checked, names);
     }
 
     /// The read of the placeholder `id` of a variable of the type of `ty`. A run binds the value
     /// of a placeholder without the extension of its field, so the placeholder of a geometry has
     /// its storage, and the read declares the geometry again.
-    fn variable_read(id: String, ty: &Field) -> Expr {
+    pub(super) fn variable_read(id: String, ty: &Field) -> Expr {
         let storage = Field::new(id.clone(), ty.data_type().clone(), true);
         let placeholder =
             Expr::Placeholder(Placeholder::new_with_field(id, Some(Arc::new(storage))));
@@ -1556,6 +1518,7 @@ impl Pass<'_> {
                 if !self.duplicate_relation(&name, definition, &names) {
                     let rows = self.query(&query);
                     if rows.plan.is_some() {
+                        self.view_names.insert(name.to_ascii_lowercase());
                         self.temp_tables.push(WithName {
                             name,
                             definition,
@@ -1663,14 +1626,6 @@ impl Pass<'_> {
                     if let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() {
                         if let Some(list) = create.column_list() {
                             self.check_held_columns(&list, entry.instance());
-                        } else {
-                            let at = create
-                                .name_path()
-                                .map_or(stmt.range, |path| path.syntax().text_range());
-                            let message = "A table that keeps input state needs a column list. Declare the columns before AS, as in CREATE TABLE points (x INT64) AS (...)";
-                            let (at, msg) =
-                                self.check_span(entry.instance(), at, message.to_string());
-                            self.error(at, msg);
                         }
                     }
                     *every = Every::Input;
@@ -1741,7 +1696,34 @@ impl Pass<'_> {
         });
         let rows = match (create.query(), columns) {
             (Some(query), columns) => {
+                // Pre-register a typed table's stand-in before planning its query so a
+                // self-read `FROM buf` resolves and is diagnosed as a cycle suggesting
+                // `FROM avenger.previous.buf` rather than "Table not found".
+                let pre_len = self.temp_tables.len();
+                if let Some(cols) = &columns {
+                    let fields: Vec<_> = cols
+                        .iter()
+                        .map(|c| c.field.clone().with_nullable(true))
+                        .collect();
+                    let pre_schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields));
+                    let pre_provider = Arc::new(super::ScheduledRows::new(
+                        name.clone(),
+                        super::Tick::Now,
+                        pre_schema,
+                    ));
+                    let pre_scan =
+                        self.scan_rows(pre_provider, &[], name.clone(), path_range, path_range);
+                    self.temp_tables.push(WithName {
+                        name: name.clone(),
+                        definition: path_range,
+                        rows: pre_scan,
+                        recursion: None,
+                    });
+                }
                 let rows = self.query(&query);
+                if columns.is_some() && self.temp_tables.len() > pre_len {
+                    self.temp_tables.truncate(pre_len);
+                }
                 if self.instance.is_some()
                     && self.type_args.binds_chart()
                     && rows.plan.as_ref().is_some_and(|plan| {
@@ -1885,8 +1867,6 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let rows = self.query(&query);
-        let rows = self.typed_columns(rows, &columns, range);
         let statement = self.statement;
         let Some(table) = (self
             .scheduled
@@ -1895,8 +1875,8 @@ impl Pass<'_> {
         .cloned() else {
             return StatementPlan::Definition;
         };
-        // The statements after this one read the rows that the table holds, whether its query
-        // has an error or not.
+        // Register the table's stand-in before planning its query so a self-read
+        // `FROM buf` resolves and is caught by DAG cycle detection with a clear hint.
         let held = self.scan_rows(
             table.now.clone(),
             &table.options,
@@ -1910,6 +1890,8 @@ impl Pass<'_> {
             rows: held,
             recursion: None,
         });
+        let rows = self.query(&query);
+        let rows = self.typed_columns(rows, &columns, range);
         let plan = match super::rows::finish(&mut self.qualifiers, rows) {
             Ok(Some(plan)) => plan,
             Ok(None) => return StatementPlan::Definition,
@@ -2019,7 +2001,7 @@ impl Pass<'_> {
             }
             // A typed table reading a stream must also wait for the mark
             // that supplies its keys. Its declared columns can unblock the view.
-            ast::Stmt::CreateEventStreamStmt(create) => {
+            ast::Stmt::CreateStreamStmt(create) => {
                 if let Some(name) = create
                     .path()
                     .and_then(|p| p.names())
@@ -2259,6 +2241,7 @@ impl Pass<'_> {
                 }
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
                 Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
+                Some(ast::ParamType::StreamType(_)) => return None,
                 None => return None,
             };
             let default = match parameter.expr() {
@@ -4363,11 +4346,29 @@ impl Pass<'_> {
         let function = function.filter(|f| f.kind == Kind::Table);
         if function.is_none() {
             if let [name] = names.as_slice() {
-                if name.eq_ignore_ascii_case("new_events") {
+                if name.eq_ignore_ascii_case("stream_new") {
                     return self.stream_reader(source);
                 }
+                if name.eq_ignore_ascii_case("stream_merge") {
+                    self.error(
+                        range,
+                        "STREAM_MERGE belongs in CREATE STREAM ... AS (...), STREAM_NEW(...), STREAM_REDUCE(...), or an IN stream argument",
+                    );
+                    return failed;
+                }
+                if name.eq_ignore_ascii_case("stream_changes") {
+                    self.error(
+                        range,
+                        "STREAM_CHANGES produces a stream. Use FROM STREAM_NEW(STREAM_CHANGES(...)) here, or FROM STREAM_CHANGES(...) inside CREATE STREAM ... AS (...).",
+                    );
+                    return failed;
+                }
+                if name.eq_ignore_ascii_case("new_events") {
+                    self.error(range, "NEW_EVENTS has been renamed to STREAM_NEW");
+                    return failed;
+                }
                 if name.eq_ignore_ascii_case("merge_events") {
-                    self.error(range,"MERGE_EVENTS belongs in CREATE EVENT STREAM. Consume the result with NEW_EVENTS.");
+                    self.error(range, "MERGE_EVENTS has been renamed to STREAM_MERGE");
                     return failed;
                 }
             }

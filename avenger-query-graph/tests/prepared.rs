@@ -394,6 +394,7 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
             events: false,
             previous: None,
             new_events: None,
+            skip_initial_if_empty: false,
         }),
     };
     let none = ParamValues::List(Vec::new());

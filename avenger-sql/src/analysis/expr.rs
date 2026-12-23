@@ -1771,10 +1771,13 @@ impl Pass<'_> {
         }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
         // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
-        let param = match self.group_rows_param(&first) {
-            true => None,
-            false => self.param_arg(&first),
-        };
+        // Inside a component body (`self.bodies == 0 && self.instance.is_some()`), a `NOT AGGREGATE`
+        // parameter behaves like a script variable so table/stream columns hide it.
+        let param =
+            match self.group_rows_param(&first) || (self.bodies == 0 && self.instance.is_some()) {
+                true => None,
+                false => self.param_arg(&first),
+            };
         if let Some(arg) = param {
             let mut expr = arg;
             // in_body isolates its outer scopes. Only references to columns
@@ -1931,7 +1934,7 @@ impl Pass<'_> {
             Lookup::Failed => return None,
             Lookup::Missing => None,
         };
-        // The value that a variable with a schedule held when the latest tick began.
+        // The value that a variable or NOT AGGREGATE parameter held when the latest tick began.
         let previous = super::PREVIOUS;
         if found.is_none()
             && names.len() > 2
@@ -1941,7 +1944,10 @@ impl Pass<'_> {
                 .all(|(name, part)| name.eq_ignore_ascii_case(part))
         {
             let at = refs[2].syntax().text_range();
-            let Some(value) = self.previous_variable(&names[2], at) else {
+            let value = self
+                .previous_component_param(&names[2], at)
+                .or_else(|| self.previous_variable(&names[2], at));
+            let Some(value) = value else {
                 let name = &names[2];
                 let table =
                     (self.scheduled.iter()).any(|table| table.name.eq_ignore_ascii_case(name));
@@ -1955,19 +1961,28 @@ impl Pass<'_> {
                 self.error(at, message);
                 return None;
             };
-            found = Some((value, 3, None));
+            let bound = self.param_bound(&names[2]);
+            found = Some((value, 3, bound));
         }
-        // A script variable or a selection, which a column hides, then a constant of a module.
+        // A component NOT AGGREGATE parameter, script variable, or selection, which a column hides,
+        // then a constant of a module.
         if found.is_none() {
             let at = refs[0].syntax().text_range();
-            if let Some(variable) = self.variable(&first, at) {
-                found = Some((variable, 1, None));
-            } else if let Some(selection) = self.use_selection(&first, at) {
-                found = Some((
-                    self.read_selection(&selection, at, scope, None, Vec::new(), Vec::new())?,
-                    1,
-                    None,
-                ));
+            if self.bodies == 0 && self.instance.is_some() && !self.group_rows_param(&first) {
+                if let Some(arg) = self.param_arg(&first) {
+                    found = Some((arg, 1, self.param_bound(&first)));
+                }
+            }
+            if found.is_none() {
+                if let Some(variable) = self.variable(&first, at) {
+                    found = Some((variable, 1, None));
+                } else if let Some(selection) = self.use_selection(&first, at) {
+                    found = Some((
+                        self.read_selection(&selection, at, scope, None, Vec::new(), Vec::new())?,
+                        1,
+                        None,
+                    ));
+                }
             }
         }
         if found.is_none() {
@@ -3966,7 +3981,7 @@ impl Pass<'_> {
         });
         let custom_lambda = matches!(
             function.name.as_str(),
-            "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
+            "ARRAY_ZIP" | "ARRAY_REDUCE" | "STREAM_REDUCE" | "APPLY"
         );
         if let Some(arg) = &lambda {
             if function.name == "ARRAY_SORT" {
@@ -4000,6 +4015,14 @@ impl Pass<'_> {
         }
         if function.name == "lump" {
             return self.lump(call, scope, range);
+        }
+        if function.name == "STREAM_CHANGES" {
+            self.report(
+                range,
+                "STREAM_CHANGES produces a stream, not a scalar value",
+            )
+            .help("use STREAM_CHANGES(...) inside STREAM_NEW(...), STREAM_REDUCE(...), STREAM_MERGE(...), CREATE STREAM ... AS (...), or an IN stream argument");
+            return None;
         }
         if function.name == "ARGUMENT_TITLE" {
             self.model.calls.push(CallForm {
@@ -4271,6 +4294,9 @@ impl Pass<'_> {
             }
             if function.name == "ARRAY_REDUCE" {
                 return self.array_reduce(call, function, safe, scope);
+            }
+            if function.name == "STREAM_REDUCE" {
+                return self.stream_reduce(call, safe, scope);
             }
             return self.array_lambda(call, function, safe, scope);
         }

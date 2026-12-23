@@ -1,20 +1,32 @@
 IMPORT MODULE avenger.controls.*;
-DECLARE submitted_text STRING DEFAULT '';
-DECLARE submissions INT64;
-DECLARE new_text STRING DEFAULT '';
-DECLARE adds INT64;
-DECLARE seen_adds INT64 DEFAULT 0;
-DECLARE seen INT64 DEFAULT 0;
+DECLARE submitted_text STRING DEFAULT '' WITH STREAM;
+DECLARE submissions INT64 DEFAULT 0;
+DECLARE new_text STRING DEFAULT '' WITH STREAM;
+DECLARE adds INT64 DEFAULT 0;
 DECLARE editing INT64;
 DECLARE seed STRING;
 DECLARE started BOOL DEFAULT FALSE;
+
+CREATE STREAM edit_submits (value STRING);
+CREATE STREAM add_submits (value STRING);
+
+INSERT INTO submitted_text FROM STREAM_NEW(edit_submits) |> SELECT value;
+INSERT INTO new_text FROM STREAM_NEW(add_submits) |> SELECT value;
+
+SET submissions = avenger.previous.submissions + (
+    FROM STREAM_NEW(edit_submits) |> AGGREGATE count(*)
+);
+SET adds = avenger.previous.adds + (
+    FROM STREAM_NEW(add_submits) |> AGGREGATE count(*)
+);
 
 -- A submission is a snapshot. Consume the latest text once even if several
 -- Enter presses arrived together. Only the previous editor owns that text.
 CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS (
     FROM avenger.previous.tasks AS tasks
+    |> WITH ev AS (FROM STREAM_NEW(avenger.events))
     |> LEFT JOIN (
-        FROM NEW_EVENTS(avenger.events)
+        FROM ev
         |> WHERE type = 'click' AND button = 'left' AND mark_id = 'toggle'
         |> SELECT keys.toggle.task_id AS hit
         |> AGGREGATE count(*) AS presses GROUP BY hit
@@ -23,7 +35,7 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
         task_id,
         if(
             task_id = avenger.previous.editing
-                AND submissions > avenger.previous.seen
+                AND submissions > avenger.previous.submissions
                 AND trim(submitted_text) != '',
             submitted_text,
             description,
@@ -31,7 +43,7 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
         if(mod(ifnull(presses, 0), 2) = 1, NOT done, done) AS done,
         pos,
     |> LEFT JOIN (
-        FROM NEW_EVENTS(avenger.events)
+        FROM ev
         |> WHERE type = 'click' AND button = 'left' AND mark_id = 'remove'
         |> SELECT keys.remove.task_id AS gone
        ) AS deletes ON task_id = deletes.gone
@@ -44,41 +56,43 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
        )
     |> UNION ALL (
         FROM one_row
-        |> WHERE adds > avenger.previous.seen_adds AND trim(new_text) != ''
+        |> WHERE adds > avenger.previous.adds AND trim(new_text) != ''
         |> SELECT 2 + adds AS task_id, new_text AS description, FALSE AS done, 2 + adds AS pos
        )
 );
 
 -- Finish or cancel the active edit before opening another. Blur and Tab
 -- preserve the draft. A plain Enter key event is not proof of a submission.
-SET editing = CASE
-    WHEN avenger.previous.editing IS NOT NULL
-        AND (
-            FROM tasks
-            |> WHERE task_id = avenger.previous.editing
-            |> AGGREGATE count(*)
+SET editing = (
+    FROM one_row
+    |> WITH ev AS (FROM STREAM_NEW(avenger.events))
+    |> SELECT CASE
+        WHEN avenger.previous.editing IS NOT NULL
+            AND (
+                FROM tasks
+                |> WHERE task_id = avenger.previous.editing
+                |> AGGREGATE count(*)
+            )
+                = 0 THEN NULL
+        WHEN submissions > avenger.previous.submissions THEN NULL
+        WHEN avenger.previous.editing IS NOT NULL
+            AND (
+                FROM ev
+                |> WHERE type = 'key_press' AND key = 'Escape' AND focused = 'editor'
+                |> AGGREGATE count(*)
+            )
+                > 0 THEN NULL
+        WHEN avenger.previous.editing IS NOT NULL THEN avenger.previous.editing
+        ELSE (
+            FROM ev
+            |> WHERE type = 'double_click' AND button = 'left' AND mark_id = 'description'
+            |> JOIN tasks ON keys.description.task_id = tasks.task_id
+            |> ORDER BY seq DESC
+            |> LIMIT 1
+            |> SELECT keys.description.task_id
         )
-            = 0 THEN NULL
-    WHEN submissions > avenger.previous.seen THEN NULL
-    WHEN avenger.previous.editing IS NOT NULL
-        AND (
-            FROM NEW_EVENTS(avenger.events)
-            |> WHERE type = 'key_press' AND key = 'Escape' AND focused = 'editor'
-            |> AGGREGATE count(*)
-        )
-            > 0 THEN NULL
-    WHEN avenger.previous.editing IS NOT NULL THEN avenger.previous.editing
-    ELSE (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'double_click' AND button = 'left' AND mark_id = 'description'
-        |> JOIN tasks ON keys.description.task_id = tasks.task_id
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT keys.description.task_id
-    )
-END;
-SET seen = submissions;
-SET seen_adds = adds;
+    END
+);
 SET started = TRUE;
 
 SET seed = ifnull(
@@ -175,10 +189,10 @@ FROM (
     |> UNION ALL (
         FROM one_row
         |> SELECT text_input(
-            &submitted_text,
+            value => submitted_text,
+            on_submit => &edit_submits,
             id => 'editor',
             update => 'submit',
-            submissions => &submissions,
             initial_text => seed,
             autofocus => TRUE,
             title => '',
@@ -193,8 +207,8 @@ FROM (
 |> UNION ALL (
     FROM one_row
     |> SELECT text_input(
-        &new_text,
-        submissions => &adds,
+        value => new_text,
+        on_submit => &add_submits,
         id => 'add',
         update => 'submit',
         clear_on_submit => TRUE,

@@ -4,30 +4,30 @@ OPTIONS (focusable = TRUE)
 BEGIN
   DECLARE hovered STRING DEFAULT '';
   DECLARE seen STRING DEFAULT 'none';
-  CREATE EVENT STREAM moves AS (
+  CREATE STREAM moves AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'cursor_left')
     |> SELECT type, mark_id
   );
   SET hovered = IFNULL((
-    FROM NEW_EVENTS(moves)
+    FROM STREAM_NEW(moves)
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT IF(type = 'cursor_moved', IFNULL(mark_id, ''), '')
-  ), hovered);
+  ), avenger.previous.hovered);
 
-  CREATE EVENT STREAM presses AS (
+  CREATE STREAM presses AS (
     FROM avenger.events
     |> WHERE type = 'key_press'
     |> SELECT mark_id, inverted.thumb.x AS value_at_press
   );
   SET seen = IFNULL((
-    FROM NEW_EVENTS(presses)
+    FROM STREAM_NEW(presses)
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT CONCAT(IFNULL(mark_id, 'missing'), ' ',
                      IFNULL(CAST(value_at_press AS STRING), 'missing'))
-  ), seen);
+  ), avenger.previous.seen);
 
   FROM GROUP ROWS
   |> AGGREGATE mark_symbol(

@@ -45,7 +45,7 @@ fn a_raw_stream_in_a_batch_query_has_a_migration_diagnostic() {
     .unwrap();
     let (status, out, err) = avenger(&root, &["check", path]);
     assert_eq!(status, 1, "{out}{err}");
-    assert!(format!("{out}{err}").contains("NEW_EVENTS(avenger.events)"));
+    assert!(format!("{out}{err}").contains("STREAM_NEW(avenger.events)"));
     let (status, out, err) = avenger(&root, &["check", "--json", path]);
     assert_eq!(status, 1, "{out}{err}");
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -59,15 +59,15 @@ fn check_with_events_lists_stream_sources_and_input_statements() {
     std::fs::write(
         root.join(path),
         "DECLARE n INT64 DEFAULT 0;
-        CREATE EVENT STREAM clicks AS (FROM avenger.events |> WHERE type='click');
-        SET n=n+(FROM NEW_EVENTS(clicks) |> AGGREGATE COUNT(*));
+        CREATE STREAM clicks AS (FROM avenger.events |> WHERE type='click');
+        SET n=avenger.previous.n+(FROM STREAM_NEW(clicks) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT n",
     )
     .unwrap();
     let (status, out, err) = avenger(&root, &["check", "--events", path]);
     assert_eq!(status, 0, "{out}{err}");
     assert!(out.contains("clicks from avenger.events |> WHERE"), "{out}");
-    assert!(out.contains("reads new events from clicks"), "{out}");
+    assert!(out.contains("reads new rows from clicks"), "{out}");
     assert!(out.contains("n runs when its inputs change"), "{out}");
     let (status, out, err) = avenger(&root, &["check", "--events", "--json", path]);
     assert_eq!(status, 0, "{out}{err}");
@@ -450,7 +450,7 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
     // document at the `SET`: of its cell and of a later cell that reads the variable, and not
     // of the cell of the widget.
     let cells = [
-        "DECLARE least STRING DEFAULT '100';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(&least) AS chart".to_string(),
+        "DECLARE least STRING DEFAULT '100' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM one_row |> SELECT text_input(least, &least) AS chart".to_string(),
         format!("SET least = '150';\n{}",bars.trim_start_matches("IMPORT MODULE vega_datasets; ")),
         bars.trim_start_matches("IMPORT MODULE vega_datasets; ").replace("|> AGGREGATE", "|> WHERE Horsepower >= CAST(least AS INT64) |> AGGREGATE"),
     ];
@@ -464,7 +464,7 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
     for cell in [2, 3] {
         let (status, stdout, _) = render(&format!("reports/widget.av.qmd#{cell}"));
         assert_eq!(status, 1, "cell {cell}");
-        assert!(stdout.contains("SET can't assign it"), "{stdout}");
+        assert!(stdout.contains("cannot be assigned by SET"), "{stdout}");
     }
     // A chart script renders its last query beside a statement with an error that the query
     // does not read, and `check` reports the error.
@@ -555,49 +555,35 @@ fn the_cells_of_a_document_read_what_earlier_cells_define() {
 }
 
 #[test]
-fn a_declare_starts_a_cell() {
+fn a_declare_can_appear_anywhere_in_a_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let late = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart;\nDECLARE n INT64 DEFAULT 1;\nFROM heavy_by_origin |> LIMIT n\n```\n";
     std::fs::write(root.join("reports/late.av.qmd"), late).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "reports/late.av.qmd"]);
-    assert_eq!(status, 1);
-    assert!(
-        stdout.starts_with(
-            "reports/late.av.qmd:4:1: error: a DECLARE comes before the other statements of its cell"
-        ),
-        "{stdout}"
-    );
+    let (status, stdout, stderr) = avenger(&root, &["check", "--run", "reports/late.av.qmd"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
-/// The variable of a widget takes no `SET`, in any cell of its document: `check` reads the
-/// cells as one script, so the widget of one cell checks the `SET` and the widgets of the cells
-/// after it, which its own run does not read.
+/// A `WITH STREAM` variable takes no `SET`, in any cell of its document, while multiple widgets
+/// across cells can write to its stream: `check` reads the cells as one script.
 #[test]
 fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE bins STRING DEFAULT '20';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&bins) AS controls\n```\n\n```{avenger-sql}\nSET bins = '30';\nFROM one_row |> SELECT text_input(&bins) AS again\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE bins STRING DEFAULT '20' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(bins, &bins) AS controls\n```\n\n```{avenger-sql}\nSET bins = '30';\nFROM one_row |> SELECT text_input(bins, &bins) AS again\n```\n";
     std::fs::write(root.join("reports/widgets.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.av.qmd"]);
     assert_eq!(status, 1);
     let errors: Vec<&str> = (stdout.lines())
         .filter(|line| line.contains(": error: "))
         .collect();
-    let [set, widgets] = errors.as_slice() else {
-        panic!("two errors: {stdout}");
+    let [set] = errors.as_slice() else {
+        panic!("one error: {stdout}");
     };
     assert!(
         set.starts_with(
-            "reports/widgets.av.qmd:8:5: error: the widget `text_input_1` sets `bins`, so SET \
-             can't assign it"
-        ),
-        "{stdout}"
-    );
-    assert!(
-        widgets.starts_with(
-            "reports/widgets.av.qmd:9:36: error: the widgets `text_input_1` and `text_input_2` \
-             set `bins`, and one widget sets a variable"
+            "reports/widgets.av.qmd:8:5: error: Variable `bins` is declared WITH STREAM and \
+             cannot be assigned by SET"
         ),
         "{stdout}"
     );
@@ -609,7 +595,7 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
 fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power STRING DEFAULT '';\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(&power, id => 'cars') AS controls\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION; DECLARE power STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM one_row |> SELECT text_input(power, &power, id => 'cars') AS controls\n```\n";
     std::fs::write(root.join("reports/ids.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/ids.av.qmd"]);
     assert_eq!(status, 1);
@@ -621,7 +607,7 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     };
     assert!(
         id.starts_with(
-            "reports/ids.av.qmd:9:49: error: the id `cars` names a mark and this component, and an \
+            "reports/ids.av.qmd:9:56: error: the id `cars` names a mark and this component, and an \
              id names one part"
         ),
         "{stdout}"
@@ -651,7 +637,7 @@ fn check_explains_input_driven_and_initial_only_assignments() {
         root.join(file),
         "DECLARE x, y INT64 DEFAULT 0;
         DECLARE k INT64 DEFAULT 2;
-        SET x=avenger.previous.x+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET x=avenger.previous.x+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
         CREATE TABLE constants AS (FROM one_row |> SELECT k AS v);
         SET y=avenger.previous.x + k + (FROM constants |> AGGREGATE MAX(v));
         FROM one_row |> SELECT x,y",

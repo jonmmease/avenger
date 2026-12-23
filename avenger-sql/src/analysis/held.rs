@@ -92,24 +92,51 @@ impl TableProvider for ScheduledRows {
     }
 }
 
-/// The stand-in of `NEW_EVENTS(source)` in the plan of a statement with a schedule: a scan of it
+/// The stand-in of `STREAM_NEW(source)` in the plan of a statement with a schedule: a scan of it
 /// reads the table `log` of every event so far, as the first tick of the statement does.
 #[derive(Clone, Debug)]
 pub struct NewEvents {
     log: Arc<dyn TableProvider>,
     pub stream: Option<Arc<avenger_streaming::declaration::Stream>>,
+    pub with_origin: bool,
 }
 
 impl NewEvents {
     pub(crate) fn new(log: Arc<dyn TableProvider>) -> Self {
-        Self { log, stream: None }
+        Self::new_with_origin(log, false)
     }
-    pub(crate) fn derived(stream: Arc<avenger_streaming::declaration::Stream>) -> Self {
+
+    pub(crate) fn new_with_origin(log: Arc<dyn TableProvider>, with_origin: bool) -> Self {
+        let log: Arc<dyn TableProvider> = if with_origin {
+            let schema = avenger_streaming::EventQueue::schema_with_origin(&log.schema());
+            Arc::new(datafusion::datasource::empty::EmptyTable::new(schema))
+        } else {
+            log
+        };
         Self {
-            log: Arc::new(datafusion::datasource::empty::EmptyTable::new(
-                stream.schema.clone(),
-            )),
+            log,
+            stream: None,
+            with_origin,
+        }
+    }
+
+    pub(crate) fn derived(stream: Arc<avenger_streaming::declaration::Stream>) -> Self {
+        Self::derived_with_origin(stream, false)
+    }
+
+    pub(crate) fn derived_with_origin(
+        stream: Arc<avenger_streaming::declaration::Stream>,
+        with_origin: bool,
+    ) -> Self {
+        let schema = if with_origin {
+            avenger_streaming::EventQueue::schema_with_origin(&stream.schema)
+        } else {
+            stream.schema.clone()
+        };
+        Self {
+            log: Arc::new(datafusion::datasource::empty::EmptyTable::new(schema)),
             stream: Some(stream),
+            with_origin,
         }
     }
 }
@@ -222,6 +249,17 @@ fn each_held(plan: &LogicalPlan, mut visit: impl FnMut(Held<'_>)) {
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("the walk does not fail");
+}
+
+/// Whether `plan` scans `STREAM_NEW(source)` with hidden `__avenger_origin`.
+pub fn reads_origin(plan: &LogicalPlan) -> bool {
+    let mut reads = false;
+    each_held(plan, |held| {
+        if let Held::NewEvents(reader) = held {
+            reads |= reader.with_origin;
+        }
+    });
+    reads
 }
 
 /// The resolved declaration for a derived unread scan. All the scans of a

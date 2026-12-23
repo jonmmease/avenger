@@ -526,23 +526,22 @@ const CONTROLS_TEXT: &str = "MODULE controls;
 
 -- A button that counts its clicks.
 CREATE PUBLIC COMPONENT counter(
-    OUT n_clicks INT64,
+    OUT clicks STREAM (delta INT64) DEFAULT NULL,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 )
 OPTIONS (description = 'Counts the clicks of a button')
 BEGIN
-    SET n_clicks = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> SELECT 1 AS delta;
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), fill => value(color), id => 'button') AS chart;
 END;
 ";
 
-const COUNTERS_TEXT: &str = "DECLARE clicks INT64;
-DECLARE more INT64;
+const COUNTERS_TEXT: &str = "CREATE STREAM clicks (delta INT64);
+CREATE STREAM more (delta INT64);
 IMPORT MODULE controls AS c;
 IMPORT MODULE controls.*;
 FROM one_row
@@ -587,7 +586,7 @@ fn the_component_of_a_module_takes_definition_hover_signature_help_completion_re
         .hover(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3))
         .unwrap();
     for part in [
-        "c.counter([&n_clicks: INT64]",
+        "c.counter([&clicks: STREAM (delta INT64) DEFAULT NULL]",
         "Counts the clicks of a button",
         "A button that counts its clicks.",
     ] {
@@ -599,7 +598,7 @@ fn the_component_of_a_module_takes_definition_hover_signature_help_completion_re
     let signature = &help.signatures[0];
     assert_eq!(
         signature.label,
-        "counter([&n_clicks: INT64][, color: STRING NOT AGGREGATE DEFAULT 'steelblue'][, id => STRING][, classes => ARRAY<STRING>][, orient => STRING]) -> CHART"
+        "counter([&clicks: STREAM (delta INT64) DEFAULT NULL][, color: STRING NOT AGGREGATE DEFAULT 'steelblue'][, id => STRING][, classes => ARRAY<STRING>][, orient => STRING]) -> CHART"
     );
     let parameter = &signature.parameters[signature.active_parameter.unwrap()];
     assert!(signature.label[parameter.range.clone()].starts_with("color: STRING"));
@@ -643,7 +642,7 @@ fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters()
         [(
             "counter".to_string(),
             CompletionKind::Function(FunctionRole::Component),
-            Some("counter(OUT &n_clicks INT64, color STRING)".to_string())
+            Some("counter(OUT &clicks STREAM (delta INT64), color STRING)".to_string())
         )]
     );
     let needle = "c.counter(&clicks, ";
@@ -686,7 +685,7 @@ fn a_bare_name_of_an_imported_component_completes_where_its_call_can_stand() {
     };
     let counter = (
         "counter".to_string(),
-        Some("counter(OUT &n_clicks INT64, color STRING)".to_string()),
+        Some("counter(OUT &clicks STREAM (delta INT64), color STRING)".to_string()),
     );
     let strip = ("strip".to_string(), Some("strip(v FLOAT64)".to_string()));
     // A component with a row parameter completes only where an aggregate stands.
@@ -838,12 +837,12 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
     );
 
     // Hover and signature help on qualified `controls.slider(...)` and `tools.tooltip(...)`.
-    let script = "DECLARE v FLOAT64 DEFAULT 1.5;\n\
+    let script = "DECLARE v FLOAT64 DEFAULT 1.5 WITH STREAM;\n\
         IMPORT MODULE avenger.tools;\n\
         IMPORT MODULE avenger.controls;\n\
         FROM one_row |> SELECT 1.0 AS a, 2.0 AS b |> AGGREGATE vconcat(\n\
             mark_symbol(x => a, y => b, tools => [tools.tooltip(nearest => TRUE)]),\n\
-            controls.slider(&v, b),\n\
+            controls.slider(v, &v, b),\n\
         ) AS chart\n";
     project.add(TYPING, FileRole::Chart, script);
     assert!(
@@ -879,9 +878,9 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
             at(
                 &project,
                 TYPING,
-                "controls.slider(&v, ",
+                "controls.slider(v, &v, ",
                 0,
-                "controls.slider(&v, ".len(),
+                "controls.slider(v, &v, ".len(),
             ),
         )
         .expect("signature help on controls.slider");
@@ -1140,10 +1139,10 @@ fn imported_checkbox_completes_component_options_and_plain_label() {
 fn imported_color_picker_completes_editor_options_and_shows_the_target_type() {
     let mut project = project();
     let text = "IMPORT MODULE avenger.controls.color_picker;
-        DECLARE ink STRING;
-        FROM one_row |> SELECT color_picker(&ink, ) AS chart";
+        DECLARE ink STRING WITH STREAM;
+        FROM one_row |> SELECT color_picker(ink, &ink, ) AS chart";
     project.add(TYPING, FileRole::Chart, text);
-    let call = "color_picker(&ink, ";
+    let call = "color_picker(ink, &ink, ";
     let cursor = at(&project, TYPING, call, 0, call.len());
     let options = project.completions(TYPING, cursor).items;
     for name in [
@@ -1164,7 +1163,7 @@ fn imported_color_picker_completes_editor_options_and_shows_the_target_type() {
     let help = project.signature_help(TYPING, cursor).unwrap();
     let signature = &help.signatures[help.active_signature].label;
     assert!(
-        signature.contains("STRING") && signature.contains("target"),
+        signature.contains("STRING") && signature.contains("on_change"),
         "{signature}"
     );
 }

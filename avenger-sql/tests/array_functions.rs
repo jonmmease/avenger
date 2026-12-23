@@ -329,7 +329,7 @@ async fn arithmetic() {
 async fn update_a_trail() {
     let rows = pass::run(
         "DECLARE trail ARRAY<INT64> DEFAULT [1,2,3];
-        SET trail=ARRAY_LAST_N(ARRAY_CONCAT(trail,[4]),3) OPTIONS(every='frame');
+        SET trail=ARRAY_LAST_N(ARRAY_CONCAT(avenger.previous.trail,[4]),3) OPTIONS(every='frame');
         FROM one |> SELECT trail, ARRAY_AVG(trail) AS mean",
     )
     .await

@@ -277,9 +277,9 @@ FROM penguins |> WHERE brush |> AGGREGATE COUNTIF(selected(brush, empty => 'none
 
 #[test]
 fn the_target_of_a_widget_is_a_use_of_its_variable() {
-    let text = "DECLARE bins INT64 DEFAULT 20;
+    let text = "DECLARE bins INT64 DEFAULT 20 WITH STREAM;
 IMPORT MODULE avenger.controls.*;
-FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls;
+FROM penguins |> AGGREGATE slider(bins, &bins, domain => [5, 50]) AS controls;
 FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*)) AS chart";
     let document = document(text);
     assert!(
@@ -288,14 +288,18 @@ FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y =>
         document.diagnostics()
     );
     let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
-    // The target goes to the `DECLARE` of the variable, and is one of its references.
+    // Both the value read and the `&bins` stream target go to `DECLARE bins`.
     assert_eq!(
         target(&document, "bins", 1),
         Some(("bins", offset("bins", 0)))
     );
+    assert_eq!(
+        target(&document, "bins", 2),
+        Some(("bins", offset("bins", 0)))
+    );
     let references = document.references(find(&document, "bins", 0));
-    assert_eq!(references.len(), 3, "{references:?}");
-    // A rename of the variable edits the target of its widget.
+    assert_eq!(references.len(), 4, "{references:?}");
+    // A rename of the variable edits both value reads and `&bins`.
     let edits = document
         .rename(find(&document, "bins", 1), "count")
         .unwrap();
@@ -389,18 +393,71 @@ FROM one_row |> SELECT panel(&t) AS chart";
 
 #[test]
 fn text_input_output_references_rename_with_the_counter() {
-    let text = "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
+    let text = "DECLARE guess STRING DEFAULT '' WITH STREAM; CREATE STREAM submits (value STRING);
         IMPORT MODULE avenger.controls.*;
-        FROM penguins |> SELECT text_input(&guess, submissions => &attempts) AS controls;
+        FROM penguins |> SELECT text_input(guess, on_submit => &submits) AS controls;
+        DECLARE attempts INT64 DEFAULT 0;
+        SET attempts = avenger.previous.attempts + (FROM STREAM_NEW(submits) |> AGGREGATE COUNT(*));
         FROM penguins |> SELECT attempts";
     let doc = document(text);
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     assert_eq!(
-        target(&doc, "attempts", 1),
-        Some(("attempts", text.find("attempts").unwrap()))
+        target(&doc, "submits", 1),
+        Some(("submits", text.find("submits").unwrap()))
     );
-    let edits = doc.rename(find(&doc, "attempts", 1), "tries").unwrap();
-    assert_eq!(edited(&doc, &edits), text.replace("attempts", "tries"));
+    let edits = doc.rename(find(&doc, "submits", 1), "commits").unwrap();
+    assert_eq!(edited(&doc, &edits), text.replace("submits", "commits"));
+}
+
+#[test]
+fn same_name_variable_and_stream_rename_independently() {
+    let text = "DECLARE x INT64 DEFAULT 0;
+        CREATE STREAM x (v INT64);
+        INSERT INTO x VALUES (1);
+        SET x = STREAM_REDUCE(x, avenger.previous.x, (s, e) -> s + e.v);
+        FROM one_row |> SELECT x";
+    let doc = document(text);
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    // Renaming the variable `x` leaves `CREATE STREAM x`, `INSERT INTO x`, and `STREAM_REDUCE(x, ...)` intact.
+    let var_edits = doc.rename(find(&doc, "x", 0), "total").unwrap();
+    let var_renamed = edited(&doc, &var_edits);
+    assert!(var_renamed.contains("DECLARE total INT64"), "{var_renamed}");
+    assert!(
+        var_renamed.contains("CREATE STREAM x (v INT64)"),
+        "{var_renamed}"
+    );
+    assert!(
+        var_renamed.contains("INSERT INTO x VALUES (1)"),
+        "{var_renamed}"
+    );
+    assert!(
+        var_renamed.contains("SET total = STREAM_REDUCE(x, avenger.previous.total"),
+        "{var_renamed}"
+    );
+    // Renaming the stream `x` leaves `DECLARE x` and `SELECT x` intact.
+    let stream_edits = doc
+        .rename(
+            find(&doc, "CREATE STREAM x", 0) + avenger_sql_language::Offset::from(14),
+            "events_in",
+        )
+        .unwrap();
+    let stream_renamed = edited(&doc, &stream_edits);
+    assert!(
+        stream_renamed.contains("DECLARE x INT64"),
+        "{stream_renamed}"
+    );
+    assert!(
+        stream_renamed.contains("CREATE STREAM events_in (v INT64)"),
+        "{stream_renamed}"
+    );
+    assert!(
+        stream_renamed.contains("INSERT INTO events_in VALUES (1)"),
+        "{stream_renamed}"
+    );
+    assert!(
+        stream_renamed.contains("SET x = STREAM_REDUCE(events_in, avenger.previous.x"),
+        "{stream_renamed}"
+    );
 }
 
 #[test]

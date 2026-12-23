@@ -175,6 +175,7 @@ mod tests {
                     events: false,
                     previous: None,
                     new_events: None,
+                    skip_initial_if_empty: false,
                 }),
             });
         }

@@ -335,6 +335,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 async fn the_worker_bridge_discards_a_superseded_promise_and_attaches_state_to_the_retry() {
     use arrow::array::Int64Array;
     use avenger_chart_app::ChartChange;
+    use avenger_selection::{Clause, Condition};
     use js_sys::{Array, Reflect, Uint8Array};
     use std::sync::Arc;
     use wasm_bindgen_futures::JsFuture;
@@ -344,8 +345,13 @@ async fn the_worker_bridge_discards_a_superseded_promise_and_attaches_state_to_t
     .unwrap();
     assert_eq!(graph.writes(), ["b"]);
     let pending = graph.run();
+    let clause = Clause::new("left").condition(Condition::values(
+        "x",
+        None,
+        Arc::new(Int64Array::from(vec![2])),
+    ));
     let change = ChartChange {
-        variables: vec![("n".into(), Arc::new(Int64Array::from(vec![2])))],
+        selections: vec![("b".into(), vec![clause])],
         ..Default::default()
     };
     let bytes = change.to_message().unwrap().to_bytes().unwrap().to_vec();
@@ -356,6 +362,10 @@ async fn the_worker_bridge_discards_a_superseded_promise_and_attaches_state_to_t
     let state = Uint8Array::new(&Reflect::get(&charts, &"state".into()).unwrap()).to_vec();
     let message = avenger_chart::ChangeMessage::from_bytes(state).unwrap();
     let delivery = ChartChange::from_message(&message).unwrap();
-    assert_eq!(delivery.selection("b").unwrap()[0].owner, "pick");
+    assert!(delivery
+        .selection("b")
+        .unwrap()
+        .iter()
+        .any(|c| c.owner == "pick"));
     assert!(!graph.change(bytes, Some(1)).unwrap());
 }

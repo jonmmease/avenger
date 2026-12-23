@@ -3,11 +3,13 @@
 use super::*;
 use avenger_datafusion_transforms::codec::{decode_pattern, encode_pattern};
 use avenger_streaming::{
-    declaration::{MatchOutput, Recognition, Stream},
+    declaration::{MatchOutput, Recognition, Stream, StreamSource},
     producer::Producers,
 };
 use datafusion::datasource::empty::EmptyTable;
-use proto::{PreviousColumn, RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile};
+use proto::{
+    PreviousColumn, RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile, StreamSourceKind,
+};
 
 struct Plans<'a>(&'a SessionState);
 impl Plans<'_> {
@@ -154,6 +156,23 @@ pub(super) fn encode(
     let mut streams = vec![];
     for source in sources {
         let s = &source.spec;
+        let source_kind = match s.source {
+            StreamSource::Derived => StreamSourceKind::StreamSourceDerived,
+            StreamSource::Writable => StreamSourceKind::StreamSourceWritable,
+            StreamSource::Changes => StreamSourceKind::StreamSourceChanges,
+        };
+        if s.source != StreamSource::Derived {
+            streams.push(StreamFile {
+                name: s.name.clone(),
+                sources: vec![],
+                alignment: vec![],
+                projection: None,
+                schema: schema_bytes(&s.schema)?,
+                recognition: None,
+                source_kind: source_kind.into(),
+            });
+            continue;
+        }
         let recognition = match &s.recognition {
             Some(m) => {
                 let (live, measures) = match &m.output {
@@ -193,6 +212,7 @@ pub(super) fn encode(
             projection: Some(codec.encode(&s.plan)?),
             schema: schema_bytes(&s.schema)?,
             recognition,
+            source_kind: source_kind.into(),
         });
     }
     let readers = readers
@@ -200,6 +220,7 @@ pub(super) fn encode(
         .map(|r| {
             Ok(StreamReaderFile {
                 source: r.source.as_ref().map(index).transpose()?,
+                with_origin: r.with_origin(),
             })
         })
         .collect::<Result<_>>()?;
@@ -211,11 +232,10 @@ pub(super) fn decode(
     readers: &[StreamReaderFile],
     log: Option<&EventQueue>,
     state: &SessionState,
-) -> Result<Vec<NewEvents>> {
+) -> Result<(Vec<Arc<Producer>>, Vec<NewEvents>)> {
     if files.is_empty() && readers.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], vec![]));
     }
-    let log = log.ok_or_else(|| invalid("a stream graph needs a raw source"))?;
     let codec = Plans(state);
     let mut names = BTreeSet::new();
     let mut sources = Vec::<Arc<Stream>>::new();
@@ -223,14 +243,47 @@ pub(super) fn decode(
         if file.name.is_empty() || !names.insert(file.name.to_ascii_lowercase()) {
             return Err(invalid("duplicate stream name"));
         }
-        let mut seen = BTreeSet::new();
+        let source_kind = match StreamSourceKind::try_from(file.source_kind) {
+            Ok(StreamSourceKind::StreamSourceDerived) => StreamSource::Derived,
+            Ok(StreamSourceKind::StreamSourceWritable) => StreamSource::Writable,
+            Ok(StreamSourceKind::StreamSourceChanges) => StreamSource::Changes,
+            Err(_) => return Err(invalid("unknown stream source kind")),
+        };
+        let schema = schema_of(&file.schema)?;
+        if schema.fields().is_empty()
+            || schema.field(0).name() != "seq"
+            || schema.field(0).is_nullable()
+            || schema.field(0).data_type() != &DataType::Int64
+        {
+            return Err(invalid("stream schema must start with non-null INT64 seq"));
+        }
+        if source_kind != StreamSource::Derived {
+            if !file.sources.is_empty()
+                || !file.alignment.is_empty()
+                || file.projection.is_some()
+                || file.recognition.is_some()
+            {
+                return Err(invalid(
+                    "writable or change stream cannot carry derived plans",
+                ));
+            }
+            let spec = match source_kind {
+                StreamSource::Writable => Stream::writable(file.name.clone(), schema),
+                StreamSource::Changes => Stream::changes(file.name.clone(), schema),
+                StreamSource::Derived => unreachable!(),
+            };
+            sources.push(Arc::new(spec));
+            continue;
+        }
+        if file.sources.is_empty() && log.is_none() {
+            return Err(invalid(
+                "a stream graph reading raw events needs a raw source",
+            ));
+        }
         let inputs = file
             .sources
             .iter()
             .map(|&i| {
-                if !seen.insert(i) {
-                    return Err(invalid("duplicate source in a merge"));
-                }
                 sources
                     .get(i as usize)
                     .cloned()
@@ -248,11 +301,7 @@ pub(super) fn decode(
             return Err(invalid("invalid merge projections"));
         }
         let plan = codec.decode(file.projection.as_ref(), false)?;
-        let schema = schema_of(&file.schema)?;
         if schema.fields().len() != plan.schema().fields().len() + 1
-            || schema.field(0).name() != "seq"
-            || schema.field(0).is_nullable()
-            || schema.field(0).data_type() != &DataType::Int64
             || schema.fields()[1..]
                 .iter()
                 .zip(plan.schema().fields())
@@ -337,6 +386,7 @@ pub(super) fn decode(
         };
         sources.push(Arc::new(Stream {
             name: file.name.clone(),
+            source: StreamSource::Derived,
             inputs,
             align,
             plan,
@@ -345,25 +395,27 @@ pub(super) fn decode(
         }));
     }
     let mut producers = Producers::default();
-    let mut order = vec![];
+    let mut resolved = Vec::with_capacity(sources.len());
+    for spec in &sources {
+        resolved.push(producers.resolve(spec)?);
+    }
     let result = readers
         .iter()
         .map(|reader| match reader.source {
-            None => NewEvents::new(log),
+            None => {
+                let log = log.ok_or_else(|| invalid("a stream graph needs a raw source"))?;
+                NewEvents::new_with_origin(log, reader.with_origin)
+            }
             Some(index) => {
-                let spec = sources
+                let source = resolved
                     .get(index as usize)
+                    .cloned()
                     .ok_or_else(|| invalid("invalid unread stream index"))?;
-                let source = producers.resolve(spec)?;
-                source.register(&mut order);
-                NewEvents::derived(source)
+                NewEvents::derived_with_origin(source, reader.with_origin)
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    if order.len() != sources.len() {
-        return Err(invalid("unreachable stream in graph"));
-    }
-    Ok(result)
+    Ok((resolved, result))
 }
 
 fn defined_input_matches(
@@ -576,6 +628,7 @@ mod tests {
                 live: true,
                 partition: None,
             }),
+            source_kind: StreamSourceKind::StreamSourceDerived.into(),
         }
     }
 
@@ -589,7 +642,10 @@ mod tests {
             true,
         )])))
         .unwrap();
-        let readers = [StreamReaderFile { source: Some(0) }];
+        let readers = [StreamReaderFile {
+            source: Some(0),
+            with_origin: false,
+        }];
 
         let ok = sample_stream(
             &state,
@@ -774,7 +830,10 @@ mod tests {
             true,
         )])))
         .unwrap();
-        let readers = [StreamReaderFile { source: Some(0) }];
+        let readers = [StreamReaderFile {
+            source: Some(0),
+            with_origin: false,
+        }];
 
         let base_schema = Arc::new(Schema::new(vec![
             Field::new("seq", DataType::Int64, false),
@@ -874,6 +933,7 @@ mod tests {
                     live,
                     partition: None,
                 }),
+                source_kind: StreamSourceKind::StreamSourceDerived.into(),
             }
         };
 
@@ -981,7 +1041,10 @@ mod tests {
             Field::new("x", DataType::Int64, true),
         ])))
         .unwrap();
-        let readers = [StreamReaderFile { source: Some(0) }];
+        let readers = [StreamReaderFile {
+            source: Some(0),
+            with_origin: false,
+        }];
         let base_schema = Arc::new(Schema::new(vec![
             Field::new("seq", DataType::Int64, false),
             Field::new("k", DataType::Utf8, true),
@@ -1051,6 +1114,7 @@ mod tests {
                     live,
                     partition: partition.map(|p| codec.encode(p).unwrap()),
                 }),
+                source_kind: StreamSourceKind::StreamSourceDerived.into(),
             }
         };
 

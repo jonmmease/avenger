@@ -35,6 +35,7 @@ pub(crate) fn store() -> ResultStore {
 pub enum SharedName {
     Selection(String),
     Variable(String),
+    Stream(String),
 }
 
 /// What a query does with the names that the queries of its file share: the names that it
@@ -272,13 +273,16 @@ impl ChartQuery {
     pub fn shared_names(&self) -> SharedNames {
         let selection = |name: &String| SharedName::Selection(name.to_lowercase());
         let variable = |name: &String| SharedName::Variable(name.clone());
+        let stream = |name: &String| SharedName::Stream(name.to_lowercase());
         let query = &self.query;
         SharedNames {
             writes: (query.written_selections.iter().map(selection))
                 .chain(query.set_variables.iter().map(variable))
+                .chain(query.written_streams.iter().map(stream))
                 .collect(),
             reads: (query.read_selections.iter().map(selection))
                 .chain(query.variable_reads.iter().map(variable))
+                .chain(query.read_streams.iter().map(stream))
                 .collect(),
         }
     }
@@ -329,6 +333,28 @@ impl ChartQuery {
                 )
                 .chain(schedule.table.iter().map(|v| &v.plan))
             {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+        }
+        for ins in &q.inserts {
+            if let Some(avenger_sql::analysis::Every::Plan(plan)) = &ins.every {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+            for plan in std::iter::once(&ins.plan)
+                .chain(ins.enabled.iter())
+                .chain(ins.variables.iter().map(|v| &v.plan))
+            {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+        }
+        for ch in &q.changes {
+            for plan in std::iter::once(&ch.plan).chain(ch.variables.iter().map(|v| &v.plan)) {
                 if external(plan)? {
                     return Ok(true);
                 }
@@ -482,13 +508,14 @@ impl ChartQuery {
         use std::collections::{BTreeSet, HashMap};
 
         use avenger_query_graph::chart_graph::{
-            ChartGraph, ChartSchedule, ChartSelection, ChartTable, ChartValue, ChartVariable,
-            ChartWriter, FirstDraw, NewEvents, Period, TableRows,
+            ChartChanges, ChartGraph, ChartInsert, ChartSchedule, ChartSelection, ChartTable,
+            ChartValue, ChartVariable, ChartWriter, DagStep, FirstDraw, NewEvents, Period,
+            TableRows,
         };
         use avenger_sql::{
             analysis::{
-                previous_placeholder, reads_new_events, replace_held, scheduled_reads,
-                statement_placeholder, Every, Held, PlannedVariable, Tick,
+                previous_placeholder, reads_new_events, reads_origin, replace_held,
+                scheduled_reads, statement_placeholder, Every, Held, PlannedVariable, Tick,
             },
             bake::{bake_plan, variable_placeholders, Bound},
         };
@@ -566,8 +593,29 @@ impl ChartQuery {
             });
         let mut first_draw = FirstDraw::default();
         let mut event_producers = avenger_streaming::producer::Producers::default();
+        let mut resolved_streams: Vec<Arc<avenger_streaming::producer::Producer>> = Vec::new();
+        let mut stream_by_name: HashMap<String, Arc<avenger_streaming::producer::Producer>> =
+            HashMap::new();
+        for spec in queries.iter().flat_map(|q| &q.query.streams) {
+            let key = spec.name.to_ascii_lowercase();
+            if let std::collections::hash_map::Entry::Vacant(e) = stream_by_name.entry(key) {
+                let prod = event_producers.resolve(spec)?;
+                e.insert(prod.clone());
+                resolved_streams.push(prod);
+            }
+        }
+        let mut inserts_by_pos = std::collections::BTreeMap::new();
+        for ins in queries.iter().flat_map(|q| &q.query.inserts) {
+            inserts_by_pos.entry(ins.position).or_insert(ins);
+        }
+        let mut changes_by_pos = std::collections::BTreeMap::new();
+        for ch in queries.iter().flat_map(|q| &q.query.changes) {
+            changes_by_pos.entry(ch.position).or_insert(ch);
+        }
         let mut computed_first = HashMap::new();
         let mut writers = Vec::new();
+        let mut chart_inserts: Vec<ChartInsert> = Vec::new();
+        let mut chart_changes: Vec<ChartChanges> = Vec::new();
         for schedule in queries.iter().flat_map(|q| &q.query.schedules) {
             schedules.entry(schedule.position).or_insert(schedule);
         }
@@ -611,7 +659,22 @@ impl ChartQuery {
         let mut tables: Vec<ChartTable> = Vec::new();
         // A value joins the graph once, by its placeholder. Two queries, or a query and a
         // statement on a schedule, that compute it in two ways are an error.
-        fn join(values: &mut Vec<ChartValue>, value: ChartValue) -> Result<()> {
+        enum PendingStep {
+            Stream(Arc<avenger_streaming::producer::Producer>),
+            FlushStream(Arc<avenger_streaming::producer::Producer>),
+            Insert(usize),
+            Changes(usize),
+            Value(usize),
+            Table(usize),
+            Writer(usize),
+        }
+        let mut pending_steps: Vec<PendingStep> = Vec::new();
+
+        fn join(
+            values: &mut Vec<ChartValue>,
+            value: ChartValue,
+            steps: Option<&mut Vec<PendingStep>>,
+        ) -> Result<()> {
             match (values.iter()).find(|known| known.placeholder == value.placeholder) {
                 Some(known) if known.plan != value.plan => plan_err!(
                     "the variable `{}` takes another value in another chart of the document, \
@@ -620,7 +683,11 @@ impl ChartQuery {
                 ),
                 Some(_) => Ok(()),
                 None => {
+                    let idx = values.len();
                     values.push(value);
+                    if let Some(steps) = steps {
+                        steps.push(PendingStep::Value(idx));
+                    }
                     Ok(())
                 }
             }
@@ -634,6 +701,7 @@ impl ChartQuery {
             values: &mut Vec<ChartValue>,
             computed: Computed,
             mut read: BTreeSet<String>,
+            steps: &mut Vec<PendingStep>,
         ) -> Result<()> {
             for (value, reads) in computed.iter().rev() {
                 if read.contains(&value.placeholder) {
@@ -642,11 +710,76 @@ impl ChartQuery {
             }
             for (value, _) in computed {
                 if read.contains(&value.placeholder) {
-                    join(values, value)?;
+                    join(values, value, Some(steps))?;
                 }
             }
             Ok(())
         }
+        // Track remaining writers per writable/changes stream so FlushStream and Derived Stream
+        // steps fire in exact topological order as soon as all upstream writers finish.
+        let mut remaining_writers: HashMap<String, usize> = HashMap::new();
+        for ins in inserts_by_pos.values() {
+            *remaining_writers
+                .entry(ins.target.to_ascii_lowercase())
+                .or_default() += 1;
+        }
+        for ch in changes_by_pos.values() {
+            *remaining_writers
+                .entry(ch.target.to_ascii_lowercase())
+                .or_default() += 1;
+        }
+        let mut stream_ready: std::collections::HashSet<String> = Default::default();
+        let flush_ready_streams = |resolved: &[Arc<avenger_streaming::producer::Producer>],
+                                   remaining: &HashMap<String, usize>,
+                                   ready: &mut std::collections::HashSet<String>,
+                                   steps: &mut Vec<PendingStep>| {
+            use avenger_streaming::declaration::StreamSource;
+            loop {
+                let mut progress = false;
+                for prod in resolved {
+                    let key = prod.spec.name.to_ascii_lowercase();
+                    if ready.contains(&key) {
+                        continue;
+                    }
+                    match prod.source() {
+                        StreamSource::Writable => {
+                            if remaining.get(&key).copied().unwrap_or(0) == 0 {
+                                steps.push(PendingStep::FlushStream(prod.clone()));
+                                ready.insert(key);
+                                progress = true;
+                            }
+                        }
+                        StreamSource::Changes => {
+                            if remaining.get(&key).copied().unwrap_or(0) == 0 {
+                                ready.insert(key);
+                                progress = true;
+                            }
+                        }
+                        StreamSource::Derived => {
+                            let all_inputs_ready = prod
+                                .spec
+                                .inputs
+                                .iter()
+                                .all(|inp| ready.contains(&inp.name.to_ascii_lowercase()));
+                            if all_inputs_ready {
+                                steps.push(PendingStep::Stream(prod.clone()));
+                                ready.insert(key);
+                                progress = true;
+                            }
+                        }
+                    }
+                }
+                if !progress {
+                    break;
+                }
+            }
+        };
+        flush_ready_streams(
+            &resolved_streams,
+            &remaining_writers,
+            &mut stream_ready,
+            &mut pending_steps,
+        );
         // Binds the statements `planned` of a script's variables, in their order, and gives
         // what the placeholder of each variable holds where the script has come to, with the
         // values that it computes. The variable of a widget is a variable of the graph,
@@ -655,6 +788,13 @@ impl ChartQuery {
         // value that the graph holds. A `DEFAULT` is computed once, so its value is the constant
         // that the run bound. A `SET` that reads a variable of the graph, the events, or the rows
         // of a table with a schedule changes with them, and every other value is a constant.
+        // Variables that have a scheduled SET in this graph have their `$__prev_<name>`
+        // managed by ChartGraph across ticks; only pure constant DECLAREs have a constant
+        // `$__prev_<name>` equal to their DEFAULT.
+        let scheduled_vars: std::collections::HashSet<&str> = schedules
+            .values()
+            .flat_map(|s| s.sets.iter().map(|v| v.name.as_str()))
+            .collect();
         let mut walk = |planned: &[PlannedVariable],
                         _reads: &dyn Fn(&str) -> bool,
                         _variables: &mut Vec<ChartVariable>|
@@ -669,6 +809,12 @@ impl ChartQuery {
                 *count += 1;
                 if variable.default {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
+                    if !scheduled_vars.contains(name.as_str()) {
+                        bound.insert(
+                            format!("${}", previous_placeholder(name)),
+                            Bound::Value(variable.value.clone()),
+                        );
+                    }
                     continue;
                 }
                 let placeholder = statement_placeholder(name, statement);
@@ -699,13 +845,12 @@ impl ChartQuery {
             }
             Ok((bound, computed))
         };
-        // Insert each producer after its input values. Timers run even when
-        // a chart does not currently read their results.
-        // Merge by expanded position before assigning dense schedule ids. A
-        // writer has no timer and can fall between tables at the same value count.
+        // Merge by expanded topological position before assigning dense schedule ids.
         let producers = schedules
             .keys()
             .chain(by_position.keys())
+            .chain(inserts_by_pos.keys())
+            .chain(changes_by_pos.keys())
             .copied()
             .collect::<BTreeSet<_>>();
         let mut position = 0;
@@ -725,17 +870,115 @@ impl ChartQuery {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let read = plans.iter().flat_map(variable_placeholders).collect();
-                join_read(&mut values, computed, read)?;
+                join_read(&mut values, computed, read, &mut pending_steps)?;
+                let writer_idx = writers.len();
                 writers.push(ChartWriter {
                     recipe: writer.plan.recipe.clone(),
                     guarded: writer.plan.guard.is_some(),
                     inputs: plans,
-                    values_before: values.len(),
-                    tables_before: tables.len(),
                 });
+                pending_steps.push(PendingStep::Writer(writer_idx));
                 if handoff {
                     first_draw.outputs.push(writer.output.clone());
                 }
+                continue;
+            }
+            if let Some(ins) = inserts_by_pos.remove(&at) {
+                let (bound, computed) = walk(&ins.variables, &|_| true, &mut variables)?;
+                let mut read = BTreeSet::new();
+                let period = match &ins.every {
+                    None => Period::Input,
+                    Some(Every::Millis(millis)) => Period::Millis(*millis),
+                    Some(Every::Input) => Period::Input,
+                    Some(Every::Frame) => Period::Frame,
+                    Some(Every::OnChange) => Period::Input,
+                    Some(Every::Plan(plan)) => {
+                        let plan = bake_plan(plan.clone(), &bound, &state)?;
+                        read.extend(variable_placeholders(&plan));
+                        Period::Plan(held(plan, None)?)
+                    }
+                };
+                let enabled = match &ins.enabled {
+                    Some(plan) => {
+                        let plan = bake_plan(plan.clone(), &bound, &state)?;
+                        read.extend(variable_placeholders(&plan));
+                        Some(held(plan, None)?)
+                    }
+                    None => None,
+                };
+                let baked = bake_plan(ins.plan.clone(), &bound, &state)?;
+                read.extend(variable_placeholders(&baked));
+                let with_origin = reads_origin(&baked);
+                let new_events = if reads_new_events(&baked) {
+                    Some(match avenger_sql::analysis::stream_of(&baked) {
+                        Some(spec) => NewEvents::derived_with_origin(
+                            event_producers.resolve(&spec)?,
+                            with_origin,
+                        )?,
+                        None => NewEvents::new_with_origin(log, with_origin)?,
+                    })
+                } else {
+                    None
+                };
+                let plan = held(baked, new_events.as_ref())?;
+                join_read(&mut values, computed, read, &mut pending_steps)?;
+                let target_key = ins.target.to_ascii_lowercase();
+                let Some(target) = stream_by_name.get(&target_key).cloned() else {
+                    return plan_err!("INSERT INTO targets unregistered stream `{}`", ins.target);
+                };
+                let ins_idx = chart_inserts.len();
+                chart_inserts.push(ChartInsert {
+                    statement: position,
+                    target,
+                    plan,
+                    has_origin_col: ins.has_origin_col,
+                    period,
+                    enabled,
+                    immediate: ins.immediate,
+                    new_events,
+                    writer_order: ins.writer_order as usize,
+                    skip_initial_if_empty: ins.skip_initial_if_empty,
+                });
+                pending_steps.push(PendingStep::Insert(ins_idx));
+                if let Some(count) = remaining_writers.get_mut(&target_key) {
+                    *count = count.saturating_sub(1);
+                }
+                flush_ready_streams(
+                    &resolved_streams,
+                    &remaining_writers,
+                    &mut stream_ready,
+                    &mut pending_steps,
+                );
+                position += 1;
+                continue;
+            }
+            if let Some(ch) = changes_by_pos.remove(&at) {
+                let (bound, computed) = walk(&ch.variables, &|_| true, &mut variables)?;
+                let baked = bake_plan(ch.plan.clone(), &bound, &state)?;
+                let read = variable_placeholders(&baked);
+                let plan = held(baked, None)?;
+                join_read(&mut values, computed, read, &mut pending_steps)?;
+                let target_key = ch.target.to_ascii_lowercase();
+                let Some(target) = stream_by_name.get(&target_key).cloned() else {
+                    return plan_err!("STREAM_CHANGES targets unregistered stream `{}`", ch.target);
+                };
+                let ch_idx = chart_changes.len();
+                chart_changes.push(ChartChanges {
+                    statement: position,
+                    target,
+                    plan,
+                });
+                pending_steps.push(PendingStep::Changes(ch_idx));
+                if let Some(count) = remaining_writers.get_mut(&target_key) {
+                    *count = count.saturating_sub(1);
+                }
+                flush_ready_streams(
+                    &resolved_streams,
+                    &remaining_writers,
+                    &mut stream_ready,
+                    &mut pending_steps,
+                );
+                position += 1;
                 continue;
             }
             let schedule = schedules[&at];
@@ -819,6 +1062,7 @@ impl ChartQuery {
                         events: schedule.events,
                         previous: Some(previous_placeholder(&variable.name)),
                         new_events,
+                        skip_initial_if_empty: schedule.skip_initial_if_empty,
                     }),
                 });
             }
@@ -837,15 +1081,16 @@ impl ChartQuery {
                 }
                 None => None,
             };
-            join_read(&mut values, computed, read)?;
-            for value in scheduled {
-                join(&mut values, value)?;
+            join_read(&mut values, computed, read, &mut pending_steps)?;
+            for (i, value) in scheduled.into_iter().enumerate() {
+                join(&mut values, value, (i == 0).then_some(&mut pending_steps))?;
             }
             // The statement of the table runs after the values that stand before it.
             if let Some((table, rows, plan, new_events)) = table {
                 if handoff {
                     first_draw.tables.push(table.rows.clone());
                 }
+                let table_idx = tables.len();
                 tables.push(ChartTable {
                     name: table.name.clone(),
                     rows,
@@ -854,9 +1099,9 @@ impl ChartQuery {
                     period,
                     enabled,
                     immediate: schedule.immediate,
-                    values: values.len(),
                     new_events,
                 });
+                pending_steps.push(PendingStep::Table(table_idx));
             }
             position += 1;
         }
@@ -890,14 +1135,28 @@ impl ChartQuery {
             let plan = held(plan, None)?;
             let mut read = variable_placeholders(&plan);
             read.append(&mut inspected);
-            join_read(&mut values, computed, read)?;
+            join_read(&mut values, computed, read, &mut pending_steps)?;
             plans.push(plan);
         }
+        flush_ready_streams(
+            &resolved_streams,
+            &remaining_writers,
+            &mut stream_ready,
+            &mut pending_steps,
+        );
         first_draw.values.extend(computed_first);
         // A live graph reads the files of its tables as they are at each run.
         let value_plans = values.iter().map(|value| &value.plan);
         let table_plans = tables.iter().map(|table| &table.plan);
-        for plan in plans.iter().chain(value_plans).chain(table_plans) {
+        let insert_plans = chart_inserts.iter().map(|ins| &ins.plan);
+        let changes_plans = chart_changes.iter().map(|ch| &ch.plan);
+        for plan in plans
+            .iter()
+            .chain(value_plans)
+            .chain(table_plans)
+            .chain(insert_plans)
+            .chain(changes_plans)
+        {
             check_files(&first.store, plan)?;
         }
         if chart_count > queries.len() || (chart_count < queries.len() && writers.is_empty()) {
@@ -918,9 +1177,33 @@ impl ChartQuery {
             selections,
             Some(log),
         )?
+        .with_streams(resolved_streams)
         .with_variables(variables, values)?
         .with_tables(tables)?
+        .with_inserts(chart_inserts)?
+        .with_changes(chart_changes)?
         .with_writers(writers, first_draw)?;
+        let mut dag_steps = Vec::with_capacity(pending_steps.len());
+        for step in pending_steps {
+            match step {
+                PendingStep::Stream(prod) => {
+                    if let Some(idx) = graph.stream_index(&prod) {
+                        dag_steps.push(DagStep::Stream(idx));
+                    }
+                }
+                PendingStep::FlushStream(prod) => {
+                    if let Some(idx) = graph.stream_index(&prod) {
+                        dag_steps.push(DagStep::FlushStream(idx));
+                    }
+                }
+                PendingStep::Insert(i) => dag_steps.push(DagStep::Insert(i)),
+                PendingStep::Changes(i) => dag_steps.push(DagStep::Changes(i)),
+                PendingStep::Value(i) => dag_steps.push(DagStep::Value(i)),
+                PendingStep::Table(i) => dag_steps.push(DagStep::Table(i)),
+                PendingStep::Writer(i) => dag_steps.push(DagStep::Writer(i)),
+            }
+        }
+        let graph = graph.with_dag_steps(dag_steps)?;
         let graph = match inspection {
             Some(bindings) => graph.with_inspection(bindings),
             None => graph,

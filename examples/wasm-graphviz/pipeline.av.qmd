@@ -7,7 +7,7 @@ Each line connects a prerequisite above to a step below. Select a step to see it
 ```{avenger-sql}
 #| echo: false
 IMPORT MODULE avenger.controls.*;
-DECLARE enabled BOOL DEFAULT TRUE;
+DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;
 DECLARE focus STRING DEFAULT 'Release';
 
 CREATE FUNCTION dot_layout(ids STRING, parents ARRAY<STRING>) OVER w
@@ -15,7 +15,7 @@ RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm OPTIONS (instance = 'fresh')
 AS FILE 'functions/graphviz.wasm';
 
 FROM one_row
-|> SELECT checkbox(&enabled, label => 'Require Check before Release') AS control
+|> SELECT checkbox(enabled, &enabled, label => 'Require Check before Release') AS control
 ```
 
 ```{avenger-sql}
@@ -35,11 +35,11 @@ CREATE TABLE positions AS (
 );
 
 SET focus = IFNULL((
-    FROM NEW_EVENTS(avenger.events)
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'click' AND mark_id = 'steps'
     |> ORDER BY seq DESC |> LIMIT 1
     |> SELECT keys.steps.id
-), focus);
+), avenger.previous.focus);
 
 CREATE TABLE edges AS (
     FROM positions AS dst

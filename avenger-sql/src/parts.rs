@@ -91,15 +91,11 @@ impl AnalyzedScript {
     pub fn new(parse: &Parse, catalog: &dyn Catalog, options: &Options) -> Self {
         let root = parse.syntax();
         let analysis = analyze(&root, catalog, Library::shared(), options);
-        let syntax = (parse.diagnostics().iter())
-            .filter(|diagnostic| {
-                diagnostic.code != avenger_sql_syntax::DiagnosticCode::DeclareOrder
-            })
-            .map(|diagnostic| Diagnostic {
-                help: diagnostic.help.clone(),
-                fixes: diagnostic.fixes.clone(),
-                ..Diagnostic::new(diagnostic.range, diagnostic.message.clone())
-            });
+        let syntax = parse.diagnostics().iter().map(|diagnostic| Diagnostic {
+            help: diagnostic.help.clone(),
+            fixes: diagnostic.fixes.clone(),
+            ..Diagnostic::new(diagnostic.range, diagnostic.message.clone())
+        });
         let mut pieces = pieces(&root);
         for piece in &mut pieces {
             piece.planned =
@@ -321,6 +317,7 @@ fn starts_query(node: &SyntaxNode) -> bool {
 fn defined_path(stmt: &ast::Stmt) -> Option<ast::Path> {
     match stmt {
         ast::Stmt::CreateTableStmt(create) => create.path(),
+        ast::Stmt::CreateStreamStmt(create) => create.path(),
         ast::Stmt::CreateExternalTableStmt(create) => create.path(),
         ast::Stmt::CreateViewStmt(create) => create.path(),
         ast::Stmt::LoadDataStmt(load) => load.path(),
@@ -365,6 +362,7 @@ fn defines(stmt: &ast::Stmt) -> Vec<(Kind, String)> {
                 .map(|name| (Kind::Variable, name.to_lowercase()))
                 .collect()
         }
+        ast::Stmt::InsertStmt(insert) => defined(last(insert.path())).collect(),
         _ => defined(last(defined_path(stmt))).collect(),
     }
 }

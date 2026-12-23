@@ -288,6 +288,11 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
         K::L_PAREN if np == Some(K::ARG_LIST) && pp == Some(K::CALL_EXPR) => false,
         K::L_PAREN if matches!(np, Some(K::WITH_EXPR | K::COLUMN_ALIAS)) => false,
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
+        K::L_PAREN
+            if np == Some(K::NAME_LIST) && parent_kind_of(next, 2) == Some(K::INSERT_STMT) =>
+        {
+            true
+        }
         // The term of a recursive union follows the alias of its depth after a space.
         K::L_PAREN if parent_kind_of(next, 2) == Some(K::PIPE_RECURSIVE_UNION) => true,
         K::L_PAREN => !(matches!(p, K::WORD | K::QUOTED_IDENT) || CALL_LIKE.contains(&p)),
@@ -657,6 +662,7 @@ impl Formatter {
             | K::GROUPING_SETS
             | K::PIVOT_VALUES
             | K::REPLACE_LIST
+            | K::VALUES_ROW
             | K::UNNEST_SOURCE => self.bracketed(node),
             // A clause whose part puts its clauses on lines of their own.
             kind if is_list_clause(kind)
@@ -676,11 +682,12 @@ impl Formatter {
                 self.keyword_list(&solid_children(node))
             }
             K::CREATE_TABLE_STMT
-            | K::CREATE_EVENT_STREAM_STMT
+            | K::CREATE_STREAM_STMT
             | K::CREATE_EXTERNAL_TABLE_STMT
             | K::CREATE_VIEW_STMT
             | K::CREATE_SCHEMA_STMT
             | K::LOAD_DATA_STMT => self.definition(node),
+            K::INSERT_STMT => self.insert(node),
             K::ALTER_TABLE_STMT | K::ALTER_VIEW_STMT => self.alter(node),
             K::CREATE_COMPONENT_STMT => self.component(node),
             K::BIN_EXPR => self.binary(node),
@@ -727,6 +734,24 @@ impl Formatter {
             row.push(self.element(element), &first, last);
         }
         row.doc()
+    }
+
+    /// `INSERT [INTO] target [(cols)] [OPTIONS (...)] (query | VALUES ...)`
+    fn insert(&self, node: &SyntaxNode) -> Doc {
+        let children = solid_children(node);
+        let body = (children.iter())
+            .position(|child| matches!(child.kind(), K::OPTIONS | K::VALUES_CLAUSE | K::QUERY))
+            .unwrap_or(children.len());
+        let mut docs = vec![self.row(&children[..body])];
+        for element in &children[body..] {
+            let line = if element.kind() == K::QUERY || self.commented(element) {
+                Doc::HardLine
+            } else {
+                Doc::Line
+            };
+            docs.extend([line, self.element(element)]);
+        }
+        Doc::group(Doc::Concat(docs))
     }
 
     /// An `ALTER TABLE` or an `ALTER VIEW`: on one line when it fits, and otherwise with each

@@ -192,6 +192,7 @@ mod tests {
                 events: false,
                 previous: Some("prev".into()),
                 new_events: Some(events),
+                skip_initial_if_empty: false,
             }),
         };
         ChartGraph::new(

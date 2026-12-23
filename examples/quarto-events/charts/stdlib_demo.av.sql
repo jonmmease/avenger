@@ -10,9 +10,9 @@
 --   - Click Play (or focus the playback control and press Space) to sweep `max_mass`.
 --   - Click |◀ / ▶|, press Left/Right/PageUp/PageDown/Home/End, or drag the scrubber rail.
 
-DECLARE max_mass FLOAT64 DEFAULT 4500.0;
-DECLARE cx FLOAT64;
-DECLARE cy FLOAT64;
+DECLARE max_mass FLOAT64 DEFAULT 4500.0 WITH STREAM;
+DECLARE cx FLOAT64 WITH STREAM;
+DECLARE cy FLOAT64 WITH STREAM;
 
 IMPORT MODULE tables.penguins;
 IMPORT MODULE avenger.tools.crosshair;
@@ -55,6 +55,7 @@ FROM penguins
     tools => [crosshair(&cx, &cy, format => '%.1f')],
     controls => [
         playback(
+            max_mass,
             &max_mass,
             body_mass_g,
             step => 200,

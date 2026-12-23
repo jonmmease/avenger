@@ -241,12 +241,17 @@ fn style_entries_and_syntax_forms_have_pages() {
     assert_eq!(status, 0);
     assert!(
         stdout.starts_with("## `avenger.controls.checkboxes`\n")
-            && stdout
-                .contains("```googlesql\navenger.controls.checkboxes(&target: ARRAY<T>[, col: T]"),
+            && stdout.contains(
+                "```googlesql\navenger.controls.checkboxes(value: ARRAY<T>[, &on_change: ANY][, col: T]"
+            ),
         "{stdout}"
     );
     assert!(
-        stdout.contains("+ `target`: Checked values in display order."),
+        stdout.contains("+ `value`: Checked values in display order."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("+ `on_change`: Stream that receives the updated array of checked values."),
         "{stdout}"
     );
     for name in ["slider", "range_slider"] {

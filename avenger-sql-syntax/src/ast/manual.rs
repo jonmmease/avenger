@@ -332,7 +332,7 @@ pub trait CreateStmt: AstNode {
 }
 
 impl CreateStmt for CreateTableStmt {}
-impl CreateStmt for CreateEventStreamStmt {}
+impl CreateStmt for CreateStreamStmt {}
 impl CreateStmt for CreateFunctionStmt {}
 impl CreateStmt for CreateComponentStmt {}
 impl CreateStmt for CreateTypeStmt {}
@@ -378,14 +378,24 @@ impl ParamType {
     pub fn is_selection(&self) -> bool {
         matches!(self, ParamType::Type(ty) if ty.syntax().text().to_string().eq_ignore_ascii_case("SELECTION"))
     }
+
+    /// Whether the type is `STREAM (...)`.
+    pub fn is_stream(&self) -> bool {
+        matches!(self, ParamType::StreamType(_))
+    }
 }
 
 impl Parameter {
     /// Whether this parameter of a component or tool reads values from the caller's rows: an `IN`
-    /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`.
+    /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`
+    /// or `STREAM`.
     pub fn reads_rows(&self) -> bool {
         let is_in = self.mode().is_none_or(|token| token.kind() == IN_KW);
-        is_in && self.not_kw().is_none() && !self.param_type().is_some_and(|ty| ty.is_selection())
+        is_in
+            && self.not_kw().is_none()
+            && !self
+                .param_type()
+                .is_some_and(|ty| ty.is_selection() || ty.is_stream())
     }
 }
 

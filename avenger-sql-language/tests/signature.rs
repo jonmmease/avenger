@@ -236,23 +236,45 @@ fn a_channel_function_shows_the_options_of_its_channel() {
 
 #[test]
 fn a_widget_shows_its_target_and_its_options() {
-    let at = |call: &str| {
+    let mut project = avenger_sql_language::Project::new(
+        std::sync::Arc::new(common::catalog()),
+        std::sync::Arc::new(avenger_sql::library::Library::new()),
+        avenger_sql::analysis::Options::default(),
+    );
+    let mut at = |call: &str| {
         let text = format!(
-            "DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT {call} AS chart"
+            "DECLARE f STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT {call} AS chart"
         );
-        let help = help(&text).unwrap();
+        let pos = text.find("$0").unwrap();
+        let clean = text.replacen("$0", "", 1);
+        project.add(
+            "chart.av.sql",
+            avenger_sql_language::FileRole::Chart,
+            &clean,
+        );
+        let help = project
+            .signature_help(
+                "chart.av.sql",
+                avenger_sql_language::Offset::from(pos as u32),
+            )
+            .unwrap();
         let signature = &help.signatures[help.active_signature];
         assert!(
-            (signature.label).starts_with("text_input([&target: STRING][, submissions => &INT64]"),
+            signature
+                .label
+                .starts_with("text_input(value: STRING NOT AGGREGATE[, &on_input: STREAM (value STRING) DEFAULT NULL]"),
             "{}",
             signature.label
         );
         active(signature).map(str::to_string)
     };
-    assert_eq!(at("text_input($0)").as_deref(), Some("&target: STRING"));
     assert_eq!(
-        at("text_input(&f, placeholder => $0)").as_deref(),
-        Some("placeholder => STRING")
+        at("text_input($0)").as_deref(),
+        Some("value: STRING NOT AGGREGATE")
+    );
+    assert_eq!(
+        at("text_input(f, &f, placeholder => $0)").as_deref(),
+        Some("placeholder: STRING NOT AGGREGATE DEFAULT ''")
     );
 }
 
@@ -314,20 +336,41 @@ fn a_column_parameter_keeps_its_modifier_in_signature_help() {
 }
 #[test]
 fn text_input_signature_marks_both_writable_arguments() {
-    let help=help("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(&q, submissions => $0) AS chart").unwrap();
+    let mut project = avenger_sql_language::Project::new(
+        std::sync::Arc::new(common::catalog()),
+        std::sync::Arc::new(avenger_sql::library::Library::new()),
+        avenger_sql::analysis::Options::default(),
+    );
+    let text = "DECLARE q STRING DEFAULT '' WITH STREAM; IMPORT MODULE avenger.controls.*; FROM penguins |> SELECT text_input(q, on_submit => $0) AS chart";
+    let pos = text.find("$0").unwrap();
+    let clean = text.replacen("$0", "", 1);
+    project.add(
+        "chart.av.sql",
+        avenger_sql_language::FileRole::Chart,
+        &clean,
+    );
+    let help = project
+        .signature_help(
+            "chart.av.sql",
+            avenger_sql_language::Offset::from(pos as u32),
+        )
+        .unwrap();
     let signature = &help.signatures[help.active_signature];
     assert!(
-        signature.label.contains("&target: STRING")
-            && signature.label.contains("submissions => &INT64")
-            && !signature.label.contains("width")
-            && !signature.label.contains("column")
+        signature.label.contains("value: STRING NOT AGGREGATE")
+            && signature
+                .label
+                .contains("&on_input: STREAM (value STRING) DEFAULT NULL")
+            && signature
+                .label
+                .contains("&on_submit: STREAM (value STRING) DEFAULT NULL")
             && signature.label.contains("initial_text")
             && signature.label.contains("autofocus"),
         "{}",
         signature.label
     );
     assert!(
-        active(signature).unwrap().starts_with("submissions => &"),
+        active(signature).unwrap().starts_with("&on_submit"),
         "{}",
         signature.label
     );

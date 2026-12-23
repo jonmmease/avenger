@@ -1,10 +1,13 @@
 MODULE transport;
 
 -- A rail for frames 0 through 100. Reset with the button or the Home key.
-CREATE PUBLIC COMPONENT player(INOUT current_frame INT64)
+CREATE PUBLIC COMPONENT player(
+  current_frame INT64 NOT AGGREGATE,
+  OUT on_change STREAM (value INT64) DEFAULT NULL
+)
 OPTIONS (focusable = TRUE)
 BEGIN
-  CREATE EVENT STREAM drag AS (
+  CREATE STREAM drag AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
     |> EXTEND inverted.thumb.x AS pointed
@@ -20,21 +23,18 @@ BEGIN
     |> SELECT CAST(ROUND(pointed) AS INT64) AS next_frame
   );
 
-  CREATE EVENT STREAM jumps AS (
+  CREATE STREAM jumps AS (
     FROM avenger.events
     |> WHERE (type = 'click' AND mark_id = 'reset')
           OR (type = 'key_press' AND key IN ('Home', 'End'))
     |> SELECT IF(key = 'End', 100, 0) AS next_frame
   );
 
-  CREATE EVENT STREAM actions AS (FROM MERGE_EVENTS(drag, jumps));
+  CREATE STREAM actions AS (FROM STREAM_MERGE(drag, jumps));
 
-  SET current_frame = IFNULL((
-    FROM NEW_EVENTS(actions)
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT next_frame
-  ), current_frame);
+  INSERT INTO on_change
+  FROM STREAM_NEW(actions)
+  |> SELECT next_frame AS value;
 
   FROM one_row
   |> SELECT current_frame AS frame_number

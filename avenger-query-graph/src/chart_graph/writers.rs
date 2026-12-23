@@ -8,14 +8,11 @@ use proto::{term_file::Test, TermFile, WriterFile};
 use std::sync::OnceLock;
 
 /// A selection writer between ordinary producers. Inputs are in recipe order,
-/// preceded by the boolean guard if present. The two prefix lengths refer to
-/// ordinary values and materialized tables in expanded statement order.
+/// preceded by the boolean guard if present.
 pub struct ChartWriter {
     pub recipe: ClauseRecipe,
     pub guarded: bool,
     pub inputs: Vec<LogicalPlan>,
-    pub values_before: usize,
-    pub tables_before: usize,
 }
 
 /// A coordinated SQL binding can hand off the first pass to a live graph.
@@ -38,8 +35,6 @@ pub(super) struct Writer {
     pub recipe: ClauseRecipe,
     pub guarded: bool,
     pub first_input: usize,
-    pub values_before: usize,
-    pub tables_before: usize,
 }
 
 fn decode_partition(bytes: &[u8]) -> Result<Partition> {
@@ -113,8 +108,6 @@ impl Writer {
             partition,
             selection: self.recipe.selection.clone(),
             owner: self.recipe.owner.clone(),
-            values_before: self.values_before as u32,
-            tables_before: self.tables_before as u32,
             first_input: self.first_input as u32,
             guarded: self.guarded,
             terms,
@@ -157,8 +150,6 @@ impl Writer {
             last: Arc::default(),
             guarded: file.guarded,
             first_input: file.first_input as usize,
-            values_before: file.values_before as usize,
-            tables_before: file.tables_before as usize,
         })
     }
 }
@@ -185,10 +176,6 @@ pub(super) fn validate<'a>(
     if next > values.len() {
         return Err(invalid("writer input outside graph"));
     }
-    let ordinary = values[..next]
-        .iter()
-        .take_while(|v| v.auxiliary.is_none())
-        .count();
     let written = selections
         .iter()
         .filter(|s| writers.iter().any(|w| w.recipe.selection == s.name))
@@ -213,29 +200,13 @@ pub(super) fn validate<'a>(
         }
     }
     let mut ids = std::collections::HashSet::new();
-    let mut prior = (0, 0);
     for w in writers {
-        let (v, t) = (w.values_before, w.tables_before);
         if w.recipe.owner.is_empty()
             || !ids.insert((w.recipe.owner.to_ascii_lowercase(), &w.recipe.partition))
             || !selections.iter().any(|s| s.name == w.recipe.selection)
         {
             return Err(invalid("invalid selection writer identity"));
         }
-        if v > ordinary
-            || t > tables.len()
-            || v < prior.0
-            || t < prior.1
-            || tables[..t].iter().any(|table| table.values > v)
-            || tables[t..].iter().any(|table| table.values < v)
-            || (v > 0
-                && v < ordinary
-                && values[v].schedule.is_some()
-                && values[v].schedule == values[v - 1].schedule)
-        {
-            return Err(invalid("selection writer out of order"));
-        }
-        prior = (v, t);
         if w.first_input != next {
             return Err(invalid("invalid selection input order"));
         }
@@ -260,29 +231,12 @@ pub(super) fn validate<'a>(
             .and_then(|x| x.checked_add(usize::from(w.guarded)))
             .filter(|&i| i <= values.len())
             .ok_or_else(|| invalid("missing selection input"))?;
-        for index in next..end {
+        for (index, value) in values.iter_mut().enumerate().take(end).skip(next) {
             let plan = plan_at(index).ok_or_else(|| invalid("missing selection plan"))?;
             let reads = crate::reads::Reads::of_plan(plan)?;
-            if reads.selections.keys().any(|key| written.contains(key))
-                || values[v..]
-                    .iter()
-                    .any(|value| reads.params.contains(&id(&value.placeholder)))
-            {
-                return Err(invalid("selection operand reads an unpublished value"));
+            if reads.selections.keys().any(|key| written.contains(key)) {
+                return Err(invalid("selection operand reads an unpublished selection"));
             }
-            plan.apply_with_subqueries(|node| {
-                if let LogicalPlan::TableScan(scan) = node {
-                    let provider = datafusion::datasource::source_as_provider(&scan.source)?;
-                    if tables[t..]
-                        .iter()
-                        .any(|table| Arc::ptr_eq(&table.rows.now(), &provider))
-                    {
-                        return Err(invalid("selection operand reads a later table"));
-                    }
-                }
-                Ok(TreeNodeRecursion::Continue)
-            })?;
-            let value = &mut values[index];
             if value.schedule.is_some()
                 || value.auxiliary.is_some()
                 || plan.schema().fields().len() != 1
@@ -367,8 +321,6 @@ impl ChartGraph {
                 last: Arc::default(),
                 recipe: w.recipe,
                 guarded: w.guarded,
-                values_before: w.values_before,
-                tables_before: w.tables_before,
                 first_input: self.values.len(),
             };
             for plan in w.inputs {
@@ -405,6 +357,7 @@ impl ChartGraph {
             }
             self.held().first = Some(first);
         }
+        self.rebuild_default_steps();
         Ok(self)
     }
 

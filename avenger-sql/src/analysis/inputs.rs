@@ -22,7 +22,10 @@ pub(super) const HELP: &str = "Compute the domain separately. A timer can read a
 pub(super) fn eligible(stmt: &ast::Stmt) -> bool {
     matches!(
         stmt,
-        ast::Stmt::SetStmt(_) | ast::Stmt::CreateTableStmt(_) | ast::Stmt::CreateViewStmt(_)
+        ast::Stmt::SetStmt(_)
+            | ast::Stmt::InsertStmt(_)
+            | ast::Stmt::CreateTableStmt(_)
+            | ast::Stmt::CreateViewStmt(_)
     ) && !super::script::has_schedule(stmt)
 }
 
@@ -211,6 +214,7 @@ impl Pass<'_> {
             std::mem::take(&mut self.waited),
             std::mem::take(&mut self.statement_new_events),
             self.streams.reader.take(),
+            std::mem::take(&mut self.streams.used_reduce),
         );
         // Component bodies cannot load external files.
         let mut data = DataScript::default();
@@ -239,6 +243,7 @@ impl Pass<'_> {
             self.waited,
             self.statement_new_events,
             self.streams.reader,
+            self.streams.used_reduce,
         ) = saved;
     }
 
