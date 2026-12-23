@@ -204,10 +204,6 @@ pub struct Analysis {
     /// The facets of the script that have an `id`, in the order of the text: a read of
     /// [`EVENTS`] holds the fields of those that its statement names in `facet`.
     pub event_facets: Vec<EventFacet>,
-    /// The variables of the script whose `SET`s with a schedule ask for the rows of their new
-    /// values, each with its name, as its `DECLARE` writes it, and its type: a read of
-    /// [`EVENTS`] holds the values of those that its statement names in `value`.
-    pub event_variables: Vec<(String, datafusion::arrow::datatypes::DataType)>,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and SET that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -2656,7 +2652,6 @@ pub fn analyze(
     let input_statements = pass.input_statements(&statements, &instances);
     generic::record_names(&mut pass.model, root);
     pass.finish_aliases(root);
-    let event_variables = pass.row_variables();
     let instance_statements = instances
         .iter()
         .enumerate()
@@ -2694,7 +2689,6 @@ pub fn analyze(
         },
         event_marks: pass.marks,
         event_facets: pass.facets,
-        event_variables,
         instance_reads,
     }
 }
@@ -2767,7 +2761,6 @@ impl<'a> Round<'a> {
         pass.instances = instances;
         round.instances = entries.iter().map(component::Entry::instance).collect();
         pass.next_synth_index = entries.len();
-        pass.row_variables = events::row_variables(stmts);
         if strict {
             pass.shapes = (entries.iter())
                 .map(|entry| match entry.statement() {
@@ -2992,10 +2985,6 @@ pub(crate) struct Pass<'a> {
     /// The ids that the mark calls and the facet calls of the script write, each with the index
     /// of its statement.
     written_ids: Vec<(String, usize, events::Part)>,
-    /// The names of the variables of the script's `SET`s that ask for their rows of the
-    /// events, as the statements write them, which the pass finds before it plans a
-    /// statement.
-    row_variables: Vec<String>,
     /// The marks and the facets of the statements that the pass analyzed without an error, of
     /// which a read holds those of the statements above it.
     recorded: events::Records,
@@ -3209,7 +3198,6 @@ impl<'a> Pass<'a> {
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),
-            row_variables: Vec::new(),
             panels: Vec::new(),
             recorded: events::Records::default(),
             known: events::Records::default(),
@@ -3407,8 +3395,6 @@ impl Pass<'_> {
                     }
                 }
                 pass.await_input(*instance);
-                let rows = pass.instance_row_variables(*instance);
-                pass.row_variables.extend(rows);
                 if pass.diagnostics.len() == errors {
                     let range = pass.instances[*instance].range();
                     (pass.planned).extend(planned.into_iter().map(|plan| Statement {

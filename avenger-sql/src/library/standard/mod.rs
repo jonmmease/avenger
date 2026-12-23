@@ -235,7 +235,6 @@ pub struct ModuleReference {
 
 /// The references of the standard modules other than the prelude.
 pub(super) fn module_references(
-    widgets: &[Function],
     constructors: &std::collections::HashMap<String, Function>,
 ) -> Vec<ModuleReference> {
     let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
@@ -252,24 +251,15 @@ pub(super) fn module_references(
         let path = names.join(".");
         let mut reference_names = Vec::new();
         let mut functions = Vec::new();
-        // Rust-implemented built-ins that this standard module exports (tools and widgets).
+        // Rust-implemented built-ins that this standard module exports (tools).
         for builtin in module_builtins(&names) {
-            let entry = widgets
-                .iter()
-                .find(|w| w.name.eq_ignore_ascii_case(builtin))
-                .cloned()
-                .or_else(|| {
-                    constructors.get(builtin).cloned().map(|mut f| {
-                        if let Some(family) = module.family {
-                            f.family = family;
-                        }
-                        f
-                    })
-                })
-                .map(|mut f| {
-                    f.name = format!("{path}.{builtin}");
-                    f
-                });
+            let entry = constructors.get(builtin).cloned().map(|mut f| {
+                if let Some(family) = module.family {
+                    f.family = family;
+                }
+                f.name = format!("{path}.{builtin}");
+                f
+            });
             let bound_by_prelude = bound.iter().any(|bound| {
                 same_path(&bound.item.module, &names)
                     && bound.item.name.eq_ignore_ascii_case(builtin)

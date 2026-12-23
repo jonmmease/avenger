@@ -278,7 +278,7 @@ export async function createClient(options = {}) {
       writes: new Set(),
       change(bytes, origin, restore = false) { queue(group, bytes, { origin, restore }); },
       applyState(view) {
-        if (group.state) view.setState(group.state, { variables: false, modes: false, views: false });
+        if (group.state) view.setState(group.state, { modes: false, views: false });
       },
       focus(view, bytes) { queue(group, bytes, { view }); },
       push(frame) { if (group.readsEvents !== false) queue(group, frame); },
@@ -700,7 +700,6 @@ function open(client, source, javascript, wasm, onError, remove) {
       session.charts.length = 0;
       session.state = undefined;
       group.selections.clear();
-      group.variables.clear();
       listeners.clear();
       for (const entry of views) entry.view?.free();
       views.clear();

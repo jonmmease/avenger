@@ -509,8 +509,7 @@ impl ChartQuery {
 
         use avenger_query_graph::chart_graph::{
             ChartChanges, ChartGraph, ChartInsert, ChartSchedule, ChartSelection, ChartTable,
-            ChartValue, ChartVariable, ChartWriter, DagStep, FirstDraw, NewEvents, Period,
-            TableRows,
+            ChartValue, ChartWriter, DagStep, FirstDraw, NewEvents, Period, TableRows,
         };
         use avenger_sql::{
             analysis::{
@@ -654,7 +653,6 @@ impl ChartQuery {
             }
             Ok(plan)
         };
-        let mut variables: Vec<ChartVariable> = Vec::new();
         let mut values: Vec<ChartValue> = Vec::new();
         let mut tables: Vec<ChartTable> = Vec::new();
         // A value joins the graph once, by its placeholder. Two queries, or a query and a
@@ -795,10 +793,7 @@ impl ChartQuery {
             .values()
             .flat_map(|s| s.sets.iter().map(|v| v.name.as_str()))
             .collect();
-        let mut walk = |planned: &[PlannedVariable],
-                        _reads: &dyn Fn(&str) -> bool,
-                        _variables: &mut Vec<ChartVariable>|
-         -> Result<(HashMap<String, Bound>, Computed)> {
+        let mut walk = |planned: &[PlannedVariable]| -> Result<(HashMap<String, Bound>, Computed)> {
             let mut bound: HashMap<String, Bound> = HashMap::new();
             let mut statements: HashMap<&str, usize> = HashMap::new();
             let mut computed = Vec::new();
@@ -856,7 +851,7 @@ impl ChartQuery {
         let mut position = 0;
         for at in producers {
             if let Some((writer, before)) = by_position.remove(&at) {
-                let (bound, computed) = walk(&before, &|_| true, &mut variables)?;
+                let (bound, computed) = walk(&before)?;
                 let plans = writer
                     .plan
                     .plans()
@@ -884,7 +879,7 @@ impl ChartQuery {
                 continue;
             }
             if let Some(ins) = inserts_by_pos.remove(&at) {
-                let (bound, computed) = walk(&ins.variables, &|_| true, &mut variables)?;
+                let (bound, computed) = walk(&ins.variables)?;
                 let mut read = BTreeSet::new();
                 let period = match &ins.every {
                     None => Period::Input,
@@ -953,7 +948,7 @@ impl ChartQuery {
                 continue;
             }
             if let Some(ch) = changes_by_pos.remove(&at) {
-                let (bound, computed) = walk(&ch.variables, &|_| true, &mut variables)?;
+                let (bound, computed) = walk(&ch.variables)?;
                 let baked = bake_plan(ch.plan.clone(), &bound, &state)?;
                 let read = variable_placeholders(&baked);
                 let plan = held(baked, None)?;
@@ -983,7 +978,7 @@ impl ChartQuery {
             }
             let schedule = schedules[&at];
             // A statement reads the variables of widgets as the plans that read them do.
-            let (mut bound, computed) = walk(&schedule.variables, &|_| true, &mut variables)?;
+            let (mut bound, computed) = walk(&schedule.variables)?;
             // The statements of a variable before the statement.
             let statements_of = |name: &str| {
                 let of = schedule.variables.iter();
@@ -1109,12 +1104,7 @@ impl ChartQuery {
         for query in queries {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
-            let reads = |name: &str| query.query.output_reads.contains(name);
-            let (bound, computed) = walk(
-                &query.query.variables,
-                &|name| inspection.is_some() || reads(name),
-                &mut variables,
-            )?;
+            let (bound, computed) = walk(&query.query.variables)?;
             let mut inspected = BTreeSet::new();
             if let Some(bindings) = &mut inspection {
                 use avenger_query_graph::chart_graph::InspectionBinding;
@@ -1178,7 +1168,7 @@ impl ChartQuery {
             Some(log),
         )?
         .with_streams(resolved_streams)
-        .with_variables(variables, values)?
+        .with_variables(Vec::new(), values)?
         .with_tables(tables)?
         .with_inserts(chart_inserts)?
         .with_changes(chart_changes)?

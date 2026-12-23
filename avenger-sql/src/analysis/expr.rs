@@ -3724,11 +3724,7 @@ impl Pass<'_> {
         // an `IMPORT MODULE`.
         let argument = context::argument_with(library, call.syntax(), &|call_names| {
             let builtin = self.imported_builtin(call_names)?;
-            if builtin.is_widget() {
-                library.widget(builtin.name)
-            } else {
-                library.constructor(builtin.name)
-            }
+            library.constructor(builtin.name)
         });
         let contextual = match names.as_slice() {
             [name] => (argument.as_ref())
@@ -3786,18 +3782,14 @@ impl Pass<'_> {
             imported_builtin
         {
             let display = names.join(".");
-            if builtin.is_widget() {
-                let func = library.widget(builtin.name)?;
-                (false, path_range, func, None, Some(builtin))
-            } else {
-                match (argument.as_ref())
-                    .and_then(|argument| context::contextual(library, argument, builtin.name))
-                {
-                    Some(called) => {
-                        let fills = called.fills.expect("a constructor fills a place");
-                        if fills.builds.array != fills.element {
-                            let param = &argument.as_ref().expect("an argument").param.name;
-                            let message = match fills.builds.array {
+            match (argument.as_ref())
+                .and_then(|argument| context::contextual(library, argument, builtin.name))
+            {
+                Some(called) => {
+                    let fills = called.fills.expect("a constructor fills a place");
+                    if fills.builds.array != fills.element {
+                        let param = &argument.as_ref().expect("an argument").param.name;
+                        let message = match fills.builds.array {
                                 true => format!(
                                     "`{param}` takes an array of its elements, as `{param} => [{display}(...)]`"
                                 ),
@@ -3805,33 +3797,32 @@ impl Pass<'_> {
                                     "`{param}` takes one `{display}(...)`, not an array of them"
                                 ),
                             };
-                            self.error(range, message);
-                            return None;
-                        }
-                        self.model.constructors.push(model::ConstructorUse {
-                            range: path_range,
-                            constructor: fills.builds.constructor.clone(),
-                            place: fills.describe(),
-                        });
-                        constructed = called.function.clone();
-                        (false, path_range, &constructed, Some(fills), Some(builtin))
+                        self.error(range, message);
+                        return None;
                     }
-                    None => {
-                        if let Some(message) = (argument.as_ref()).and_then(|argument| {
-                            self.misplaced_builtin_tool(argument, call, builtin.name)
-                        }) {
-                            self.error(range, message);
-                        } else {
-                            self.report(
+                    self.model.constructors.push(model::ConstructorUse {
+                        range: path_range,
+                        constructor: fills.builds.constructor.clone(),
+                        place: fills.describe(),
+                    });
+                    constructed = called.function.clone();
+                    (false, path_range, &constructed, Some(fills), Some(builtin))
+                }
+                None => {
+                    if let Some(message) = (argument.as_ref()).and_then(|argument| {
+                        self.misplaced_builtin_tool(argument, call, builtin.name)
+                    }) {
+                        self.error(range, message);
+                    } else {
+                        self.report(
                                 range,
                                 format!(
                                     "`{display}(...)` is a plot tool, so it only goes in `tools => [...]`"
                                 ),
                             )
                             .help(format!("pass it in `tools => [{display}(...)]`"));
-                        }
-                        return None;
                     }
+                    return None;
                 }
             }
         } else {

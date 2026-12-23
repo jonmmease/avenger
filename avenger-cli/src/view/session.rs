@@ -63,11 +63,10 @@ use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
 use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
 use avenger_selection::{Clause, Focus};
-use avenger_sql::analysis::{variable_value, Overrides};
+use avenger_sql::analysis::Overrides;
 use avenger_streaming::EventQueue;
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
-    common::ScalarValue,
     dataframe::DataFrame,
 };
 use futures::{future::LocalBoxFuture, StreamExt};
@@ -164,7 +163,6 @@ struct Interaction {
     // A diagnostic can change on a delivery whose visible rows stay equal.
     stream_errors: BTreeSet<String>,
     selections: BTreeMap<String, Vec<Clause>>,
-    variables: BTreeMap<String, ScalarValue>,
     writers: WriterSnapshot,
     delivered: BTreeMap<String, Vec<Clause>>,
     // A local clear can remove a SQL clause from the view while leaving
@@ -181,9 +179,8 @@ impl Interaction {
         &mut self,
         graph: Option<&ChartGraph>,
         changes: Vec<(u64, ChartChange)>,
-    ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    ) -> Result<BTreeSet<String>, String> {
         let mut selections = BTreeSet::new();
-        let variables = BTreeSet::new();
         for (id, change) in changes {
             for (name, clauses) in change.selections {
                 self.resync |= self.delivered.contains_key(&name);
@@ -198,7 +195,7 @@ impl Interaction {
                 selections.insert(name);
             }
         }
-        Ok((selections, variables))
+        Ok(selections)
     }
 
     fn report_stream_errors(&mut self, graph: &ChartGraph) {
@@ -217,7 +214,7 @@ impl Interaction {
     ) -> datafusion::common::Result<Option<Vec<Vec<RecordBatch>>>> {
         let retry = std::mem::take(&mut self.deferred);
         if !graph.has_writers() {
-            let result = graph.run(&self.selections, &self.variables, focus).await;
+            let result = graph.run(&self.selections, &BTreeMap::new(), focus).await;
             if first {
                 self.report_stream_errors(graph);
             }
@@ -225,7 +222,7 @@ impl Interaction {
         }
         loop {
             let result = graph
-                .run_candidate(&self.selections, &self.variables, focus)
+                .run_candidate(&self.selections, &BTreeMap::new(), focus)
                 .await;
             if first {
                 self.report_stream_errors(graph);
@@ -303,8 +300,6 @@ struct Live {
     pages: Vec<(String, PagedQuery)>,
     /// The selections that the graph reads.
     reads: BTreeSet<String>,
-    /// The variables that the rows of the graph depend on.
-    variable_reads: BTreeSet<String>,
 }
 
 impl Live {
@@ -312,15 +307,13 @@ impl Live {
         Live {
             pages: Vec::new(),
             reads: graph.reads(),
-            variable_reads: graph.variable_reads(),
             graph,
         }
     }
 
-    /// Whether a change of the selections `selections` or of the variables `variables` changes
-    /// rows of the graph.
-    fn follows(&self, selections: &BTreeSet<String>, variables: &BTreeSet<String>) -> bool {
-        !selections.is_disjoint(&self.reads) || !variables.is_disjoint(&self.variable_reads)
+    /// Whether a change of the selections `selections` changes rows of the graph.
+    fn follows(&self, selections: &BTreeSet<String>) -> bool {
+        !selections.is_disjoint(&self.reads)
     }
 }
 
@@ -343,13 +336,12 @@ struct Charted {
     rows: Vec<RecordBatch>,
 }
 
-/// A section of a table without charts: its key, its unit, and the selections and the
-/// variables that its rows depend on.
+/// A section of a table without charts: its key, its unit, and the selections
+/// that its rows depend on.
 struct Tabled {
     key: String,
     unit: Unit,
     reads: BTreeSet<String>,
-    variable_reads: BTreeSet<String>,
 }
 
 /// Compare statements after moving an import. The target still updates its
@@ -530,7 +522,7 @@ impl Session {
             } else {
                 let _ = live
                     .graph
-                    .run(&self.inputs.selections, &self.inputs.variables, Some(focus))
+                    .run(&self.inputs.selections, &BTreeMap::new(), Some(focus))
                     .await;
             }
         }
@@ -557,11 +549,6 @@ impl Session {
             None => self.live.as_ref().map(|(live, _)| live),
         };
         live.map(|live| &live.graph)
-    }
-
-    /// Widget values can advance without another graph run when no rows depend on them.
-    pub(crate) fn widget_values(&self) -> &BTreeMap<String, ScalarValue> {
-        &self.inputs.variables
     }
 
     pub(crate) fn clauses(&self) -> BTreeMap<String, Vec<Clause>> {
@@ -640,21 +627,15 @@ impl Session {
         update_end: Option<&mut Option<Instant>>,
     ) -> Option<Outcome> {
         let graph = self.graph().cloned();
-        let (selections, variables) = match self.inputs.gestures(graph.as_ref(), changes) {
+        let selections = match self.inputs.gestures(graph.as_ref(), changes) {
             Ok(names) => names,
             Err(error) => return Some(Outcome::Failed(vec![error])),
         };
         let mut changed = self.inputs.deferred;
         if let Some(graph) = graph {
-            let input = !variables.is_empty() || !selections.is_empty();
+            let input = !selections.is_empty();
             let result = graph
-                .update(
-                    frames,
-                    at,
-                    input,
-                    &self.inputs.selections,
-                    &self.inputs.variables,
-                )
+                .update(frames, at, input, &self.inputs.selections, &BTreeMap::new())
                 .await;
             if !matches!(result, Ok(false)) {
                 self.inputs.report_stream_errors(&graph);
@@ -673,8 +654,8 @@ impl Session {
         }
         let before = self.inputs.delivered.clone();
         let result = if self.column.is_some() {
-            self.column_gestured(&selections, &variables, changed).await
-        } else if changed || self.live.as_ref()?.0.follows(&selections, &variables) {
+            self.column_gestured(&selections, changed).await
+        } else if changed || self.live.as_ref()?.0.follows(&selections) {
             self.run_live(false).await
         } else {
             None
@@ -685,21 +666,18 @@ impl Session {
         self.inputs.publish(&before, result, false)
     }
 
-    /// What new clauses of the selections `selections`, new values of the variables
-    /// `variables`, and for `pushed`, new events in a table of the graph, do to the column: the
-    /// sections with charts whose rows a run of the graph changed, and the sections of tables
-    /// that read one of the names, planned again.
+    /// What new clauses of the selections `selections`, and for `pushed`, new events in a table of
+    /// the graph, do to the column: the sections with charts whose rows a run of the graph changed,
+    /// and the sections of tables that read one of the names, planned again.
     async fn column_gestured(
         &mut self,
         selections: &BTreeSet<String>,
-        variables: &BTreeSet<String>,
         pushed: bool,
     ) -> Option<Outcome> {
         let mut shown = self.column.take()?;
         let retry = self.inputs.deferred;
         let mut sections = Vec::new();
-        if let Some(live) =
-            (shown.live.as_ref()).filter(|live| pushed || live.follows(selections, variables))
+        if let Some(live) = (shown.live.as_ref()).filter(|live| pushed || live.follows(selections))
         {
             let ran = match self
                 .inputs
@@ -728,9 +706,7 @@ impl Session {
             }
         }
         for tabled in &shown.tables {
-            let reads = retry
-                || !selections.is_disjoint(&tabled.reads)
-                || !variables.is_disjoint(&tabled.variable_reads);
+            let reads = retry || !selections.is_disjoint(&tabled.reads);
             if reads {
                 let section = self.tabled(&tabled.unit, None).await;
                 sections.push((tabled.key.clone(), section));
@@ -800,22 +776,11 @@ impl Session {
     /// its rows depend on no variable that has a value, or else of a plan with the values.
     async fn tabled(&mut self, unit: &Unit, query: Option<ChartQuery>) -> Section {
         let query = match query {
-            Some(query)
-                if self
-                    .inputs
-                    .variables
-                    .keys()
-                    .all(|name| !query.variable_reads().contains(name)) =>
-            {
-                query
-            }
-            _ => {
-                let overrides: Overrides = (self.inputs.variables.iter())
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect();
+            Some(query) => query,
+            None => {
                 let aimed = self.target.aimed();
                 self.target.point(unit);
-                let planned = plan_target_with(&self.target, &overrides).await;
+                let planned = plan_target_with(&self.target, &Overrides::new()).await;
                 self.target.aim_again(aimed);
                 match planned {
                     Ok(Planned::Query(query)) => *query,
@@ -969,8 +934,6 @@ impl Session {
         let mut live = Live::new(graph);
         if !chart {
             live.reads.extend(query.reads());
-            live.variable_reads
-                .extend(query.variable_reads().iter().cloned());
         }
         live.pages = pages
             .into_iter()
@@ -985,7 +948,6 @@ impl Session {
     }
 
     async fn prepare_graph(&mut self, graph: &ChartGraph) -> Result<(), Outcome> {
-        self.fit_variables(graph);
         graph.set_scheduled(&self.scheduled).await;
         graph.restore_writers(&self.inputs.writers);
         self.inputs.stream_errors.clear();
@@ -1004,7 +966,7 @@ impl Session {
                     None,
                     false,
                     &self.inputs.selections,
-                    &self.inputs.variables,
+                    &BTreeMap::new(),
                 )
                 .await
                 .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
@@ -1013,31 +975,11 @@ impl Session {
         // can start the schedules without a time, so periods start at zero too.
         if self.replay {
             graph
-                .tick(
-                    Duration::ZERO,
-                    &self.inputs.selections,
-                    &self.inputs.variables,
-                )
+                .tick(Duration::ZERO, &self.inputs.selections, &BTreeMap::new())
                 .await
                 .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
         }
         Ok(())
-    }
-
-    /// Drops the values of the variables that do not fit the variables of `graph`. A value of
-    /// another type than its variable is the value of a widget of an earlier text, whose
-    /// `DECLARE` an edit changed. The run would take the first value of the variable in its
-    /// place, and the widget of the new chart shows that value, so the session keeps the value
-    /// no longer: an edit that brings the type back starts from the `DEFAULT` too.
-    fn fit_variables(&mut self, graph: &ChartGraph) {
-        for variable in graph.variables() {
-            let declared = variable.value.data_type();
-            let fits = (self.inputs.variables.get(&variable.name))
-                .is_none_or(|value| variable_value(value, &declared).is_some());
-            if !fits {
-                self.inputs.variables.remove(&variable.name);
-            }
-        }
     }
 
     /// Runs the units at `members` of `units`, the units of the target's file, from `planned`,
@@ -1111,9 +1053,6 @@ impl Session {
             let mut shared = Live::new(graph);
             for ((query, place), page) in queries[count..].iter().zip(&places[count..]).zip(pages) {
                 shared.reads.extend(query.reads());
-                shared
-                    .variable_reads
-                    .extend(query.variable_reads().iter().cloned());
                 sections[*place] = Some(self.page(&page, &shared.graph).await);
                 shared
                     .pages
@@ -1128,7 +1067,6 @@ impl Session {
                 key: unit.key.clone(),
                 unit: unit.clone(),
                 reads: query.reads(),
-                variable_reads: query.variable_reads().clone(),
             });
             sections[place] = Some(self.tabled(unit, Some(query)).await);
         }
@@ -1475,6 +1413,7 @@ impl RowSource for FrameRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion::common::ScalarValue;
 
     #[tokio::test]
     async fn the_initial_draw_reports_a_stream_failure_from_an_immediate_timer() {

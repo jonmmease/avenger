@@ -189,10 +189,6 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
-pub(super) fn widget_functions() -> Vec<Function> {
-    Vec::new()
-}
-
 /// The constructors of avenger-chart, by their unique names, which the arguments of the chart
 /// functions call by the names that their parameters give them. Each takes its first parameter
 /// by position when its message has shorthands, and every other parameter by name.
@@ -350,7 +346,6 @@ fn channel(function: &'static ChannelFunction) -> Function {
 /// results.
 pub(super) fn fill_forms(
     functions: &mut [Function],
-    widgets: &mut [Function],
     constructors: &mut std::collections::HashMap<String, Function>,
 ) {
     let signatures: std::collections::HashMap<String, Signature> = (constructors.iter())
@@ -360,7 +355,6 @@ pub(super) fn fill_forms(
         .collect();
     let builds = functions
         .iter_mut()
-        .chain(widgets.iter_mut())
         .chain(constructors.values_mut())
         .flat_map(|function| &mut function.params)
         .flat_map(|param| &mut param.takes.constructors);

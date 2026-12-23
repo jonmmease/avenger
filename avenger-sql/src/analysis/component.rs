@@ -3636,29 +3636,6 @@ impl super::Pass<'_> {
         Some(Self::variable_read(prev_id, &ty))
     }
 
-    /// The variables of the body of `instance` whose `SET`s with a schedule ask for their rows of
-    /// the events, by the names that they bind: a target's variable, or the instance's own.
-    pub(super) fn instance_row_variables(&self, instance: usize) -> Vec<String> {
-        let Some(component) = self.instance_component(instance) else {
-            return Vec::new();
-        };
-        let id = &self.instances[instance].id;
-        let statements = body_statements(&component.body);
-        (super::events::row_variables(&statements).into_iter())
-            .map(|local| {
-                (self.instance_variable(instance, &local)).unwrap_or_else(|| own_name(id, &local))
-            })
-            .collect()
-    }
-
-    /// The name that `name` binds in the instance that the pass plans: a target's variable, or
-    /// a variable that the body declares, or `name` outside an instance.
-    pub(super) fn instance_bound(&self, name: &str) -> String {
-        (self.instance)
-            .and_then(|instance| self.instance_variable(instance, name))
-            .unwrap_or_else(|| name.to_string())
-    }
-
     /// Whether `local`, a name that a `SET` of the body of the instance that the pass plans
     /// writes, is a target that names the caller's variable `bound`, and not the instance's own
     /// variable of an `OUT` target that the call leaves out.

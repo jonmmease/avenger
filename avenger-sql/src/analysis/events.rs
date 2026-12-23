@@ -40,17 +40,14 @@ pub(super) enum StructColumn {
     Domain,
     /// The key of the panel under the pointer, by the `id` of its facet.
     Facet,
-    /// The value that a row gives a variable, by the name of the variable.
-    Value,
 }
 
 /// A part of a script whose name is a field of a struct column: a mark or a facet of its charts,
-/// by its `id`, or a variable.
+/// by its `id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Part {
     Mark,
     Facet,
-    Variable,
 }
 
 impl Part {
@@ -58,19 +55,12 @@ impl Part {
         match self {
             Part::Mark => "mark",
             Part::Facet => "facet",
-            Part::Variable => "variable",
         }
     }
 }
 
 impl StructColumn {
-    const ALL: [Self; 5] = [
-        Self::Keys,
-        Self::Inverted,
-        Self::Domain,
-        Self::Facet,
-        Self::Value,
-    ];
+    const ALL: [Self; 4] = [Self::Keys, Self::Inverted, Self::Domain, Self::Facet];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -78,7 +68,6 @@ impl StructColumn {
             Self::Inverted => events::INVERTED,
             Self::Domain => events::DOMAIN,
             Self::Facet => events::FACET,
-            Self::Value => events::VALUE,
         }
     }
 
@@ -87,7 +76,6 @@ impl StructColumn {
         match self {
             Self::Keys | Self::Inverted | Self::Domain => Part::Mark,
             Self::Facet => Part::Facet,
-            Self::Value => Part::Variable,
         }
     }
 
@@ -123,7 +111,7 @@ impl EventMark {
             StructColumn::Keys => self.keys.clone(),
             StructColumn::Inverted => self.positions.clone(),
             StructColumn::Domain => domain_fields(&self.positions),
-            StructColumn::Facet | StructColumn::Value => return None,
+            StructColumn::Facet => return None,
         };
         let fields: Vec<Field> = (fields.iter())
             .map(|(name, ty)| Field::new(name, ty.clone(), true))
@@ -259,57 +247,6 @@ pub(super) fn written_ids(
         }
     }
     found
-}
-
-/// The names of the variables of the `SET`s of `statements` whose `OPTIONS` ask for the rows of
-/// their new values, with `events = TRUE`, as the statements write the names.
-pub(super) fn row_variables(statements: &[ast::Stmt]) -> Vec<String> {
-    let mut found = Vec::new();
-    for statement in statements {
-        let ast::Stmt::SetStmt(set) = statement else {
-            continue;
-        };
-        let asks = set.options().is_some_and(|options| {
-            (options.syntax().children())
-                .filter_map(ast::OptionEntry::cast)
-                .any(|entry| {
-                    let events = (entry.name().and_then(|name| name.text()))
-                        .is_some_and(|name| name.eq_ignore_ascii_case("events"));
-                    let asked = matches!(
-                        entry.expr(),
-                        Some(ast::Expr::Literal(literal))
-                            if literal.kind() == Some(ast::LiteralKind::True)
-                    );
-                    events && asked
-                })
-        });
-        if !asks {
-            continue;
-        }
-        let targets: Vec<ast::NameRef> = match (set.name_ref(), set.name_list()) {
-            (Some(name), _) => vec![name],
-            (None, Some(list)) => list.name_refs().collect(),
-            (None, None) => Vec::new(),
-        };
-        found.extend(targets.iter().filter_map(|target| target.text()));
-    }
-    found
-}
-
-/// Whether a row of the events holds a value of the type `ty`: the log holds the value as text,
-/// which a read casts back, so the type is one whose text gives the value again.
-pub(super) fn row_type(ty: &DataType) -> bool {
-    let text = ty.is_numeric()
-        || matches!(
-            ty,
-            DataType::Boolean
-                | DataType::Utf8
-                | DataType::LargeUtf8
-                | DataType::Utf8View
-                | DataType::Date32
-                | DataType::Timestamp(..)
-        );
-    text && can_cast_types(ty, &DataType::Utf8) && can_cast_types(&DataType::Utf8, ty)
 }
 
 /// A name that a statement defines with no declared type, so the statement's value gives it one.
@@ -566,7 +503,6 @@ impl Pass<'_> {
                 let field = match column.part() {
                     Part::Mark => self.mark_field(column, &name, qualifier),
                     Part::Facet => self.facet_field(&name, qualifier),
-                    Part::Variable => self.variable_field(&name, qualifier),
                 };
                 if let Some(field) = field {
                     fields.push(field);
@@ -690,7 +626,7 @@ impl Pass<'_> {
                     .collect();
                 (log(events::MARK_ID).eq(id), fields)
             }
-            StructColumn::Facet | StructColumn::Value => return None,
+            StructColumn::Facet => return None,
             StructColumn::Inverted => {
                 // The place of the mark among the layers of the plot under the pointer, whose
                 // positions are two texts for each layer.
@@ -816,97 +752,6 @@ impl Pass<'_> {
         Some((first.id.clone(), field))
     }
 
-    /// The variables of the script whose `SET`s ask for the rows of their new values, each
-    /// once, with its name as its `DECLARE` writes it and its type.
-    pub(super) fn row_variables(&self) -> Vec<(String, DataType)> {
-        let mut found: Vec<(String, DataType)> = Vec::new();
-        for name in &self.row_variables {
-            let declared =
-                (self.variables.iter()).find(|variable| variable.name.eq_ignore_ascii_case(name));
-            if let Some(variable) = declared {
-                if !found.iter().any(|(known, _)| *known == variable.name) {
-                    found.push((variable.name.clone(), variable.ty.data_type().clone()));
-                }
-            }
-        }
-        found
-    }
-
-    /// The field of the variable that `name` names in `value`, with the name of the variable as
-    /// its `DECLARE` writes it, or `None` with the reason in `missing`. The field holds the
-    /// value of a row that sets the variable, which only the variable of a `SET` that asks for
-    /// its rows has. The `SET` stands above the read or below it, since the type of the field
-    /// is the type of the variable's `DECLARE`.
-    fn variable_field(
-        &mut self,
-        name: &Named,
-        qualifier: &TableReference,
-    ) -> Option<(String, Expr)> {
-        // A body names its variables and its targets by their own names.
-        let wanted = self.instance_bound(&name.id);
-        let declared = (self.variables.iter())
-            .find(|variable| variable.name.eq_ignore_ascii_case(&wanted))
-            .map(|variable| (variable.name.clone(), variable.ty.data_type().clone()));
-        let Some((variable, ty)) = declared else {
-            // The variable of a statement that waits has no type in this round.
-            let waits = &self.waiting_variables;
-            if waits
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(&name.id))
-            {
-                self.waited = true;
-                return None;
-            }
-            let rows: Vec<String> = (self.row_variables.iter())
-                .map(|variable| format!("`{variable}`"))
-                .collect();
-            let held = match rows.as_slice() {
-                [] => "no variable of the script makes rows".to_string(),
-                [only] => format!("the variable of the script that makes rows is {only}"),
-                [rest @ .., last] => format!(
-                    "the variables of the script that make rows are {} and {last}",
-                    rest.join(", ")
-                ),
-            };
-            let message = format!(
-                "No variable has the name `{}`, which this path names in `value`: {held}",
-                name.id
-            );
-            self.missing.push((name.clone(), message));
-            return None;
-        };
-        let asks = (self.row_variables.iter()).any(|known| known.eq_ignore_ascii_case(&variable));
-        if !asks || !row_type(&ty) {
-            let message = match asks {
-                false => format!(
-                    "The variable `{variable}` makes no row of the events, so `value` has no \
-                     field of it: a row is of the variable of a SET with a schedule that asks \
-                     for its rows, as `SET {variable} = ... OPTIONS (every = 1000, events = TRUE)`"
-                ),
-                true => format!(
-                    "A row of the events holds no value of the type {}, the type of \
-                     `{variable}`, so `value` has no field of it",
-                    crate::types::googlesql_name(&ty)
-                ),
-            };
-            self.missing.push((name.clone(), message));
-            return None;
-        }
-        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
-        // A row of another variable holds the text of another type, and a variable can take
-        // NULL, so the name of the row's variable tells the row.
-        let set = log(events::VARIABLE).eq(self.event_variable(variable.clone()));
-        let field = when(set, try_cast(log(events::VALUE_TEXT), ty))
-            .end()
-            .ok()?;
-        // The field of a body's variable has the body's name of it.
-        let field_name = match self.instance {
-            Some(_) => name.id.clone(),
-            None => variable,
-        };
-        Some((field_name, field))
-    }
-
     /// The path of `name` names a part of which the pass holds no record. In a round that is not
     /// strict, the statement waits where a statement of the script writes the `id`: a statement
     /// below this one, or one above it that waits in this round. Otherwise the reason is in
@@ -957,8 +802,6 @@ impl Pass<'_> {
                         )
                         .map(|facet| facet.id.clone())
                         .collect(),
-                    // A variable has its `DECLARE` above every read.
-                    Part::Variable => Vec::new(),
                 };
                 // A mark has its fields in the other columns.
                 let mark = (self.written_ids.iter()).any(|(id, _, kind)| {
@@ -1087,7 +930,6 @@ impl Pass<'_> {
         let (noun, id) = match column.part() {
             Part::Mark => ("mark", "bars"),
             Part::Facet => ("facet", "panels"),
-            Part::Variable => ("variable", "beat"),
         };
         Some(format!(
             ": a read of avenger.events has the column `{0}` in a statement that names a {noun} \
