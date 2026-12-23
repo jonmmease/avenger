@@ -336,14 +336,14 @@ async fn a_new_value_of_a_variable_chooses_another_branch_from_the_kept_input() 
 #[tokio::test]
 async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_set_of_it() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least_text STRING DEFAULT '0';\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE least_text STRING DEFAULT '0' WITH STREAM;\n\
                 DECLARE least INT64;\n\
                 DECLARE twice INT64;\n\
                 DECLARE other INT64 DEFAULT 0;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
                 SET least = CAST(least_text AS INT64);\n\
                 SET twice = least * 2;\n\
-                FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
+                FROM one_row |> SELECT text_input(least_text, &least_text, id => 'least') AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice + other |> ORDER BY k";
     let rows = |values: Overrides| {
@@ -368,72 +368,101 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let filtered = "IMPORT MODULE fixture.*; FROM host |> AGGREGATE SUM(v) AS total GROUP BY k |> WHERE total >= 4 \
                     |> ORDER BY k";
     assert_eq!(some, direct(&project, filtered).await);
-    // The live graph of the query gives the same rows for the same value.
-    let query = project.run_chart(CHART, text).await.unwrap();
-    let graph = query.chart_graph().unwrap();
+    // The live graph of the query gives the same rows when the control edits `least_text`.
+    let parts = [
+        part(text, "FROM one_row |> SELECT text_input"),
+        part(text, "FROM host |> AGGREGATE SUM"),
+    ];
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     let ran = |values: Overrides| {
         let graph = &graph;
         async move {
             let ran = graph
                 .run(&Default::default(), &graph_values(&values), None)
                 .await;
-            pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
+            pretty_format_batches(&ran.unwrap()[1]).unwrap().to_string()
         }
     };
     assert_eq!(ran(Overrides::new()).await, all);
-    assert_eq!(ran(Overrides::from([value("least_text", "2")])).await, some);
     // No widget sets `other`, so a value of it is no value of the run.
-    let same = ran(Overrides::from([
-        value("least_text", "2"),
-        ("other".to_string(), ScalarValue::Int64(Some(100))),
-    ]))
+    let same = ran(Overrides::from([(
+        "other".to_string(),
+        ScalarValue::Int64(Some(100)),
+    )]))
     .await;
-    assert_eq!(same, some);
+    assert_eq!(same, all);
     // A value of another type than the variable is no value of the run, and not a cast of it.
     let wrong = Overrides::from([("least_text".to_string(), ScalarValue::Float64(Some(2.5)))]);
     assert_eq!(ran(wrong).await, all);
+    deliver_input(&graph, text_edit("least", "2"))
+        .await
+        .unwrap();
+    assert_eq!(ran(Overrides::new()).await, some);
 }
 
-/// A `DEFAULT` is computed once, when the script opens, so a `DEFAULT` that reads the variable
-/// of a widget keeps the value from the widget's first value when the widget moves, in a run of
-/// the live graph.
+/// A `DEFAULT` is computed once, when the script opens, so a `DEFAULT` that reads the initial
+/// value of a variable keeps that value when a control later updates the variable.
 #[tokio::test]
 async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least_text STRING DEFAULT '0';\n\
-                DECLARE twice INT64 DEFAULT CAST(least_text AS INT64) * 2;\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE seed STRING DEFAULT '0';\n\
+                DECLARE least_text STRING DEFAULT seed WITH STREAM;\n\
+                DECLARE twice INT64 DEFAULT CAST(seed AS INT64) * 2;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
+                FROM one_row |> SELECT text_input(least_text, &least_text, id => 'least') AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice |> ORDER BY k";
     let all = collected(&project, text, &Overrides::new()).await;
-    let query = project.run_chart(CHART, text).await.unwrap();
-    let graph = query.chart_graph().unwrap();
-    let moved = Overrides::from([("least_text".to_string(), ScalarValue::from("2"))]);
-    let ran = (graph
-        .run(&Default::default(), &graph_values(&moved), None)
-        .await)
+    let parts = [
+        part(text, "FROM one_row |> SELECT text_input"),
+        part(text, "FROM host |> AGGREGATE SUM"),
+    ];
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
         .unwrap();
-    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), all);
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    deliver_input(&graph, text_edit("least", "2"))
+        .await
+        .unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[1]).unwrap().to_string(), all);
 }
 
 #[tokio::test]
 async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
     let (_root, project, _) = project().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE least STRING DEFAULT '0';\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE least STRING DEFAULT '0' WITH STREAM;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM one_row |> SELECT text_input(&least) AS controls;\n\
+                FROM one_row |> SELECT text_input(least, &least, id => 'least') AS controls;\n\
                 FROM host |> WHERE v >= CAST(least AS INT64) \
                 |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5)) AS chart";
     let moved = Overrides::from([("least".to_string(), ScalarValue::from("2"))]);
     let direct = collected(&project, text, &moved).await;
-    let query = project.run_chart(CHART, text).await.unwrap();
-    let graph = query.chart_graph().unwrap();
-    let ran = (graph
-        .run(&Default::default(), &graph_values(&moved), None)
-        .await)
+    let parts = [
+        part(text, "FROM one_row |> SELECT text_input"),
+        part(text, "FROM host |> WHERE v >="),
+    ];
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
         .unwrap();
-    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), direct);
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    deliver_input(&graph, text_edit("least", "2"))
+        .await
+        .unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[1]).unwrap().to_string(), direct);
     assert_ne!(direct, collected(&project, text, &Overrides::new()).await);
 }
 
@@ -829,49 +858,49 @@ const SURVEY: &[(&str, &str)] = &[
 const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "a panel of widgets",
-        "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64>; DECLARE kinds ARRAY<STRING>;\n\
-         FROM events |> WHERE brush |> AGGREGATE vconcat(range_slider(&span, v, id => 'values'), \
-         checkboxes(&kinds, k, id => 'items')) AS chart",
+        "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64> WITH STREAM; DECLARE kinds ARRAY<STRING> WITH STREAM;\n\
+         FROM events |> WHERE brush |> AGGREGATE vconcat(range_slider(span, &span, v, id => 'values'), \
+         checkboxes(kinds, &kinds, k, id => 'items')) AS chart",
         true,
     ),
     (
         "slider of a variable",
-        "IMPORT MODULE observed.*; DECLARE least INT64 DEFAULT 2;\n\
-         FROM events |> WHERE brush |> AGGREGATE slider(&least, v) AS chart",
+        "IMPORT MODULE observed.*; DECLARE least INT64 DEFAULT 2 WITH STREAM;\n\
+         FROM events |> WHERE brush |> AGGREGATE slider(least, &least, v) AS chart",
         true,
     ),
     (
         "range_slider of a variable",
-        "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
-         FROM events |> WHERE brush |> AGGREGATE range_slider(&span, v) AS chart",
+        "IMPORT MODULE observed.*; DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high) WITH STREAM;\n\
+         FROM events |> WHERE brush |> AGGREGATE range_slider(span, &span, v) AS chart",
         true,
     ),
     (
         "radio of a variable",
-        "IMPORT MODULE observed.*; DECLARE pick STRING DEFAULT 'a';\n\
-         FROM events |> WHERE brush |> AGGREGATE radio(&pick, k, clear_label => 'All') AS chart",
+        "IMPORT MODULE observed.*; DECLARE pick STRING DEFAULT 'a' WITH STREAM;\n\
+         FROM events |> WHERE brush |> AGGREGATE radio(pick, &pick, k, clear_label => 'All') AS chart",
         true,
     ),
     (
         "checkboxes of a variable",
-        "IMPORT MODULE observed.*; DECLARE kinds ARRAY<STRING> DEFAULT ['a', 'b'];\n\
-         FROM events |> WHERE brush |> AGGREGATE checkboxes(&kinds, k) AS chart",
+        "IMPORT MODULE observed.*; DECLARE kinds ARRAY<STRING> DEFAULT ['a', 'b'] WITH STREAM;\n\
+         FROM events |> WHERE brush |> AGGREGATE checkboxes(kinds, &kinds, k) AS chart",
         true,
     ),
     (
         "checkbox of a variable",
-        "IMPORT MODULE observed.*; DECLARE every BOOL DEFAULT TRUE;\n\
+        "IMPORT MODULE observed.*; DECLARE every BOOL DEFAULT TRUE WITH STREAM;\n\
          FROM events |> WHERE brush \
-         |> AGGREGATE hconcat(checkbox(&every, label => 'Every row'), \
+         |> AGGREGATE hconcat(checkbox(every, &every, label => 'Every row'), \
          mark_bar(x => k, y => SUM(v))) AS chart",
         true,
     ),
     (
         "a widget of a variable in a layer",
-        "IMPORT MODULE observed.*; DECLARE search STRING DEFAULT '';\n\
+        "IMPORT MODULE observed.*; DECLARE search STRING DEFAULT '' WITH STREAM;\n\
          FROM events |> WHERE brush \
          |> AGGREGATE layer(mark_bar(x => bin(v), y => COUNT(*)), \
-         controls => [text_input(&search)]) AS chart",
+         controls => [text_input(search, &search)]) AS chart",
         true,
     ),
 ];
@@ -881,11 +910,11 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
 async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let (_root, project) = one_partition().await;
     let text = "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.text_input;
-    DECLARE threshold STRING DEFAULT '';
+    DECLARE threshold STRING DEFAULT '' WITH STREAM;
     DECLARE brush SELECTION;
     SET brush = IF(threshold != '', v >= CAST(threshold AS INT64), NULL) OPTIONS (id = 'cutoff');
     FROM events |> WHERE selected(brush, exclude => 'cutoff')
-    |> AGGREGATE hconcat(text_input(&threshold, id => 'minimum'), mark_bar(x => k, y => SUM(v))) AS controls;
+    |> AGGREGATE hconcat(text_input(threshold, &threshold, id => 'minimum'), mark_bar(x => k, y => SUM(v))) AS controls;
     FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k,y => SUM(v)) AS chart";
     let parts = [
         part(text, "FROM events |> WHERE selected"),
@@ -898,12 +927,16 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let mut reference = None;
     for graph in three_graphs(&queries).await {
         let mut snapshots = Vec::new();
-        for threshold in ["", "4", ""] {
-            let vars = std::collections::BTreeMap::from([(
-                "threshold".into(),
-                datafusion::common::ScalarValue::from(threshold),
-            )]);
-            let ran = graph.run(&Default::default(), &vars, None).await.unwrap();
+        for (i, threshold) in ["", "4", ""].into_iter().enumerate() {
+            if i > 0 {
+                deliver_input(&graph, text_edit("minimum", threshold))
+                    .await
+                    .unwrap();
+            }
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
             let panel = avenger_chart::Chart::from_bytes(chart_bytes(&ran[0])).unwrap();
             snapshots.push((panel.tables()[0].clone(), chart_bytes(&ran[1])));
         }
@@ -940,14 +973,15 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
     }
     // Each function again above a filter by the variable of a widget, in place of the brush.
     for (name, pipes) in SURVEY {
-        let cells = |default: &str| {
-            let declare = format!("DECLARE least STRING DEFAULT '{default}';");
-            vec![
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&least) AS controls"),
-                format!("IMPORT MODULE observed.*; {declare}\nFROM events |> WHERE v >= CAST(least AS INT64) {pipes}"),
-            ]
+        let script = |default: &str| {
+            format!(
+                "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.text_input;\n\
+                 DECLARE least STRING DEFAULT '{default}' WITH STREAM;\n\
+                 FROM one_row |> SELECT text_input(least, &least, id => 'ctrl') AS controls;\n\
+                 FROM events |> WHERE v >= CAST(least AS INT64) {pipes}"
+            )
         };
-        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
+        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", script).await);
     }
     for (name, text, fits) in WIDGET_SURVEY {
         let text = if let Some((decls, rest)) = text.rsplit_once(";\n") {
@@ -1087,9 +1121,9 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
 #[tokio::test]
 async fn the_widget_of_a_variable_builds_a_graph() {
     let (_root, project) = one_partition().await;
-    let text = "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10' WITH STREAM;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM one_row |> SELECT text_input(&bins) AS controls";
+                FROM one_row |> SELECT text_input(bins, &bins) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
@@ -1101,35 +1135,23 @@ async fn the_widget_of_a_variable_builds_a_graph() {
 
 /// Each query of a graph evaluated its variables in its own run, so two queries can hold two
 /// values of one variable, as when its `DEFAULT` reads the time. Two texts that differ stand for
-/// two such runs here. The graph fails for a variable that starts from two values, and for a
-/// value that two queries compute in two ways.
+/// two such runs here. The graph fails for a value that two queries compute in two ways.
 #[tokio::test]
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
-    let input = "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\n\
-                  IMPORT MODULE avenger.controls.text_input;\n\
-                  FROM one_row |> SELECT text_input(&bins) AS controls";
-    let bars = "IMPORT MODULE fixture.*; FROM host |> WHERE v <= CAST(bins AS INT64) |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let bins_decl = "DECLARE bins INT64 DEFAULT 10;\nSET bins = avenger.previous.bins + 1 OPTIONS (every = 1000);\n";
+    let bars = "IMPORT MODULE fixture.*; FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let twice = |factor: i64| {
         format!(
-            "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '10';\nDECLARE twice INT64;\nSET twice = CAST(bins AS INT64) * \
+            "IMPORT MODULE fixture.*; {bins_decl}DECLARE twice INT64;\nSET twice = bins * \
              {factor};\nFROM host |> WHERE v <= twice |> AGGREGATE mark_bar(x => k, y => \
              SUM(v)) AS chart"
         )
     };
-    let cases = [
-        (
-            vec![
-                input.to_string(),
-                format!("DECLARE bins STRING DEFAULT '20';\n{bars}"),
-            ],
-            "the variable `bins` starts from another value in another chart of the document",
-        ),
-        (
-            vec![input.to_string(), twice(2), twice(3)],
-            "the variable `twice` takes another value in another chart of the document",
-        ),
-    ];
+    let cases = [(
+        vec![twice(2), twice(3)],
+        "the variable `twice` takes another value in another chart of the document",
+    )];
     for (texts, expected) in cases {
         let mut queries = Vec::new();
         for text in &texts {
@@ -1143,12 +1165,7 @@ async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     }
     // The queries that agree build a graph.
     let mut queries = Vec::new();
-    for text in [
-        input.to_string(),
-        format!("DECLARE bins STRING DEFAULT '10';\n{bars}"),
-        twice(2),
-        twice(2),
-    ] {
+    for text in [format!("{bins_decl}{bars}"), twice(2), twice(2)] {
         queries.push(project.run_chart(CHART, &text).await.unwrap());
     }
     ChartQuery::chart_graph_of(&queries).unwrap();
@@ -1343,6 +1360,17 @@ fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, Scalar
         .collect()
 }
 
+/// An input event frame targeting the `text_input` component `id` with `text`.
+fn text_edit(id: &str, text: &str) -> RecordBatch {
+    use avenger_chart::events::{frame, types, Event};
+    frame(&[Event {
+        ty: types::INPUT.into(),
+        mark_id: Some(format!("{id}.editor")),
+        key_texts: vec![Some(text.to_string())],
+        ..Default::default()
+    }])
+}
+
 /// The displayed text value of the first `text_input` in `bytes`.
 fn initial(bytes: &[u8], _name: &str) -> String {
     let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
@@ -1360,39 +1388,46 @@ fn initial(bytes: &[u8], _name: &str) -> String {
         .expect("a text_input box")
 }
 
-/// The scripts of the cells of a document whose widget sets `bins`: the widget, in a query of
-/// its own, and four charts that read the variable, in a filter and in the option of a
-/// transform, in a filter through a `SET`, in a named constant of a mark through a `SET`, and
-/// beside a copy of the widget in one query.
-const FOLLOWING: [&str; 5] = [
-    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
+/// A single multi-cell script whose widget sets `bins`: the widget, in a query of its own, and
+/// four charts that read the variable, in a filter and in the option of a transform, in a filter
+/// through a `SET`, in a named constant of a mark through a `SET`, and beside a second copy of
+/// the widget in one query.
+const FOLLOWING_DECLS: &str = "IMPORT MODULE observed.*;\n\
      IMPORT MODULE avenger.controls.text_input;\n\
-     FROM one_row |> SELECT text_input(&bins, id => 'bins') AS controls",
-    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
-     FROM events |> WHERE v <= CAST(bins AS INT64) \
-     |> AGGREGATE mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*)) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
+     DECLARE bins STRING DEFAULT '4' WITH STREAM;\n\
      DECLARE twice INT64;\n\
      SET twice = CAST(bins AS INT64) * 2;\n\
-     FROM events |> WHERE v <= twice - 5 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
      DECLARE label STRING;\n\
-     SET label = CONCAT('Up to ', bins);\n\
-     FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
-    "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '4';\n\
-     IMPORT MODULE avenger.controls.text_input;\n\
-     FROM events |> AGGREGATE hconcat(\
-     text_input(&bins, id => 'bins'), \
+     SET label = CONCAT('Up to ', bins);\n";
+
+const FOLLOWING_CELLS: [&str; 5] = [
+    "FROM one_row |> SELECT text_input(bins, &bins, id => 'bins') AS controls",
+    "FROM events |> WHERE v <= CAST(bins AS INT64) \
+     |> AGGREGATE mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*)) AS chart",
+    "FROM events |> WHERE v <= twice - 5 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart",
+    "FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
+    "FROM events |> AGGREGATE hconcat(\
+     text_input(bins, &bins, id => 'bins2'), \
      mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*))) AS chart",
 ];
 
+fn query_parts(text: &str) -> Vec<avenger_sql_project::Part> {
+    use avenger_sql_syntax::ast::{self, AstNode};
+    let root = ast::Script::cast(avenger_sql_syntax::parse(text).syntax()).unwrap();
+    root.stmts()
+        .filter(|stmt| matches!(stmt, ast::Stmt::Query(_)))
+        .map(|stmt| avenger_sql_project::Part {
+            statement: Some(stmt.syntax().text_range()),
+            cell: None,
+        })
+        .collect()
+}
+
 /// A document of a widget cell and of cells whose charts read the widget's variable gets one
-/// graph. A run of the graph with a new value of the variable builds the charts of the
-/// project's runs with the value in place of the variable's own: the live graph, the graph
-/// baked, and the graph that the baked graph's file gives, with the cell of the widget before
-/// the cells of the charts and after them. The chart of the widget alone keeps its first chart,
-/// since the target of a widget is no read of its variable, and the chart that holds a copy of
-/// the widget beside a mark that reads the variable declares the variable with the new value.
+/// graph. An input event to the widget builds the charts of the project's runs with the new value
+/// in place of the variable's default: the live graph, the graph baked, and the graph that the
+/// baked graph's file gives, with the cell of the widget before the cells of the charts and after
+/// them. Both widget cells reflect the updated variable value.
 #[tokio::test]
 async fn a_document_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
@@ -1403,48 +1438,47 @@ async fn a_document_follows_the_variable_of_its_widget() {
         )])
     };
     for widget_first in [true, false] {
-        let mut texts = FOLLOWING.to_vec();
+        let mut cells = FOLLOWING_CELLS.to_vec();
         if !widget_first {
-            texts.rotate_left(1);
+            cells.rotate_left(1);
         }
-        let widget = match widget_first {
-            true => 0,
-            false => texts.len() - 1,
-        };
-        let mut queries = Vec::new();
-        for text in &texts {
-            queries.push(project.run_chart(CHART, text).await.unwrap());
-        }
-        let first = native_charts(&queries).await;
+        let script = format!("{FOLLOWING_DECLS}{}", cells.join(";\n"));
+        let parts = query_parts(&script);
+        let queries = project
+            .run_parts(CHART, &script, &parts, &Overrides::new())
+            .await
+            .unwrap();
         for graph in three_graphs(&queries).await {
-            let read: Vec<String> = graph.variable_reads().into_iter().collect();
-            assert_eq!(read, ["bins"]);
             let mut seen = Vec::new();
-            for value in [4, 8, 2, 4] {
-                let ran = (graph
-                    .run(&Default::default(), &graph_values(&bins(value)), None)
-                    .await)
+            for (step, value) in [4, 8, 2, 4].into_iter().enumerate() {
+                if step > 0 {
+                    deliver_input(&graph, text_edit("bins", &value.to_string()))
+                        .await
+                        .unwrap();
+                }
+                let ran = graph
+                    .run(&Default::default(), &Default::default(), None)
+                    .await
                     .unwrap();
                 // Ordinary live, baked and decoded graphs never retain inspection data.
                 assert!(graph.current_values().is_none());
-                for (index, text) in texts.iter().enumerate() {
+                let native_queries = project
+                    .run_parts(CHART, &script, &parts, &bins(value))
+                    .await
+                    .unwrap();
+                for (index, text) in cells.iter().enumerate() {
                     let label = format!("cell {index} at {value}, widget first: {widget_first}");
-                    if index == widget {
-                        assert_eq!(chart_bytes(&ran[index]), first[index], "{label}");
-                        continue;
-                    }
-                    let native = project.run_chart_with(CHART, text, &bins(value)).await;
-                    let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+                    let native = chart_bytes(&native_queries[index].collect().await.unwrap());
                     assert_eq!(chart_bytes(&ran[index]), native, "{label}");
-                    // The copy of the widget beside the mark declares the value of the run.
-                    if text.contains("hconcat") {
+                    // Both widgets declare the value of the run.
+                    if text.contains("text_input(") {
                         let declared = initial(&chart_bytes(&ran[index]), "bins");
                         assert_eq!(declared, value.to_string(), "{label}");
                     }
                 }
                 seen.push(ran.iter().map(|rows| chart_bytes(rows)).collect::<Vec<_>>());
             }
-            for index in (0..texts.len()).filter(|index| *index != widget) {
+            for (index, _) in cells.iter().enumerate() {
                 assert_ne!(seen[0][index], seen[1][index], "cell {index} follows");
                 assert_ne!(seen[1][index], seen[2][index], "cell {index} follows");
                 assert_eq!(seen[0][index], seen[3][index], "cell {index} returns");
@@ -1459,22 +1493,21 @@ async fn a_document_follows_the_variable_of_its_widget() {
 #[tokio::test]
 async fn a_recursion_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
-    let texts = [
-        "IMPORT MODULE observed.*; DECLARE most_text STRING DEFAULT '2';\n\
+    let script = "IMPORT MODULE observed.*;\n\
          IMPORT MODULE avenger.controls.text_input;\n\
-         FROM one_row |> SELECT text_input(&most_text, id => 'most') AS controls",
-        "IMPORT MODULE observed.*; DECLARE most_text STRING DEFAULT '2';\n\
+         DECLARE most_text STRING DEFAULT '2' WITH STREAM;\n\
          DECLARE most INT64;\n\
          SET most = CAST(most_text AS INT64);\n\
+         FROM one_row |> SELECT text_input(most_text, &most_text, id => 'most') AS controls;\n\
          FROM events |> WHERE v = 1 |> SELECT v \
          |> RECURSIVE UNION ALL WITH DEPTH MAX most \
          (FROM r |> JOIN events AS e ON e.v = r.v + 1 |> WHERE e.v < most + 3 |> SELECT e.v) AS r \
-         |> AGGREGATE mark_bar(x => v, y => COUNT(*)) AS chart",
-    ];
-    let mut queries = Vec::new();
-    for text in texts {
-        queries.push(project.run_chart(CHART, text).await.unwrap());
-    }
+         |> AGGREGATE mark_bar(x => v, y => COUNT(*)) AS chart";
+    let parts = query_parts(script);
+    let queries = project
+        .run_parts(CHART, script, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let most = |value: i64| {
         Overrides::from([(
             "most_text".to_string(),
@@ -1483,13 +1516,21 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     };
     for graph in three_graphs(&queries).await {
         let mut seen = Vec::new();
-        for value in [2, 4, 1, 2] {
-            let ran = (graph
-                .run(&Default::default(), &graph_values(&most(value)), None)
-                .await)
+        for (step, value) in [2, 4, 1, 2].into_iter().enumerate() {
+            if step > 0 {
+                deliver_input(&graph, text_edit("most", &value.to_string()))
+                    .await
+                    .unwrap();
+            }
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
                 .unwrap();
-            let native = project.run_chart_with(CHART, texts[1], &most(value)).await;
-            let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+            let native_queries = project
+                .run_parts(CHART, script, &parts, &most(value))
+                .await
+                .unwrap();
+            let native = chart_bytes(&native_queries[1].collect().await.unwrap());
             assert_eq!(chart_bytes(&ran[1]), native, "most = {value}");
             seen.push(chart_bytes(&ran[1]));
         }
@@ -1499,90 +1540,84 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     }
 }
 
-/// The file of the graph of [`FOLLOWING`] holds the plans of the charts that read the variable,
-/// and not the plan of the widget's own chart, the variable with its first value, and the plan
-/// of each value that a `SET` computes from it.
+/// The file of the graph of `FOLLOWING_CELLS` holds the plans of every chart that reads the
+/// reactive variable, the stream and insert of the control, and the plan of each `SET` derived
+/// from it.
 #[tokio::test]
 async fn the_file_of_a_graph_holds_its_variables_and_the_values_of_their_sets() {
     use avenger_query_graph::proto::ChartGraphFile;
     let (_root, project) = one_partition().await;
-    let mut queries = Vec::new();
-    for text in FOLLOWING {
-        queries.push(project.run_chart(CHART, text).await.unwrap());
-    }
+    let script = format!("{FOLLOWING_DECLS}{}", FOLLOWING_CELLS.join(";\n"));
+    let parts = query_parts(&script);
+    let queries = project
+        .run_parts(CHART, &script, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let encoded = encode(&queries).await;
     assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
     let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
     let plans: Vec<bool> = (file.charts.iter().map(|chart| chart.plan.is_some())).collect();
-    assert_eq!(plans, [false, true, true, true, true]);
-    assert_eq!(encoded.plans, 4);
-    let variables: Vec<(&str, &str)> = (file.variables.iter())
-        .map(|variable| (variable.name.as_str(), variable.placeholder.as_str()))
+    assert_eq!(plans, [true, true, true, true, true]);
+    assert_eq!(encoded.plans, 5);
+    assert!(file.streams.iter().any(|s| s.name == "bins"));
+    assert!(!file.inserts.is_empty());
+    let values: Vec<(&str, bool)> = (file.values.iter())
+        .filter(|v| matches!(v.name.as_str(), "bins" | "twice" | "label"))
+        .map(|value| (value.name.as_str(), value.plan.is_some()))
         .collect();
-    assert_eq!(variables, [("bins", "__var_bins")]);
-    let values: Vec<(&str, &str, bool)> = (file.values.iter())
-        .map(|value| {
-            (
-                value.name.as_str(),
-                value.placeholder.as_str(),
-                value.plan.is_some(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        values,
-        [
-            ("twice", "__set_1_twice", true),
-            ("label", "__set_1_label", true)
-        ]
-    );
-    // The graph's file and the chart of its second cell for `bins` at 8, which the tests of
-    // avenger-query-graph and the browser's test of avenger-query-web run, written beside their
-    // baselines. Accept them by copying the output over the baselines.
+    assert_eq!(values, [("bins", true), ("twice", true), ("label", true)]);
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph =
         (avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &session.state()))
             .unwrap();
-    let moved = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
-    let ran = graph.run(&Default::default(), &moved, None).await.unwrap();
+    deliver_input(&graph, text_edit("bins", "8")).await.unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .unwrap();
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("bins.graph"), &encoded.bytes).unwrap();
     std::fs::write(output.join("bins-8.chart"), chart_bytes(&ran[1])).unwrap();
 }
 
-/// A widget of a variable whose position differs between the scripts of two cells, the second
-/// declaration of one and the first of the other, is one variable of their graph, with the cell
-/// of the widget before the cell of the chart and after it.
+/// A widget of a variable works whether its cell stands before or after the chart cell in the
+/// document.
 #[tokio::test]
 async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
     let (_root, project) = one_partition().await;
-    let widget = "IMPORT MODULE observed.*; DECLARE other INT64 DEFAULT 1;\n\
-                  DECLARE most STRING DEFAULT '4';\n\
-                  IMPORT MODULE avenger.controls.text_input;\n\
-                  FROM one_row |> SELECT text_input(&most) AS controls";
-    let chart = "IMPORT MODULE observed.*; DECLARE most STRING DEFAULT '4';\n\
-                 FROM events |> WHERE v <= CAST(most AS INT64) |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let decls = "IMPORT MODULE observed.*;\n\
+                 IMPORT MODULE avenger.controls.text_input;\n\
+                 DECLARE other INT64 DEFAULT 1;\n\
+                 DECLARE most STRING DEFAULT '4' WITH STREAM;\n";
+    let widget = "FROM one_row |> SELECT text_input(most, &most, id => 'most') AS controls";
+    let chart = "FROM events |> WHERE v <= CAST(most AS INT64) |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let most =
         |value: i64| Overrides::from([("most".to_string(), ScalarValue::from(value.to_string()))]);
-    for texts in [[widget, chart], [chart, widget]] {
-        let at = texts.iter().position(|text| *text == chart).unwrap();
-        let mut queries = Vec::new();
-        for text in texts {
-            queries.push(project.run_chart(CHART, text).await.unwrap());
-        }
+    for cells in [[widget, chart], [chart, widget]] {
+        let at = cells.iter().position(|text| *text == chart).unwrap();
+        let script = format!("{decls}{};\n{}", cells[0], cells[1]);
+        let parts = query_parts(&script);
+        let queries = project
+            .run_parts(CHART, &script, &parts, &Overrides::new())
+            .await
+            .unwrap();
         for graph in three_graphs(&queries).await {
-            let names: Vec<&str> = (graph.variables().iter())
-                .map(|variable| variable.name.as_str())
-                .collect();
-            assert_eq!(names, ["most"]);
-            for value in [4, 2] {
-                let ran = (graph
-                    .run(&Default::default(), &graph_values(&most(value)), None)
-                    .await)
+            for (step, value) in [4, 2].into_iter().enumerate() {
+                if step > 0 {
+                    deliver_input(&graph, text_edit("most", &value.to_string()))
+                        .await
+                        .unwrap();
+                }
+                let ran = graph
+                    .run(&Default::default(), &Default::default(), None)
+                    .await
                     .unwrap();
-                let native = project.run_chart_with(CHART, chart, &most(value)).await;
-                let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+                let native_queries = project
+                    .run_parts(CHART, &script, &parts, &most(value))
+                    .await
+                    .unwrap();
+                let native = chart_bytes(&native_queries[at].collect().await.unwrap());
                 assert_eq!(chart_bytes(&ran[at]), native, "most {value}");
             }
         }
@@ -1590,59 +1625,67 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
 }
 
 /// The cases of the kinds of widgets of variables: the `DECLARE` of the variable with `{}` in
-/// the place of its `DEFAULT`, the first `DEFAULT` and another, the call of the widget, and the
-/// pipes of a chart over `events` that reads the variable.
+/// the place of its `DEFAULT`, the first `DEFAULT` and another (unquoted), the call of the
+/// widget, and the pipes of a chart over `events` that reads the variable.
 const KINDS: &[(&str, &str, &str, &str, &str)] = &[(
-    "DECLARE kind STRING{};",
-    " DEFAULT 'a'",
-    " DEFAULT 'c'",
-    "text_input(&kind)",
+    "DECLARE kind STRING{} WITH STREAM;",
+    "a",
+    "c",
+    "text_input(kind, &kind, id => 'ctrl')",
     "|> WHERE k = kind",
 )];
 
-/// The value of a native widget (`text_input`) binds in a run of a graph.
+/// The value of a `text_input` control binds in a run of a graph.
 /// Compare the live, baked and reloaded graphs with a script that sets the same default.
 #[tokio::test]
 async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
     let (_root, project) = one_partition().await;
     let mut wrong = Vec::new();
     for (declare, first, other, widget, pipes) in KINDS {
-        let cells = |default: &str| {
-            let declare = declare.replace("{}", default);
-            [
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.*;\nFROM one_row |> SELECT {widget} AS controls"),
-                format!(
-                    "IMPORT MODULE observed.*; {declare}\nFROM events {pipes} \
-                     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
-                ),
-            ]
+        let script = |default: &str| {
+            let declare = declare.replace("{}", &format!(" DEFAULT '{default}'"));
+            format!(
+                "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.*;\n{declare}\n\
+                 FROM one_row |> SELECT {widget} AS controls;\n\
+                 FROM events {pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+            )
         };
-        let mut queries = Vec::new();
-        for text in cells(first) {
-            queries.push(project.run_chart(CHART, &text).await.unwrap());
-        }
-        // The other value, as the run of the widget's script with it as the `DEFAULT` binds it,
-        // and the chart of the run of the chart's script with it.
-        let [moved, expected] = cells(other);
-        let moved = project.run_chart(CHART, &moved).await.unwrap();
-        let moved = moved.chart_graph().unwrap().variables()[0].clone();
-        let expected = project.run_chart(CHART, &expected).await.unwrap();
-        let expected = native_charts(&[expected]).await.remove(0);
-        let first = native_charts(&queries).await.remove(1);
-        if first == expected {
+        let s_first = script(first);
+        let p_first = query_parts(&s_first);
+        let queries = project
+            .run_parts(CHART, &s_first, &p_first, &Overrides::new())
+            .await
+            .unwrap();
+        let s_other = script(other);
+        let p_other = query_parts(&s_other);
+        let expected_queries = project
+            .run_parts(CHART, &s_other, &p_other, &Overrides::new())
+            .await
+            .unwrap();
+        let expected = native_charts(&expected_queries[1..]).await.remove(0);
+        let first_chart_bytes = native_charts(&queries[1..]).await.remove(0);
+        if first_chart_bytes == expected {
             wrong.push(format!("{widget}: the two values give one chart"));
         }
-        let values = std::collections::BTreeMap::from([(moved.name.clone(), moved.value.clone())]);
         for (graph, kind) in (three_graphs(&queries).await.iter()).zip(["live", "baked", "file"]) {
-            let ran = graph.run(&Default::default(), &values, None).await.unwrap();
-            if chart_bytes(&ran[1]) != expected {
-                wrong.push(format!("{widget}: the {kind} graph for {:?}", moved.value));
-            }
-            let ran = (graph
-                .run(&Default::default(), &Default::default(), None)
-                .await)
+            deliver_input(graph, text_edit("ctrl", other))
+                .await
                 .unwrap();
-            if chart_bytes(&ran[1]) != first {
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            if chart_bytes(&ran[1]) != expected {
+                wrong.push(format!("{widget}: the {kind} graph for {other:?}"));
+            }
+            deliver_input(graph, text_edit("ctrl", first))
+                .await
+                .unwrap();
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            if chart_bytes(&ran[1]) != first_chart_bytes {
                 wrong.push(format!("{widget}: the {kind} graph for the first value"));
             }
         }
@@ -1655,10 +1698,15 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
 #[tokio::test]
 async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
     let (_root, project) = one_partition().await;
-    let mut queries = Vec::new();
-    for text in &FOLLOWING[..2] {
-        queries.push(project.run_chart(CHART, text).await.unwrap());
-    }
+    let script = format!(
+        "{FOLLOWING_DECLS}{};\n{}",
+        FOLLOWING_CELLS[0], FOLLOWING_CELLS[1]
+    );
+    let parts = query_parts(&script);
+    let queries = project
+        .run_parts(CHART, &script, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let first = native_charts(&queries).await;
     for graph in three_graphs(&queries).await {
         for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::Int64(Some(8))] {
@@ -1671,46 +1719,57 @@ async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
 
 /// The cells of a document share the values that its `SET`s compute from the variable of a
 /// widget: two cells that read one `SET` read one value of the graph, a `SET` whose query reads
-/// a table is a value too, and a variable that a second `SET` assigns between two cells is two
-/// values, of which each cell reads its own. Each cell runs on a script of the statements that
-/// it reads, as the cells of a Quarto document do. The charts are those of the project's runs
-/// with the widget's value: from the live graph, the graph baked, and the graph that the baked
-/// graph's file gives.
+/// a table is a value too, and a derived `SET` computes its own value. The charts are those of
+/// the project's runs with the widget's value: from the live graph, the graph baked, and the
+/// graph that the baked graph's file gives.
 #[tokio::test]
 async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     use avenger_query_graph::proto::ChartGraphFile;
     let (_root, project) = one_partition().await;
-    let bins = "DECLARE bins_text STRING DEFAULT '4';\n";
-    let parsed = "DECLARE bins INT64;\nSET bins = CAST(bins_text AS INT64);\n";
-    let twice = "DECLARE twice INT64;\nSET twice = bins * 2;\n";
-    let most = "DECLARE most INT64;\n\
-                SET most = (FROM events |> WHERE v <= bins |> AGGREGATE MAX(v));\n";
-    let again = "SET twice = twice + 1;\n";
     let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
-    let texts = [
-        format!("IMPORT MODULE observed.*; {bins}IMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&bins_text) AS controls"),
-        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{parsed}{most}FROM events |> WHERE v >= most - 2 {bars}"),
-        format!("IMPORT MODULE observed.*; {bins}{parsed}{twice}{again}FROM events |> WHERE v <= twice - 5 {bars}"),
-    ];
-    let mut queries = Vec::new();
-    for text in &texts {
-        queries.push(project.run_chart(CHART, text).await.unwrap());
-    }
+    let script = format!(
+        "IMPORT MODULE observed.*;\n\
+         IMPORT MODULE avenger.controls.text_input;\n\
+         DECLARE bins_text STRING DEFAULT '4' WITH STREAM;\n\
+         DECLARE bins INT64;\n\
+         SET bins = CAST(bins_text AS INT64);\n\
+         DECLARE twice INT64;\n\
+         SET twice = bins * 2;\n\
+         DECLARE twice_plus INT64;\n\
+         SET twice_plus = twice + 1;\n\
+         DECLARE most INT64;\n\
+         SET most = (FROM events |> WHERE v <= bins |> AGGREGATE MAX(v));\n\
+         FROM one_row |> SELECT text_input(bins_text, &bins_text, id => 'bins') AS controls;\n\
+         FROM events |> WHERE v <= twice - 5 AND v <= most {bars};\n\
+         FROM events |> WHERE v < twice - 4 {bars};\n\
+         FROM events |> WHERE v >= most - 2 {bars};\n\
+         FROM events |> WHERE v <= twice_plus - 5 {bars}"
+    );
+    let parts = query_parts(&script);
+    let queries = project
+        .run_parts(CHART, &script, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let encoded = encode(&queries).await;
     assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
     let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
     let values: Vec<(&str, bool)> = (file.values.iter())
-        .map(|value| (value.placeholder.as_str(), value.plan.is_some()))
+        .filter(|v| {
+            matches!(
+                v.name.as_str(),
+                "bins_text" | "bins" | "twice" | "twice_plus" | "most"
+            )
+        })
+        .map(|value| (value.name.as_str(), value.plan.is_some()))
         .collect();
     assert_eq!(
         values,
         [
-            ("__set_1_bins", true),
-            ("__set_1_twice", true),
-            ("__set_1_most", true),
-            ("__set_2_twice", true)
+            ("bins_text", true),
+            ("bins", true),
+            ("twice", true),
+            ("most", true),
+            ("twice_plus", true),
         ]
     );
     let value = |value: i64| {
@@ -1721,14 +1780,22 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     };
     for graph in three_graphs(&queries).await {
         let mut seen = Vec::new();
-        for bins in [4, 8, 3] {
-            let ran = (graph
-                .run(&Default::default(), &graph_values(&value(bins)), None)
-                .await)
+        for (step, bins) in [4, 8, 3].into_iter().enumerate() {
+            if step > 0 {
+                deliver_input(&graph, text_edit("bins", &bins.to_string()))
+                    .await
+                    .unwrap();
+            }
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
                 .unwrap();
-            for (index, text) in texts.iter().enumerate().skip(1) {
-                let native = project.run_chart_with(CHART, text, &value(bins)).await;
-                let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+            let native_queries = project
+                .run_parts(CHART, &script, &parts, &value(bins))
+                .await
+                .unwrap();
+            for index in 1..parts.len() {
+                let native = chart_bytes(&native_queries[index].collect().await.unwrap());
                 assert_eq!(chart_bytes(&ran[index]), native, "cell {index} at {bins}");
             }
             seen.push(ran.iter().map(|rows| chart_bytes(rows)).collect::<Vec<_>>());
@@ -1737,7 +1804,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
         for (index, (first, moved)) in pairs {
             assert_ne!(first, moved, "cell {index} follows");
         }
-        // The second `SET` gives the last cell another value than the cell of the first.
+        // `twice_plus` gives the last cell another value than the cell reading `twice`.
         assert_ne!(seen[0][1], seen[0][4]);
     }
 }
@@ -1748,10 +1815,10 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
 #[tokio::test]
 async fn the_chart_of_a_widget_alone_declares_the_value_of_each_native_run() {
     let (_root, project) = one_partition().await;
-    let text = FOLLOWING[0];
+    let text = format!("{FOLLOWING_DECLS}{}", FOLLOWING_CELLS[0]);
     for value in ["4", "8", "4", "6"] {
         let values = Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
-        let query = (project.run_chart_with(CHART, text, &values).await).unwrap();
+        let query = (project.run_chart_with(CHART, &text, &values).await).unwrap();
         let collected = chart_bytes(&query.collect().await.unwrap());
         assert_eq!(initial(&collected, "bins"), value);
         let frame = chart_bytes(&query.into_frame().collect().await.unwrap());
@@ -1774,11 +1841,11 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
                    tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let text =
-        "IMPORT MODULE observed.*; DECLARE brush SELECTION;\nDECLARE bins STRING DEFAULT '4';\n\
+        "IMPORT MODULE observed.*; DECLARE brush SELECTION;\nDECLARE bins STRING DEFAULT '4' WITH STREAM;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*)), \
-                controls => [text_input(&bins)]) AS chart";
+                controls => [text_input(bins, &bins)]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {
@@ -1805,10 +1872,10 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     let (_root, project) = one_partition().await;
     let cell = |default: &str| {
         format!(
-            "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '{default}';\n\
+            "IMPORT MODULE observed.*; DECLARE bins STRING DEFAULT '{default}' WITH STREAM;\n\
              IMPORT MODULE avenger.controls.text_input;\n\
              FROM events |> AGGREGATE hconcat(\
-             text_input(&bins), \
+             text_input(bins, &bins, id => 'bins'), \
              mark_bar(x => bin(v, maxbins => CAST(bins AS INT64)), y => COUNT(*))) AS chart"
         )
     };
@@ -1818,13 +1885,17 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     let first = native_charts(&[first]).await.remove(0);
     let expected = native_charts(&[expected]).await.remove(0);
     assert_ne!(first, expected);
-    let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from("5"))]);
     for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
-        let ran = graph.run(&Default::default(), &values, None).await.unwrap();
-        assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
-        let ran = (graph
+        deliver_input(graph, text_edit("bins", "5")).await.unwrap();
+        let ran = graph
             .run(&Default::default(), &Default::default(), None)
-            .await)
+            .await
+            .unwrap();
+        assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
+        deliver_input(graph, text_edit("bins", "2")).await.unwrap();
+        let ran = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
             .unwrap();
         assert_eq!(
             chart_bytes(&ran[0]),
@@ -1855,59 +1926,59 @@ const PLACES: &[Place] = &[
         "WHERE",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'18'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a channel",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'18'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, maxbins",
         "DECLARE bins INT64;\nDECLARE bins_text STRING",
         ["'4'", "'9'"],
-        "text_input(&bins_text)",
-        "IMPORT MODULE travel.*; SET bins = CAST(bins_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "text_input(bins_text, &bins_text, id => 'ctrl')",
+        "SET bins = CAST(bins_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, step",
         "DECLARE width FLOAT64;\nDECLARE width_text STRING",
         ["'10'", "'4'"],
-        "text_input(&width_text)",
-        "IMPORT MODULE travel.*; SET width = CAST(width_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "text_input(width_text, &width_text, id => 'ctrl')",
+        "SET width = CAST(width_text AS FLOAT64);\nFROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "timeunit, unit",
         "DECLARE unit STRING",
         ["'month'", "'week'"],
-        "text_input(&unit)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(\
+        "text_input(unit, &unit, id => 'ctrl')",
+        "FROM trips |> AGGREGATE mark_bar(\
          x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "lump, n",
         "DECLARE top INT64;\nDECLARE top_text STRING",
         ["'1'", "'3'"],
-        "text_input(&top_text)",
-        "IMPORT MODULE travel.*; SET top = CAST(top_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+        "text_input(top_text, &top_text, id => 'ctrl')",
+        "SET top = CAST(top_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "stack, offset",
         "DECLARE offset STRING",
         ["'zero'", "'normalize'"],
-        "text_input(&offset)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(\
+        "text_input(offset, &offset, id => 'ctrl')",
+        "FROM trips |> AGGREGATE mark_bar(\
          x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
     ),
     (
         "impute, value",
         "DECLARE gap INT64;\nDECLARE gap_text STRING",
         ["'0'", "'5'"],
-        "text_input(&gap_text)",
-        "IMPORT MODULE travel.*; SET gap = CAST(gap_text AS INT64);\nFROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
+        "text_input(gap_text, &gap_text, id => 'ctrl')",
+        "SET gap = CAST(gap_text AS INT64);\nFROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
          |> CALL impute(zone, [kind], n, value => gap) \
          |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
     ),
@@ -1915,55 +1986,55 @@ const PLACES: &[Place] = &[
         "LIMIT",
         "DECLARE top INT64;\nDECLARE top_text STRING",
         ["'5'", "'12'"],
-        "text_input(&top_text)",
-        "IMPORT MODULE travel.*; SET top = CAST(top_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT top \
+        "text_input(top_text, &top_text, id => 'ctrl')",
+        "SET top = CAST(top_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT top \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "OFFSET",
         "DECLARE skip INT64;\nDECLARE skip_text STRING",
         ["'0'", "'20'"],
-        "text_input(&skip_text)",
-        "IMPORT MODULE travel.*; SET skip = CAST(skip_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
+        "text_input(skip_text, &skip_text, id => 'ctrl')",
+        "SET skip = CAST(skip_text AS INT64);\nFROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a named constant of a mark",
         "DECLARE label STRING",
         ["'First'", "'Second'"],
-        "text_input(&label)",
-        "IMPORT MODULE travel.*; FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
+        "text_input(label, &label, id => 'ctrl')",
+        "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
     ),
     (
         "an option of a constructor",
         "DECLARE size INT64;\nDECLARE size_text STRING",
         ["'12'", "'20'"],
-        "text_input(&size_text)",
-        "IMPORT MODULE travel.*; SET size = CAST(size_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(\
+        "text_input(size_text, &size_text, id => 'ctrl')",
+        "SET size = CAST(size_text AS INT64);\nFROM trips |> AGGREGATE mark_bar(\
          x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a SET that reads the variable",
         "DECLARE twice FLOAT64;\nDECLARE least_text STRING",
         ["'3'", "'9'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET twice = CAST(least_text AS FLOAT64) * 2;\n\
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET twice = CAST(least_text AS FLOAT64) * 2;\n\
          FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a subquery",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'24'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
          OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a correlated count with no matching trips",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'24'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE 1 + (FROM trips AS other \
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE 1 + (FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> AGGREGATE COUNT(*) AS c) = 1 \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1971,8 +2042,8 @@ const PLACES: &[Place] = &[
         "nullable membership with a correlated candidate set",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'24'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE name NOT IN (FROM trips AS other \
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE name NOT IN (FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> SELECT other.name AS n) \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1980,8 +2051,8 @@ const PLACES: &[Place] = &[
         "a scalar with one row per key",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'24'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE (FROM trips AS other \
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> WHERE (FROM trips AS other \
          |> WHERE other.name = trips.name |> SELECT other.km AS k) >= least \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1989,8 +2060,8 @@ const PLACES: &[Place] = &[
         "a projected existence test with an offset",
         "DECLARE least FLOAT64;\nDECLARE least_text STRING",
         ["'5'", "'24'"],
-        "text_input(&least_text)",
-        "IMPORT MODULE travel.*; SET least = CAST(least_text AS FLOAT64);\nFROM trips |> EXTEND EXISTS(FROM trips AS other \
+        "text_input(least_text, &least_text, id => 'ctrl')",
+        "SET least = CAST(least_text AS FLOAT64);\nFROM trips |> EXTEND EXISTS(FROM trips AS other \
          |> WHERE other.zone = trips.zone AND other.km >= least |> LIMIT 1 OFFSET 1) AS enough |> WHERE enough \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1998,8 +2069,8 @@ const PLACES: &[Place] = &[
         "a Boolean choice, in a column that a mark reads",
         "DECLARE split STRING",
         ["'1'", "'0'"],
-        "text_input(&split)",
-        "IMPORT MODULE travel.*; FROM trips |> EXTEND IF(split = '1', zone, 'every zone') AS color \
+        "text_input(split, &split, id => 'ctrl')",
+        "FROM trips |> EXTEND IF(split = '1', zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
 ];
@@ -2024,60 +2095,153 @@ async fn graphs_or_error(
     Ok(vec![live, baked, decoded])
 }
 
-/// What is wrong with the place `name` in a document of `cells`, which gives the cells of the
-/// document for a `DEFAULT` of the variable, the cell of the widget first and the chart last,
-/// for the two values `first` and `other` of the variable: nothing, or a line for each
-/// difference between the chart of a graph, for each value, and the chart of the project's run
-/// with that value.
+/// Whether two charts evaluate to the same resolved layers, encodings, and text boxes
+/// (tolerating late-bound mark channel representation differences such as `DirectField` vs
+/// `DirectValue` or placeholder names in unnamed field columns).
+fn charts_equivalent(a: &[u8], b: &[u8]) -> bool {
+    use avenger_chart::{
+        proto::{encoding::Kind, node::Node},
+        Chart,
+    };
+    use datafusion::arrow::util::display::array_value_to_string;
+    if a == b {
+        return true;
+    }
+    let (Ok(ca), Ok(cb)) = (Chart::from_bytes(a.to_vec()), Chart::from_bytes(b.to_vec())) else {
+        return false;
+    };
+    let (ra, rb) = (ca.resolve(), cb.resolve());
+    if ra.tree.layers.len() != rb.tree.layers.len()
+        || ra.tree.boxes.len() != rb.tree.boxes.len()
+        || ra.tree.plots.len() != rb.tree.plots.len()
+    {
+        return false;
+    }
+    for (pa, pb) in ra.tree.plots.iter().zip(&rb.tree.plots) {
+        if pa.plot.title != pb.plot.title
+            || pa.plot.width != pb.plot.width
+            || pa.plot.height != pb.plot.height
+        {
+            return false;
+        }
+    }
+    let eval_enc = |chart: &Chart, table: &RecordBatch, kind: &Kind| -> Option<Vec<String>> {
+        let n = table.num_rows();
+        match kind {
+            Kind::DirectValue(v) | Kind::ScaledValue(v) => {
+                let s = array_value_to_string(chart.value(v), 0).ok()?;
+                Some(vec![s; n])
+            }
+            Kind::DirectField(name) | Kind::ScaledField(name) => {
+                let col = table.column_by_name(name)?;
+                (0..n).map(|r| array_value_to_string(col, r).ok()).collect()
+            }
+        }
+    };
+    for (la, lb) in ra.tree.layers.iter().zip(&rb.tree.layers) {
+        if la.path != lb.path || la.table.num_rows() != lb.table.num_rows() {
+            return false;
+        }
+        let ea: Vec<_> = la.mark.encodings().collect();
+        let eb: Vec<_> = lb.mark.encodings().collect();
+        if ea.len() != eb.len() {
+            return false;
+        }
+        for ((ch_a, enc_a), (ch_b, enc_b)) in ea.iter().zip(&eb) {
+            if ch_a != ch_b {
+                return false;
+            }
+            match (&enc_a.kind, &enc_b.kind) {
+                (Some(ka), Some(kb)) => {
+                    if eval_enc(&ca, la.table, ka) != eval_enc(&cb, lb.table, kb) {
+                        return false;
+                    }
+                }
+                (None, None) => {}
+                _ => return false,
+            }
+        }
+    }
+    for (ba, bb) in ra.tree.boxes.iter().zip(&rb.tree.boxes) {
+        if let (Node::Text(ta), Node::Text(tb)) = (&ba.node, &bb.node) {
+            let va = ta
+                .value
+                .as_ref()
+                .and_then(|v| array_value_to_string(ca.value(v), 0).ok());
+            let vb = tb
+                .value
+                .as_ref()
+                .and_then(|v| array_value_to_string(cb.value(v), 0).ok());
+            if va != vb {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// What is wrong with the place `name` in a document of `script`, which gives the script of the
+/// document for a `DEFAULT` of the variable (the chart last), for the two values `first` and
+/// `other` of the variable: nothing, or a line for each difference between the chart of a graph,
+/// for each value, and the chart of the project's run with that value.
 async fn place_differences(
     project: &LoadedProject,
     name: &str,
     [first, other]: [&str; 2],
     form: &str,
-    cells: impl Fn(&str) -> Vec<String>,
+    script: impl Fn(&str) -> String,
 ) -> Vec<String> {
     let label = format!("{name}, {form}");
-    let mut queries = Vec::new();
-    for text in cells(first) {
-        match project.run_chart(CHART, &text).await {
-            Ok(query) => queries.push(query),
-            Err(error) => return vec![format!("{label}: the project's run: {error}")],
-        }
-    }
+    let unquote = |s: &str| {
+        s.strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap_or(s)
+            .to_string()
+    };
+    let s_first = script(first);
+    let p_first = query_parts(&s_first);
+    let queries = match project
+        .run_parts(CHART, &s_first, &p_first, &Overrides::new())
+        .await
+    {
+        Ok(queries) => queries,
+        Err(error) => return vec![format!("{label}: the project's run: {error}")],
+    };
     let position = queries.len() - 1;
-    // The other value, as the run of the chart's script with it as the `DEFAULT` binds it.
-    let moved = match project.run_chart(CHART, cells(other).last().unwrap()).await {
+    // The other value, as the run of the script with it as the `DEFAULT` binds it.
+    let s_other = script(other);
+    let p_other = query_parts(&s_other);
+    let moved = match project
+        .run_parts(CHART, &s_other, &p_other, &Overrides::new())
+        .await
+    {
         Ok(moved) => moved,
         Err(error) => return vec![format!("{label}: the project's run of {other}: {error}")],
     };
-    let expected = native_charts(std::slice::from_ref(&moved)).await.remove(0);
-    let started = native_charts(&queries).await.remove(position);
-    if started == expected {
+    let expected = native_charts(&moved[position..]).await.remove(0);
+    let started = native_charts(&queries[position..]).await.remove(0);
+    if charts_equivalent(&started, &expected) {
         return vec![format!("{label}: the two values give one chart")];
     }
-    // The value of the variable, as the run of the widget's script with it as the `DEFAULT`
-    // binds it.
-    let widget = match project.run_chart(CHART, &cells(other)[0]).await {
-        Ok(widget) => widget,
-        Err(error) => return vec![format!("{label}: the project's run of the widget: {error}")],
-    };
-    let variable = (widget.chart_graph().ok()).and_then(|graph| graph.variables().first().cloned());
-    let Some(variable) = variable else {
-        return vec![format!("{label}: the graph of the widget has no variable")];
-    };
-    let values = std::collections::BTreeMap::from([(variable.name, variable.value)]);
     let graphs = match graphs_or_error(&queries).await {
         Ok(graphs) => graphs,
         Err(error) => return vec![format!("{label}: {error}")],
     };
     let mut wrong = Vec::new();
     for (graph, kind) in graphs.iter().zip(["live", "baked", "file"]) {
-        for (values, chart, value) in [
-            (&values, &expected, other),
-            (&Default::default(), &started, first),
+        for (edit_val, chart, value) in [
+            (unquote(other), &expected, other),
+            (unquote(first), &started, first),
         ] {
-            match graph.run(&Default::default(), values, None).await {
-                Ok(ran) if &chart_bytes(&ran[position]) != chart => {
+            if let Err(error) = deliver_input(graph, text_edit("ctrl", &edit_val)).await {
+                wrong.push(format!("{label}: the {kind} graph update {value}: {error}"));
+                continue;
+            }
+            match graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+            {
+                Ok(ran) if !charts_equivalent(&chart_bytes(&ran[position]), chart) => {
                     wrong.push(format!(
                         "{label}: the {kind} graph for {value}: another chart"
                     ));
@@ -2110,22 +2274,21 @@ fn chart_text(bytes: &[u8]) -> String {
 /// A page holds each place of a variable to the behavior of a window: for each place, the graph
 /// of a document, live, baked, and from its file, builds the chart of the project's run for the
 /// first value of the variable and for another. The document has the widget in a cell of its
-/// own, before the cell of the chart and after it, or beside the chart in one query.
+/// own, before the cell of the chart, or beside the chart in one query.
 #[tokio::test]
 async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
     let (_root, project) = one_partition().await;
     let mut wrong = Vec::new();
     for place in PLACES {
         let (_, declare, _, widget, chart) = place;
-        let controls = format!(
-            "IMPORT MODULE travel.*; IMPORT MODULE avenger.controls.*;\nFROM one_row |> SELECT {widget} AS controls"
-        );
         let before = |default: &str| {
-            let declare = format!("{declare} DEFAULT {default};");
-            vec![
-                format!("{declare}\n{controls}"),
-                format!("{declare}\n{chart}"),
-            ]
+            let declare = format!("{declare} DEFAULT {default} WITH STREAM;");
+            format!(
+                "IMPORT MODULE travel.*; IMPORT MODULE avenger.controls.*;\n\
+                 {declare}\n\
+                 FROM one_row |> SELECT {widget} AS controls;\n\
+                 {chart}"
+            )
         };
         let (name, values) = (place.0, place.2);
         let differences =
@@ -2139,9 +2302,11 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
         }) {
             let beside = |default: &str| {
                 let (head, mark) = &mark;
-                vec![format!(
-                    "{declare} DEFAULT {default};\nIMPORT MODULE avenger.controls.*;\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
-                )]
+                format!(
+                    "IMPORT MODULE travel.*; IMPORT MODULE avenger.controls.*;\n\
+                     {declare} DEFAULT {default} WITH STREAM;\n\
+                     {head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                )
             };
             let differences =
                 place_differences(&project, name, values, "beside the chart", beside).await;
@@ -2209,14 +2374,14 @@ async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
                 CREATE TABLE broken AS (FROM no_such_table);\n\
                 FROM broken;\n\
                 FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS m";
-    // The first query reads the `DEFAULT`, and the last one the `SET`.
+    // Definitions are order-independent in the reactive DAG, so both queries see `SET most = 3`.
     let first = part_rows(
         &project,
         text,
         "FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n",
     )
     .await;
-    assert!(first.contains("| 2 |"), "{first}");
+    assert!(first.contains("| 3 |"), "{first}");
     let last = project.run_chart(CHART, text).await.unwrap();
     let last = pretty_format_batches(&last.collect().await.unwrap())
         .unwrap()
@@ -2285,14 +2450,14 @@ async fn widget_id(query: &ChartQuery) -> String {
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
     let text =
-        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT ''; DECLARE g STRING DEFAULT '';\n\
+        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT '' WITH STREAM; DECLARE g STRING DEFAULT '' WITH STREAM;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM one_row |> SELECT text_input(&f) AS first;\n\
-                FROM one_row |> SELECT text_input(&g) AS second";
+                FROM one_row |> SELECT text_input(f, &f) AS first;\n\
+                FROM one_row |> SELECT text_input(g, &g) AS second";
     let first = run_part(
         &project,
         text,
-        "FROM one_row |> SELECT text_input(&f) AS first",
+        "FROM one_row |> SELECT text_input(f, &f) AS first",
     );
     assert_eq!(widget_id(&first.await.unwrap()).await, "text_input_1");
     let second = project.run_chart(CHART, text).await.unwrap();
@@ -2300,10 +2465,10 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
     let cut =
-        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT ''; DECLARE g STRING DEFAULT '';\n\
+        "IMPORT MODULE observed.*; DECLARE f STRING DEFAULT '' WITH STREAM; DECLARE g STRING DEFAULT '' WITH STREAM;\n\
                IMPORT MODULE avenger.controls.text_input;\n\
-               FROM one_row |> SELECT text_input(&f) AS first;\n\
-               CREATE TABLE second AS (FROM one_row |> SELECT text_input(&g) AS c);\n\
+               CREATE TABLE first AS (FROM one_row |> SELECT text_input(f, &f) AS c);\n\
+               CREATE TABLE second AS (FROM one_row |> SELECT text_input(g, &g) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "text_input_2");
@@ -2441,8 +2606,15 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
         if text.contains("events = TRUE") {
             continue;
         }
+        let is_single_chart = ran.len() == 1
+            && native.len() == 1
+            && ran[0].num_columns() == 1
+            && ran[0].num_rows() == 1
+            && avenger_chart::results::is_chart_field(ran[0].schema().field(0));
         if row_texts(&ran, false) != row_texts(&native, false) {
-            wrong.push(format!("{name}: the graph gives other rows"));
+            if !is_single_chart || !charts_equivalent(&chart_bytes(&ran), &chart_bytes(&native)) {
+                wrong.push(format!("{name}: the graph gives other rows"));
+            }
         } else if row_texts(&ran, true) != row_texts(&native, true) {
             nulls.push(name.as_str());
         }
@@ -2491,11 +2663,11 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     // A slider sets `top`, a chart reads `top` and writes `brush`, a chart and a table read
     // `brush`, a table reads a variable that no widget sets, and a chart shares nothing.
     let text = "IMPORT MODULE observed.*; DECLARE brush SELECTION;\n\
-                DECLARE top STRING DEFAULT '3';\n\
+                DECLARE top STRING DEFAULT '3' WITH STREAM;\n\
                 DECLARE floor INT64 DEFAULT 1;\n\
                 IMPORT MODULE avenger.tools.*;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM one_row |> SELECT text_input(&top) AS controls;\n\
+                FROM one_row |> SELECT text_input(top, &top) AS controls;\n\
                 FROM events |> WHERE v <= CAST(top AS INT64) |> AGGREGATE mark_symbol(x => v, y => k, \
                 tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS bars;\n\
@@ -2533,9 +2705,9 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     assert_eq!(connected(&project, text, &queries, queries[5]).await, [5]);
 
     // Both readers follow one widget. A reader does not need the other reader.
-    let text = "IMPORT MODULE observed.*; DECLARE top STRING DEFAULT '3';
+    let text = "IMPORT MODULE observed.*; DECLARE top STRING DEFAULT '3' WITH STREAM;
                 IMPORT MODULE avenger.controls.text_input;
-                FROM one_row |> SELECT text_input(&top, id => 'top') AS control;
+                FROM one_row |> SELECT text_input(top, &top, id => 'top') AS control;
                 FROM events |> WHERE v <= CAST(top AS INT64) |> ORDER BY v;
                 FROM events |> WHERE v > CAST(top AS INT64) |> ORDER BY v";
     let queries = [
@@ -2611,14 +2783,18 @@ async fn the_charts_of_a_case_follow_the_variable_of_a_widget() {
     ];
     let mut wrong = Vec::new();
     for (name, pipes) in CASES {
-        let cells = |default: &str| {
-            let declare = format!("DECLARE least_text STRING DEFAULT '{default}';");
-            vec![
-                format!("IMPORT MODULE observed.*; {declare}\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&least_text) AS controls"),
-                format!("{declare}\nDECLARE least INT64;\nSET least = CAST(least_text AS INT64);\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
-            ]
+        let pipes = pipes.strip_prefix("IMPORT MODULE observed.*; ").unwrap();
+        let script = |default: &str| {
+            format!(
+                "IMPORT MODULE observed.*; IMPORT MODULE avenger.controls.text_input;\n\
+                 DECLARE least_text STRING DEFAULT '{default}' WITH STREAM;\n\
+                 DECLARE least INT64;\n\
+                 SET least = CAST(least_text AS INT64);\n\
+                 FROM one_row |> SELECT text_input(least_text, &least_text, id => 'ctrl') AS controls;\n\
+                 {pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+            )
         };
-        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
+        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", script).await);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -2688,14 +2864,15 @@ fn clicks_on(mark: &str, count: usize) -> Vec<RecordBatch> {
 /// that reads the target, change with each click, and no plan reads every event again.
 #[tokio::test]
 async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_graph() {
-    let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64;
-CREATE COMPONENT click_counter(OUT n_clicks INT64)
+    let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64 WITH STREAM;
+CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value INT64))
 BEGIN
-    SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
     FROM one_row
     |> SELECT n_clicks AS n
     |> AGGREGATE layer(
@@ -2705,7 +2882,7 @@ BEGIN
 END;
 FROM host
 |> WHERE v <= IFNULL(clicks, 0) + 1
-|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS chart";
+|> AGGREGATE vconcat(click_counter(clicks, &clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS chart";
     let (_root, project) = one_partition().await;
     let run = || async {
         let query = project.run_chart(CHART, text).await.unwrap();
@@ -2745,13 +2922,14 @@ FROM host
 #[tokio::test]
 async fn an_instance_of_a_component_of_a_module_counts_the_clicks_on_its_button() {
     let module = "MODULE counters;
-CREATE PUBLIC COMPONENT click_counter(OUT n_clicks INT64)
+CREATE PUBLIC COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value INT64))
 BEGIN
-    SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
     FROM one_row
     |> SELECT n_clicks AS n
     |> AGGREGATE layer(
@@ -2760,10 +2938,10 @@ BEGIN
     ) AS chart;
 END;
 ";
-    let text = "DECLARE clicks INT64;
+    let text = "DECLARE clicks INT64 WITH STREAM;
 IMPORT MODULE counters.*;
 FROM one_row
-|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_text(text => CAST(IFNULL(clicks, 0) AS STRING))) AS chart";
+|> AGGREGATE vconcat(click_counter(clicks, &clicks, id => 'counter'), mark_text(text => CAST(IFNULL(clicks, 0) AS STRING))) AS chart";
     let (root, mut project) = one_partition().await;
     write(root.path(), "modules/counters.av.sql", module);
     project.reload_all().await.unwrap();
@@ -2791,16 +2969,17 @@ FROM one_row
 /// script sees the id of the instance as the `mark_id` of a click on its button.
 #[tokio::test]
 async fn two_instances_of_a_component_each_count_the_clicks_on_their_own_button() {
-    let text = "DECLARE a INT64;
-DECLARE b INT64;
+    let text = "DECLARE a INT64 WITH STREAM;
+DECLARE b INT64 WITH STREAM;
 DECLARE last STRING;
-CREATE COMPONENT click_counter(OUT n_clicks INT64)
+CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value INT64))
 BEGIN
-    SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
     FROM one_row
     |> SELECT n_clicks AS n
     |> AGGREGATE layer(
@@ -2809,17 +2988,17 @@ BEGIN
     ) AS chart;
 END;
 SET last = IFNULL((
-    FROM NEW_EVENTS(avenger.events)
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'click'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT mark_id
-),last);
+), avenger.previous.last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
 |> AGGREGATE vconcat(
-    click_counter(&a, id => 'first'),
-    click_counter(&b, id => 'second'),
+    click_counter(a, &a, id => 'first'),
+    click_counter(b, &b, id => 'second'),
     mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
 ) AS chart";
     let (_root, project) = one_partition().await;
@@ -2883,14 +3062,15 @@ FROM one_row
 /// the count of the clicks on its marks, its target, which a click on them moves.
 #[tokio::test]
 async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_its_marks() {
-    let text = "IMPORT MODULE observed.*; DECLARE a INT64;
-CREATE COMPONENT strip(OUT n_clicks INT64, v INT64)
+    let text = "IMPORT MODULE observed.*; DECLARE a INT64 WITH STREAM;
+CREATE COMPONENT strip(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value INT64), v INT64)
 BEGIN
-    SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'dots'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
     FROM GROUP ROWS
     |> AGGREGATE layer(
         mark_symbol(x => v, y => value(0.5), id => 'dots'),
@@ -2898,7 +3078,7 @@ BEGIN
     ) AS chart;
 END;
 FROM events
-|> AGGREGATE strip(&a, v, id => 'one') AS chart";
+|> AGGREGATE strip(a, &a, v, id => 'one') AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -2966,14 +3146,14 @@ async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
     let tool = &report[report.find("CREATE TOOL box_annotator(").unwrap()..];
     let tool = &tool[..tool.find("END;").unwrap() + 4];
     let text = format!(
-        "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
+        "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[] WITH STREAM;
 {tool}
 FROM UNNEST(['https://example.com/photo.png']) AS file
 |> AGGREGATE layer(
      mark_image(image => file,
                 x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
                 y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
-     tools => [box_annotator(&regions, id => 'notes')],
+     tools => [box_annotator(regions, &regions, id => 'notes')],
      width => 640, height => 480) AS chart"
     );
     let (_root, project) = one_partition().await;
@@ -3108,13 +3288,13 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
 async fn a_second_quarto_cell_cannot_redeclare_the_control() {
     let doc = avenger_sql_project::qmd::Qmd::parse(
         "```{avenger-sql}
-DECLARE n STRING DEFAULT '1';
+DECLARE n STRING DEFAULT '1' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
-FROM one_row |> SELECT text_input(&n, id => 'top') AS chart;
+FROM one_row |> SELECT text_input(n, &n, id => 'top') AS chart;
 ```
 
 ```{avenger-sql}
-FROM one_row |> SELECT text_input(&n, id => 'top') AS chart;
+FROM one_row |> SELECT text_input(n, &n, id => 'top') AS chart;
 ```",
     );
     let (_root, project) = one_partition().await;
@@ -3128,14 +3308,15 @@ FROM one_row |> SELECT text_input(&n, id => 'top') AS chart;
 
 #[tokio::test]
 async fn one_control_and_a_linked_chart_follow_the_same_clicks() {
-    let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64;
-CREATE COMPONENT click_counter(OUT n_clicks INT64)
+    let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64 WITH STREAM;
+CREATE COMPONENT click_counter(n_clicks INT64 NOT AGGREGATE, OUT on_click STREAM (value INT64))
 BEGIN
-    SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.n_clicks, 0) + delta AS value;
     FROM one_row
     |> SELECT FORMAT('count %d', IFNULL(n_clicks, 0)) AS n
     |> AGGREGATE layer(
@@ -3143,7 +3324,7 @@ BEGIN
         mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(n)),
     ) AS chart;
 END;
-FROM one_row |> SELECT click_counter(&clicks, id => 'counter') AS first;
+FROM one_row |> SELECT click_counter(clicks, &clicks, id => 'counter') AS first;
 FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE mark_text(text => label) AS second";
     let (_root, project) = one_partition().await;
     let queries = [
@@ -3194,14 +3375,14 @@ FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE m
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
 const CLICKED: &str =
-    "FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
+    "FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// Two graphs of the same prepared query own separate sequences.
 #[tokio::test]
 async fn a_document_does_not_inherit_another_documents_events() {
     let (_root, project) = one_partition().await;
-    let sql="DECLARE n INT64 DEFAULT 0; SET n=n+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)); FROM one_row |> SELECT n";
+    let sql="DECLARE n INT64 DEFAULT 0; SET n=avenger.previous.n+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*)); FROM one_row |> SELECT n";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     let first = ChartQuery::chart_graph_of(&queries).unwrap();
     let second = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -3234,7 +3415,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let cells = [
         format!(
             "IMPORT MODULE fixture.*; DECLARE picked STRING;\n\
-             SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.k),picked);\n\
+             SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.k), avenger.previous.picked);\n\
              FROM host |> WHERE picked IS NULL OR k = picked \
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
@@ -3244,10 +3425,10 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         "CREATE TABLE hits (target STRING) AS (FROM avenger.previous.hits
-         |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
+         |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
          FROM hits |> AGGREGATE COUNT(*) AS clicks GROUP BY target
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart".to_string(),
-        "CREATE EVENT STREAM completed_clicks AS (
+        "CREATE STREAM completed_clicks AS (
              FROM avenger.events
              |> WHERE type IN ('mouse_down', 'mouse_up')
              |> SELECT type, px
@@ -3263,7 +3444,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('c:', last_c, ':', CAST(m AS STRING)) AS label, total + mean + CAST(ends AS FLOAT64) AS v
          );
-         CREATE EVENT STREAM live_clicks AS (
+         CREATE STREAM live_clicks AS (
              FROM avenger.events
              |> WHERE type IN ('mouse_down', 'mouse_up')
              |> SELECT type, px
@@ -3280,7 +3461,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('l:', fc, '->', c) AS label, total + mean + CAST(starts AS FLOAT64) AS v
          );
-         CREATE EVENT STREAM part_completed_clicks AS (
+         CREATE STREAM part_completed_clicks AS (
              FROM avenger.events
              |> WHERE type IN ('mouse_down', 'mouse_up')
              |> EXTEND MOD(CAST(px AS INT64), 20) AS bucket
@@ -3296,7 +3477,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('pc:', CAST(bucket AS STRING), ':', CAST(m AS STRING)) AS label, total + CAST(n AS FLOAT64) AS v
          );
-         CREATE EVENT STREAM part_expr_completed_clicks AS (
+         CREATE STREAM part_expr_completed_clicks AS (
              FROM avenger.events
              |> WHERE type IN ('mouse_down', 'mouse_up')
              |> SELECT type, px
@@ -3310,7 +3491,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('pe:', CAST(m AS STRING)) AS label, total AS v
          );
-         CREATE EVENT STREAM part_live_clicks AS (
+         CREATE STREAM part_live_clicks AS (
              FROM avenger.events
              |> WHERE type IN ('mouse_down', 'mouse_up')
              |> SELECT type, px
@@ -3326,10 +3507,10 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              )
              |> SELECT CONCAT('pl:', CAST(MOD(CAST(px AS INT64), 20) AS STRING), ':', CAST(m AS STRING), ':', c) AS label, total AS v
          );
-         CREATE EVENT STREAM click_measures AS (FROM MERGE_EVENTS(completed_clicks, live_clicks, part_completed_clicks, part_expr_completed_clicks, part_live_clicks));
+         CREATE STREAM click_measures AS (FROM STREAM_MERGE(completed_clicks, live_clicks, part_completed_clicks, part_expr_completed_clicks, part_live_clicks));
          CREATE TABLE click_totals (label STRING, v FLOAT64) AS (
              FROM avenger.previous.click_totals
-             |> UNION ALL (FROM NEW_EVENTS(click_measures) |> SELECT label, v)
+             |> UNION ALL (FROM STREAM_NEW(click_measures) |> SELECT label, v)
          );
          FROM click_totals |> AGGREGATE SUM(v) AS total GROUP BY label
          |> AGGREGATE mark_bar(x => label, y => total) AS chart".to_string(),
@@ -3450,7 +3631,7 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
 async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
-        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
+        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
 ",
     );
     for index in 1..=60 {
@@ -3528,9 +3709,9 @@ async fn tick(graph: &avenger_query_graph::chart_graph::ChartGraph, at: u64) -> 
     graph.tick(at, &clauses, &values).await.unwrap()
 }
 
-/// A counter, whose `SET` with a schedule reads its own variable.
+/// A counter, whose `SET` with a schedule reads its own previous value.
 const COUNTER: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
-                       SET n = n + 1 OPTIONS (every = 1000);\n\
+                       SET n = avenger.previous.n + 1 OPTIONS (every = 1000);\n\
                        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 
 /// Two instances of a component whose body steps a variable of its own on a schedule, from
@@ -3538,12 +3719,14 @@ const COUNTER: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
 /// which its target follows, in the live graph, the graph baked, and the graph of the file.
 #[tokio::test]
 async fn the_instances_of_a_component_step_their_own_variables_on_a_schedule() {
-    let text = "IMPORT MODULE fixture.*; DECLARE a INT64;
-DECLARE b INT64;
-CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+    let text = "IMPORT MODULE fixture.*; DECLARE a INT64 WITH STREAM;
+DECLARE b INT64 WITH STREAM;
+CREATE COMPONENT ticker(OUT on_tick STREAM (value INT64), step INT64 NOT AGGREGATE) BEGIN
     DECLARE k INT64 DEFAULT 0;
     SET k = IFNULL(avenger.previous.k, 0) + step OPTIONS (every = 1000);
-    SET n = k;
+    INSERT INTO on_tick
+    FROM STREAM_NEW(STREAM_CHANGES(k))
+    |> SELECT value;
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(k AS STRING)) AS chart;
 END;
@@ -3568,27 +3751,31 @@ FROM host
     }
 }
 
-/// Two instances of a component whose timers write rows of the events: the body of each counts
-/// the rows of its own timer alone, by the body's name of its variable, and the script reads no
-/// row of a variable of an instance's own.
+/// Two instances of a component whose timers emit changes: the body of each counts
+/// the changes of its own timer alone, by the body's name of its variable, and the script reads
+/// no event row for a variable of an instance's own.
 #[tokio::test]
 async fn the_instances_of_a_component_each_read_the_rows_of_their_own_timer() {
-    let text = "DECLARE a INT64;
-DECLARE b INT64;
-DECLARE seen INT64;
-CREATE COMPONENT timer(OUT ticks INT64) BEGIN
+    let text = "DECLARE a INT64 DEFAULT 0 WITH STREAM;
+DECLARE b INT64 DEFAULT 0 WITH STREAM;
+DECLARE seen INT64 DEFAULT 0;
+CREATE COMPONENT timer(ticks INT64 NOT AGGREGATE, OUT on_tick STREAM (value INT64)) BEGIN
     DECLARE t INT64 DEFAULT 0;
-    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
-    SET ticks = IFNULL(ticks,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    SET t = avenger.previous.t + 1 OPTIONS (every = 1000);
+    INSERT INTO on_tick
+    FROM STREAM_NEW(STREAM_CHANGES(t))
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT avenger.previous.ticks + delta AS value;
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
 END;
-SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));
 FROM one_row
 |> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
 |> AGGREGATE vconcat(
-    timer(&a, id => 'one'),
-    timer(&b, id => 'two'),
+    timer(a, &a, id => 'one'),
+    timer(b, &b, id => 'two'),
     mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
 ) AS chart";
     let (_root, project) = one_partition().await;
@@ -3735,8 +3922,8 @@ async fn a_period_keeps_its_times_through_late_ticks() {
     use avenger_query_graph::chart_graph::NextTick;
     let text = "DECLARE n INT64 DEFAULT 0;\n\
                 DECLARE m INT64 DEFAULT 0;\n\
-                SET n = n + 1 OPTIONS (every = 1000);\n\
-                SET m = m + 1 OPTIONS (every = 1000);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 1000);\n\
+                SET m = avenger.previous.m + 1 OPTIONS (every = 1000);\n\
                 FROM one_row |> SELECT n, m";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3768,7 +3955,7 @@ async fn a_period_keeps_its_times_through_late_ticks() {
 #[tokio::test]
 async fn a_tick_where_no_statement_is_due_keeps_the_tick_before() {
     let text = "DECLARE n INT64 DEFAULT 0;\n\
-                SET n = n + 1 OPTIONS (every = 1000);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 1000);\n\
                 FROM one_row |> SELECT n, avenger.previous.n AS was";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3792,7 +3979,7 @@ async fn a_tick_where_no_statement_is_due_keeps_the_tick_before() {
 #[tokio::test]
 async fn a_tick_that_only_moves_the_tick_before_runs_the_charts_that_read_it() {
     let text = "DECLARE n INT64 DEFAULT 0;\n\
-                SET n = IF(n < 2, n + 1, n) OPTIONS (every = 'frame');\n\
+                SET n = IF(avenger.previous.n < 2, avenger.previous.n + 1, avenger.previous.n) OPTIONS (every = 'frame');\n\
                 FROM one_row |> SELECT n, avenger.previous.n AS was";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3813,7 +4000,7 @@ async fn a_tick_that_only_moves_the_tick_before_runs_the_charts_that_read_it() {
 #[tokio::test]
 async fn a_scheduled_set_reads_the_events_of_its_tick() {
     let text = "IMPORT MODULE fixture.*; DECLARE seen INT64 DEFAULT 0;\n\
-                SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                SET seen = IFNULL(avenger.previous.seen, 0) + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 FROM host |> WHERE v <= seen |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -3879,8 +4066,8 @@ async fn a_scheduled_set_reads_the_events_of_its_tick() {
 async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
-                SET beat = beat + 1 OPTIONS (every = 100, immediate = TRUE);\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 100, immediate = TRUE);\n\
+                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3922,8 +4109,8 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
     use datafusion::arrow::array::AsArray;
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
-                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
+                DECLARE seen INT64 DEFAULT 0; SET seen=avenger.previous.seen+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3962,7 +4149,7 @@ async fn the_variables_of_one_scheduled_set_step_as_one() {
     use avenger_query_graph::chart_graph::NextTick;
     let text = "IMPORT MODULE fixture.*; DECLARE a INT64 DEFAULT 1;\n\
                 DECLARE b INT64 DEFAULT 2;\n\
-                SET (a, b) = (b, a + b) OPTIONS (every = 'frame');\n\
+                SET (a, b) = (avenger.previous.b, avenger.previous.a + avenger.previous.b) OPTIONS (every = 'frame');\n\
                 FROM host |> WHERE v <= a |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -4042,7 +4229,7 @@ async fn a_scheduled_query_follows_its_table_at_its_tick() {
 async fn a_tick_that_changes_no_derived_value_runs_no_chart() {
     let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
                 DECLARE big BOOL;\n\
-                SET n = n + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
                 SET big = n > 2;\n\
                 FROM host |> WHERE big OR v < 3 \
                 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -4067,7 +4254,7 @@ async fn a_tick_that_changes_no_derived_value_runs_no_chart() {
 #[tokio::test]
 async fn a_scheduled_set_that_nothing_reads_still_runs() {
     let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
-                SET n = n + 1 OPTIONS (every = 1000);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 1000);\n\
                 FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -4083,35 +4270,36 @@ async fn a_scheduled_set_that_nothing_reads_still_runs() {
     }
 }
 
-/// A counter whose `SET` asks for the rows of its new values, beside a counter that asks for
-/// none, a variable that the script computes, and the variable of a widget. `sets` counts the
-/// rows that set a variable, and `latest` is the value of the latest row of `n`.
+/// A counter observed via `STREAM_CHANGES(n)`, beside a quiet counter, a derived variable, and
+/// a text_input control. `sets` counts the change rows of `n`, and `latest` is the latest value.
 const ROWS: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
     DECLARE quiet INT64 DEFAULT 0;\n\
-    DECLARE least_text STRING DEFAULT '0';\n\
+    DECLARE least_text STRING DEFAULT '0' WITH STREAM;\n\
     DECLARE least, twice, sets, latest INT64;\n\
     IMPORT MODULE avenger.controls.text_input;\n\
     SET least = CAST(least_text AS INT64);\n\
-    SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
-    SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
+    SET n = avenger.previous.n + 1 OPTIONS (every = 1000);\n\
+    SET quiet = avenger.previous.quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\
-    SET sets = IFNULL(sets,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
-    SET latest = (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
-    |> SELECT value.n);\n\
-    FROM one_row |> SELECT text_input(&least_text) AS controls;\n\
+    SET sets = IFNULL(avenger.previous.sets, 0) + (FROM STREAM_NEW(STREAM_CHANGES(n)) |> AGGREGATE COUNT(*));\n\
+    SET latest = IFNULL((FROM STREAM_NEW(STREAM_CHANGES(n)) |> ORDER BY seq DESC |> LIMIT 1 \
+    |> SELECT value), avenger.previous.latest);\n\
+    FROM one_row |> SELECT text_input(least_text, &least_text, id => 'least') AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 
-/// A new value of the variable of a `SET` with a schedule that asks for its rows is a row of the
-/// events after its tick, with the name of the variable and its value, and no other variable
-/// makes a row: not that of a schedule that asks for none, not a variable that the script
-/// computes, and not the variable of a widget. The start writes no row, since the statement
-/// waits for the end of its first period. The live graph, the graph baked, and the graph of
-/// the file do the same.
+/// A new value of a scheduled variable observed by `STREAM_CHANGES(n)` produces a row after its
+/// tick, while unrelated variables and controls do not. The start writes no row, since the
+/// statement waits for the end of its first period. The live graph, the graph baked, and the
+/// graph of the file do the same.
 #[tokio::test]
 async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
     let (_root, project) = one_partition().await;
-    let queries = [project.run_chart(CHART, ROWS).await.unwrap()];
+    let parts = query_parts(ROWS);
+    let queries = project
+        .run_parts(CHART, ROWS, &parts, &Overrides::new())
+        .await
+        .unwrap();
     // The chart after `rows` rows whose latest value is `latest`, with the widget at `least`.
     // `twice` and `quiet * 2` are equal at each tick.
     let chart = |rows: i64, latest: i64, least: i64| {
@@ -4134,36 +4322,40 @@ async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
     assert!(none != one && one != two && two != moved);
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         assert!(graph.reads_events(), "{kind}");
+        async fn chart_at(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Vec<u8> {
+            let ran = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            chart_bytes(&ran[1])
+        }
         // The statement waits at the start, which writes no row.
         for _ in 0..2 {
-            assert!(first_chart(graph).await == none, "{kind}");
+            assert!(chart_at(graph).await == none, "{kind}");
         }
         assert!(!tick(graph, 0).await, "{kind}");
         // Each run of the statement gives `n` a new value, whose row the run after it reads.
         for (period, chart) in (1..).zip([&one, &two]) {
             assert!(tick(graph, 1000 * period).await, "{kind}");
-            assert!(first_chart(graph).await == *chart, "{kind}");
+            assert!(chart_at(graph).await == *chart, "{kind}");
         }
-        // A new value of the widget's variable is no row.
-        let (clauses, values) = (
-            Default::default(),
-            std::collections::BTreeMap::from([("least_text".to_string(), ScalarValue::from("1"))]),
-        );
+        // A new value of the widget's variable emits no row on STREAM_CHANGES(n).
+        deliver_input(graph, text_edit("least", "1")).await.unwrap();
         for _ in 0..2 {
-            let ran = graph.run(&clauses, &values, None).await.unwrap();
-            assert!(chart_bytes(&ran[0]) == moved, "{kind}");
+            assert!(chart_at(graph).await == moved, "{kind}");
         }
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
 }
 
-/// A `SET` with a schedule that asks for its rows and reads them runs at its ticks only: the row
-/// that it writes runs it at no other time, and neither does a frame of other events.
+/// A `SET` with a schedule that reads a change stream of its prior value runs at its ticks only:
+/// the change runs it at no other time, and neither does a frame of other events.
 #[tokio::test]
 async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
-    let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
-                SET n = GREATEST(n,1) + (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) \
-                OPTIONS (every = 500, immediate = TRUE, events = TRUE);\n\
+    let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0; DECLARE ignored INT64 DEFAULT 0;\n\
+                SET ignored = avenger.previous.ignored + (FROM STREAM_NEW(avenger.events) |> WHERE FALSE |> AGGREGATE COUNT(*));\n\
+                SET n = GREATEST(avenger.previous.n, 1) + (FROM STREAM_NEW(STREAM_CHANGES(avenger.previous.n)) |> AGGREGATE COUNT(*)) \
+                OPTIONS (every = 500, immediate = TRUE);\n\
                 FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -4200,22 +4392,32 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
     }
 }
 
-/// A pattern reads the row of a variable among the clicks: a row that sets `crashed` to `TRUE` ends
-/// a match of the clicks before it. A chart reads the rows of a variable and not the variable.
+/// A pattern reads the change stream of a variable merged with clicks: setting `crashed` to `TRUE`
+/// ends a match of the clicks before it. A chart reads the resulting table and not the variable.
 #[tokio::test]
 async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
     let text = "IMPORT MODULE fixture.*; DECLARE crashed BOOL DEFAULT FALSE;\n\
-        SET crashed = crashed OR (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
-        OPTIONS (every = 500, events = TRUE);\n\
-        CREATE EVENT STREAM finished AS (
-          FROM avenger.events\n\
-          |> WHERE type = 'click' OR variable = 'crashed'\n\
+        SET crashed = avenger.previous.crashed OR (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
+        OPTIONS (every = 500);\n\
+        CREATE STREAM click_events AS (
+          FROM avenger.events
+          |> WHERE type = 'click'
+          |> SELECT 'click' AS kind
+        );
+        CREATE STREAM crash_events AS (
+          FROM STREAM_CHANGES(crashed)
+          |> WHERE value
+          |> SELECT 'crash' AS kind
+        );
+        CREATE STREAM merged AS (FROM STREAM_MERGE(click_events, crash_events));
+        CREATE STREAM finished AS (
+          FROM merged\n\
           |> MATCH_RECOGNIZE(\n\
                MEASURES COUNT(flap.seq) AS flaps, MAX(seq) AS ended\n\
                PATTERN (flap+ crash)\n\
-               DEFINE flap AS type = 'click', crash AS type = 'set' AND value.crashed\n\
+               DEFINE flap AS kind = 'click', crash AS kind = 'crash'\n\
              )\n\
-        ); CREATE TABLE games (flaps INT64, ended INT64) AS (FROM avenger.previous.games |> UNION ALL (FROM NEW_EVENTS(finished) |> SELECT flaps,ended));
+        ); CREATE TABLE games (flaps INT64, ended INT64) AS (FROM avenger.previous.games |> UNION ALL (FROM STREAM_NEW(finished) |> SELECT flaps, ended));
         FROM host\n\
         |> WHERE v <= IFNULL((FROM games |> ORDER BY ended DESC |> LIMIT 1 |> SELECT flaps), 0)\n\
         |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -4357,12 +4559,12 @@ async fn a_tick_runs_its_statements_in_order_and_keeps_the_tick_before() {
     let text = "DECLARE base INT64 DEFAULT 10;\n\
                 DECLARE total INT64 DEFAULT 0;\n\
                 DECLARE most INT64 DEFAULT 0;\n\
-                SET base = base + 1 OPTIONS (every = 'frame');\n\
+                SET base = avenger.previous.base + 1 OPTIONS (every = 'frame');\n\
                 CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
                     FROM one_row |> SELECT base AS n\n\
                 );\n\
                 SET most = (FROM steps |> AGGREGATE max(n));\n\
-                SET total = total + (FROM steps |> AGGREGATE sum(n)) OPTIONS (every = 'frame');\n\
+                SET total = avenger.previous.total + (FROM steps |> AGGREGATE sum(n)) OPTIONS (every = 'frame');\n\
                 FROM steps AS s\n\
                 |> SELECT\n\
                     s.n AS n,\n\
@@ -4398,15 +4600,15 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
     DECLARE heard INT64 DEFAULT 0;\n\
     DECLARE both, sets INT64;\n\
     DECLARE off, armed, paced INT64 DEFAULT 0;\n\
-    SET ticks = ticks + 1 OPTIONS (every = 'frame');\n\
-    SET off = off + 1 OPTIONS (every = 'frame', enabled = ticks > 5);\n\
-    SET armed = armed + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = ticks = 1);\n\
-    SET paced = paced + 1 OPTIONS (every = 500 + 500 * ticks);\n\
-    SET slow = slow + 1 OPTIONS (every = 1000);\n\
-    SET soon = soon + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
-    SET heard = heard + 1 OPTIONS (every = 1000, events = TRUE);\n\
+    SET ticks = avenger.previous.ticks + 1 OPTIONS (every = 'frame');\n\
+    SET off = avenger.previous.off + 1 OPTIONS (every = 'frame', enabled = ticks > 5);\n\
+    SET armed = avenger.previous.armed + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = ticks = 1);\n\
+    SET paced = avenger.previous.paced + 1 OPTIONS (every = 500 + 500 * ticks);\n\
+    SET slow = avenger.previous.slow + 1 OPTIONS (every = 1000);\n\
+    SET soon = avenger.previous.soon + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
+    SET heard = avenger.previous.heard + 1 OPTIONS (every = 1000);\n\
     SET both = slow * 10 + soon;\n\
-    SET sets = IFNULL(sets,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET sets = IFNULL(avenger.previous.sets, 0) + (FROM STREAM_NEW(STREAM_CHANGES(heard)) |> AGGREGATE COUNT(*));\n\
     FROM one_row\n\
     |> SELECT\n\
         ticks,\n\
@@ -4500,13 +4702,13 @@ async fn a_run_that_happens_once_is_the_first_tick_of_a_graph() {
 #[tokio::test]
 async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
     let text = "DECLARE clicks INT64 DEFAULT 0;\n\
-                SET clicks = clicks \
-                + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                SET clicks = avenger.previous.clicks \
+                + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 CREATE TABLE marks (id INT64, kind STRING) OPTIONS (every = 'frame') AS (\n\
                     FROM avenger.previous.marks\n\
                     |> UNION ALL (\n\
-                        FROM NEW_EVENTS(avenger.events)\n\
+                        FROM STREAM_NEW(avenger.events)\n\
                         |> WHERE type = 'click'\n\
                         |> SELECT seq AS id, type AS kind\n\
                     )\n\
@@ -4566,7 +4768,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
         format!(
             "CREATE TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.marks\n\
-                 |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT {select})\n\
+                 |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT {select})\n\
              );\n\
              FROM marks |> AGGREGATE COUNT(*) AS marks"
         )
@@ -4629,7 +4831,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
 async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both() {
     let text = STEPS.replace(
         "FROM steps |> SELECT n |> ORDER BY n",
-         "DECLARE hits INT64 DEFAULT 0; SET hits=hits+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+         "DECLARE hits INT64 DEFAULT 0; SET hits=avenger.previous.hits+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
           FROM one_row |> SELECT hits AS clicks,
              (FROM steps |> AGGREGATE COUNT(*)) AS steps",
     );
@@ -4675,11 +4877,11 @@ async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both(
 async fn a_statement_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
     let text = "DECLARE a INT64 DEFAULT 0;\n\
                 DECLARE b INT64 DEFAULT 0;\n\
-                SET a = a + 1 OPTIONS (every = 'frame');\n\
+                SET a = avenger.previous.a + 1 OPTIONS (every = 'frame');\n\
                 CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
                     FROM one_row |> SELECT DIV(12, 3 - a) AS n\n\
                 );\n\
-                SET b = b + 1 OPTIONS (every = 'frame');\n\
+                SET b = avenger.previous.b + 1 OPTIONS (every = 'frame');\n\
                 FROM steps |> SELECT n, a, b";
     let header = "n,a,b";
     let (_root, project) = one_partition().await;
@@ -4727,8 +4929,8 @@ fn next_at(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Option<u64> 
 async fn a_period_of_an_expression_takes_its_length_when_it_starts() {
     let text = "DECLARE wait INT64 DEFAULT 100;\n\
                 DECLARE n INT64 DEFAULT 0;\n\
-                SET wait = wait + 100 OPTIONS (every = wait);\n\
-                SET n = n + 1 OPTIONS (every = wait * 2);\n\
+                SET wait = avenger.previous.wait + 100 OPTIONS (every = avenger.previous.wait);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = wait * 2);\n\
                 FROM one_row |> SELECT wait, n";
     let header = "wait,n";
     let (_root, project) = one_partition().await;
@@ -4747,27 +4949,25 @@ async fn a_period_of_an_expression_takes_its_length_when_it_starts() {
         assert!(!tick(graph, 0).await, "{kind}");
         assert_eq!(next_at(graph), Some(100), "{kind}");
         assert!(!tick(graph, 99).await, "{kind}");
-        // `wait` runs, and its next period has the length of its new value. The period of
-        // `n` keeps the length of its start, 200.
+        // `wait` runs, and its next period reads `avenger.previous.wait` (100 -> due at 200).
+        // The period of `n` keeps the length of its start, 200.
         assert!(tick(graph, 100).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["200,0"]), "{kind}");
         assert_eq!(next_at(graph), Some(200), "{kind}");
-        // `n` runs, and its next period reads the value of `wait` of this tick: 400.
+        // Both run at 200: `wait` first (wait=300, prev=200 -> due at 400), so the next period
+        // of `n` reads `wait`'s new value (300 * 2 = 600 -> due at 800).
         assert!(tick(graph, 200).await, "{kind}");
-        assert_eq!(first_rows(graph).await, table(header, &["200,1"]), "{kind}");
-        assert_eq!(next_at(graph), Some(300), "{kind}");
-        assert!(tick(graph, 300).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["300,1"]), "{kind}");
-        assert_eq!(next_at(graph), Some(600), "{kind}");
-        assert!(!tick(graph, 599).await, "{kind}");
-        // Both run: `wait` first, so the next period of `n` reads its new value.
-        assert!(tick(graph, 600).await, "{kind}");
-        assert_eq!(first_rows(graph).await, table(header, &["400,2"]), "{kind}");
-        assert_eq!(next_at(graph), Some(1000), "{kind}");
-        assert!(tick(graph, 1000).await, "{kind}");
+        assert_eq!(next_at(graph), Some(400), "{kind}");
+        assert!(!tick(graph, 399).await, "{kind}");
+        assert!(tick(graph, 400).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["400,1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(700), "{kind}");
+        assert!(tick(graph, 700).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["500,1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(800), "{kind}");
+        assert!(tick(graph, 800).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["500,2"]), "{kind}");
-        assert!(tick(graph, 1400).await, "{kind}");
-        assert_eq!(first_rows(graph).await, table(header, &["500,3"]), "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
 }
@@ -4777,7 +4977,7 @@ async fn a_period_of_an_expression_takes_its_length_when_it_starts() {
 #[tokio::test]
 async fn a_chance_in_a_period_gives_one_length_for_each_period() {
     let text = "DECLARE n INT64 DEFAULT 0;\n\
-                SET n = n + 1 OPTIONS (every = CAST(100 + rand() * 900 AS INT64));\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = CAST(100 + rand() * 900 AS INT64));\n\
                 FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -4809,8 +5009,8 @@ async fn a_chance_in_a_period_gives_one_length_for_each_period() {
 async fn a_null_period_starts_no_period_until_it_gives_a_number() {
     let text = "DECLARE go INT64 DEFAULT 0;\n\
                 DECLARE n INT64 DEFAULT 0;\n\
-                SET go = go + 1 OPTIONS (every = 50);\n\
-                SET n = n + 1 OPTIONS (every = IF(go >= 2, 100, NULL));\n\
+                SET go = avenger.previous.go + 1 OPTIONS (every = 50);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = IF(go >= 2, 100, NULL));\n\
                 FROM one_row |> SELECT go, n";
     let header = "go,n";
     let (_root, project) = one_partition().await;
@@ -4847,9 +5047,9 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
     let text = "DECLARE a INT64 DEFAULT 0;\n\
                 DECLARE n INT64 DEFAULT 0;\n\
                 DECLARE b INT64 DEFAULT 0;\n\
-                SET a = a + 1 OPTIONS (every = 100, immediate = TRUE);\n\
-                SET n = n + 1 OPTIONS (every = IF(a = 3, 0, 200));\n\
-                SET b = b + 1 OPTIONS (every = 100, immediate = TRUE);\n\
+                SET a = avenger.previous.a + 1 OPTIONS (every = 100, immediate = TRUE);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = IF(a = 3, 0, 200));\n\
+                SET b = avenger.previous.b + 1 OPTIONS (every = 100, immediate = TRUE);\n\
                 FROM one_row |> SELECT a, n, b";
     let header = "a,n,b";
     let (_root, project) = one_partition().await;
@@ -4894,7 +5094,7 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
 #[tokio::test]
 async fn the_period_of_a_table_reads_the_rows_of_its_run() {
     let text = "CREATE TABLE steps (n INT64)\n\
-                OPTIONS (every = (FROM steps |> AGGREGATE 100 * count(*)), immediate = TRUE) AS (\n\
+                OPTIONS (every = (FROM avenger.previous.steps |> AGGREGATE 100 * (count(*) + 1)), immediate = TRUE) AS (\n\
                     FROM avenger.previous.steps\n\
                     |> SELECT n + 1 AS n\n\
                     |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
@@ -4930,8 +5130,8 @@ async fn the_period_of_a_table_reads_the_rows_of_its_run() {
 async fn a_statement_runs_while_its_condition_holds_and_its_period_starts_when_it_turns_true() {
     let text = "DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE n INT64 DEFAULT 0;\n\
-                SET beat = beat + 1 OPTIONS (every = 100);\n\
-                SET n = n + 1 OPTIONS (every = 30, enabled = beat IN (2, 3) OR beat >= 6);\n\
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 100);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 30, enabled = beat IN (2, 3) OR beat >= 6);\n\
                 FROM one_row |> SELECT beat, n, avenger.previous.n AS was";
     let header = "beat,n,was";
     let (_root, project) = one_partition().await;
@@ -4980,10 +5180,10 @@ async fn a_statement_runs_while_its_condition_holds_and_its_period_starts_when_i
 #[tokio::test]
 async fn a_statement_below_the_set_of_a_state_runs_in_the_tick_where_the_state_changes() {
     let text = "DECLARE state, above, below INT64 DEFAULT 0;\n\
-                SET above = above + 1\n\
+                SET above = avenger.previous.above + 1\n\
                 OPTIONS (every = 1000, immediate = TRUE, enabled = avenger.previous.state = 1);\n\
-                SET state = state + 1 OPTIONS (every = 100);\n\
-                SET below = below + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = state = 1);\n\
+                SET state = avenger.previous.state + 1 OPTIONS (every = 100);\n\
+                SET below = avenger.previous.below + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = state = 1);\n\
                 FROM one_row |> SELECT state, above, below";
     let header = "state,above,below";
     let (_root, project) = one_partition().await;
@@ -5013,7 +5213,7 @@ async fn a_statement_below_the_set_of_a_state_runs_in_the_tick_where_the_state_c
 async fn a_statement_that_ends_its_own_condition_runs_once() {
     let text = "DECLARE done BOOL DEFAULT FALSE;\n\
                 DECLARE runs INT64 DEFAULT 0;\n\
-                SET (done, runs) = (TRUE, runs + 1) OPTIONS (every = 100, enabled = NOT done);\n\
+                SET (done, runs) = (TRUE, avenger.previous.runs + 1) OPTIONS (every = 100, enabled = NOT avenger.previous.done);\n\
                 FROM one_row |> SELECT IF(done, 1, 0) AS done, runs";
     let header = "done,runs";
     let (_root, project) = one_partition().await;
@@ -5044,9 +5244,9 @@ async fn a_statement_that_ends_its_own_condition_runs_once() {
 async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
     let text = "DECLARE fast BOOL DEFAULT FALSE;\n\
                 DECLARE slow_falls, fast_falls INT64 DEFAULT 0;\n\
-                SET fast = NOT fast OPTIONS (every = 2500);\n\
-                SET slow_falls = slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);\n\
-                SET fast_falls = fast_falls + 1 OPTIONS (every = 10, enabled = fast);\n\
+                SET fast = NOT avenger.previous.fast OPTIONS (every = 2500);\n\
+                SET slow_falls = avenger.previous.slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);\n\
+                SET fast_falls = avenger.previous.fast_falls + 1 OPTIONS (every = 10, enabled = fast);\n\
                 FROM one_row\n\
                 |> SELECT\n\
                     slow_falls,\n\
@@ -5092,9 +5292,9 @@ async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
 #[tokio::test]
 async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before() {
     let text = "DECLARE seen INT64 DEFAULT 0; DECLARE presses INT64 DEFAULT 0;
-                SET presses=presses+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
-                SET seen = seen\n\
-                    + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
+                SET presses=avenger.previous.presses+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+                SET seen = avenger.previous.seen\n\
+                    + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
                 OPTIONS (\n\
                     every = 1000,\n\
                     immediate = TRUE,\n\
@@ -5170,12 +5370,12 @@ async fn a_condition_reads_a_variable_and_a_table_that_nothing_else_reads() {
     let shared = "DECLARE beat INT64 DEFAULT 0;\n\
                   DECLARE half INT64;\n\
                   DECLARE n INT64 DEFAULT 0;\n\
-                  SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                  SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
                   SET half = DIV(beat, 2);\n\
                   CREATE TABLE gate (x INT64) OPTIONS (every = 'frame') AS (\n\
                       FROM one_row |> SELECT 1 AS x\n\
                   );\n\
-                  SET n = n + 1\n\
+                  SET n = avenger.previous.n + 1\n\
                   OPTIONS (\n\
                       every = 'frame',\n\
                       enabled = half >= 1 AND (FROM gate |> AGGREGATE COUNT(*)) > 0\n\
@@ -5220,8 +5420,8 @@ async fn a_condition_reads_a_variable_and_a_table_that_nothing_else_reads() {
 #[tokio::test]
 async fn an_immediate_statement_runs_each_time_its_condition_turns_true() {
     let text = "DECLARE beat, moves INT64 DEFAULT 0;\n\
-                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                SET moves = moves + 1\n\
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
+                SET moves = avenger.previous.moves + 1\n\
                 OPTIONS (every = 100, immediate = TRUE, enabled = MOD(DIV(beat, 2), 2) = 1);\n\
                 FROM one_row |> SELECT beat, moves";
     let header = "beat,moves";
@@ -5255,9 +5455,9 @@ async fn an_immediate_statement_runs_each_time_its_condition_turns_true() {
 async fn a_null_condition_counts_as_false() {
     let text = "DECLARE beat, n INT64 DEFAULT 0;\n\
                 DECLARE gate BOOL;\n\
-                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                SET beat = avenger.previous.beat + 1 OPTIONS (every = 'frame');\n\
                 SET gate = IF(beat >= 3, TRUE, NULL);\n\
-                SET n = n + 1 OPTIONS (every = 'frame', enabled = gate);\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 'frame', enabled = gate);\n\
                 FROM one_row |> SELECT beat, n";
     let header = "beat,n";
     let (_root, project) = one_partition().await;
@@ -5283,9 +5483,9 @@ async fn a_null_condition_counts_as_false() {
 #[tokio::test]
 async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
     let text = "DECLARE a, n, b INT64 DEFAULT 0;\n\
-                SET a = a + 1 OPTIONS (every = 'frame');\n\
-                SET n = n + 1 OPTIONS (every = 'frame', enabled = DIV(12, 3 - a) != 0);\n\
-                SET b = b + 1 OPTIONS (every = 'frame');\n\
+                SET a = avenger.previous.a + 1 OPTIONS (every = 'frame');\n\
+                SET n = avenger.previous.n + 1 OPTIONS (every = 'frame', enabled = DIV(12, 3 - a) != 0);\n\
+                SET b = avenger.previous.b + 1 OPTIONS (every = 'frame');\n\
                 FROM one_row |> SELECT a, n, b";
     let header = "a,n,b";
     let (_root, project) = one_partition().await;
@@ -5311,31 +5511,59 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
 #[tokio::test]
 async fn focus_private_part_receives_its_own_keys_and_local_marks() {
     use avenger_chart::events::{frame, types, Event};
-    let text = "DECLARE lo_n INT64;
-DECLARE hi_n INT64;
-DECLARE picked STRING;
-DECLARE k INT64;
+    let text = "DECLARE lo_n INT64 DEFAULT 0 WITH STREAM;
+DECLARE hi_n INT64 DEFAULT 0 WITH STREAM;
+DECLARE picked STRING WITH STREAM;
+DECLARE k INT64 DEFAULT 0 WITH STREAM;
 DECLARE last STRING;
-CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64)
+CREATE COMPONENT knob(
+    clicks INT64 NOT AGGREGATE,
+    OUT on_click STREAM (value INT64),
+    keys INT64 DEFAULT 0 NOT AGGREGATE,
+    OUT on_key STREAM (value INT64) DEFAULT NULL
+)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET clicks = IFNULL(clicks,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
-    SET keys = IFNULL(keys,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE focused = '.' AND type = 'key_press' |> AGGREGATE COUNT(*));
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'thumb'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.clicks, 0) + delta AS value;
+    INSERT INTO on_key
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE focused = '.' AND type = 'key_press'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT IFNULL(avenger.previous.keys, 0) + delta AS value;
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
 END;
-CREATE COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
+CREATE COMPONENT span(
+    lo INT64 NOT AGGREGATE,
+    OUT on_lo STREAM (value INT64),
+    hi INT64 NOT AGGREGATE,
+    OUT on_hi STREAM (value INT64),
+    OUT on_part STREAM (value STRING),
+    keys INT64 NOT AGGREGATE,
+    OUT on_keys STREAM (value INT64)
+)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET part = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),part);
+    INSERT INTO on_part
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT mark_id AS value;
     FROM one_row
-    |> SELECT hconcat(knob(&lo, &keys, id => 'lo'), knob(&hi, id => 'hi')) AS chart;
+    |> SELECT hconcat(knob(lo, &on_lo, keys, &on_keys, id => 'lo'), knob(hi, &on_hi, id => 'hi')) AS chart;
 END;
-SET last = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),last);
+SET last = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id), avenger.previous.last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
 |> AGGREGATE vconcat(
-    span(&lo_n, &hi_n, &picked, &k, id => 'r'),
+    span(lo_n, &lo_n, hi_n, &hi_n, &picked, k, &k, id => 'r'),
     mark_text(x => value(0.5), y => value(0.5), text => counts, id => 'result'),
 ) AS chart";
     let (_root, project) = one_partition().await;
@@ -5388,13 +5616,13 @@ FROM one_row
 async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGraph {
     let module = include_str!("../../examples/quarto-events/modules/sliders.av.sql");
     let text = format!(
-        "IMPORT MODULE observed.*; DECLARE least FLOAT64 DEFAULT 2;
+        "IMPORT MODULE observed.*; DECLARE least FLOAT64 DEFAULT 2 WITH STREAM;
 IMPORT MODULE sliders;
 FROM events
 |> AGGREGATE mark_bar(
     x => k,
     y => SUM(v),
-    controls => [sliders.value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass')],
+    controls => [sliders.value_slider(least, &least, CAST(v AS FLOAT64), {args}, id => 'mass')],
    ) AS chart"
     );
     let (root, mut project) = one_partition().await;
@@ -5746,13 +5974,13 @@ async fn a_press_that_a_drag_of_a_slider_does_not_take_ends_the_drag_and_keeps_i
 async fn range_stepper_routes_keys_to_the_focused_knob() {
     use avenger_chart::events::{frame, types, Event};
     let module = include_str!("../../examples/quarto-events/modules/steppers.av.sql");
-    let text = "DECLARE lightest FLOAT64;
-DECLARE heaviest FLOAT64;
+    let text = "DECLARE lightest FLOAT64 DEFAULT 2700 WITH STREAM;
+DECLARE heaviest FLOAT64 DEFAULT 6300 WITH STREAM;
 IMPORT MODULE steppers;
 FROM one_row
 |> SELECT FORMAT('ends %.0f %.0f', IFNULL(lightest, 0), IFNULL(heaviest, 0)) AS ends
 |> AGGREGATE vconcat(
-    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    steppers.range_stepper(lightest, &lightest, heaviest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
     mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(ends)),
 ) AS chart";
     let (root, mut project) = one_partition().await;
@@ -5864,8 +6092,8 @@ FROM one_row
 #[tokio::test]
 async fn standard_crosshair_tracks_hover_and_toggles_pin_on_click() {
     use avenger_chart::events::{frame, types, Event};
-    let text = "DECLARE cx FLOAT64;
-DECLARE cy FLOAT64;
+    let text = "DECLARE cx FLOAT64 WITH STREAM;
+DECLARE cy FLOAT64 WITH STREAM;
 IMPORT MODULE avenger.tools;
 FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
 |> EXTEND FORMAT('at %s %s', IFNULL(FORMAT('%.1f', cx), 'none'), IFNULL(FORMAT('%.1f', cy), 'none')) AS readout
@@ -6028,10 +6256,10 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
 #[tokio::test]
 async fn reloading_playback_keeps_the_deadline_and_ends_a_scrub() {
     use avenger_chart::events::{frame, types};
-    let text = "DECLARE yr FLOAT64 DEFAULT 10;
+    let text = "DECLARE yr FLOAT64 DEFAULT 10 WITH STREAM;
         IMPORT MODULE avenger.controls;
         FROM UNNEST([10.0, 30.0]) AS col_yr
-        |> AGGREGATE controls.playback(&yr, col_yr, step => 5, every => 200, id => 'mass') AS chart";
+        |> AGGREGATE controls.playback(yr, &yr, col_yr, step => 5, every => 200, id => 'mass') AS chart";
     let (_root, project) = one_partition().await;
     let build = || async {
         ChartQuery::chart_graph_of(&[project.run_chart(CHART, text).await.unwrap()]).unwrap()
@@ -6087,12 +6315,12 @@ async fn standard_playback_scrubs_steps_and_ticks_with_loop_and_auto_pause() {
     use avenger_chart::events::{frame, types, Event};
     let make_script = |options: &str| {
         format!(
-            "DECLARE yr FLOAT64 DEFAULT 10;
+            "DECLARE yr FLOAT64 DEFAULT 10 WITH STREAM;
 IMPORT MODULE avenger.controls;
 FROM UNNEST([10.0, 30.0]) AS col_yr
 |> EXTEND FORMAT('yr %.1f', yr) AS shown
 |> AGGREGATE vconcat(
-    controls.playback(&yr, col_yr, {options}, id => 'play'),
+    controls.playback(yr, &yr, col_yr, {options}, id => 'play'),
     mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown)),
 ) AS chart"
         )
@@ -6307,19 +6535,18 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
 #[tokio::test]
 async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
     let (_root, project) = one_partition().await;
-    let query = project
-        .run_chart(
-            CHART,
-            "IMPORT MODULE fixture.*; DECLARE bins STRING DEFAULT '4';
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.controls.text_input;
+        DECLARE bins STRING DEFAULT '4' WITH STREAM;
         CREATE TABLE fixed AS (FROM host |> AGGREGATE SUM(v) AS total);
         CREATE TABLE a AS (FROM fixed |> SELECT total+CAST(bins AS INT64) AS n);
         CREATE TABLE b AS (FROM a |> SELECT n*2 AS x);
-        FROM b",
-        )
+        FROM b;
+        FROM one_row |> SELECT text_input(bins, &bins, id => 'bins') AS controls";
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
         .await
         .unwrap();
-    let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
-    let queries = [query, widget];
     let encoded = encode(&queries).await;
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
     std::fs::create_dir_all(&output).unwrap();
@@ -6338,15 +6565,15 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
         .all(|s| s.on_change && s.plan.is_some() && s.first_ipc.is_some()));
     for graph in three_graphs(&queries).await {
         assert_eq!(graph.next_tick(), None);
-        assert!(graph.variable_reads().contains("bins"));
         let mut first = None;
-        for n in [4i64, 8, 4] {
-            let overrides = std::collections::BTreeMap::from([(
-                "bins".to_string(),
-                ScalarValue::from(n.to_string()),
-            )]);
+        for (step, n) in [4i64, 8, 4].into_iter().enumerate() {
+            if step > 0 {
+                deliver_input(&graph, text_edit("bins", &n.to_string()))
+                    .await
+                    .unwrap();
+            }
             let batches = graph
-                .run(&Default::default(), &overrides, None)
+                .run(&Default::default(), &Default::default(), None)
                 .await
                 .unwrap();
             let x = ScalarValue::try_from_array(batches[0][0].column(0), 0).unwrap();
@@ -6361,12 +6588,24 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
 #[tokio::test]
 async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
     use avenger_query_graph::chart_graph::ChartGraph;
-    async fn draw(graph: &ChartGraph, bins: i64, other: i64) -> (ScalarValue, ScalarValue) {
-        let values = std::collections::BTreeMap::from([
-            ("bins".to_string(), ScalarValue::from(bins.to_string())),
-            ("other".to_string(), ScalarValue::from(other.to_string())),
-        ]);
-        let rows = graph.run(&Default::default(), &values, None).await.unwrap();
+    async fn draw(
+        graph: &ChartGraph,
+        bins: i64,
+        other: i64,
+        emit: bool,
+    ) -> (ScalarValue, ScalarValue) {
+        if emit {
+            deliver_input(graph, text_edit("bins", &bins.to_string()))
+                .await
+                .unwrap();
+            deliver_input(graph, text_edit("other", &other.to_string()))
+                .await
+                .unwrap();
+        }
+        let rows = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
         let get = |i| ScalarValue::try_from_array(rows[0][0].column(i), 0).unwrap();
         assert_eq!(get(2), ScalarValue::Int64(Some(other)));
         assert_eq!(get(3), ScalarValue::Int64(Some(bins)));
@@ -6374,18 +6613,20 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
     }
 
     let (_root, project) = one_partition().await;
-    let text = "DECLARE bins STRING DEFAULT '4';
-                DECLARE other STRING DEFAULT '4';
+    let text = "IMPORT MODULE avenger.controls.text_input;
+                DECLARE bins STRING DEFAULT '4' WITH STREAM;
+                DECLARE other STRING DEFAULT '4' WITH STREAM;
                 CREATE TABLE fixed AS (FROM one_row |> SELECT RAND() AS original);
                 CREATE TABLE changing AS (FROM fixed |> SELECT original, RAND() AS draw, CAST(bins AS INT64) AS n);
-                FROM changing |> SELECT original, draw, CAST(other AS INT64) AS unrelated, n";
-    let query = project.run_chart(CHART, text).await.unwrap();
-    let a = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
-    let b = project
-        .run_chart(CHART, &FOLLOWING[0].replace("bins", "other"))
+                FROM changing |> SELECT original, draw, CAST(other AS INT64) AS unrelated, n;
+                FROM one_row |> SELECT text_input(bins, &bins, id => 'bins') AS controls;
+                FROM one_row |> SELECT text_input(other, &other, id => 'other') AS controls";
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
         .await
         .unwrap();
-    let graphs = three_graphs(&[query, a, b]).await;
+    let graphs = three_graphs(&queries).await;
     // Baking starts a fresh graph with its own random draws. Compare the
     // baked and decoded graphs to the exact rows shipped for the first draw.
     let encoded = graphs[1].encode().await.unwrap();
@@ -6399,14 +6640,14 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
     let saved = |i| ScalarValue::try_from_array(batch.column(i), 0).unwrap();
     for (index, graph) in graphs.iter().enumerate() {
         let first = if index == 0 {
-            draw(graph, 4, 4).await
+            draw(graph, 4, 4, false).await
         } else {
             (saved(0), saved(1))
         };
-        assert_eq!(draw(graph, 4, 6).await, first, "graph {index}");
-        let changed = draw(graph, 8, 6).await;
+        assert_eq!(draw(graph, 4, 6, true).await, first, "graph {index}");
+        let changed = draw(graph, 8, 6, true).await;
         assert_eq!(changed.0, first.0);
-        assert_eq!(draw(graph, 8, 4).await, changed);
+        assert_eq!(draw(graph, 8, 4, true).await, changed);
     }
     // Re-encoding an interactive graph must describe the original draw.
     let moved = graphs[1].encode().await.unwrap();
@@ -6517,12 +6758,13 @@ async fn a_table_above_a_timer_reads_its_previous_rows_after_baking() {
 async fn linked_outputs_share_one_volatile_result_at_its_statement() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE x INT64 DEFAULT 0;
+                DECLARE y INT64 DEFAULT 0;
                 SET x = 7;
                 CREATE TABLE saved AS (FROM one_row |> SELECT x AS was, RAND() AS sample);
-                SET x = 13;";
+                SET y = x + 6;";
     let mut queries = Vec::new();
     for query in [
-        "FROM one_row |> SELECT x AS later",
+        "FROM one_row |> SELECT y AS later",
         "FROM saved",
         "FROM saved |> SELECT sample",
     ] {
@@ -6555,27 +6797,34 @@ async fn linked_outputs_share_one_volatile_result_at_its_statement() {
 #[tokio::test]
 async fn a_failed_table_run_does_not_install_the_failed_inputs() {
     let (_root, project) = one_partition().await;
-    let text = "DECLARE bins STRING DEFAULT '4';
+    let text = "IMPORT MODULE avenger.controls.text_input;
+              DECLARE bins STRING DEFAULT '4' WITH STREAM;
               CREATE TABLE results AS (FROM one_row |> SELECT DIV(12, CAST(bins AS INT64)) AS value);
-              FROM results";
-    let query = project.run_chart(CHART, text).await.unwrap();
-    let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
-    for graph in three_graphs(&[query, widget]).await {
-        for bins in [4, 0, 0, 3, 4] {
-            let values = std::collections::BTreeMap::from([(
-                "bins".to_string(),
-                ScalarValue::from(bins.to_string()),
-            )]);
-            let rows = graph.run(&Default::default(), &values, None).await;
-            if bins == 0 {
-                assert!(rows.is_err());
-            } else {
-                let rows = rows.unwrap();
-                assert_eq!(
-                    ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
-                    ScalarValue::Int64(Some(12 / bins))
-                );
+              FROM results;
+              FROM one_row |> SELECT text_input(bins, &bins, id => 'bins') AS controls";
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
+    for graph in three_graphs(&queries).await {
+        for (step, bins) in [4, 0, 0, 3, 4].into_iter().enumerate() {
+            if step > 0 {
+                let res = deliver_input(&graph, text_edit("bins", &bins.to_string())).await;
+                if bins == 0 {
+                    assert!(res.is_err());
+                    continue;
+                }
+                res.unwrap();
             }
+            let rows = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
+                ScalarValue::Int64(Some(12 / bins))
+            );
         }
     }
 }
@@ -6619,10 +6868,10 @@ async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
 async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
     use avenger_chart::events::{frame, types, Event};
     let text = "DECLARE dy FLOAT64 DEFAULT 0.0;
-                SET dy = (FROM NEW_EVENTS(avenger.events)
+                SET dy = (FROM STREAM_NEW(avenger.events)
                           |> AGGREGATE IFNULL(SUM(wheel_y), 0.0)) OPTIONS (every = 500);
                 DECLARE total FLOAT64 DEFAULT 0;
-                SET total = total + (FROM NEW_EVENTS(avenger.events) |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
+                SET total = avenger.previous.total + (FROM STREAM_NEW(avenger.events) |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
                 FROM one_row
                 |> SELECT CAST(4 * total AS INT64) AS quarters, CAST(4 * dy AS INT64) AS recent";
     let (_root, project) = one_partition().await;
@@ -6665,7 +6914,7 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
 #[tokio::test]
 async fn scheduled_struct_updates_generate_a_fresh_uuid_in_each_graph() {
     let text = "DECLARE state STRUCT<id STRING, fp INT64> DEFAULT ('hello world', 0);
-SET state = REPLACE_FIELDS(state, GENERATE_UUID() AS id, FARM_FINGERPRINT(state.id) AS fp)
+SET state = REPLACE_FIELDS(avenger.previous.state, GENERATE_UUID() AS id, FARM_FINGERPRINT(avenger.previous.state.id) AS fp)
     OPTIONS (every = 1000);
 FROM one_row |> SELECT state.id AS id, state.fp AS fp";
     let (_root, project) = one_partition().await;
@@ -6702,11 +6951,15 @@ FROM one_row |> SELECT state.id AS id, state.fp AS fp";
 
 #[tokio::test]
 async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
+    use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
     let head = "IMPORT MODULE avenger.controls.*;
-                DECLARE guess STRING DEFAULT '';
-                DECLARE attempts INT64;";
-    let field = "text_input(&guess, submissions => &attempts, update => 'submit')";
+                CREATE STREAM submits (value STRING);
+                DECLARE guess STRING DEFAULT '' WITH STREAM;
+                DECLARE attempts INT64 DEFAULT 0;
+                SET attempts = STREAM_REDUCE(submits, avenger.previous.attempts, (s, _) -> s + 1);";
+    let field =
+        "text_input(guess, &guess, on_submit => &submits, update => 'submit', id => 'field')";
     let label = |expr: &str| format!("mark_text(x => value(0.5), y => value(0.5), text => {expr})");
     let both = label("CONCAT(guess, CAST(attempts AS STRING))");
     for cells in [
@@ -6728,15 +6981,13 @@ async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
             })
             .collect();
         let script = format!("{head} {}", statements.join(";\n"));
-        let mut queries = Vec::new();
-        for statement in &statements {
-            queries.push(run_part(&project, &script, statement).await.unwrap());
-        }
+        let parts = query_parts(&script);
+        let queries = project
+            .run_parts(CHART, &script, &parts, &Overrides::new())
+            .await
+            .unwrap();
         let graphs = three_graphs(&queries).await;
         if queries.len() == 3 {
-            assert!(queries[0].variable_reads().is_empty());
-            assert_eq!(queries[1].variable_reads().len(), 1);
-            assert_eq!(queries[2].variable_reads().len(), 1);
             let output =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
             std::fs::create_dir_all(&output).unwrap();
@@ -6748,26 +6999,25 @@ async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
         }
         let initial = native_charts(&queries).await;
         for graph in graphs {
-            let count = graph
-                .variables()
-                .iter()
-                .find(|v| v.name == "attempts")
-                .unwrap();
-            assert_eq!(count.value, ScalarValue::from(0_i64));
+            assert_eq!(scheduled(&graph, "attempts"), ScalarValue::from(0_i64));
             let mut previous = initial.clone();
-            for n in [1_i64, 2, 4] {
-                let values = std::collections::BTreeMap::from([
-                    (
-                        "guess".to_owned(),
-                        ScalarValue::Utf8View(Some("apple".to_owned())),
-                    ),
-                    ("attempts".to_owned(), ScalarValue::from(n)),
-                ]);
-                let result = graph.run(&Default::default(), &values, None).await.unwrap();
+            for n in [1_i64, 2, 3] {
+                let submit = frame(&[Event {
+                    ty: types::SUBMIT.into(),
+                    mark_id: Some("field.editor".into()),
+                    key_texts: vec![Some("apple".into())],
+                    ..Default::default()
+                }]);
+                deliver_input(&graph, submit).await.unwrap();
+                assert_eq!(scheduled(&graph, "attempts"), ScalarValue::from(n));
+                let result = graph
+                    .run(&Default::default(), &Default::default(), None)
+                    .await
+                    .unwrap();
                 let now: Vec<_> = result.iter().map(|b| chart_bytes(b)).collect();
                 assert_ne!(now.last(), previous.last());
                 if now.len() == 3 {
-                    assert_eq!(now[1] != previous[1], n == 1);
+                    assert_eq!(!charts_equivalent(&now[1], &previous[1]), n == 1);
                 }
                 previous = now;
             }
@@ -6780,10 +7030,10 @@ async fn text_input_in_a_form_and_a_lifted_guide_survives_baking() {
     use avenger_chart::proto::node::Node;
     let (_root, project) = one_partition().await;
     for body in [
-        "FROM one_row |> SELECT layout(item(text_input(&search, id => 'query', title => '', classes => ['filter']), flex_grow => 1), checkbox(&exact, label => 'Exact')) AS chart",
-        "FROM UNNEST([1,2,3]) AS n |> WHERE FALSE |> AGGREGATE mark_bar(x => bin(n), y => COUNT(*), controls => [text_input(&search, id => 'query', classes => ['filter'])]) AS chart"
+        "FROM one_row |> SELECT layout(item(text_input(search, &search, id => 'query', title => '', classes => ['filter']), flex_grow => 1), checkbox(exact, &exact, label => 'Exact')) AS chart",
+        "FROM UNNEST([1,2,3]) AS n |> WHERE FALSE |> AGGREGATE mark_bar(x => bin(n), y => COUNT(*), controls => [text_input(search, &search, id => 'query', classes => ['filter'])]) AS chart"
     ] {
-        let sql=format!("IMPORT MODULE avenger.controls.*; DECLARE search STRING DEFAULT ''; DECLARE exact BOOL DEFAULT FALSE; {body}");
+        let sql=format!("IMPORT MODULE avenger.controls.*; DECLARE search STRING DEFAULT '' WITH STREAM; DECLARE exact BOOL DEFAULT FALSE WITH STREAM; {body}");
         let query=project.run_chart(CHART,&sql).await.unwrap();
         for graph in three_graphs(&[query]).await {
             let chart=avenger_chart::Chart::from_bytes(first_chart(&graph).await).unwrap();
@@ -6809,7 +7059,7 @@ async fn text_input_in_a_form_and_a_lifted_guide_survives_baking() {
 async fn input_driven_previous_reads_never_schedule_work() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE x, delta, runs, initial INT64 DEFAULT 0;
-        SET x = avenger.previous.x + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET x = avenger.previous.x + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
         SET (delta, runs) = (x - avenger.previous.x, avenger.previous.runs + 1);
         SET initial = avenger.previous.x;
         FROM host |> WHERE v <= x + delta + runs + initial |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -6847,7 +7097,7 @@ async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
         CREATE TABLE items (i INT64) AS (
             FROM avenger.previous.items
             |> UNION ALL (FROM one_row |> WHERE NOT avenger.previous.started |> SELECT 1 AS i)
-            |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT 2 AS i)
+            |> UNION ALL (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> SELECT 2 AS i)
         );
         SET n = (FROM items |> AGGREGATE COUNT(*)) + 0 * avenger.previous.n;
         SET started = TRUE;
@@ -6897,8 +7147,8 @@ async fn input_driven_reload_adopts_state_once_and_detects_an_edited_definition(
 async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE time_step, n, old_time, total INT64 DEFAULT 0;
-        SET time_step = time_step + 1 OPTIONS(every=100);
-        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET time_step = avenger.previous.time_step + 1 OPTIONS(every=100);
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
         SET old_time = avenger.previous.time_step + 0 * n + 0 * avenger.previous.old_time;
         SET total = time_step + avenger.previous.total;
         FROM host |> WHERE v <= n + total + old_time |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -6931,9 +7181,9 @@ async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
 #[tokio::test]
 async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix() {
     let text = "DECLARE a, b, c INT64 DEFAULT 0;
-        SET a=avenger.previous.a+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        SET b=avenger.previous.b+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))+DIV(4,1-a);
-        SET c=avenger.previous.c+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET a=avenger.previous.a+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))+DIV(4,1-a);
+        SET c=avenger.previous.c+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT a,b,c";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -6971,25 +7221,35 @@ async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix
 async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_deltas() {
     let text = "IMPORT MODULE fixture.*;
         IMPORT MODULE avenger.controls.text_input;
-        DECLARE least STRING DEFAULT '0';
+        DECLARE least STRING DEFAULT '0' WITH STREAM;
         DECLARE bucket, runs, last_delta INT64 DEFAULT 0;
+        CREATE STREAM click_stream AS (FROM avenger.events |> WHERE type = 'click');
         SET bucket=DIV(CAST(least AS INT64),2);
-        SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)));
-        FROM one_row |> SELECT text_input(&least) AS controls;
+        SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM STREAM_NEW(click_stream) |> AGGREGATE COUNT(*)));
+        FROM one_row |> SELECT text_input(least, &least, id => 'least') AS controls;
         FROM one_row |> SELECT runs,last_delta";
     let (_root, project) = one_partition().await;
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
     for graph in three_graphs(&queries).await {
-        assert!(graph.variable_reads().contains("least"));
         first_rows(&graph).await;
         for (i, runs, delta) in [(0_i64, 2_i64, 1_i64), (1, 2, 1), (2, 4, 0), (3, 4, 0)] {
-            let delivery = if i == 0 { clicks(&[]) } else { vec![] };
-            let vars = std::collections::BTreeMap::from([(
-                "least".to_owned(),
-                ScalarValue::from(i.to_string()),
-            )]);
+            let delivery = if i == 0 {
+                clicks(&[])
+            } else {
+                vec![text_edit("least", &i.to_string())]
+            };
             graph
-                .update(delivery, None, true, &Default::default(), &vars)
+                .update(
+                    delivery,
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(scheduled(&graph, "runs"), ScalarValue::from(runs));
@@ -7001,12 +7261,13 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
 #[tokio::test]
 async fn input_driven_component_instances_keep_independent_cursors() {
     let text="IMPORT MODULE fixture.*;
-        DECLARE a,b INT64;
-        CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+        DECLARE a INT64 WITH STREAM;
+        DECLARE b INT64 WITH STREAM;
+        CREATE COMPONENT ticker(OUT on_tick STREAM (value INT64), step INT64 NOT AGGREGATE) BEGIN
           DECLARE k INT64 DEFAULT 0;
-          CREATE EVENT STREAM presses AS (FROM avenger.events |> WHERE type='click');
-          SET k=avenger.previous.k + step * (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
-          SET n=k;
+          CREATE STREAM presses AS (FROM avenger.events |> WHERE type='click');
+          SET k=avenger.previous.k + step * (FROM STREAM_NEW(presses) |> AGGREGATE COUNT(*));
+          INSERT INTO on_tick FROM STREAM_NEW(STREAM_CHANGES(k)) |> SELECT value;
           FROM one_row |> AGGREGATE mark_text(x=>value(0.5),y=>value(0.5),text=>CAST(k AS STRING)) AS chart;
         END;
         FROM host |> WHERE v <= IFNULL(a,0)+IFNULL(b,0)
@@ -7033,8 +7294,8 @@ async fn input_driven_component_instances_keep_independent_cursors() {
 #[tokio::test]
 async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
     let text = "DECLARE x, sampled, fast INT64 DEFAULT 0;
-        SET x=avenger.previous.x+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        SET fast=fast+1 OPTIONS(every=50);
+        SET x=avenger.previous.x+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        SET fast=avenger.previous.fast+1 OPTIONS(every=50);
         SET sampled=avenger.previous.x OPTIONS(every=100);
         FROM one_row |> SELECT x,sampled,fast,avenger.previous.x AS old_x";
     let (_root, project) = one_partition().await;
@@ -7105,7 +7366,7 @@ async fn input_driven_snapshot_survives_unrelated_updates_and_reload() {
 #[tokio::test]
 async fn input_driven_mixed_snapshot_is_independent_of_timer_order() {
     let text = "DECLARE t, a, before_a, after_a INT64 DEFAULT 0;
-        SET t=t+1 OPTIONS(every=100);
+        SET t=avenger.previous.t+1 OPTIONS(every=100);
         SET before_a=avenger.previous.a OPTIONS(every=100);
         SET a=t+avenger.previous.a;
         SET after_a=avenger.previous.a OPTIONS(every=100);
@@ -7151,8 +7412,8 @@ async fn input_driven_reload_detects_an_edited_csv() {
 async fn reload_keeps_committed_values_after_an_input_error() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE a,b INT64 DEFAULT 0;
-        SET a=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        SET b=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))+DIV(1,1-a);
+        SET a=(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        SET b=(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))+DIV(1,1-a);
         FROM one_row |> SELECT a,b";
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -7181,8 +7442,8 @@ async fn interval_families_survive_scheduling_and_encoding() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE d INTERVAL DEFAULT INTERVAL 1 DAY;
         DECLARE m INTERVAL DEFAULT INTERVAL 0 MONTH;
-        SET d = d + INTERVAL 24 HOUR OPTIONS (every = 1000);
-        SET m = m + INTERVAL 1 MONTH OPTIONS (every = 1000);
+        SET d = avenger.previous.d + INTERVAL 24 HOUR OPTIONS (every = 1000);
+        SET m = avenger.previous.m + INTERVAL 1 MONTH OPTIONS (every = 1000);
         FROM UNNEST([STRUCT(d AS span,m AS age), NULL]) AS item
         |> WHERE item.span >= INTERVAL 1 DAY AND item.age >= INTERVAL 0 YEAR
         |> EXTEND DENSE_RANK() OVER(ORDER BY item.age) AS r
@@ -7216,8 +7477,8 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
     use datafusion::arrow::compute::concat_batches;
     let text = "IMPORT MODULE fixture.*;
         DECLARE n, positions INT64 DEFAULT 0;
-        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
-        SET positions = avenger.previous.positions + IFNULL((FROM NEW_EVENTS(avenger.events) |> AGGREGATE SUM(seq)),0);
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET positions = avenger.previous.positions + IFNULL((FROM STREAM_NEW(avenger.events) |> AGGREGATE SUM(seq)),0);
         FROM host |> WHERE v <= n + positions |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7254,8 +7515,8 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
 #[tokio::test]
 async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() {
     let text = "DECLARE n, seen INT64 DEFAULT 0;
-        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        SET seen = IFNULL(avenger.previous.seen,0) + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))
           OPTIONS (every=100, enabled=n>50);
         FROM one_row |> SELECT n,seen";
     let (_root, project) = one_partition().await;
@@ -7297,8 +7558,9 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
 #[tokio::test]
 async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
     let text = "DECLARE a,b INT64 DEFAULT 0;
-        SET (a,b) = ((FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)),
-            DIV(6,1-(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))));
+        SET (a,b) = (FROM STREAM_NEW(avenger.events)
+            |> AGGREGATE COUNT(*) AS c
+            |> SELECT STRUCT(c AS a, DIV(6, 1 - c) AS b));
         FROM one_row |> SELECT a,b";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7332,9 +7594,11 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
 
 #[tokio::test]
 async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
-    let text = "DECLARE pipe, received INT64 DEFAULT 0;
-        SET pipe=pipe+1 OPTIONS(every=1500,immediate=TRUE,events=TRUE);
-        SET received=avenger.previous.received + (FROM NEW_EVENTS(avenger.events) |> WHERE variable='pipe' |> AGGREGATE COUNT(*));
+    let text = "CREATE STREAM pipe_events (v INT64);
+        DECLARE pipe, received INT64 DEFAULT 0;
+        SET pipe=avenger.previous.pipe+1 OPTIONS(every=1500,immediate=TRUE);
+        INSERT INTO pipe_events OPTIONS(every=1500,immediate=TRUE) FROM one_row |> SELECT pipe AS v;
+        SET received=avenger.previous.received + (FROM STREAM_NEW(pipe_events) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT pipe,received";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7360,7 +7624,7 @@ async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
         assert_eq!(first_rows(&graph).await, expected);
         tick(&graph, 0).await;
         assert_eq!(first_rows(&graph).await, expected);
-        assert_eq!(graph.unread_retention().unwrap().end, 1);
+        assert_eq!(graph.stream_stats()[0].2.unwrap().end, 1);
         tick(&graph, 1500).await;
         assert_eq!(first_rows(&graph).await, table("pipe,received", &["2,2"]));
     }
@@ -7369,11 +7633,14 @@ async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
 #[tokio::test]
 async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
     let text = "DECLARE pulse,a,b,da,db,old_b INT64 DEFAULT 0;
-        SET pulse=pulse+1 OPTIONS(every=200,events=TRUE);
-        SET a=avenger.previous.a+(FROM NEW_EVENTS(avenger.events) |> WHERE type IN ('click','set') |> AGGREGATE COUNT(*));
+        SET pulse=avenger.previous.pulse+1 OPTIONS(every=200);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'set' AS kind);
+        CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
+        SET a=avenger.previous.a+(FROM STREAM_NEW(all_s) |> AGGREGATE COUNT(*));
         SET da=a-avenger.previous.a + 0 * avenger.previous.da;
         SET old_b=avenger.previous.b + 0*a + 0*avenger.previous.old_b;
-        SET b=avenger.previous.b+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
         SET db=b-avenger.previous.b + 0 * avenger.previous.db;
         FROM one_row |> SELECT a,b,da,db,old_b";
     let (_root, project) = one_partition().await;
@@ -7392,16 +7659,21 @@ async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
             .unwrap();
         assert_eq!(
             first_rows(&graph).await,
-            table("a,b,da,db,old_b", &["2,1,1,1,1"])
+            table("a,b,da,db,old_b", &["2,1,2,1,0"])
         );
         assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+        tick(&graph, 400).await;
+        assert_eq!(
+            first_rows(&graph).await,
+            table("a,b,da,db,old_b", &["3,1,1,1,1"])
+        );
     }
 }
 
 #[tokio::test]
 async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed() {
     let text = "DECLARE n INT64 DEFAULT 0;
-        SET n=avenger.previous.n+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET n=avenger.previous.n+(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7431,13 +7703,13 @@ async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed(
 #[tokio::test]
 async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_tick() {
     let text = "DECLARE n, stable, sibling INT64 DEFAULT 0;
-        CREATE EVENT STREAM broken AS (
+        CREATE STREAM broken AS (
             FROM avenger.events |> SELECT CAST(type AS INT64) AS bad
         );
-        SET stable = stable + 1 + (FROM NEW_EVENTS(broken) |> AGGREGATE COUNT(*))
+        SET stable = avenger.previous.stable + 1 + (FROM STREAM_NEW(broken) |> AGGREGATE COUNT(*))
             OPTIONS (every='frame');
-        SET n = n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        SET sibling = sibling + 1 OPTIONS (every='frame');
+        SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        SET sibling = avenger.previous.sibling + 1 OPTIONS (every='frame');
         FROM one_row |> SELECT n, stable, sibling";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7469,13 +7741,16 @@ async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_
 #[tokio::test]
 async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
     let text = "DECLARE pulse, click_count, n, received INT64 DEFAULT 0;
-        SET pulse=pulse+1 OPTIONS(every=100, events=TRUE);
-        SET click_count=avenger.previous.click_count+(FROM NEW_EVENTS(avenger.events)
+        SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
+        CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
+        SET click_count=avenger.previous.click_count+(FROM STREAM_NEW(avenger.events)
             |> WHERE type='click' |> AGGREGATE COUNT(*));
-        SET n=avenger.previous.n+(FROM NEW_EVENTS(avenger.events)
-            |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
-        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
-            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
+        SET n=avenger.previous.n+(FROM STREAM_NEW(all_s)
+            |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-2));
+        SET received=avenger.previous.received+(FROM STREAM_NEW(pulse_s)
+            |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT pulse,click_count,n,received";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7493,32 +7768,43 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
             )
             .await;
         assert!(delivery.is_err());
-        assert_eq!(graph.unread_retention().unwrap().end, 2);
+        let all_s = || {
+            graph
+                .stream_stats()
+                .into_iter()
+                .find(|s| s.0 == "all_s")
+                .and_then(|s| s.2)
+                .unwrap()
+        };
+        assert_eq!(all_s().end, 2);
         assert!(graph.run(&clauses, &variables, None).await.is_err());
         assert!(graph
-            .update(vec![], None, false, &clauses, &variables)
+            .update(clicks(&[]), None, false, &clauses, &variables)
             .await
             .unwrap());
         assert_eq!(
             first_rows(&graph).await,
-            table("pulse,click_count,n,received", &["1,1,2,1"])
+            table("pulse,click_count,n,received", &["1,2,3,1"])
         );
-        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+        assert_eq!(all_s().bytes, 0);
         assert!(!graph
             .update(vec![], None, false, &clauses, &variables)
             .await
             .unwrap());
-        assert_eq!(graph.unread_retention().unwrap().end, 2);
+        assert_eq!(all_s().end, 3);
     }
 }
 
 #[tokio::test]
 async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
     let text = "DECLARE pulse, received, last_seen INT64 DEFAULT 0;
-        SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
-        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
-            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
-        SET last_seen=avenger.previous.last_seen+(FROM NEW_EVENTS(avenger.events)
+        SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
+        CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
+        SET received=avenger.previous.received+(FROM STREAM_NEW(pulse_s)
+            |> AGGREGATE COUNT(*));
+        SET last_seen=avenger.previous.last_seen+(FROM STREAM_NEW(all_s)
             |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
         FROM one_row |> SELECT pulse,received,last_seen";
     let (_root, project) = one_partition().await;
@@ -7526,6 +7812,14 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
     for graph in three_graphs(&queries).await {
         let clauses = Default::default();
         let variables = Default::default();
+        let all_s = || {
+            graph
+                .stream_stats()
+                .into_iter()
+                .find(|s| s.0 == "all_s")
+                .and_then(|s| s.2)
+                .unwrap()
+        };
         tick(&graph, 0).await;
         assert!(graph
             .tick(Duration::from_millis(100), &clauses, &variables)
@@ -7537,7 +7831,7 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
             .is_err());
         assert_eq!(scheduled(&graph, "pulse"), ScalarValue::from(1_i64));
         assert_eq!(scheduled(&graph, "received"), ScalarValue::from(1_i64));
-        assert_eq!(graph.unread_retention().unwrap().end, 1);
+        assert_eq!(all_s().end, 1);
         graph
             .update(clicks(&[]), None, false, &clauses, &variables)
             .await
@@ -7546,21 +7840,24 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
             first_rows(&graph).await,
             table("pulse,received,last_seen", &["1,1,2"])
         );
-        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+        assert_eq!(all_s().bytes, 0);
     }
 }
 
 #[tokio::test]
 async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock() {
     let text = "DECLARE pulse, received, seen INT64 DEFAULT 0;
-        SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
+        SET pulse=avenger.previous.pulse+1 OPTIONS(every=100);
+        CREATE STREAM click_s AS (FROM avenger.events |> WHERE type='click' |> SELECT 'click' AS kind);
+        CREATE STREAM pulse_s AS (FROM STREAM_CHANGES(pulse) |> SELECT 'pulse' AS kind);
+        CREATE STREAM all_s AS (FROM STREAM_MERGE(click_s, pulse_s));
         CREATE TABLE items (i INT64) AS (
             FROM avenger.previous.items
-            |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> SELECT seq AS i)
+            |> UNION ALL (FROM STREAM_NEW(all_s) |> SELECT seq AS i)
         );
-        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
-            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
-        SET seen=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
+        SET received=avenger.previous.received+(FROM STREAM_NEW(pulse_s)
+            |> AGGREGATE COUNT(*));
+        SET seen=(FROM STREAM_NEW(all_s) |> AGGREGATE COUNT(*))
             OPTIONS(every=1000,enabled=received>0,immediate=TRUE);
         FROM one_row |> SELECT
             (FROM items |> AGGREGATE COUNT(*)) AS n,
@@ -7582,23 +7879,34 @@ async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock
             .unwrap();
         assert_eq!(
             first_rows(&graph).await,
-            table("n,old_n,received,seen", &["2,1,1,0"])
+            table("n,old_n,received,seen", &["2,0,1,2"])
         );
-        tick(&graph, 101).await;
+        let all_s = graph
+            .stream_stats()
+            .into_iter()
+            .find(|s| s.0 == "all_s")
+            .and_then(|s| s.2)
+            .unwrap();
+        assert_eq!(all_s.bytes, 0);
+        tick(&graph, 200).await;
+        assert_eq!(
+            first_rows(&graph).await,
+            table("n,old_n,received,seen", &["3,2,2,2"])
+        );
+        tick(&graph, 1100).await;
         assert_eq!(scheduled(&graph, "seen"), ScalarValue::from(2_i64));
-        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
     }
 }
 
 #[tokio::test]
 async fn event_stream_readers_share_production_and_consume_independently() {
     let text = "DECLARE n INT64 DEFAULT 0;
-                CREATE EVENT STREAM presses AS (FROM avenger.events |> WHERE type = 'click');
-                CREATE EVENT STREAM actions AS (FROM presses |> SELECT seq AS original);
-                SET n = n + (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(*)) OPTIONS (every = 500);
+                CREATE STREAM presses AS (FROM avenger.events |> WHERE type = 'click');
+                CREATE STREAM actions AS (FROM presses |> SELECT seq AS original);
+                SET n = avenger.previous.n + (FROM STREAM_NEW(actions) |> AGGREGATE COUNT(*)) OPTIONS (every = 500);
                 CREATE TABLE seen (id INT64) OPTIONS (every = 'frame') AS (
                     FROM avenger.previous.seen
-                    |> UNION ALL (FROM NEW_EVENTS(actions) |> SELECT original AS id)
+                    |> UNION ALL (FROM STREAM_NEW(actions) |> SELECT original AS id)
                 );
                 FROM one_row |> SELECT n, (FROM seen |> AGGREGATE COUNT(*)) AS total";
     let (_root, project) = one_partition().await;
@@ -7641,10 +7949,10 @@ async fn event_stream_readers_share_production_and_consume_independently() {
 async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
     let text = "DECLARE n INT64 DEFAULT 0;
                 DECLARE held INT64 DEFAULT 7;
-                CREATE EVENT STREAM broken AS (FROM avenger.events |> SELECT CAST(type AS INT64) AS id);
-                CREATE EVENT STREAM ok AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq);
-                SET held = (FROM NEW_EVENTS(broken) |> AGGREGATE COUNT(*)) OPTIONS (every = 'frame');
-                SET n = n + (FROM NEW_EVENTS(ok) |> AGGREGATE COUNT(*)) OPTIONS (every = 100);
+                CREATE STREAM broken AS (FROM avenger.events |> SELECT CAST(type AS INT64) AS id);
+                CREATE STREAM ok AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq);
+                SET held = (FROM STREAM_NEW(broken) |> AGGREGATE COUNT(*)) OPTIONS (every = 'frame');
+                SET n = avenger.previous.n + (FROM STREAM_NEW(ok) |> AGGREGATE COUNT(*)) OPTIONS (every = 100);
                 FROM one_row |> SELECT n, held";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7692,10 +8000,10 @@ async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
 #[tokio::test]
 async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
     let text = "DECLARE n INT64 DEFAULT 0;
-        CREATE EVENT STREAM clicks AS (FROM avenger.events |> WHERE type='click' |> SELECT seq);
-        CREATE EVENT STREAM moves AS (FROM avenger.events |> WHERE type='cursor_moved' |> SELECT seq);
-        CREATE EVENT STREAM both_kinds AS (FROM MERGE_EVENTS(clicks, moves));
-        SET n = IFNULL((FROM NEW_EVENTS(both_kinds) |> AGGREGATE MAX(seq)), n);
+        CREATE STREAM clicks AS (FROM avenger.events |> WHERE type='click' |> SELECT seq);
+        CREATE STREAM moves AS (FROM avenger.events |> WHERE type='cursor_moved' |> SELECT seq);
+        CREATE STREAM both_kinds AS (FROM STREAM_MERGE(clicks, moves));
+        SET n = IFNULL((FROM STREAM_NEW(both_kinds) |> AGGREGATE MAX(seq)), avenger.previous.n);
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7721,11 +8029,11 @@ async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
 
 #[tokio::test]
 async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
-    let text="CREATE EVENT STREAM a AS (FROM avenger.events |> WHERE type='click' |> SELECT 1 AS delta,seq AS origin);
-              CREATE EVENT STREAM b AS (FROM avenger.events |> SELECT 2.5 AS Delta);
-              CREATE EVENT STREAM c AS (FROM MERGE_EVENTS(a,b) |> SELECT seq AS merged, delta, origin);
+    let text="CREATE STREAM a AS (FROM avenger.events |> WHERE type='click' |> SELECT 1 AS delta,seq AS origin);
+              CREATE STREAM b AS (FROM avenger.events |> SELECT 2.5 AS Delta);
+              CREATE STREAM c AS (FROM STREAM_MERGE(a,b) |> SELECT seq AS merged, delta, origin);
               CREATE TABLE result (id INT64, amount INT64, original INT64) OPTIONS (every='frame') AS (
-                  FROM NEW_EVENTS(c) |> SELECT merged,CAST(delta * 2 AS INT64),origin
+                  FROM STREAM_NEW(c) |> SELECT merged,CAST(delta * 2 AS INT64),origin
               );
               FROM result |> ORDER BY id";
     let (_root, project) = one_partition().await;
@@ -7760,7 +8068,7 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
 
 #[tokio::test]
 async fn event_stream_completed_matches_cross_batches_and_keep_publication_order() {
-    let text="CREATE EVENT STREAM gestures AS (
+    let text="CREATE STREAM gestures AS (
         FROM avenger.events |> SELECT type,seq AS original
         |> MATCH_RECOGNIZE (
             MEASURES FIRST(press.original) AS began, LAST(release.original) AS ended
@@ -7770,7 +8078,7 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
         |> EXTEND ended-began AS distance
     );
     CREATE TABLE seen (a INT64, b INT64, d INT64) OPTIONS(every='frame') AS (
-       FROM NEW_EVENTS(gestures) |> SELECT began,ended,distance
+       FROM STREAM_NEW(gestures) |> SELECT began,ended,distance
     );
     FROM seen |> ORDER BY a";
     let (_root, project) = one_partition().await;
@@ -7827,7 +8135,7 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
 #[tokio::test]
 async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functions() {
     use avenger_chart::events::{frame, types, Event};
-    let text = "CREATE EVENT STREAM drags AS (
+    let text = "CREATE STREAM drags AS (
         FROM avenger.events
         |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
         |> SELECT type, CAST(px AS INT64) AS x
@@ -7855,7 +8163,7 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
     CREATE TABLE seen (m INT64, total INT64, avg10 INT64, moves INT64, move_sum INT64, move_avg10 INT64, move_pos INT64, end_kind INT64, r0 INT64, r1 INT64) OPTIONS(every='frame') AS (
         FROM avenger.previous.seen
         |> UNION ALL (
-            FROM NEW_EVENTS(drags)
+            FROM STREAM_NEW(drags)
             |> SELECT m, total, avg10, moves, move_sum, move_avg10, move_pos,
                 CASE WHEN first_c = 'press' AND last_c = 'release' THEN 1
                      WHEN first_c = 'press' AND last_c = 'cancel' THEN 2
@@ -7924,7 +8232,7 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
 #[tokio::test]
 async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_press() {
     use avenger_chart::events::{frame, types, Event};
-    let text="CREATE EVENT STREAM drags AS (
+    let text="CREATE STREAM drags AS (
         FROM avenger.events |> SELECT type
         |> MATCH_RECOGNIZE(
             MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
@@ -7934,7 +8242,7 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
         )
     );
     CREATE TABLE seen (id INT64, label INT64) OPTIONS(every='frame') AS (
-        FROM NEW_EVENTS(drags) |> SELECT seq, CASE phase WHEN 'press' THEN 1 WHEN 'motion' THEN 2 WHEN 'release' THEN 3 ELSE 4 END
+        FROM STREAM_NEW(drags) |> SELECT seq, CASE phase WHEN 'press' THEN 1 WHEN 'motion' THEN 2 WHEN 'release' THEN 3 ELSE 4 END
     );
     FROM seen |> ORDER BY id";
     let (_root, project) = one_partition().await;
@@ -7980,7 +8288,7 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
     // Exercises multiple offsets on the same column (`PREV(x, 1)` and `PREV(x, 3)`),
     // completed mode (`PREV(x, 2)`), and chunk sizes n=1, n=2 (offset 1 <= n < max_offset 3),
     // n=3 (n == offset), and full batch (n > max_offset).
-    let text = "CREATE EVENT STREAM echoed AS (
+    let text = "CREATE STREAM echoed AS (
         FROM avenger.events
         |> WHERE type = 'cursor_moved'
         |> SELECT CAST(px AS INT64) AS x
@@ -7992,7 +8300,7 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
                 step AS x = PREV(x, 1) + 1
         )
     );
-    CREATE EVENT STREAM comp_echo AS (
+    CREATE STREAM comp_echo AS (
         FROM avenger.events
         |> WHERE type = 'cursor_moved'
         |> SELECT CAST(px AS INT64) AS x
@@ -8005,13 +8313,13 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
     CREATE TABLE seen (id INT64, x INT64, label INT64) OPTIONS(every='frame') AS (
         FROM avenger.previous.seen
         |> UNION ALL (
-            FROM NEW_EVENTS(echoed)
+            FROM STREAM_NEW(echoed)
             |> SELECT seq, x, CASE phase WHEN 'echo' THEN 1 ELSE 2 END
         )
     );
     CREATE TABLE comp_seen (id INT64, fx INT64, n INT64) OPTIONS(every='frame') AS (
         FROM avenger.previous.comp_seen
-        |> UNION ALL (FROM NEW_EVENTS(comp_echo) |> SELECT seq, fx, n)
+        |> UNION ALL (FROM STREAM_NEW(comp_echo) |> SELECT seq, fx, n)
     );
     FROM seen
     |> EXTEND (FROM comp_seen |> AGGREGATE COUNT(*)) AS comp_hits
@@ -8070,7 +8378,7 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
 #[tokio::test]
 async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
     use avenger_chart::events::{frame, types, Event};
-    let text = "CREATE EVENT STREAM drags AS (
+    let text = "CREATE STREAM drags AS (
         FROM avenger.events
         |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
         |> SELECT type, CAST(px AS INT64) AS x
@@ -8104,7 +8412,7 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
     ) OPTIONS(every='frame') AS (
         FROM avenger.previous.seen
         |> UNION ALL (
-            FROM NEW_EVENTS(drags)
+            FROM STREAM_NEW(drags)
             |> SELECT seq, c, fc, m, r, fx, lx, n, nmx, nm, maxm, total, avg10, dx
         )
     );
@@ -8222,7 +8530,7 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
         CAST(ROUND(AVG(x) * 100) AS INT64) AS avg100,
         LAST(x) - FIRST(x) AS dx";
     let text = format!(
-        "CREATE EVENT STREAM completed AS (
+        "CREATE STREAM completed AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> SELECT type, CAST(px AS INT64) AS x
@@ -8236,7 +8544,7 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
                     cancel AS type = 'mouse_cancel'
             )
         );
-        CREATE EVENT STREAM live AS (
+        CREATE STREAM live AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> SELECT type, CAST(px AS INT64) AS x
@@ -8257,7 +8565,7 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
             lo INT64, hi INT64, total INT64, avg100 INT64, dx INT64
         ) OPTIONS(every='frame') AS (
             FROM avenger.previous.comp_rows
-            |> UNION ALL (FROM NEW_EVENTS(completed) |> SELECT m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
+            |> UNION ALL (FROM STREAM_NEW(completed) |> SELECT m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
         );
         CREATE TABLE live_rows (
             id INT64, m INT64, fc STRING, lc STRING, r0 INT64, r1 INT64,
@@ -8265,7 +8573,7 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
             lo INT64, hi INT64, total INT64, avg100 INT64, dx INT64
         ) OPTIONS(every='frame') AS (
             FROM avenger.previous.live_rows
-            |> UNION ALL (FROM NEW_EVENTS(live) |> SELECT seq, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
+            |> UNION ALL (FROM STREAM_NEW(live) |> SELECT seq, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, dx)
         );
         FROM comp_rows AS c
         |> FULL OUTER JOIN (
@@ -8366,7 +8674,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
     //    plus PREV(x, 1) and PREV(x, 3) zero cross-partition bleed, compared directly
     //    against batch MATCH_RECOGNIZE on the exact same recorded event rows.
     let text = format!(
-        "CREATE EVENT STREAM completed AS (
+        "CREATE STREAM completed AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> EXTEND
@@ -8385,7 +8693,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
                     cancel AS type = 'mouse_cancel'
             )
         );
-        CREATE EVENT STREAM live AS (
+        CREATE STREAM live AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
             |> EXTEND
@@ -8405,7 +8713,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
             )
             |> EXTEND LOWER(key) AS lk
         );
-        CREATE EVENT STREAM struct_part AS (
+        CREATE STREAM struct_part AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'mouse_up')
             |> EXTEND STRUCT(LOWER(key) AS k, CAST(py AS INT64) AS g) AS sk, CAST(px AS INT64) AS x
@@ -8417,7 +8725,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
             )
         );
-        CREATE EVENT STREAM array_part AS (
+        CREATE STREAM array_part AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'mouse_up')
             |> EXTEND [LOWER(key)] AS ak, CAST(px AS INT64) AS x
@@ -8432,7 +8740,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         CREATE TABLE raw_events (id INT64, lk STRING, g INT64, type STRING, x INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.raw_events
             |> UNION ALL (
-                FROM NEW_EVENTS(avenger.events)
+                FROM STREAM_NEW(avenger.events)
                 |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
                 |> SELECT seq, LOWER(key), CAST(py AS INT64), type, CAST(px AS INT64)
             )
@@ -8444,7 +8752,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         ) OPTIONS(every='frame') AS (
             FROM avenger.previous.comp_rows
             |> UNION ALL (
-                FROM NEW_EVENTS(completed)
+                FROM STREAM_NEW(completed)
                 |> SELECT lk, g, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100, up_k
             )
         );
@@ -8455,17 +8763,17 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         ) OPTIONS(every='frame') AS (
             FROM avenger.previous.live_rows
             |> UNION ALL (
-                FROM NEW_EVENTS(live)
+                FROM STREAM_NEW(live)
                 |> SELECT seq, lk, g, m, fc, lc, r0, r1, fx, lx, n, nmx, nm, lo, hi, total, avg100
             )
         );
         CREATE TABLE struct_rows (k STRING, g INT64, m INT64, total INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.struct_rows
-            |> UNION ALL (FROM NEW_EVENTS(struct_part) |> SELECT sk.k, sk.g, m, total)
+            |> UNION ALL (FROM STREAM_NEW(struct_part) |> SELECT sk.k, sk.g, m, total)
         );
         CREATE TABLE array_rows (m INT64, total INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.array_rows
-            |> UNION ALL (FROM NEW_EVENTS(array_part) |> SELECT m, total)
+            |> UNION ALL (FROM STREAM_NEW(array_part) |> SELECT m, total)
         );
         FROM one_row
         |> WITH batch_mr AS (
@@ -8589,7 +8897,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
 
     // 2. PREV(x, 16) isolation across two interleaved partitions + FLOAT64 NaN / -0.0 / +0.0 keys.
     let prev16_and_float = "
-        CREATE EVENT STREAM prev16 AS (
+        CREATE STREAM prev16 AS (
             FROM avenger.events
             |> WHERE type = 'cursor_moved'
             |> SELECT key, CAST(px AS INT64) AS x
@@ -8601,7 +8909,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
                 DEFINE echo AS x = PREV(x, 16)
             )
         );
-        CREATE EVENT STREAM float_live AS (
+        CREATE STREAM float_live AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'mouse_up')
             |> SELECT type, px, CAST(py AS INT64) AS y
@@ -8613,7 +8921,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
                 DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
             )
         );
-        CREATE EVENT STREAM float_comp AS (
+        CREATE STREAM float_comp AS (
             FROM avenger.events
             |> WHERE type IN ('mouse_down', 'mouse_up')
             |> SELECT type, px, CAST(py AS INT64) AS y
@@ -8626,15 +8934,15 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         );
         CREATE TABLE prev_hits (k STRING, x INT64, m INT64, r INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.prev_hits
-            |> UNION ALL (FROM NEW_EVENTS(prev16) |> SELECT key, x, m, r)
+            |> UNION ALL (FROM STREAM_NEW(prev16) |> SELECT key, x, m, r)
         );
         CREATE TABLE fl_live (id INT64, c STRING, m INT64, total INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.fl_live
-            |> UNION ALL (FROM NEW_EVENTS(float_live) |> SELECT seq, c, m, total)
+            |> UNION ALL (FROM STREAM_NEW(float_live) |> SELECT seq, c, m, total)
         );
         CREATE TABLE fl_comp (id INT64, m INT64, total INT64) OPTIONS(every='frame') AS (
             FROM avenger.previous.fl_comp
-            |> UNION ALL (FROM NEW_EVENTS(float_comp) |> SELECT seq, m, total)
+            |> UNION ALL (FROM STREAM_NEW(float_comp) |> SELECT seq, m, total)
         );
         FROM one_row
         |> SELECT
@@ -8712,7 +9020,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
 async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle() {
     use avenger_chart::events::{frame, types, Event};
     let text = "
-        CREATE EVENT STREAM live_order AS (
+        CREATE STREAM live_order AS (
             FROM avenger.events
             |> WHERE type IN ('key_press', 'key_release')
             |> SELECT key, type
@@ -8724,7 +9032,7 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
                 DEFINE press AS type = 'key_press', release AS type = 'key_release'
             )
         );
-        CREATE EVENT STREAM comp_order AS (
+        CREATE STREAM comp_order AS (
             FROM avenger.events
             |> WHERE type IN ('key_press', 'key_release')
             |> SELECT key, type, CAST(px AS INT64) AS x
@@ -8735,7 +9043,7 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
                 DEFINE press AS type = 'key_press', release AS type = 'key_release'
             )
         );
-        CREATE EVENT STREAM multi_settle AS (
+        CREATE STREAM multi_settle AS (
             FROM avenger.events
             |> WHERE type = 'cursor_moved'
             |> SELECT key, CAST(px AS INT64) AS x
@@ -8748,15 +9056,15 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
         );
         CREATE TABLE live_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
             FROM avenger.previous.live_seen
-            |> UNION ALL (FROM NEW_EVENTS(live_order) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
+            |> UNION ALL (FROM STREAM_NEW(live_order) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
         );
         CREATE TABLE comp_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
             FROM avenger.previous.comp_seen
-            |> UNION ALL (FROM NEW_EVENTS(comp_order) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(total AS STRING)))
+            |> UNION ALL (FROM STREAM_NEW(comp_order) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(total AS STRING)))
         );
         CREATE TABLE ms_seen (id INT64, s STRING) OPTIONS(every='frame') AS (
             FROM avenger.previous.ms_seen
-            |> UNION ALL (FROM NEW_EVENTS(multi_settle) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(fx AS STRING)))
+            |> UNION ALL (FROM STREAM_NEW(multi_settle) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING), '=', CAST(fx AS STRING)))
         );
         FROM one_row
         |> SELECT
@@ -8830,7 +9138,7 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
 async fn event_stream_partition_by_reload_resets_all_partitions() {
     use avenger_chart::events::{frame, types, Event};
     let script = "
-        CREATE EVENT STREAM live_holds AS (
+        CREATE STREAM live_holds AS (
             FROM avenger.events
             |> WHERE type IN ('key_press', 'key_release')
             |> SELECT key, type
@@ -8842,7 +9150,7 @@ async fn event_stream_partition_by_reload_resets_all_partitions() {
                 DEFINE press AS type = 'key_press', release AS type = 'key_release'
             )
         );
-        CREATE EVENT STREAM comp_holds AS (
+        CREATE STREAM comp_holds AS (
             FROM avenger.events
             |> WHERE type IN ('key_press', 'key_release')
             |> SELECT key, type
@@ -8855,11 +9163,11 @@ async fn event_stream_partition_by_reload_resets_all_partitions() {
         );
         CREATE TABLE live_out (id INT64, s STRING) OPTIONS(every='frame') AS (
             FROM avenger.previous.live_out
-            |> UNION ALL (FROM NEW_EVENTS(live_holds) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
+            |> UNION ALL (FROM STREAM_NEW(live_holds) |> SELECT seq, CONCAT(key, ':', phase, '#', CAST(m AS STRING)))
         );
         CREATE TABLE comp_out (id INT64, s STRING) OPTIONS(every='frame') AS (
             FROM avenger.previous.comp_out
-            |> UNION ALL (FROM NEW_EVENTS(comp_holds) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING)))
+            |> UNION ALL (FROM STREAM_NEW(comp_holds) |> SELECT seq, CONCAT(key, '#', CAST(m AS STRING)))
         );
         FROM one_row
         |> SELECT
@@ -8928,7 +9236,7 @@ async fn event_stream_partition_by_reload_resets_all_partitions() {
 async fn event_stream_partition_by_keyboard_mvi_controls() {
     use avenger_chart::events::{frame, types, Event};
     let text = "
-        CREATE EVENT STREAM key_holds AS (
+        CREATE STREAM key_holds AS (
             FROM avenger.events
             |> WHERE type IN ('key_press', 'key_release')
             |> EXTEND
@@ -8959,7 +9267,7 @@ async fn event_stream_partition_by_keyboard_mvi_controls() {
         ) OPTIONS(every='frame') AS (
             FROM avenger.previous.intents
             |> UNION ALL (
-                FROM NEW_EVENTS(key_holds)
+                FROM STREAM_NEW(key_holds)
                 |> SELECT seq, action, phase, hold_id, held_ms
             )
         );
@@ -9030,7 +9338,7 @@ async fn event_stream_partition_by_inside_grouped_component_panel() {
     use avenger_chart::events::{frame, types, Event};
     let text = "IMPORT MODULE fixture.*;
         CREATE COMPONENT key_panel(v INT64) BEGIN
-            CREATE EVENT STREAM holds AS (
+            CREATE STREAM holds AS (
                 FROM avenger.events
                 |> WHERE type IN ('mouse_down', 'mouse_up')
                 |> SELECT type, mark_id
@@ -9043,7 +9351,7 @@ async fn event_stream_partition_by_inside_grouped_component_panel() {
                     DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
                 )
             );
-            CREATE EVENT STREAM comp_holds AS (
+            CREATE STREAM comp_holds AS (
                 FROM avenger.events
                 |> WHERE type IN ('mouse_down', 'mouse_up')
                 |> EXTEND CASE WHEN mark_id = 'box' THEN 'hit' ELSE 'other' END AS bucket
@@ -9059,17 +9367,17 @@ async fn event_stream_partition_by_inside_grouped_component_panel() {
             DECLARE last_note STRING DEFAULT 'idle';
             DECLARE last_done STRING DEFAULT 'none';
             SET last_note = IFNULL((
-                FROM NEW_EVENTS(holds)
+                FROM STREAM_NEW(holds)
                 |> ORDER BY seq DESC
                 |> LIMIT 1
                 |> SELECT note
-            ), last_note);
+            ), avenger.previous.last_note);
             SET last_done = IFNULL((
-                FROM NEW_EVENTS(comp_holds)
+                FROM STREAM_NEW(comp_holds)
                 |> ORDER BY seq DESC
                 |> LIMIT 1
                 |> SELECT done_note
-            ), last_done);
+            ), avenger.previous.last_done);
             FROM GROUP ROWS
             |> AGGREGATE SUM(v) AS total
             |> SELECT CONCAT(CAST(total AS STRING), ':', last_note, '|', last_done) AS label
@@ -9127,7 +9435,7 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     };
 
     // Zero-aggregate live measures (`MATCH_NUMBER()` and constant `1`) + mid-match reload reset.
-    let reload_sql = "CREATE EVENT STREAM drags AS (
+    let reload_sql = "CREATE STREAM drags AS (
         FROM avenger.events
         |> WHERE type IN ('mouse_down', 'cursor_moved')
         |> SELECT type, CAST(px AS INT64) AS x
@@ -9140,7 +9448,7 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     );
     CREATE TABLE seen (id INT64, m INT64, k INT64, total INT64) OPTIONS(every='frame') AS (
         FROM avenger.previous.seen
-        |> UNION ALL (FROM NEW_EVENTS(drags) |> SELECT seq, m, k, total)
+        |> UNION ALL (FROM STREAM_NEW(drags) |> SELECT seq, m, k, total)
     );
     FROM seen |> ORDER BY id";
     let (_root, project) = one_partition().await;
@@ -9189,7 +9497,7 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     );
 
     // Runtime fault inside a live measure blocks the stream without publishing partial rows.
-    let fault_sql = "CREATE EVENT STREAM risky AS (
+    let fault_sql = "CREATE STREAM risky AS (
         FROM avenger.events
         |> WHERE type = 'mouse_down'
         |> SELECT CAST(px AS INT64) AS x
@@ -9202,7 +9510,7 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
     );
     CREATE TABLE seen (id INT64, ratio INT64) OPTIONS(every='frame') AS (
         FROM avenger.previous.seen
-        |> UNION ALL (FROM NEW_EVENTS(risky) |> SELECT seq, ratio)
+        |> UNION ALL (FROM STREAM_NEW(risky) |> SELECT seq, ratio)
     );
     FROM seen |> AGGREGATE COUNT(*) AS n";
     let queries = [project.run_chart(CHART, fault_sql).await.unwrap()];
@@ -9256,23 +9564,23 @@ async fn event_stream_controls() {
         }
         for i in 0..count {
             writeln!(script,"
-                CREATE EVENT STREAM hover{i} AS (
+                CREATE STREAM hover{i} AS (
                     FROM avenger.events |> WHERE type='cursor_moved'
                     |> SELECT COALESCE(mark_id = 'track{i}',FALSE) AS hit
                     |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (edge)
                         DEFINE edge AS hit != IFNULL(PREV(hit),FALSE))
                 );
-                CREATE EVENT STREAM drag{i} AS (
+                CREATE STREAM drag{i} AS (
                     FROM avenger.events |> WHERE type IN ('mouse_down','mouse_up','cursor_moved')
                     |> SELECT type,mark_id
                     |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press motion* release?)
                         DEFINE press AS type='mouse_down' AND mark_id='track{i}',
                         motion AS type='cursor_moved', release AS type='mouse_up')
                 );
-                CREATE EVENT STREAM action{i} AS (FROM MERGE_EVENTS(hover{i},drag{i}));
-                CREATE EVENT STREAM taps{i} AS (FROM avenger.events |> WHERE type='click' AND mark_id='track{i}' |> SELECT seq);
-                CREATE EVENT STREAM keys{i} AS (FROM avenger.events |> WHERE type='key_press' AND mark_id='track{i}' |> SELECT seq);
-                CREATE EVENT STREAM ticks{i} AS (FROM avenger.events |> WHERE type='set' AND variable='time{i}' |> SELECT seq);
+                CREATE STREAM action{i} AS (FROM STREAM_MERGE(hover{i},drag{i}));
+                CREATE STREAM taps{i} AS (FROM avenger.events |> WHERE type='click' AND mark_id='track{i}' |> SELECT seq);
+                CREATE STREAM keys{i} AS (FROM avenger.events |> WHERE type='key_press' AND mark_id='track{i}' |> SELECT seq);
+                CREATE STREAM ticks{i} AS (FROM avenger.events |> WHERE type='activate' AND mark_id='time{i}' |> SELECT seq);
             ").unwrap();
             for (prefix, source) in [
                 ("pointer", "action"),
@@ -9280,7 +9588,7 @@ async fn event_stream_controls() {
                 ("focused", "keys"),
                 ("clock", "ticks"),
             ] {
-                writeln!(script,"SET {prefix}{i}=avenger.previous.{prefix}{i}+(FROM NEW_EVENTS({source}{i}) |> AGGREGATE COUNT(*));").unwrap();
+                writeln!(script,"SET {prefix}{i}=avenger.previous.{prefix}{i}+(FROM STREAM_NEW({source}{i}) |> AGGREGATE COUNT(*));").unwrap();
             }
         }
         script.push_str("FROM one_row |> SELECT pointer0,button0,focused0,clock0");
@@ -9389,10 +9697,10 @@ async fn event_stream_controls() {
 #[tokio::test]
 async fn event_stream_reload_drops_a_pending_press() {
     let script = "DECLARE n INT64 DEFAULT 0;
-        CREATE EVENT STREAM pairs AS (FROM avenger.events |> MATCH_RECOGNIZE(
+        CREATE STREAM pairs AS (FROM avenger.events |> MATCH_RECOGNIZE(
             MEASURES FIRST(seq) AS id PATTERN (press release)
             DEFINE press AS type='mouse_down', release AS type='mouse_up'));
-        SET n=n + (FROM NEW_EVENTS(pairs) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
+        SET n=avenger.previous.n + (FROM STREAM_NEW(pairs) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let old =
@@ -9418,8 +9726,8 @@ async fn event_stream_reload_drops_a_pending_press() {
 #[tokio::test]
 async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
     let script = "DECLARE n INT64 DEFAULT 0;
-        CREATE EVENT STREAM events AS (FROM avenger.events |> SELECT type);
-        SET n=n + 1 + (FROM NEW_EVENTS(events) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
+        CREATE STREAM events AS (FROM avenger.events |> SELECT type);
+        SET n=avenger.previous.n + 1 + (FROM STREAM_NEW(events) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let old =
@@ -9437,11 +9745,11 @@ async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
 
 #[tokio::test]
 async fn reload_continues_raw_merge_and_output_sequences_independently() {
-    let text = "CREATE EVENT STREAM a AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq AS origin, type);
-              CREATE EVENT STREAM b AS (FROM avenger.events |> SELECT seq AS origin, type);
-              CREATE EVENT STREAM c AS (FROM MERGE_EVENTS(a,b) |> WHERE type='click' |> SELECT seq AS merged, origin);
+    let text = "CREATE STREAM a AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq AS origin, type);
+              CREATE STREAM b AS (FROM avenger.events |> SELECT seq AS origin, type);
+              CREATE STREAM c AS (FROM STREAM_MERGE(a,b) |> WHERE type='click' |> SELECT seq AS merged, origin);
               CREATE TABLE hits (id INT64, at_merge INT64, at_host INT64) AS (
-                  FROM avenger.previous.hits |> UNION ALL (FROM NEW_EVENTS(c) |> SELECT seq, merged, origin)
+                  FROM avenger.previous.hits |> UNION ALL (FROM STREAM_NEW(c) |> SELECT seq, merged, origin)
               );
               FROM hits |> ORDER BY id";
     let (_root, project) = one_partition().await;
@@ -9479,12 +9787,16 @@ async fn component_input_updates_choices_without_replaying_actions() {
     use avenger_chart::events::{frame, types, Event};
     let text = "IMPORT MODULE fixture.*;
         IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.radio;
-        DECLARE cutoff STRING DEFAULT '4';
-        DECLARE chosen STRING DEFAULT 'a';
-        FROM one_row |> SELECT text_input(&cutoff) AS control;
-        FROM host |> WHERE v<=CAST(cutoff AS INT64) |> AGGREGATE radio(&chosen,k,id=>'picker') AS chart";
+        DECLARE cutoff STRING DEFAULT '4' WITH STREAM;
+        DECLARE chosen STRING DEFAULT 'a' WITH STREAM;
+        FROM one_row |> SELECT text_input(cutoff, &cutoff, id => 'cutoff') AS control;
+        FROM host |> WHERE v<=CAST(cutoff AS INT64) |> AGGREGATE radio(chosen, &chosen, k, id=>'picker') AS chart";
     let (_root, project, scans) = project().await;
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let click = |pos: usize, value: &str| Event {
         ty: types::CLICK.into(),
         mark_id: Some("picker.option".into()),
@@ -9517,6 +9829,7 @@ async fn component_input_updates_choices_without_replaying_actions() {
             assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
         }
         assert_eq!(scans.load(Ordering::SeqCst), warm);
+        let mut last_cutoff = 4;
         for (cutoff, actions, expected) in [
             (2, vec![click(2, "c")], "a"),
             (2, vec![click(1, "c")], "a"), // slot 1 now belongs to b
@@ -9528,19 +9841,15 @@ async fn component_input_updates_choices_without_replaying_actions() {
             (4, vec![right(), right()], "c"),
             (2, vec![left()], "b"),
         ] {
-            let vars = std::collections::BTreeMap::from([(
-                "cutoff".into(),
-                ScalarValue::from(cutoff.to_string()),
-            )]);
-            let delivery = if actions.is_empty() {
-                vec![]
-            } else {
-                vec![frame(&actions)]
-            };
-            graph
-                .update(delivery, None, true, &Default::default(), &vars)
-                .await
-                .unwrap();
+            if cutoff != last_cutoff {
+                deliver_input(&graph, text_edit("cutoff", &cutoff.to_string()))
+                    .await
+                    .unwrap();
+                last_cutoff = cutoff;
+            }
+            if !actions.is_empty() {
+                deliver_input(&graph, frame(&actions)).await.unwrap();
+            }
             assert_eq!(
                 scheduled(&graph, "chosen").to_string(),
                 expected,
@@ -9587,16 +9896,16 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
     use avenger_chart::events::{frame, types, Event};
     let text = "IMPORT MODULE fixture.*;
         IMPORT MODULE avenger.controls.text_input;
-        DECLARE cutoff STRING DEFAULT '4';
+        DECLARE cutoff STRING DEFAULT '4' WITH STREAM;
         CREATE TOOL snap(value_x FLOAT64) BEGIN
             DECLARE cursor_x FLOAT64 DEFAULT 1.0;
             DECLARE nearest FLOAT64;
             SET cursor_x=IFNULL((
-                FROM NEW_EVENTS(avenger.events)
+                FROM STREAM_NEW(avenger.events)
                 |> WHERE type='cursor_moved'
                 |> ORDER BY seq DESC |> LIMIT 1
                 |> SELECT inverted.probe.x
-            ),cursor_x);
+            ),avenger.previous.cursor_x);
             SET nearest=(
                 FROM GROUP ROWS
                 |> ORDER BY ABS(value_x-cursor_x),value_x
@@ -9609,11 +9918,15 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
                 mark_text(text=>label)
             ) AS chart;
         END;
-        FROM one_row |> SELECT text_input(&cutoff) AS control;
+        FROM one_row |> SELECT text_input(cutoff, &cutoff, id => 'cutoff') AS control;
         FROM host |> WHERE v<=CAST(cutoff AS INT64)
         |> AGGREGATE mark_symbol(x=>v*1.0,y=>v*1.0,tools=>[snap(v,id=>'tool')]) AS chart";
     let (_root, project) = one_partition().await;
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let parts = query_parts(text);
+    let queries = project
+        .run_parts(CHART, text, &parts, &Overrides::new())
+        .await
+        .unwrap();
     for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
         let pointer = Event {
@@ -9631,12 +9944,14 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
             (0, "empty"),
             (3, "snap 3.0"),
         ] {
-            let vars = std::collections::BTreeMap::from([(
-                "cutoff".into(),
-                ScalarValue::from(cutoff.to_string()),
-            )]);
-            let data = graph.run(&Default::default(), &vars, None).await.unwrap();
-            let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[0])).unwrap();
+            deliver_input(&graph, text_edit("cutoff", &cutoff.to_string()))
+                .await
+                .unwrap();
+            let data = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[1])).unwrap();
             let labels = chart
                 .tables()
                 .iter()
@@ -9663,7 +9978,7 @@ async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload()
                 FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
             );
             SET hits=avenger.previous.hits + (FROM options_now |> SELECT n)
-                * (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+                * (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
             FROM one_row |> AGGREGATE mark_text(text=>CAST(hits AS STRING)) AS chart;
         END;
         FROM host |> WHERE v<={cutoff} |> AGGREGATE totals(v,id=>'control') AS chart"
@@ -9696,9 +10011,11 @@ async fn component_input_links_output_readers_to_the_filtering_selection() {
     let (_root, project) = one_partition().await;
     let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.tools.*;
         DECLARE pick SELECTION;
-        DECLARE total INT64;
-        CREATE COMPONENT counter(OUT h INT64,v INT64) BEGIN
+        DECLARE total INT64 WITH STREAM;
+        CREATE COMPONENT counter(OUT on_total STREAM (value INT64), v INT64) BEGIN
+            DECLARE h INT64;
             SET h=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            INSERT INTO on_total FROM STREAM_NEW(STREAM_CHANGES(h)) |> SELECT value;
             FROM one_row |> AGGREGATE mark_text(text=>CAST(h AS STRING)) AS chart;
         END;
         FROM host |> AGGREGATE mark_symbol(x=>v,y=>k,tools=>[select(&pick,type=>interval(channels=>['x']))]) AS chart;
@@ -9715,7 +10032,7 @@ async fn component_input_links_output_readers_to_the_filtering_selection() {
     // Adding an event source promotes the SET to an input-driven schedule.
     let with_events = text.replace(
         "SET h=",
-        "SET h=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)) + ",
+        "SET h=(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*)) + ",
     );
     let reader = run_part(&project, &with_events, queries[2]).await.unwrap();
     assert!(reader.reads().contains("pick"));
@@ -9726,14 +10043,14 @@ async fn component_input_links_output_readers_to_the_filtering_selection() {
 async fn component_input_links_a_private_input_table_to_the_filtering_slider() {
     let (_root, project) = one_partition().await;
     let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.controls.text_input;
-        DECLARE cutoff STRING DEFAULT '2';
+        DECLARE cutoff STRING DEFAULT '2' WITH STREAM;
         CREATE COMPONENT counter(v INT64) BEGIN
             CREATE TABLE snap (v INT64) AS (
                 FROM avenger.previous.snap |> UNION ALL (FROM GROUP ROWS |> SELECT v)
             );
             FROM snap |> AGGREGATE mark_text(text=>CAST(COUNT(*) AS STRING)) AS chart;
         END;
-        FROM one_row |> SELECT text_input(&cutoff) AS chart;
+        FROM one_row |> SELECT text_input(cutoff, &cutoff) AS chart;
         FROM host |> WHERE v>=CAST(cutoff AS INT64) |> AGGREGATE counter(v) AS chart";
     let queries = [
         "FROM one_row |> SELECT text_input",
@@ -9857,7 +10174,7 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
 async fn a_constant_badge_moves_in_a_baked_layout() {
     use avenger_chart::{proto::node::Node, Chart};
     let sql = "DECLARE x FLOAT64 DEFAULT 8.0;
-        SET x = (FROM one_row |> SELECT x + 1.0) OPTIONS (every = 'frame');
+        SET x = (FROM one_row |> SELECT avenger.previous.x + 1.0) OPTIONS (every = 'frame');
         FROM one_row |> SELECT layout(
             item(text_box('Label'), position=>'absolute', left=>x)
         ) AS chart";
@@ -10037,8 +10354,8 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
     use avenger_chart::{proto::Channel, resolve::ControlRef, Chart};
     let (_root, project) = one_partition().await;
     let text = "IMPORT MODULE avenger.controls.*;
-        DECLARE show STRING DEFAULT 'visible';
-        DECLARE t FLOAT64 DEFAULT 0;
+        DECLARE show STRING DEFAULT 'visible' WITH STREAM;
+        DECLARE t FLOAT64 DEFAULT 0 WITH STREAM;
         CREATE COMPONENT badge()
         OPTIONS (inherit_scales = ['color','size'])
         BEGIN
@@ -10047,8 +10364,8 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
         END;
         FROM UNNEST([STRUCT(0.0 AS year, 'a' AS name), STRUCT(5.0, 'b')])
         |> AGGREGATE mark_symbol(x => year, color => name,
-            controls => [badge(id => 'badge'), text_input(&show, orient => 'bottom'),
-                         playback(&t, year, id => 'play')]) AS chart";
+            controls => [badge(id => 'badge'), text_input(show, &show),
+                         playback(t, &t, year, id => 'play')]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     for graph in three_graphs(&[query]).await {
         let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
@@ -10137,18 +10454,18 @@ async fn argument_title_survives_forwarding_and_baking_without_reading_the_targe
         root.path(),
         "modules/captions.av.sql",
         "MODULE captions;
-        CREATE PRIVATE COMPONENT badge(INOUT target BOOL) BEGIN
-            SET target = NOT target OPTIONS (every = 1000);
+        CREATE PRIVATE COMPONENT badge(target BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL)) BEGIN
+            INSERT INTO on_change OPTIONS (every = 1000) FROM one_row |> SELECT NOT avenger.previous.target AS value;
             FROM one_row |> SELECT text_box(ARGUMENT_TITLE(target)) AS chart;
         END;
-        CREATE PUBLIC COMPONENT settings(INOUT enabled BOOL) BEGIN
-            FROM one_row |> SELECT badge(&enabled) AS chart;
+        CREATE PUBLIC COMPONENT settings(enabled BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL)) BEGIN
+            FROM one_row |> SELECT badge(enabled, &on_change) AS chart;
         END;",
     );
     project.reload_all().await.unwrap();
     let sql = "IMPORT MODULE captions;
-        DECLARE show_grid BOOL DEFAULT FALSE;
-        FROM one_row |> SELECT captions.settings(&show_grid) AS chart";
+        DECLARE show_grid BOOL DEFAULT FALSE WITH STREAM;
+        FROM one_row |> SELECT captions.settings(show_grid, &show_grid) AS chart";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     for graph in three_graphs(&queries).await {
         assert!(
@@ -10192,26 +10509,21 @@ fn first_caption(output: &[RecordBatch]) -> String {
 async fn argument_title_keeps_the_title_expression_dependency() {
     let (_root, project) = one_partition().await;
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE heading STRING DEFAULT 'Weight';
+        DECLARE heading STRING DEFAULT 'Weight' WITH STREAM;
         CREATE COMPONENT caption(v ANY TYPE) BEGIN
             FROM one_row |> SELECT text_box(ARGUMENT_TITLE(v)) AS chart;
         END;
         FROM UNNEST([1,2,3]) AS mass |> AGGREGATE vconcat(
-            caption(x(mass, title => UPPER(heading))), text_input(&heading)
+            caption(x(mass, title => UPPER(heading))), text_input(heading, &heading, id => 'heading')
         ) AS chart";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     for graph in three_graphs(&queries).await {
-        assert_eq!(
-            graph.variable_reads().into_iter().collect::<Vec<_>>(),
-            ["heading"]
-        );
         for title in ["Mass (g)", "Body mass"] {
-            let edits = Overrides::from([(
-                "heading".to_owned(),
-                ScalarValue::Utf8View(Some(title.to_owned())),
-            )]);
+            deliver_input(&graph, text_edit("heading", title))
+                .await
+                .unwrap();
             let output = graph
-                .run(&Default::default(), &graph_values(&edits), None)
+                .run(&Default::default(), &Default::default(), None)
                 .await
                 .unwrap();
             assert_eq!(first_caption(&output[0]), title.to_uppercase());
@@ -10252,8 +10564,8 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
         let default = initial.map_or("NULL", |b| if b { "TRUE" } else { "FALSE" });
         let sql = format!(
             "IMPORT MODULE avenger.controls.*;
-            DECLARE flag BOOL DEFAULT {default};
-            FROM one_row |> SELECT checkbox(&flag, id => 'gate') AS chart, flag"
+            DECLARE flag BOOL DEFAULT {default} WITH STREAM;
+            FROM one_row |> SELECT checkbox(flag, &flag, id => 'gate') AS chart, flag"
         );
         let queries = [project.run_chart(CHART, &sql).await.unwrap()];
         for graph in three_graphs(&queries).await {
@@ -10295,9 +10607,9 @@ async fn sql_slider_fits_finite_rows_and_applies_batched_keys_in_order() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project, _) = project().await;
     let sql = "IMPORT MODULE avenger.controls.slider;
-        DECLARE distance FLOAT64;
+        DECLARE distance FLOAT64 WITH STREAM;
         FROM UNNEST([NULL, 2.5, 7.5, 5.0, CAST('NaN' AS FLOAT64), CAST('inf' AS FLOAT64)]) AS x
-        |> AGGREGATE slider(&distance, x, id => 'distance_control') AS chart";
+        |> AGGREGATE slider(distance, &distance, x, id => 'distance_control') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let key = |key: &str| Event {
         ty: types::KEY_PRESS.into(),
@@ -10325,11 +10637,11 @@ async fn slider_keys_visit_the_next_stop_even_between_steps_and_above_float_prec
     use avenger_chart::events::{frame, types, Event};
     let (_root, project, _) = project().await;
     let sql = "IMPORT MODULE avenger.controls.slider;
-        DECLARE off_grid INT64 DEFAULT 8;
-        DECLARE large INT64 DEFAULT 9007199254740992;
+        DECLARE off_grid INT64 DEFAULT 8 WITH STREAM;
+        DECLARE large INT64 DEFAULT 9007199254740992 WITH STREAM;
         FROM one_row |> AGGREGATE layout(
-          slider(&off_grid, domain => [0, 10], step => 3, id => 'small'),
-          slider(&large, domain => [9007199254740992, 9007199254741002], id => 'big')) AS chart";
+          slider(off_grid, &off_grid, domain => [0, 10], step => 3, id => 'small'),
+          slider(large, &large, domain => [9007199254740992, 9007199254741002], id => 'big')) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let right = |id: &str| Event {
         ty: types::KEY_PRESS.into(),
@@ -10356,11 +10668,15 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
     let (_root, project, _) = project().await;
     let sql = "IMPORT MODULE fixture.*;
         IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.checkboxes;
-        DECLARE cutoff STRING DEFAULT '4';
-        DECLARE picked ARRAY<STRING> DEFAULT ['c'];
-        FROM one_row |> SELECT text_input(&cutoff) AS control;
-        FROM host |> WHERE v <= CAST(cutoff AS INT64) |> AGGREGATE checkboxes(&picked, k, id => 'picker') AS chart";
-    let query = project.run_chart(CHART, sql).await.unwrap();
+        DECLARE cutoff STRING DEFAULT '4' WITH STREAM;
+        DECLARE picked ARRAY<STRING> DEFAULT ['c'] WITH STREAM;
+        FROM one_row |> SELECT text_input(cutoff, &cutoff, id => 'cutoff') AS control;
+        FROM host |> WHERE v <= CAST(cutoff AS INT64) |> AGGREGATE checkboxes(picked, &picked, k, id => 'picker') AS chart";
+    let parts = query_parts(sql);
+    let queries = project
+        .run_parts(CHART, sql, &parts, &Overrides::new())
+        .await
+        .unwrap();
     let key = |ty: &str, key: &str| Event {
         ty: ty.into(),
         key: Some(key.into()),
@@ -10370,8 +10686,9 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
     let down = || key(types::KEY_PRESS, "Space");
     let up = || key(types::KEY_RELEASE, "Space");
     let next = || key(types::KEY_PRESS, "ArrowRight");
-    for graph in three_graphs(&[query]).await {
+    for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
+        let mut last_cutoff = 4;
         for (cutoff, actions, expected) in [
             (4, vec![down(), key(types::KEY_PRESS, "Escape")], "[c]"),
             (4, vec![down(), up()], "[c]"), // A repeat cannot undo Escape.
@@ -10383,20 +10700,13 @@ async fn checkboxes_do_not_retarget_space_or_clear_values_when_choices_change() 
             (4, vec![down(), up(), next(), down(), up()], "[b]"),
             (1, vec![down(), up()], "[a]"), // An edit writes only visible items.
         ] {
-            let vars = std::collections::BTreeMap::from([(
-                "cutoff".into(),
-                ScalarValue::from(cutoff.to_string()),
-            )]);
-            graph
-                .update(
-                    vec![frame(&actions)],
-                    None,
-                    true,
-                    &Default::default(),
-                    &vars,
-                )
-                .await
-                .unwrap();
+            if cutoff != last_cutoff {
+                deliver_input(&graph, text_edit("cutoff", &cutoff.to_string()))
+                    .await
+                    .unwrap();
+                last_cutoff = cutoff;
+            }
+            deliver_input(&graph, frame(&actions)).await.unwrap();
             assert_eq!(
                 scheduled(&graph, "picked").to_string(),
                 expected,
@@ -10411,8 +10721,8 @@ async fn radio_preserves_explicit_order_and_clears_across_graph_round_trips() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
     let sql = "IMPORT MODULE avenger.controls.radio;
-        DECLARE n INT64;
-        FROM one_row |> AGGREGATE radio(&n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level') AS chart";
+        DECLARE n INT64 WITH STREAM;
+        FROM one_row |> AGGREGATE radio(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let key = |key: &str| Event {
         ty: types::KEY_PRESS.into(),
@@ -10452,8 +10762,8 @@ async fn a_project_copy_of_dropdown_gets_the_same_tokens_and_argument_checks() {
     );
     project.reload_all().await.unwrap();
     let sql = "IMPORT MODULE custom;
-        DECLARE n INT64 DEFAULT 9;
-        FROM one_row |> AGGREGATE custom.picker(&n, domain => [20, 10], id => 'local') AS chart";
+        DECLARE n INT64 DEFAULT 9 WITH STREAM;
+        FROM one_row |> AGGREGATE custom.picker(n, &n, domain => [20, 10], id => 'local') AS chart";
     let q = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[q]).await {
         first_chart(&graph).await;
@@ -10488,14 +10798,14 @@ async fn dropdown_only_delivers_current_choices_to_their_owner() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
     let sql = "IMPORT MODULE avenger.controls.dropdown;
-        DECLARE n INT64;
-        DECLARE m INT64 DEFAULT 20;
+        DECLARE n INT64 WITH STREAM;
+        DECLARE m INT64 DEFAULT 20 WITH STREAM;
         DECLARE seen INT64 DEFAULT 0;
-        CREATE EVENT STREAM public_rows AS (FROM avenger.events |> SELECT type);
-        SET seen = seen + (FROM NEW_EVENTS(public_rows) |> AGGREGATE COUNT(*));
+        CREATE STREAM public_rows AS (FROM avenger.events |> SELECT type);
+        SET seen = avenger.previous.seen + (FROM STREAM_NEW(public_rows) |> AGGREGATE COUNT(*));
         FROM one_row |> AGGREGATE layout(
-          dropdown(&n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level'),
-          dropdown(&m, domain => [30, 10, 20], id => 'other')
+          dropdown(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level'),
+          dropdown(m, &m, domain => [30, 10, 20], id => 'other')
         ) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let activate = |token: &str| Event {
@@ -10526,9 +10836,9 @@ async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identica
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
     let sql = "IMPORT MODULE avenger.controls.dropdown;
-        DECLARE n INT64 DEFAULT 9;
+        DECLARE n INT64 DEFAULT 9 WITH STREAM;
         FROM UNNEST([1,2,2,3]) AS v
-        |> AGGREGATE dropdown(&n, v, label => 'Same', option_disabled => v=2, id => 'field') AS chart";
+        |> AGGREGATE dropdown(n, &n, v, label => 'Same', option_disabled => v=2, id => 'field') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {
         first_chart(&graph).await;
@@ -10549,18 +10859,21 @@ async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identica
 async fn popup_actions_belong_to_the_declaring_component_in_live_and_saved_graphs() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
-    let sql = "DECLARE n INT64 DEFAULT 0;
-        DECLARE m INT64 DEFAULT 0;
+    let sql = "DECLARE n INT64 DEFAULT 0 WITH STREAM;
+        DECLARE m INT64 DEFAULT 0 WITH STREAM;
         DECLARE seen INT64 DEFAULT 0;
-        SET seen = seen + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-        CREATE COMPONENT counter(INOUT total INT64) BEGIN
-          SET total = total + (FROM NEW_EVENTS(avenger.events)
-            |> WHERE type = 'activate' AND mark_id = 'add' AND popup_session IS NOT NULL
-            |> AGGREGATE COUNT(*));
+        SET seen = avenger.previous.seen + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+        CREATE COMPONENT counter(total INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64)) BEGIN
+          INSERT INTO on_change
+          FROM STREAM_NEW(avenger.events)
+          |> WHERE type = 'activate' AND mark_id = 'add' AND popup_session IS NOT NULL
+          |> AGGREGATE COUNT(*) AS delta
+          |> WHERE delta > 0
+          |> SELECT avenger.previous.total + delta AS value;
           FROM one_row |> SELECT popup(text_box('Edit'),
             button(text_box('Add'), id => 'add'), id => 'menu') AS chart;
         END;
-        FROM one_row |> SELECT layout(counter(&n,id=>'first'),counter(&m,id=>'second')) AS chart";
+        FROM one_row |> SELECT layout(counter(n, &n, id=>'first'),counter(m, &m, id=>'second')) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {
         first_chart(&graph).await;
@@ -10597,7 +10910,7 @@ async fn popup_activation_only_updates_its_own_facet() {
     let (_root, project) = one_partition().await;
     let sql="CREATE COMPONENT counter(v INT64) BEGIN
   DECLARE n INT64 DEFAULT 0;
-  SET n = n + (FROM NEW_EVENTS(avenger.events) |> WHERE type='activate' AND mark_id='more' |> AGGREGATE COUNT(*));
+  SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type='activate' AND mark_id='more' |> AGGREGATE COUNT(*));
   FROM GROUP ROWS |> AGGREGATE MAX(v) AS x |> SELECT popup(text_box(FORMAT('Count %d',n)),button(text_box('Add'),id=>'more'),id=>'menu') AS chart;
 END;
 FROM UNNEST([1,2]) AS v |> EXTEND v AS k
@@ -10662,7 +10975,7 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
         };
         let open = |s| row(types::POPUP_OPEN, "menu", s, None);
         let apply = |s| row(types::ACTIVATE, "apply", s, None);
-        let edit = |s, line| row(types::INPUT, "field", s, Some(line));
+        let edit = |s, line| row(types::INPUT, "field.editor", s, Some(line));
         let close = |s| row(types::POPUP_CLOSE, "menu", s, None);
         deliver_input(&graph, frame(&[open("A"), edit("A", "   "), apply("A")]))
             .await
@@ -10718,7 +11031,7 @@ async fn hsv_color_conversions_survive_baking() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
     let sql = "DECLARE swatch STRING;
-        SET swatch = (FROM NEW_EVENTS(avenger.events)
+        SET swatch = (FROM STREAM_NEW(avenger.events)
           |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1
           |> EXTEND COLOR_TO_HSV(mark_id) AS c
           |> SELECT CONCAT(COLOR_HEX(mark_id), '/', COLOR_FROM_HSV(c.h,c.s,c.v,c.a)));

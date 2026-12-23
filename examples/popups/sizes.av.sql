@@ -1,12 +1,10 @@
 DECLARE size STRING DEFAULT 'm';
-CREATE EVENT STREAM selected AS (
+CREATE STREAM selected AS (
   FROM avenger.events
   |> WHERE type = 'activate' AND mark_id = 'sizes'
   |> SELECT keys.sizes.token AS token
 );
-SET size = COALESCE((
-  FROM NEW_EVENTS(selected) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT token
-), size);
+SET size = STREAM_REDUCE(selected, avenger.previous.size, (_, e) -> e.token);
 
 FROM one_row
 |> SELECT layout(

@@ -1,9 +1,10 @@
-//! Every input is already in publication order. Break ties by the argument
+//! Every input is already in provenance order `(tick_id, pos)`. Break ties by the argument
 //! index, including when one input settles several matches on a single row.
 use super::{Program, Rows};
+use crate::provenance::origin_array_from_bytes;
 use datafusion::{
     arrow::{
-        array::{Array, Int64Array, RecordBatch},
+        array::{Array, FixedSizeBinaryArray, Int64Array, RecordBatch},
         compute::interleave,
         datatypes::SchemaRef,
     },
@@ -37,10 +38,10 @@ impl Merge {
             scan = input;
         }
         if !matches!(scan, LogicalPlan::TableScan(_)) {
-            return plan_err!("MERGE_EVENTS expects one input schema");
+            return plan_err!("STREAM_MERGE expects one input schema");
         }
         let Some((seq, payload)) = scan.schema().fields().split_first() else {
-            return plan_err!("MERGE_EVENTS needs a seq column");
+            return plan_err!("STREAM_MERGE needs a seq column");
         };
         if seq.data_type() != &datafusion::arrow::datatypes::DataType::Int64
             || align.iter().any(|p| {
@@ -51,7 +52,7 @@ impl Merge {
                     .eq(payload.iter().map(|field| field.data_type()))
             })
         {
-            return plan_err!("MERGE_EVENTS projections must agree with the merged schema");
+            return plan_err!("STREAM_MERGE projections must agree with the merged schema");
         }
         Ok(Self {
             align: align.iter().map(Program::compile).collect::<Result<_>>()?,
@@ -72,11 +73,11 @@ impl Merge {
         if rows.is_empty() {
             return Ok(None);
         }
-        let count = rows.iter().map(|r| r.host.len()).sum::<usize>();
+        let count = rows.iter().map(|r| r.origins.len()).sum::<usize>();
         let first = self.next.load(Ordering::Relaxed);
         let end = first
             .checked_add(count as i64)
-            .ok_or_else(|| exec_datafusion_err!("MERGE_EVENTS sequence exhausted"))?;
+            .ok_or_else(|| exec_datafusion_err!("STREAM_MERGE sequence exhausted"))?;
         let seq = Int64Array::from_iter_values(first..end);
         // With one active input only the public sequence changes.
         if let [row] = rows.as_slice() {
@@ -86,15 +87,18 @@ impl Merge {
             self.next.store(end, Ordering::Relaxed);
             return Ok(Some(Rows {
                 batch,
-                host: row.host.clone(),
+                origins: row.origins.clone(),
             }));
         }
-        let order = positions(&rows.iter().map(|r| &r.host).collect::<Vec<_>>());
-        let host = Int64Array::from_iter_values(
-            order
-                .iter()
-                .map(|&(source, row)| rows[source].host.value(row)),
-        );
+        let order = positions(&rows.iter().map(|r| &r.origins).collect::<Vec<_>>());
+        let origins = origin_array_from_bytes(order.iter().map(|&(source, row)| {
+            let bytes: [u8; 16] = rows[source]
+                .origins
+                .value(row)
+                .try_into()
+                .expect("16-byte provenance");
+            bytes
+        }));
         let mut columns = vec![Arc::new(seq) as datafusion::arrow::array::ArrayRef];
         for i in 0..self.schema.fields().len() - 1 {
             let arrays = rows
@@ -105,12 +109,12 @@ impl Merge {
         }
         let batch = RecordBatch::try_new(self.schema.clone(), columns)?;
         self.next.store(end, Ordering::Relaxed);
-        Ok(Some(Rows { batch, host }))
+        Ok(Some(Rows { batch, origins }))
     }
 }
 
-fn positions(inputs: &[&Int64Array]) -> Vec<(usize, usize)> {
-    let mut pending = BinaryHeap::new();
+fn positions<'a>(inputs: &[&'a FixedSizeBinaryArray]) -> Vec<(usize, usize)> {
+    let mut pending: BinaryHeap<Reverse<(&'a [u8], usize, usize)>> = BinaryHeap::new();
     let mut order = vec![];
     for (i, rows) in inputs.iter().enumerate() {
         if !rows.is_empty() {
@@ -129,15 +133,17 @@ fn positions(inputs: &[&Int64Array]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provenance::{Provenance, origin_array};
+
     #[test]
     fn ties_and_silent_sources() {
         for mask in 0u32..4096 {
             let inputs = (0..3)
                 .map(|source| {
-                    Int64Array::from_iter_values(
+                    origin_array(
                         (0..4)
                             .filter(|i| mask & (1 << (i + 4 * source)) != 0)
-                            .map(|i| i64::from(i / 2)),
+                            .map(|i| Provenance::new(1, i64::from(i / 2))),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -150,5 +156,23 @@ mod tests {
             expected.sort_by_key(|(i, j)| inputs[*i].value(*j));
             assert_eq!(positions(&inputs.iter().collect::<Vec<_>>()), expected);
         }
+    }
+
+    #[test]
+    fn orders_by_composite_tick_id_and_pos() {
+        let a = origin_array([
+            Provenance::new(1, 10),
+            Provenance::new(2, 0),
+            Provenance::new(2, i64::MAX),
+        ]);
+        let b = origin_array([
+            Provenance::new(1, 5),
+            Provenance::new(1, 10),
+            Provenance::new(2, 1),
+        ]);
+        assert_eq!(
+            positions(&[&a, &b]),
+            vec![(1, 0), (0, 0), (1, 1), (0, 1), (1, 2), (0, 2)]
+        );
     }
 }

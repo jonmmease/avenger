@@ -1484,11 +1484,11 @@ mod tests {
         let path = dir.path().join("charts/timer.av.sql");
         std::fs::write(
             &path,
-            "DECLARE p, n INT64 DEFAULT 0;
-            SET p = p + 1 OPTIONS (every = 1000, immediate = TRUE, events = TRUE);
-            CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE type = 'set'
-                |> SELECT CAST(type AS INT64) AS x);
-            SET n = n + (FROM NEW_EVENTS(bad) |> AGGREGATE COUNT(*));
+            "DECLARE n INT64 DEFAULT 0;
+            CREATE STREAM ticks (label STRING);
+            INSERT INTO ticks OPTIONS (every = 1000, immediate = TRUE) VALUES ('bad_int');
+            CREATE STREAM bad AS (FROM ticks |> SELECT CAST(label AS INT64) AS x);
+            SET n = avenger.previous.n + (FROM STREAM_NEW(bad) |> AGGREGATE COUNT(*));
             FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => n) AS chart",
         )
         .unwrap();
@@ -1517,11 +1517,11 @@ mod tests {
             .unwrap()
             .join("charts/reload.av.sql");
         let text = "DECLARE edits, hits, total, frames INT64 DEFAULT 0;
-            CREATE EVENT STREAM taps AS (FROM avenger.events |> WHERE type = 'click');
-            SET hits = hits + (FROM NEW_EVENTS(taps) |> AGGREGATE COUNT(*));
-            SET edits = edits + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
-            SET total = total + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
-            SET frames = frames + 1 OPTIONS (every = 'frame');
+            CREATE STREAM taps AS (FROM avenger.events |> WHERE type = 'click');
+            SET hits = avenger.previous.hits + (FROM STREAM_NEW(taps) |> AGGREGATE COUNT(*));
+            SET edits = avenger.previous.edits + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
+            SET total = avenger.previous.total + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
+            SET frames = avenger.previous.frames + 1 OPTIONS (every = 'frame');
             FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => edits+hits+total+frames) AS chart";
         std::fs::write(&path, text).unwrap();
         let (mut session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();

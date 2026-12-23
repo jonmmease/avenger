@@ -129,7 +129,7 @@ fn hover_shows_a_name_in_an_option_of_a_schedule() {
 DECLARE falling BOOL DEFAULT TRUE;
 DECLARE falls INT64 DEFAULT 0;
 CREATE FUNCTION slower(v INT64) AS (v * 2);
-SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
+SET falls = avenger.previous.falls + 1 OPTIONS (every = slower(pace), enabled = falling AND avenger.previous.falls < 9);
 FROM one_row |> SELECT falls",
     );
     assert!(
@@ -344,7 +344,7 @@ fn hover_shows_a_selection_with_its_resolution() {
 #[test]
 fn hover_shows_a_widget_its_target_and_its_options() {
     let document = document(
-        "DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(&f, \
+        "DECLARE f STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nFROM one_row |> SELECT text_input(f, &f, \
          placeholder => 'Search', id => 'search') AS chart",
     );
     assert!(
@@ -352,20 +352,9 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         "{:?}",
         document.diagnostics()
     );
-    // The widget's function.
-    let (range, markdown) = hover(&document, "text_input", 1).unwrap();
-    assert_eq!(range, "text_input");
-    assert!(
-        markdown.starts_with("```googlesql\ntext_input(...) -> CHART\n```"),
-        "{markdown}"
-    );
-    assert!(
-        markdown.contains("A single-line STRING editor."),
-        "{markdown}"
-    );
-    // The target of a widget of a variable is the variable that the widget sets.
+    // The variable read and stream target both hover cleanly.
     let variable = self::document(
-        "DECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE slider(&bins, domain => [5, \
+        "DECLARE bins INT64 DEFAULT 20 WITH STREAM;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE slider(bins, &bins, domain => [5, \
          50]) AS chart",
     );
     assert!(
@@ -379,10 +368,10 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         markdown.contains("bins") && markdown.contains("INT64"),
         "{markdown}"
     );
-    let (range, markdown) = hover(&document, "placeholder =>", 0).unwrap();
-    assert_eq!(range, "placeholder");
+    let (range, markdown) = hover(&variable, "bins, domain", 0).unwrap();
+    assert_eq!(range, "bins");
     assert!(
-        markdown.contains("A parameter of `text_input`"),
+        markdown.contains("STREAM bins") && markdown.contains("writable stream"),
         "{markdown}"
     );
 }
@@ -438,7 +427,7 @@ fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
          |> AGGREGATE mark_symbol(
               x => bill_length_mm, y => island, id => 'dots', keys => ['species']
             ) AS chart;
-         CREATE EVENT STREAM hits AS (
+         CREATE STREAM hits AS (
            FROM avenger.events
            |> SELECT keys.dots.species, inverted.dots.y
          );",
@@ -481,13 +470,13 @@ fn described(text: &str) -> Document {
 #[test]
 fn hover_shows_the_description_of_a_column_a_variable_and_a_member_of_a_module() {
     let document = described(
-        "DECLARE bins INT64 OPTIONS (description = 'The number of bins') DEFAULT 10;
+        "DECLARE bins INT64 OPTIONS (description = 'The number of bins') DEFAULT 10 WITH STREAM;
 IMPORT MODULE avenger.controls.*;
 IMPORT MODULE util;
 FROM penguins
 |> SELECT species AS kind, util.twice(body_mass_g) + util.ten AS mass
 |> WHERE kind != '' AND mass > 0
-|> AGGREGATE slider(&bins, domain => [2, 40]) AS controls",
+|> AGGREGATE slider(bins, &bins, domain => [2, 40]) AS controls",
     );
     // A renamed column keeps the description of the column of its table.
     let (_, markdown) = hover(&document, "kind", 1).unwrap();

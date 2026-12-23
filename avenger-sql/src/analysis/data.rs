@@ -321,7 +321,8 @@ impl DataScript {
             | ast::Stmt::SetStmt(_)
             | ast::Stmt::CreateConstantStmt(_)
             | ast::Stmt::CreateComponentStmt(_)
-            | ast::Stmt::CreateEventStreamStmt(_) => {}
+            | ast::Stmt::CreateStreamStmt(_)
+            | ast::Stmt::InsertStmt(_) => {}
             ast::Stmt::AlterTableStmt(alter) => {
                 self.alter(pass, alter.path(), alter.alter_columns(), Altered::Table)
             }

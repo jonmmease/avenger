@@ -2,10 +2,10 @@ mod pass;
 
 const START: &str = "
 DECLARE n INT64 DEFAULT 0;
-CREATE EVENT STREAM presses AS (
+CREATE STREAM presses AS (
     FROM avenger.events |> WHERE type = 'key_press' |> SELECT key, seq AS source_seq
 );
-CREATE EVENT STREAM keys AS (FROM presses |> SELECT key);
+CREATE STREAM keys AS (FROM presses |> SELECT key);
 ";
 
 #[test]
@@ -25,12 +25,13 @@ fn resolve_earlier_streams_and_typed_readers() {
         "FROM presses |> MATCH_RECOGNIZE(MEASURES SUM(source_seq) AS s, AVG(source_seq) AS a, COUNTIF(CLASSIFIER() = 'a') AS c, MATCH_NUMBER() AS m, FIRST(CLASSIFIER()) AS fc, LAST(CLASSIFIER()) AS lc, MIN(MATCH_ROW_NUMBER()) AS r0, SUM(MATCH_ROW_NUMBER()) AS rsum PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
         "FROM presses |> MATCH_RECOGNIZE(MEASURES COUNTIF(b.source_seq > 0) AS cb, ARRAY_SORT([2, -1, 3] AS v ORDER BY ABS(v)) AS ranked PATTERN (a b?) DEFINE a AS TRUE, b AS TRUE)",
         "FROM keys |> SELECT *",
-        "FROM MERGE_EVENTS(keys,presses) |> SELECT source_seq, key",
+        "FROM STREAM_MERGE(keys,presses) |> SELECT source_seq, key",
+        "FROM STREAM_MERGE(keys,keys) |> SELECT key",
         "FROM avenger.events |> SELECT type, seq",
     ] {
         let sql = format!(
-            "{START} CREATE EVENT STREAM actions AS ({body});
-            SET n = (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(seq));"
+            "{START} CREATE STREAM actions AS ({body});
+            SET n = (FROM STREAM_NEW(actions) |> AGGREGATE COUNT(seq));"
         );
         let diagnostics = pass::analysis(&sql).diagnostics;
         assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
@@ -40,10 +41,9 @@ fn resolve_earlier_streams_and_typed_readers() {
 #[test]
 fn reject_invalid_sources_and_operations() {
     for (body, expected) in [
-        ("FROM actions", "earlier event stream"),
-        ("FROM NEW_EVENTS(keys)", "Start a stream"),
-        ("FROM MERGE_EVENTS(keys)", "at least two"),
-        ("FROM MERGE_EVENTS(keys,keys)", "only once"),
+        ("FROM actions", "stream"),
+        ("FROM STREAM_NEW(keys)", "Do not use STREAM_NEW inside a stream query"),
+        ("FROM STREAM_MERGE(keys)", "at least two"),
         ("FROM presses |> ORDER BY seq", "supports WHERE"),
         ("FROM presses |> SELECT 5 AS seq", "assigns its own seq"),
         ("FROM presses |> SELECT 5 AS seq |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
@@ -87,7 +87,7 @@ fn reject_invalid_sources_and_operations() {
             "Subqueries",
         ),
     ] {
-        let sql = format!("{START} CREATE EVENT STREAM actions AS ({body});");
+        let sql = format!("{START} CREATE STREAM actions AS ({body});");
         let diagnostics = pass::analysis(&sql).diagnostics;
         assert!(
             diagnostics.iter().any(|d| d.message.contains(expected)),
@@ -99,7 +99,7 @@ fn reject_invalid_sources_and_operations() {
 #[test]
 fn live_pattern_error_points_at_pattern() {
     let sql = format!(
-        "{START} CREATE EVENT STREAM actions AS (
+        "{START} CREATE STREAM actions AS (
             FROM presses |> MATCH_RECOGNIZE(
                 ALL ROWS PER MATCH
                 PATTERN (press move+ release)
@@ -131,7 +131,7 @@ fn reject_disallowed_stream_measures_via_sql_functions() {
         ("has_any() AS b", "subqueries"),
     ] {
         let sql = format!(
-            "{START}{helpers} CREATE EVENT STREAM actions AS (
+            "{START}{helpers} CREATE STREAM actions AS (
                 FROM presses |> MATCH_RECOGNIZE(MEASURES {measure} PATTERN (a) DEFINE a AS TRUE)
             );"
         );
@@ -148,7 +148,7 @@ fn live_measure_types_and_nullability() {
     use datafusion::arrow::datatypes::DataType;
     let sql = format!(
         "{START}
-        CREATE EVENT STREAM actions AS (
+        CREATE STREAM actions AS (
             FROM presses
             |> MATCH_RECOGNIZE(
                 MEASURES
@@ -168,7 +168,7 @@ fn live_measure_types_and_nullability() {
                 DEFINE a AS key='a', b AS key='b'
             )
         );
-        SET n = (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(seq));"
+        SET n = (FROM STREAM_NEW(actions) |> AGGREGATE COUNT(seq));"
     );
     let analysis = pass::analysis(&sql);
     assert!(
@@ -216,13 +216,13 @@ fn live_measure_types_and_nullability() {
 #[test]
 fn one_source_per_statement() {
     for (body,expected) in [
-        ("FROM presses","no batch history"),
-        ("SET n = (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*)) + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))","already reads NEW_EVENTS(presses)"),
-        ("SET n = (FROM NEW_EVENTS(Avenger.Events) |> AGGREGATE COUNT(*)) + (FROM NEW_EVENTS(keys) |> AGGREGATE COUNT(*))","already reads NEW_EVENTS(avenger.events)"),
-        ("FROM NEW_EVENTS(presses)","keeps its place"),
-        ("FROM NEW_EVENTS(presses,keys)","exactly one"),
-        ("FROM MERGE_EVENTS(presses,keys)","belongs in"),
-        ("SET n = (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*)) + (FROM NEW_EVENTS(keys) |> AGGREGATE COUNT(*))","already reads"),
+        ("FROM presses","cannot be scanned directly"),
+        ("SET n = (FROM STREAM_NEW(presses) |> AGGREGATE COUNT(*)) + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))","already reads stream `presses`"),
+        ("SET n = (FROM STREAM_NEW(Avenger.Events) |> AGGREGATE COUNT(*)) + (FROM STREAM_NEW(keys) |> AGGREGATE COUNT(*))","already reads stream `avenger.events`"),
+        ("FROM STREAM_NEW(presses)","only allowed in SET"),
+        ("FROM STREAM_NEW(presses,keys)","exactly one"),
+        ("FROM STREAM_MERGE(presses,keys)","belongs in"),
+        ("SET n = (FROM STREAM_NEW(presses) |> AGGREGATE COUNT(*)) + (FROM STREAM_NEW(keys) |> AGGREGATE COUNT(*))","already reads"),
     ] {
         let sql=format!("{START} {body};");
         let diagnostics=pass::analysis(&sql).diagnostics;
@@ -247,8 +247,8 @@ fn partition_by_in_event_streams_accepted_and_rejected() {
         "FROM presses |> MATCH_RECOGNIZE(PARTITION BY seq MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE) |> SELECT cnt",
     ] {
         let sql = format!(
-            "{START} CREATE EVENT STREAM actions AS ({body});
-            SET n = (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(seq));"
+            "{START} CREATE STREAM actions AS ({body});
+            SET n = (FROM STREAM_NEW(actions) |> AGGREGATE COUNT(seq));"
         );
         let diagnostics = pass::analysis(&sql).diagnostics;
         assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
@@ -298,7 +298,7 @@ fn partition_by_in_event_streams_accepted_and_rejected() {
         // PARTITION BY seq reaching stream end in Completed mode
         ("FROM presses |> MATCH_RECOGNIZE(PARTITION BY seq MEASURES COUNT(*) AS cnt PATTERN (a) DEFINE a AS TRUE)", "assigns its own seq"),
     ] {
-        let sql = format!("{START}{helpers} CREATE EVENT STREAM actions AS ({body});");
+        let sql = format!("{START}{helpers} CREATE STREAM actions AS ({body});");
         let diagnostics = pass::analysis(&sql).diagnostics;
         assert!(
             diagnostics.iter().any(|d| d.message.contains(expected)),

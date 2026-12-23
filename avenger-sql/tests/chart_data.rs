@@ -135,15 +135,14 @@ FROM recent JOIN sales USING (region) |> JOIN other USING (region)";
 
 #[test]
 fn a_table_of_files_reads_only_the_tables_before_it_and_takes_a_free_name() {
-    // A read of a table of files before its statement is an error, as in a data script.
+    // External tables initialize before tick 0, so a reactive SET can read an external table
+    // declared later in the script.
     let text = "DECLARE x INT64;
 SET x = (FROM orders |> AGGREGATE COUNT(*));
 CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
 FROM orders";
     let found = errors(text, &analyze_chart(text));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "orders");
-    assert!(found[0].1.contains("later statement"), "{found:?}");
+    assert_eq!(found, [], "{found:?}");
     // A temporary table and a table of files of one script have two names.
     for text in [
         "CREATE TABLE t AS (FROM sales);

@@ -33,6 +33,40 @@ pub(crate) enum Mode {
     InOut,
 }
 
+/// One column declared on a component `IN` or `OUT` `STREAM (...)` parameter.
+#[derive(Clone, Debug)]
+pub(crate) struct StreamColumnParam {
+    pub name: String,
+    /// Concrete field if non-generic, or `None` when `pattern` contains a type variable.
+    pub ty: Option<Field>,
+    pub pattern: Option<Ty>,
+}
+
+/// Stream parameter schema on `IN name STREAM (...)` or `OUT name STREAM (...)`.
+#[derive(Clone, Debug)]
+pub(crate) struct StreamParam {
+    pub columns: Vec<StreamColumnParam>,
+    /// True when declared with `DEFAULT NULL`.
+    pub optional: bool,
+}
+
+/// Bound `IN` stream argument for a component instance.
+#[derive(Clone, Debug)]
+pub(crate) struct InStreamBinding {
+    pub param: String,
+    pub source: std::sync::Arc<avenger_streaming::declaration::Stream>,
+    pub columns: Vec<(String, DataType)>,
+    pub raw_events: bool,
+}
+
+/// Bound `OUT` stream argument for a component instance.
+#[derive(Clone, Debug)]
+pub(crate) struct OutStreamBinding {
+    pub param: String,
+    pub target: Option<std::sync::Arc<avenger_streaming::declaration::Stream>>,
+    pub columns: Vec<(String, DataType)>,
+}
+
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
@@ -52,6 +86,8 @@ pub(crate) struct ComponentParam {
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
     /// selection of the caller that the body's tools and SET statements write and its view reads.
     pub selection: bool,
+    /// Stream schema for `IN name STREAM (...)` or `OUT name STREAM (...)`.
+    pub stream: Option<StreamParam>,
     /// The declared type, or `None` for `ANY TYPE`, which takes the type of each instance's
     /// argument, or of the caller's variable for a target: a field without a name, which has the
     /// extension of a geometry.
@@ -63,6 +99,14 @@ pub(crate) struct ComponentParam {
 impl ComponentParam {
     fn slot(&self) -> crate::library::binding::Slot<'_> {
         use crate::library::binding::{Role, Slot};
+        if let Some(stream) = &self.stream {
+            let role = if self.mode == Mode::Out {
+                Role::Target
+            } else {
+                Role::Value
+            };
+            return Slot::declared(&self.name, role, stream.optional);
+        }
         let role = if self.mode != Mode::In {
             Role::Target
         } else if self.column {
@@ -802,6 +846,12 @@ pub(crate) struct Bindings {
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// Open-struct bounds for `IN` parameters (both `NOT AGGREGATE` and row parameters).
     pub param_bounds: Vec<(String, Ty)>,
+    /// Start-of-tick (`avenger.previous.<param>`) expression for each `NOT AGGREGATE` parameter.
+    pub param_previous: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Bound `IN` stream parameters of this instance.
+    pub in_streams: Vec<InStreamBinding>,
+    /// Bound `OUT` stream parameters of this instance.
+    pub out_streams: Vec<OutStreamBinding>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
@@ -1154,6 +1204,7 @@ impl super::Pass<'_> {
             };
             let mut pattern = None;
             let mut open_bound = None;
+            let mut stream_param = None;
             let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
                 // The validation reports an `OUT` selection, and a selection without a mode is a
@@ -1169,6 +1220,102 @@ impl super::Pass<'_> {
                 }
                 Some(ast::ParamType::Type(_)) if selection => {
                     Some(crate::types::plain(DataType::Boolean))
+                }
+                Some(ast::ParamType::StreamType(st)) => {
+                    if mode == Mode::InOut {
+                        self.error(at, "Stream parameters must be IN or OUT, not INOUT");
+                        valid = false;
+                        continue;
+                    }
+                    let Some(list) = st.column_list() else {
+                        valid = false;
+                        continue;
+                    };
+                    let mut cols = Vec::new();
+                    let mut seen_cols = std::collections::HashSet::new();
+                    let mut ok_cols = true;
+                    for def in list.column_defs() {
+                        let (Some(col_name), Some(col_ty)) = (def.name(), def.ty()) else {
+                            ok_cols = false;
+                            continue;
+                        };
+                        let Some(col_text) = col_name.text() else {
+                            ok_cols = false;
+                            continue;
+                        };
+                        if col_text.eq_ignore_ascii_case("seq") {
+                            self.error(
+                                col_name.range(),
+                                "Stream column cannot be named `seq`; streams assign `seq` automatically",
+                            );
+                            ok_cols = false;
+                            continue;
+                        }
+                        if def.not_kw().is_some() {
+                            self.error(
+                                def.range(),
+                                "Stream columns are always nullable; remove NOT NULL",
+                            );
+                            ok_cols = false;
+                            continue;
+                        }
+                        if !seen_cols.insert(col_text.to_ascii_lowercase()) {
+                            self.error(
+                                col_name.range(),
+                                format!("Column {col_text} is named twice"),
+                            );
+                            ok_cols = false;
+                            continue;
+                        }
+                        let Some(t) = generics.pattern(self, &col_ty) else {
+                            ok_cols = false;
+                            continue;
+                        };
+                        if generic::has_chart(&t) {
+                            self.error(col_ty.range(), "A chart cannot be a stream column type");
+                            ok_cols = false;
+                            continue;
+                        }
+                        if generic::symbolic(&t) {
+                            cols.push(StreamColumnParam {
+                                name: col_text,
+                                ty: None,
+                                pattern: Some(t),
+                            });
+                        } else {
+                            cols.push(StreamColumnParam {
+                                name: col_text,
+                                ty: Some(t.field("").with_nullable(true)),
+                                pattern: None,
+                            });
+                        }
+                    }
+                    if cols.is_empty() && ok_cols {
+                        self.error(at, "STREAM parameter requires at least one column");
+                        ok_cols = false;
+                    }
+                    let optional = match parameter.expr() {
+                        Some(ast::Expr::Literal(lit))
+                            if lit.kind() == Some(ast::LiteralKind::Null) =>
+                        {
+                            true
+                        }
+                        Some(other) => {
+                            self.error(other.range(), "Stream parameters only accept DEFAULT NULL");
+                            ok_cols = false;
+                            false
+                        }
+                        None => false,
+                    };
+                    if !ok_cols {
+                        valid = false;
+                        continue;
+                    }
+                    stream_param = Some(StreamParam {
+                        columns: cols,
+                        optional,
+                    });
+                    None
                 }
                 Some(ast::ParamType::Type(ty)) => {
                     let resolved = if mode == Mode::In {
@@ -1195,8 +1342,8 @@ impl super::Pass<'_> {
                 _ => return,
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
-            // which the view reads through `GROUP ROWS`.
-            let row = parameter.reads_rows();
+            // which the view reads through `GROUP ROWS`. Stream parameters are never row params.
+            let row = stream_param.is_none() && parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|expr| {
                 row && (parameter.column_kw().is_some()
                     || !matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)))
@@ -1219,29 +1366,33 @@ impl super::Pass<'_> {
                 valid = false;
                 continue;
             }
-            let default = match parameter.expr() {
-                Some(default) => {
-                    let want = match (&ty, &open_bound, &pattern) {
-                        (_, Some(bound), _) => ParamTy::Value(bound.clone()),
-                        (_, None, Some(p)) if p.contains_open_struct() => ParamTy::Value(p.clone()),
-                        (Some(ty), _, _) => match Ty::of_field(ty) {
-                            Some(want) => ParamTy::Value(want),
+            let default = if stream_param.is_some() {
+                None
+            } else {
+                 match parameter.expr() {
+                    Some(default) => {
+                        let want = match (&ty, &open_bound, &pattern) {
+                            (_, Some(bound), _) => ParamTy::Value(bound.clone()),
+                            (_, None, Some(p)) if p.contains_open_struct() => ParamTy::Value(p.clone()),
+                            (Some(ty), _, _) => match Ty::of_field(ty) {
+                                Some(want) => ParamTy::Value(want),
+                                None => {
+                                    valid = false;
+                                    continue;
+                                }
+                            },
+                            (None, None, _) => ParamTy::Any,
+                        };
+                        match self.param_default(&default, &want) {
+                            Some(default) => Some(default),
                             None => {
                                 valid = false;
                                 continue;
                             }
-                        },
-                        (None, None, _) => ParamTy::Any,
-                    };
-                    match self.param_default(&default, &want) {
-                        Some(default) => Some(default),
-                        None => {
-                            valid = false;
-                            continue;
                         }
                     }
+                    None => None,
                 }
-                None => None,
             };
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
@@ -1259,6 +1410,7 @@ impl super::Pass<'_> {
                 row,
                 column: parameter.column_kw().is_some(),
                 selection,
+                stream: stream_param,
                 ty,
                 default,
             });
@@ -1308,7 +1460,16 @@ impl super::Pass<'_> {
             }
         }
         if generics
-            .check_inputs(self, params.iter().filter_map(|p| p.pattern.as_ref()))
+            .check_inputs(
+                self,
+                params.iter().flat_map(|p| {
+                    p.pattern.iter().chain(
+                        p.stream
+                            .iter()
+                            .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.as_ref())),
+                    )
+                }),
+            )
             .is_none()
         {
             return;
@@ -1343,7 +1504,7 @@ impl super::Pass<'_> {
                 .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
                 .into_iter()
                 .collect(),
-            ast::Stmt::CreateEventStreamStmt(create) => (create.path())
+            ast::Stmt::CreateStreamStmt(create) => (create.path())
                 .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
                 .into_iter()
                 .collect(),
@@ -2043,11 +2204,9 @@ impl super::Pass<'_> {
         call: &ast::CallExpr,
     ) -> Option<Vec<Option<Argument>>> {
         if let Some(receiver) = call.receiver() {
-            if !component
-                .params
-                .first()
-                .is_some_and(|p| p.mode == Mode::In && !p.column && !p.selection)
-            {
+            if !component.params.first().is_some_and(|p| {
+                p.mode == Mode::In && !p.column && !p.selection && p.stream.is_none()
+            }) {
                 self.error(
                     receiver.range(),
                     "A chained call needs an ordinary IN value as its first parameter",
@@ -2167,21 +2326,95 @@ impl super::Pass<'_> {
     ) -> Option<()> {
         let empty = datafusion::common::DFSchema::empty();
         let scope = super::expr::Scope::constant(&empty, "a component argument");
-        let mut early = component.generics.needed(
+        let mut early =
             component
-                .params
-                .iter()
-                .filter(|p| !p.row)
-                .filter_map(|p| p.pattern.as_ref()),
-        );
+                .generics
+                .needed(component.params.iter().filter(|p| !p.row).flat_map(|p| {
+                    p.pattern.iter().chain(
+                        p.stream
+                            .iter()
+                            .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.as_ref())),
+                    )
+                }));
         let mut evidence = Evidence::default();
+        // Track IN evidence first so OUT stream parameters unify from value/IN arguments first,
+        // and fall back to OUT target column types only for type variables not seen in IN params.
+        let in_patterns: Vec<Ty> = component
+            .params
+            .iter()
+            .filter(|p| p.mode == Mode::In && !p.row)
+            .flat_map(|p| {
+                p.pattern.iter().cloned().chain(
+                    p.stream
+                        .iter()
+                        .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.clone())),
+                )
+            })
+            .collect();
+        let in_vars = component.generics.needed(in_patterns.iter());
         for (p, arg) in component.params.iter_mut().zip(args) {
-            let (Some(pattern), Some((arg, _))) = (&p.pattern, arg) else {
-                continue;
-            };
             if p.row {
                 continue;
             }
+            if let Some(stream) = &mut p.stream {
+                let Some((arg_expr, _)) = arg else {
+                    continue;
+                };
+                if p.mode == Mode::In {
+                    let resolved = self.resolve_stream_source_expr(arg_expr)?;
+                    let src_cols = self.resolved_stream_columns(&resolved);
+                    for col in &stream.columns {
+                        let Some(pattern) = &col.pattern else {
+                            continue;
+                        };
+                        if let Some((_, src_ty)) = src_cols
+                            .iter()
+                            .find(|(n, _)| n.eq_ignore_ascii_case(&col.name))
+                        {
+                            if let Some(actual) = Ty::of_arrow(src_ty) {
+                                evidence.observe(
+                                    self,
+                                    pattern,
+                                    &actual,
+                                    None,
+                                    false,
+                                    arg_expr.range(),
+                                )?;
+                            }
+                        }
+                    }
+                } else if p.mode == Mode::Out {
+                    let Some((target_name, span)) = super::selection::single_name(arg_expr) else {
+                        continue;
+                    };
+                    let target_cols = self.writable_stream_columns(&target_name);
+                    if let Some(cols) = target_cols {
+                        for col in &stream.columns {
+                            let Some(pattern) = &col.pattern else {
+                                continue;
+                            };
+                            // Only observe OUT column type if this pattern introduces a type var
+                            // not already constrained by IN arguments.
+                            let col_vars = component.generics.needed(std::iter::once(pattern));
+                            let all_in = col_vars.is_subset_of(&in_vars);
+                            if !all_in {
+                                if let Some((_, tgt_ty)) =
+                                    cols.iter().find(|(n, _)| n.eq_ignore_ascii_case(&col.name))
+                                {
+                                    if let Some(actual) = Ty::of_arrow(tgt_ty) {
+                                        evidence
+                                            .observe(self, pattern, &actual, None, true, span)?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let (Some(pattern), Some((arg, _))) = (&p.pattern, arg) else {
+                continue;
+            };
             if p.mode == Mode::In {
                 let (_, expr) = values.iter().find(|(n, _)| n == &p.name)?;
                 let input = self.call_input(expr, Some(arg), scope)?;
@@ -2219,6 +2452,23 @@ impl super::Pass<'_> {
             .zip(args)
             .filter(|(p, _)| !p.row)
         {
+            if let Some(stream) = &mut p.stream {
+                for col in &mut stream.columns {
+                    let Some(pattern) = &col.pattern else {
+                        continue;
+                    };
+                    if generic::has_unbound(pattern, &component.types) {
+                        continue;
+                    }
+                    let t = generic::concrete(self, pattern, &component.types, at)?;
+                    if generic::has_chart(&t) {
+                        self.error(at, "A chart cannot be a stream column type");
+                        return None;
+                    }
+                    col.ty = Some(t.field("").with_nullable(true));
+                }
+                continue;
+            }
             let Some(pattern) = &p.pattern else {
                 continue;
             };
@@ -2323,12 +2573,12 @@ impl super::Pass<'_> {
         } else {
             let Some(mut params) = self.instance_params(&component, &args) else {
                 if self.diagnostics.len() == errors {
-                    if let Some((param, _)) = component
-                        .params
-                        .iter()
-                        .zip(&args)
-                        .find(|(p, a)| p.mode == Mode::In && a.is_none() && p.default.is_none())
-                    {
+                    if let Some((param, _)) = component.params.iter().zip(&args).find(|(p, a)| {
+                        p.mode == Mode::In
+                            && p.stream.is_none()
+                            && a.is_none()
+                            && p.default.is_none()
+                    }) {
                         self.error(
                             range,
                             format!(
@@ -2363,7 +2613,326 @@ impl super::Pass<'_> {
 
         let mut names = Vec::new();
         let mut plans = Vec::new();
+        let mut in_streams = Vec::new();
+        let mut out_streams = Vec::new();
         for (param, arg) in component.params.iter().zip(&args) {
+            if let Some(stream_param) = &param.stream {
+                let concrete_cols: Option<Vec<(String, DataType)>> = stream_param
+                    .columns
+                    .iter()
+                    .map(|c| Some((c.name.clone(), c.ty.as_ref()?.data_type().clone())))
+                    .collect();
+                let Some(declared_cols) = concrete_cols else {
+                    self.error(
+                        range,
+                        format!(
+                            "Could not determine column types for stream parameter `{}` of {} {}",
+                            param.name,
+                            component.noun(),
+                            component.name
+                        ),
+                    );
+                    continue;
+                };
+                if param.mode == Mode::In {
+                    match arg {
+                        None if stream_param.optional => {
+                            let mut fields = vec![Field::new("seq", DataType::Int64, false)];
+                            for (n, t) in &declared_cols {
+                                fields.push(Field::new(n, t.clone(), true));
+                            }
+                            let empty_name = self.fresh_stream_name("$__empty_in");
+                            let empty_stream = std::sync::Arc::new(
+                                avenger_streaming::declaration::Stream::writable(
+                                    empty_name,
+                                    std::sync::Arc::new(datafusion::arrow::datatypes::Schema::new(
+                                        fields,
+                                    )),
+                                ),
+                            );
+                            self.streams.register(empty_stream.clone());
+                            in_streams.push(InStreamBinding {
+                                param: param.name.clone(),
+                                source: empty_stream,
+                                columns: declared_cols,
+                                raw_events: false,
+                            });
+                        }
+                        None => {
+                            self.error(
+                                range,
+                                format!(
+                                    "{} {} requires IN stream argument `{}`",
+                                    component.title(),
+                                    component.name,
+                                    param.name
+                                ),
+                            );
+                        }
+                        Some((value, marker)) => {
+                            if let Some(m) = marker {
+                                self.error(
+                                    m.text_range(),
+                                    format!(
+                                        "IN stream `{}` is read-only; pass it without &",
+                                        param.name
+                                    ),
+                                );
+                                continue;
+                            }
+                            if let Some(resolved) = self.resolve_stream_source_expr(value) {
+                                let src_cols = self.resolved_stream_columns(&resolved);
+                                let mut ok = true;
+                                for (col_name, param_ty) in &declared_cols {
+                                    let Some((_, src_ty)) = src_cols
+                                        .iter()
+                                        .find(|(n, _)| n.eq_ignore_ascii_case(col_name))
+                                    else {
+                                        self.error(
+                                            value.range(),
+                                            format!(
+                                                "Stream passed to `{}` is missing required column `{col_name}`",
+                                                param.name
+                                            ),
+                                        );
+                                        ok = false;
+                                        continue;
+                                    };
+                                    let valid_coercion =
+                                        match (Ty::of_arrow(src_ty), Ty::of_arrow(param_ty)) {
+                                            (Some(s), Some(p)) => {
+                                                crate::library::form::coercion(&s, false, &p)
+                                                    .is_some()
+                                            }
+                                            _ => src_ty == param_ty,
+                                        };
+                                    if !valid_coercion {
+                                        self.error(
+                                            value.range(),
+                                            format!(
+                                                "Column `{col_name}` of stream passed to `{}` has type {}, which cannot widen losslessly to {}",
+                                                param.name,
+                                                crate::types::googlesql_name(src_ty),
+                                                crate::types::googlesql_name(param_ty),
+                                            ),
+                                        );
+                                        ok = false;
+                                    }
+                                }
+                                if ok {
+                                    let binding = match resolved {
+                                        super::streams::ResolvedStream::RawEvents(_) => {
+                                            let dummy = std::sync::Arc::new(
+                                                avenger_streaming::declaration::Stream::writable(
+                                                    "avenger.events".to_owned(),
+                                                    avenger_chart::events::schema(),
+                                                ),
+                                            );
+                                            InStreamBinding {
+                                                param: param.name.clone(),
+                                                source: dummy,
+                                                columns: declared_cols,
+                                                raw_events: true,
+                                            }
+                                        }
+                                        super::streams::ResolvedStream::Stream(s) => {
+                                            InStreamBinding {
+                                                param: param.name.clone(),
+                                                source: s,
+                                                columns: declared_cols,
+                                                raw_events: false,
+                                            }
+                                        }
+                                        super::streams::ResolvedStream::InParam(parent_b) => {
+                                            InStreamBinding {
+                                                param: param.name.clone(),
+                                                source: parent_b.source,
+                                                columns: declared_cols,
+                                                raw_events: parent_b.raw_events,
+                                            }
+                                        }
+                                    };
+                                    in_streams.push(binding);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // OUT stream parameter.
+                    match arg {
+                        None if stream_param.optional => {
+                            out_streams.push(OutStreamBinding {
+                                param: param.name.clone(),
+                                target: None,
+                                columns: declared_cols,
+                            });
+                        }
+                        None => {
+                            self.error(
+                                range,
+                                format!(
+                                    "{} {} requires OUT stream argument `{}`, as `&stream_name`",
+                                    component.title(),
+                                    component.name,
+                                    param.name
+                                ),
+                            );
+                        }
+                        Some((value, _)) => {
+                            let Some((target_name, at)) = super::selection::single_name(value)
+                            else {
+                                self.error(
+                                    value.range(),
+                                    format!(
+                                        "OUT stream `{}` of {} {} expects a writable stream name, as `&name`",
+                                        param.name,
+                                        component.noun(),
+                                        component.name
+                                    ),
+                                );
+                                continue;
+                            };
+                            // Forwarding parent's OUT stream parameter?
+                            if let Some(parent_out) = self.out_stream_param(&target_name) {
+                                let mut ok = true;
+                                for (col_name, param_ty) in &declared_cols {
+                                    let Some((_, parent_ty)) = parent_out
+                                        .columns
+                                        .iter()
+                                        .find(|(n, _)| n.eq_ignore_ascii_case(col_name))
+                                    else {
+                                        self.error(
+                                            at,
+                                            format!(
+                                                "OUT stream `{target_name}` is missing column `{col_name}` required by `{}`",
+                                                param.name
+                                            ),
+                                        );
+                                        ok = false;
+                                        continue;
+                                    };
+                                    let valid_coercion =
+                                        match (Ty::of_arrow(param_ty), Ty::of_arrow(parent_ty)) {
+                                            (Some(p), Some(c)) => {
+                                                crate::library::form::coercion(&p, false, &c)
+                                                    .is_some()
+                                            }
+                                            _ => param_ty == parent_ty,
+                                        };
+                                    if !valid_coercion {
+                                        self.error(
+                                            at,
+                                            format!(
+                                                "OUT stream `{}` writes {} to `{col_name}`, which cannot widen losslessly to {}",
+                                                param.name,
+                                                crate::types::googlesql_name(param_ty),
+                                                crate::types::googlesql_name(parent_ty),
+                                            ),
+                                        );
+                                        ok = false;
+                                    }
+                                }
+                                if ok {
+                                    out_streams.push(OutStreamBinding {
+                                        param: param.name.clone(),
+                                        target: parent_out.target,
+                                        columns: declared_cols,
+                                    });
+                                }
+                                continue;
+                            }
+                            let key = self.read_table(&target_name);
+                            let found = key.and_then(|k| self.stream_named(&k));
+                            let Some((def_range, stream)) = found else {
+                                if self.declared_variable(&target_name).is_some() {
+                                    self.report(
+                                        at,
+                                        format!("Variable `{target_name}` is not a writable stream"),
+                                    )
+                                    .help(format!(
+                                        "add `WITH STREAM` to `DECLARE {target_name}` or declare `CREATE STREAM {target_name} (...)`"
+                                    ));
+                                } else {
+                                    self.error(
+                                        at,
+                                        format!(
+                                            "No writable stream named `{target_name}` exists in this scope"
+                                        ),
+                                    );
+                                }
+                                continue;
+                            };
+                            self.use_name(
+                                at,
+                                super::Definition::Query {
+                                    name: stream.name.clone(),
+                                    definition: Some(def_range),
+                                },
+                            );
+                            if stream.source
+                                != avenger_streaming::declaration::StreamSource::Writable
+                            {
+                                self.error(
+                                    at,
+                                    format!(
+                                        "Stream `{target_name}` is read-only; OUT stream `{}` requires a writable stream",
+                                        param.name
+                                    ),
+                                );
+                                continue;
+                            }
+                            let mut ok = true;
+                            for (col_name, param_ty) in &declared_cols {
+                                let Some(target_field) = stream
+                                    .schema
+                                    .fields()
+                                    .iter()
+                                    .skip(1)
+                                    .find(|f| f.name().eq_ignore_ascii_case(col_name))
+                                else {
+                                    self.error(
+                                        at,
+                                        format!(
+                                            "Target stream `{target_name}` is missing column `{col_name}` required by OUT stream `{}`",
+                                            param.name
+                                        ),
+                                    );
+                                    ok = false;
+                                    continue;
+                                };
+                                let target_ty = target_field.data_type();
+                                let valid_coercion =
+                                    match (Ty::of_arrow(param_ty), Ty::of_arrow(target_ty)) {
+                                        (Some(p), Some(c)) => {
+                                            crate::library::form::coercion(&p, false, &c).is_some()
+                                        }
+                                        _ => param_ty == target_ty,
+                                    };
+                                if !valid_coercion {
+                                    self.error(
+                                        at,
+                                        format!(
+                                            "OUT stream `{}` writes {} to column `{col_name}`, which cannot widen losslessly to {}",
+                                            param.name,
+                                            crate::types::googlesql_name(param_ty),
+                                            crate::types::googlesql_name(target_ty),
+                                        ),
+                                    );
+                                    ok = false;
+                                }
+                            }
+                            if ok {
+                                out_streams.push(OutStreamBinding {
+                                    param: param.name.clone(),
+                                    target: Some(stream),
+                                    columns: declared_cols,
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if param.mode == Mode::In {
                 // Reject computed arguments before planning a body that may read the
                 // view's event keys. A failed view cannot supply those keys.
@@ -2462,6 +3031,7 @@ impl super::Pass<'_> {
                     events: false,
                     enabled: None,
                     default: true,
+                    skip_initial_if_empty: false,
                 });
                 names.push((param.name.clone(), own));
                 continue;
@@ -2596,9 +3166,22 @@ impl super::Pass<'_> {
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
-        let Some(params) = early.or_else(|| self.instance_params(&component, &args)) else {
+        let Some(mut params) = early.or_else(|| self.instance_params(&component, &args)) else {
             return plans;
         };
+        // Drain any synthetic `STREAM_CHANGES` plans produced while resolving `IN` stream arguments.
+        for (_, plan) in self.streams.changes_plans.drain(..) {
+            plans.push(plan);
+        }
+        // Build `avenger.previous.<param>` bindings for `NOT AGGREGATE` parameters that the body reads.
+        let mut param_previous = Vec::new();
+        for (param_name, expr) in &mut params {
+            if let Some(prev) =
+                self.build_param_previous(&id, &component, param_name, expr, range, &mut plans)
+            {
+                param_previous.push((param_name.clone(), prev));
+            }
+        }
         // A call with an error binds nothing, so its body reports no errors of names it lacks.
         if self.diagnostics.len() != errors {
             return plans;
@@ -2645,6 +3228,9 @@ impl super::Pass<'_> {
             fields: Vec::new(),
             params,
             param_bounds,
+            param_previous,
+            in_streams,
+            out_streams,
         });
         plans
     }
@@ -2683,34 +3269,63 @@ impl super::Pass<'_> {
     }
 
     /// The values of the `NOT AGGREGATE` parameters of `component` in a call whose arguments
-    /// are `args`: each a constant, which reads no column, cast to the parameter's type, or the
-    /// parameter's `DEFAULT`. `None` after an error.
+    /// are `args`: any general scalar expression (without row columns, aggregates, windows,
+    /// `STREAM_NEW`, or `STREAM_REDUCE`), cast to the parameter's type, or the parameter's
+    /// `DEFAULT`. `None` after an error.
     fn instance_params(
         &mut self,
         component: &Component,
         args: &[Option<Argument>],
     ) -> Option<Vec<(String, datafusion::logical_expr::Expr)>> {
+        use datafusion::common::tree_node::TreeNode;
         let empty = datafusion::common::DFSchema::empty();
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In || param.row {
+            if param.mode != Mode::In || param.row || param.stream.is_some() {
                 continue;
             }
             let value = match arg {
                 Some((value, _)) => {
                     let at = value.syntax().text_range();
                     let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+                    let reads_before = self.statement_new_events.len();
                     let Some(planned) = self.expr(value, scope) else {
                         ok = false;
                         continue;
                     };
-                    if !super::script::one_value(&planned) {
+                    if self.statement_new_events.len() > reads_before {
+                        let extra: Vec<_> =
+                            self.statement_new_events.drain(reads_before..).collect();
+                        for r in extra {
+                            self.error(
+                                r,
+                                format!(
+                                    "`{}` of {} {} is NOT AGGREGATE and cannot contain STREAM_NEW or STREAM_REDUCE",
+                                    param.name,
+                                    component.noun(),
+                                    component.name
+                                ),
+                            );
+                        }
+                        ok = false;
+                        continue;
+                    }
+                    let has_disallowed = planned.any_column_refs()
+                        || planned
+                            .exists(|e| {
+                                Ok(matches!(
+                                    e,
+                                    datafusion::logical_expr::Expr::AggregateFunction(_)
+                                        | datafusion::logical_expr::Expr::WindowFunction(_)
+                                ))
+                            })
+                            .unwrap_or(false);
+                    if has_disallowed {
                         self.error(
                             at,
                             format!(
-                                "`{}` of {} {} is NOT AGGREGATE, so the call gives it a \
-                                 literal, an array of literals, a variable, or a query parameter",
+                                "`{}` of {} {} is NOT AGGREGATE and takes a scalar expression without row columns, aggregates, or window functions",
                                 param.name,
                                 component.noun(),
                                 component.name
@@ -2784,6 +3399,241 @@ impl super::Pass<'_> {
             params.push((param.name.clone(), value));
         }
         ok.then_some(params)
+    }
+
+    /// Look up a bound `IN` stream parameter in the current component instance.
+    pub(super) fn in_stream_param(&self, name: &str) -> Option<InStreamBinding> {
+        let instance = self.instance?;
+        let bindings = self.bindings[instance].as_ref()?;
+        bindings
+            .in_streams
+            .iter()
+            .find(|b| b.param.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    /// Look up a bound `OUT` stream parameter in the current component instance.
+    pub(super) fn out_stream_param(&self, name: &str) -> Option<OutStreamBinding> {
+        let instance = self.instance?;
+        let bindings = self.bindings[instance].as_ref()?;
+        bindings
+            .out_streams
+            .iter()
+            .find(|b| b.param.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    /// Look up `avenger.previous.<param>` for a `NOT AGGREGATE` parameter of the current component.
+    pub(super) fn previous_component_param(
+        &mut self,
+        name: &str,
+        range: TextRange,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        let instance = self.instance?;
+        let expr = self.bindings[instance]
+            .as_ref()?
+            .param_previous
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(name))
+            .map(|(_, e)| e.clone())?;
+        // Record any underlying variable previous read so schedule inference sees it.
+        if let datafusion::logical_expr::Expr::Placeholder(p) = &expr {
+            if let Some(var) = p.id.strip_prefix("$__prev_") {
+                self.previous_reads
+                    .push((var.to_owned(), range, self.instance));
+            }
+        }
+        Some(expr)
+    }
+
+    /// Columns (excluding `seq`) of a resolved stream source, for covariant `IN` stream matching.
+    fn resolved_stream_columns(
+        &self,
+        resolved: &super::streams::ResolvedStream,
+    ) -> Vec<(String, DataType)> {
+        match resolved {
+            super::streams::ResolvedStream::RawEvents(_) => avenger_chart::events::schema()
+                .fields()
+                .iter()
+                .skip(1)
+                .map(|f| (f.name().clone(), f.data_type().clone()))
+                .collect(),
+            super::streams::ResolvedStream::Stream(s) => s
+                .schema
+                .fields()
+                .iter()
+                .skip(1)
+                .map(|f| (f.name().clone(), f.data_type().clone()))
+                .collect(),
+            super::streams::ResolvedStream::InParam(b) => b.columns.clone(),
+        }
+    }
+
+    /// Columns (excluding `seq`) of a writable stream target by name (or forwarded `OUT` param),
+    /// for generic fallback inference in `specialize_head`.
+    fn writable_stream_columns(&self, name: &str) -> Option<Vec<(String, DataType)>> {
+        if let Some(parent_out) = self.out_stream_param(name) {
+            return Some(parent_out.columns);
+        }
+        let key = self.read_table(name)?;
+        let (_, stream) = self.stream_named(&key)?;
+        if stream.source != avenger_streaming::declaration::StreamSource::Writable {
+            return None;
+        }
+        Some(
+            stream
+                .schema
+                .fields()
+                .iter()
+                .skip(1)
+                .map(|f| (f.name().clone(), f.data_type().clone()))
+                .collect(),
+        )
+    }
+
+    /// Build the `avenger.previous.<param>` expression for a `NOT AGGREGATE` input parameter.
+    /// - Bare variable placeholder -> replace `$__var_` with `$__prev_` directly.
+    /// - Pure constant -> reuse the expression directly.
+    /// - Computed reactive expression read via `avenger.previous.<param>` in `component.body` ->
+    ///   synthesize a hidden derived variable so both current and previous values participate cleanly in the DAG.
+    fn build_param_previous(
+        &mut self,
+        instance_id: &str,
+        component: &Component,
+        param_name: &str,
+        expr: &mut datafusion::logical_expr::Expr,
+        range: TextRange,
+        plans: &mut Vec<super::StatementPlan>,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        use datafusion::common::tree_node::{Transformed, TreeNode};
+        use datafusion::logical_expr::Expr;
+
+        // Check whether `expr` contains any variable placeholder, table scan, or subquery.
+        let mut var_placeholders = Vec::new();
+        let mut has_subquery_or_volatile = false;
+        let _ = expr.apply(|e| {
+            match e {
+                Expr::Placeholder(p) => var_placeholders.push(p.id.clone()),
+                Expr::ScalarSubquery(_) | Expr::Exists(_) | Expr::InSubquery(_) => {
+                    has_subquery_or_volatile = true;
+                }
+                _ => {
+                    if e.is_volatile() {
+                        has_subquery_or_volatile = true;
+                    }
+                }
+            }
+            Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+        });
+
+        // Case 1: Pure constant expression (no variables, no subqueries, no volatile calls).
+        if var_placeholders.is_empty() && !has_subquery_or_volatile {
+            return Some(expr.clone());
+        }
+
+        // Case 2: Simple variable reference (possibly wrapped in casts/geometry), no subqueries.
+        let is_simple_var = !has_subquery_or_volatile
+            && var_placeholders.len() == 1
+            && var_placeholders[0].starts_with("$__var_")
+            && matches!(
+                expr,
+                Expr::Placeholder(_) | Expr::Cast(_) | Expr::ScalarFunction(_)
+            )
+            && {
+                let mut only_var_and_cast = true;
+                let _ = expr.apply(|e| {
+                    match e {
+                        Expr::Placeholder(_) | Expr::Cast(_) => {}
+                        Expr::ScalarFunction(f) if f.args.len() == 1 => {}
+                        _ => only_var_and_cast = false,
+                    }
+                    Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+                });
+                only_var_and_cast
+            };
+        if is_simple_var {
+            let prev = expr
+                .clone()
+                .transform_up(|e| match e {
+                    Expr::Placeholder(mut p) if p.id.starts_with("$__var_") => {
+                        p.id = format!("$__prev_{}", &p.id["$__var_".len()..]);
+                        Ok(Transformed::yes(Expr::Placeholder(p)))
+                    }
+                    other => Ok(Transformed::no(other)),
+                })
+                .ok()?
+                .data;
+            return Some(prev);
+        }
+
+        // Case 3: Computed reactive scalar expression. Only materialize a synthetic variable if
+        // the component body actually references `avenger.previous.<param_name>`.
+        let body_reads_prev = component
+            .body
+            .syntax()
+            .descendants()
+            .filter_map(ast::Path::cast)
+            .any(|p| {
+                p.names().is_some_and(|n| {
+                    n.len() >= 3
+                        && n[0].eq_ignore_ascii_case("avenger")
+                        && n[1].eq_ignore_ascii_case("previous")
+                        && n[2].eq_ignore_ascii_case(param_name)
+                })
+            });
+        if !body_reads_prev {
+            return None;
+        }
+
+        let empty = datafusion::common::DFSchema::empty();
+        let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+        let ty = self.field_of(expr, scope)?;
+        let syn_name = own_name(instance_id, &format!("$arg_{param_name}"));
+        let syn_id = format!("${}", super::script::variable_placeholder(&syn_name));
+        let prev_id = format!("${}", super::script::previous_placeholder(&syn_name));
+        let null_val = if crate::types::is_geometry(&ty) {
+            crate::library::form::null_geometry()
+        } else {
+            datafusion::logical_expr::cast(
+                Expr::Literal(datafusion::scalar::ScalarValue::Null, None),
+                ty.data_type().clone(),
+            )
+        };
+        let default_plan = self.value_plan(null_val, range)?;
+        let value_plan = self.value_plan(expr.clone(), range)?;
+        self.variables.push(super::script::Variable {
+            name: syn_name.clone(),
+            id: syn_id.clone(),
+            ty: ty.clone(),
+            definition: range,
+            description: None,
+        });
+        plans.push(super::StatementPlan::Variable {
+            name: syn_name.clone(),
+            id: syn_id.clone(),
+            plan: default_plan,
+            every: None,
+            immediate: false,
+            events: false,
+            enabled: None,
+            default: true,
+            skip_initial_if_empty: false,
+        });
+        plans.push(super::StatementPlan::Variable {
+            name: syn_name,
+            id: syn_id.clone(),
+            plan: value_plan,
+            every: Some(super::Every::Input),
+            immediate: false,
+            events: false,
+            enabled: None,
+            default: false,
+            skip_initial_if_empty: false,
+        });
+        // Bind the parameter itself to the synthetic variable's current placeholder so both
+        // `<param>` and `avenger.previous.<param>` share one evaluation per tick.
+        *expr = Self::variable_read(syn_id, &ty);
+        Some(Self::variable_read(prev_id, &ty))
     }
 
     /// The variables of the body of `instance` whose `SET`s with a schedule ask for their rows of
@@ -3114,7 +3964,7 @@ impl super::Pass<'_> {
         self.instances[instance].statement = Some(self.statement);
         if !panel_columns.is_empty() {
             for (param, arg) in definition.params.iter().zip(&args) {
-                if param.selection || param.mode == Mode::In {
+                if param.selection || param.mode == Mode::In || param.stream.is_some() {
                     continue;
                 }
                 if let Some((value, Some(marker))) = arg {
@@ -3667,7 +4517,7 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
             continue;
         }
         let path = match &stmt {
-            ast::Stmt::CreateEventStreamStmt(create) => create.path(),
+            ast::Stmt::CreateStreamStmt(create) => create.path(),
             ast::Stmt::CreateTableStmt(create) => create.name_path(),
             ast::Stmt::CreateViewStmt(create) => create.name_path(),
             _ => None,

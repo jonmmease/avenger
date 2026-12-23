@@ -11,30 +11,35 @@ Drag the slider under the chart to move the orange point. Use Reset to go back t
 #| label: fig-signal
 IMPORT MODULE transport.player;
 
-DECLARE frame INT64 DEFAULT 35;
-DECLARE hidden ARRAY<STRING> DEFAULT [];
+DECLARE frame INT64 DEFAULT 35 WITH STREAM;
+DECLARE hidden ARRAY<STRING> DEFAULT [] WITH STREAM;
 
 CREATE TABLE samples AS (
   FROM UNNEST(GENERATE_ARRAY(0, 100)) AS n
   |> SELECT n, 2 + COS(n / 8.0) AS signal
 );
 
-CREATE COMPONENT layers(INOUT hidden ARRAY<STRING>)
+CREATE COMPONENT layers(
+  hidden ARRAY<STRING> NOT AGGREGATE,
+  OUT on_change STREAM (value ARRAY<STRING>) DEFAULT NULL
+)
 BEGIN
-  CREATE EVENT STREAM taps AS (
+  CREATE STREAM taps AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'choice'
     |> SELECT keys.choice.item_id AS item
   );
 
-  SET hidden = ARRAY(
-    FROM NEW_EVENTS(taps)
-    |> UNION ALL (FROM UNNEST(hidden) AS item |> SELECT 0 AS seq, item)
-    |> AGGREGATE COUNT(*) AS clicks GROUP BY item
-    |> WHERE MOD(clicks, 2) = 1
-    |> SELECT item
-    |> ORDER BY item
-  );
+  INSERT INTO on_change
+  FROM STREAM_NEW(taps)
+  |> SELECT item, TRUE AS is_tap
+  |> UNION ALL (FROM UNNEST(avenger.previous.hidden) AS item |> SELECT item, FALSE AS is_tap)
+  |> AGGREGATE COUNT(*) AS n, COUNTIF(is_tap) AS tapped GROUP BY item
+  |> AGGREGATE
+       ARRAY_AGG(IF(MOD(n, 2) = 1, item, NULL) IGNORE NULLS ORDER BY item) AS value,
+       SUM(tapped) AS total_taps
+  |> WHERE total_taps > 0
+  |> SELECT IFNULL(value, ARRAY<STRING>[]) AS value;
 
   FROM UNNEST(['Curve', 'Samples', 'Cursor']) AS item_id
   |> AGGREGATE layout(
@@ -59,7 +64,7 @@ FROM samples
                  opacity => value(IF('Samples' IN UNNEST(hidden), 0, 1))),
      mark_symbol(x => n, y => signal, size => 120, fill => '#dc5325', filled => TRUE,
                  opacity => value(IF(n = frame AND 'Cursor' NOT IN UNNEST(hidden), 1, 0))),
-     controls => [layers(&hidden, id => 'options'), player(&frame, id => 'player')],
+     controls => [layers(hidden, &hidden, id => 'options'), player(frame, &frame, id => 'player')],
      height => 140
    ) AS chart
 ```
@@ -71,8 +76,8 @@ The same player can stand alone. Drag it to move the blue reference point. The o
 ```{avenger-sql}
 #| echo: false
 #| label: fig-reference
-DECLARE reference INT64 DEFAULT 70;
-FROM one_row |> SELECT player(&reference, id => 'compare') AS chart
+DECLARE reference INT64 DEFAULT 70 WITH STREAM;
+FROM one_row |> SELECT player(reference, &reference, id => 'compare') AS chart
 ```
 
 ```{avenger-sql}

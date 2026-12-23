@@ -50,8 +50,8 @@ async fn a_checked_in_file_runs() {
 #[test]
 fn only_the_current_graph_format_is_accepted() {
     let mut file = ChartGraphFile::from_bytes(FILE).unwrap();
-    assert_eq!(file.version, 0);
-    file.version = 1;
+    assert_eq!(file.version, 1);
+    file.version = 0;
     assert!(ChartGraphFile::from_bytes(&file.encode_to_vec()).is_err());
 }
 

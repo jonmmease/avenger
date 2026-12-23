@@ -12,15 +12,15 @@ CREATE PUBLIC TABLE birds AS (
 CREATE PUBLIC COMPONENT category_picker(INOUT sel SELECTION, category STRING COLUMN)
 BEGIN
   DECLARE picked ARRAY<STRING> DEFAULT [];
-  CREATE EVENT STREAM taps AS (
+  CREATE STREAM taps AS (
     FROM avenger.events
     |> WHERE type = 'click' AND button = 'left' AND mark_id = 'bars'
     |> SELECT keys.bars.category AS label
     |> WHERE label IS NOT NULL
   );
   SET picked = ARRAY(
-    FROM NEW_EVENTS(taps)
-    |> UNION ALL (FROM UNNEST(picked) AS label |> SELECT 0 AS seq, label)
+    FROM STREAM_NEW(taps)
+    |> UNION ALL (FROM UNNEST(avenger.previous.picked) AS label |> SELECT 0 AS seq, label)
     |> AGGREGATE COUNT(*) AS clicks GROUP BY label
     |> WHERE MOD(clicks, 2) = 1
     |> SELECT label
@@ -52,7 +52,7 @@ BEGIN
   DECLARE brush STRUCT<a FLOAT64, b FLOAT64, held BOOL, anchor FLOAT64, origin FLOAT64,
       part STRING, old_a FLOAT64, old_b FLOAT64, xmin FLOAT64, xmax FLOAT64, tip FLOAT64, moved BOOL>;
 
-  CREATE EVENT STREAM pulls AS (
+  CREATE STREAM pulls AS (
     FROM avenger.events
     |> WHERE (type IN ('mouse_down', 'mouse_up') AND button = 'left')
         OR (type = 'cursor_moved' AND inverted.probe.x IS NOT NULL)
@@ -67,21 +67,19 @@ BEGIN
         abort AS type IN ('mouse_cancel', 'key_press')
     )
   );
-  CREATE EVENT STREAM commands AS (
+  CREATE STREAM commands AS (
     FROM avenger.events
     |> WHERE type = 'reload'
         OR (type = 'double_click' AND button = 'left' AND inverted.probe.x IS NOT NULL)
     |> SELECT IF(type = 'reload', 'reload', 'clear') AS phase
   );
-  CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(pulls, commands));
+  CREATE STREAM changes AS (FROM STREAM_MERGE(pulls, commands));
 
   -- Keep the committed bounds through a draft. Crossing the threshold
   -- once counts as a drag even if the pointer returns to the press.
-  SET brush = ARRAY(
-    FROM NEW_EVENTS(changes) |> ORDER BY seq
-    |> SELECT STRUCT(part, phase, px, x_pos, xmin, xmax)
-  ).ARRAY_REDUCE(
-    brush,
+  SET brush = STREAM_REDUCE(
+    changes,
+    avenger.previous.brush,
     (s, e) -> CASE
       WHEN e.phase = 'clear' THEN NULL
       WHEN e.phase = 'reload' THEN REPLACE_FIELDS(s, FALSE AS held)
@@ -105,7 +103,7 @@ BEGIN
   SET (lo, hi, dragging) = STRUCT(brush.a, brush.b, IFNULL(brush.held AND brush.moved, FALSE));
   SET sel = IF(lo IS NOT NULL, v BETWEEN lo AND hi, NULL) OPTIONS (id = 'range');
 
-  CREATE EVENT STREAM hover_changes AS (
+  CREATE STREAM hover_changes AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'cursor_left', 'mouse_up', 'reload')
     |> SELECT type, IFNULL(mark_id IN ('probe', 'edge'), FALSE) AS over_handle
@@ -114,9 +112,11 @@ BEGIN
       DEFINE changed AS type = 'reload' OR over_handle != IFNULL(PREV(over_handle), FALSE)
     )
   );
-  SET hovered = IFNULL((
-    FROM NEW_EVENTS(hover_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT over_handle
-  ), hovered);
+  SET hovered = STREAM_REDUCE(
+    hover_changes,
+    avenger.previous.hovered,
+    (_, e) -> e.over_handle
+  );
 
   -- The band supplies the host x scale even before it has any rows.
   -- Each visible line has a wider invisible target for grabbing the edge.

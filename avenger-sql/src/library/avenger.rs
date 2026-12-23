@@ -169,6 +169,23 @@ pub(super) fn functions() -> Vec<Function> {
             .param("parameter", "A parameter declared by the enclosing component or tool.")
             .form("(parameter: ANY) -> STRING", planned_by_the_pass),
     );
+    functions.push(
+        Function::scalar("STREAM_REDUCE", "Folds unread rows of a stream into a scalar state.")
+            .description("Desugars to `ARRAY(FROM STREAM_NEW(source) |> ORDER BY seq |> SELECT STRUCT(...)).ARRAY_REDUCE(initial, reducer [, finisher])`. Valid in `SET`, `CREATE TABLE`, and `INSERT INTO`.")
+            .param("source", "A stream name, `STREAM_CHANGES(...)`, `STREAM_MERGE(...)`, or a parenthesized streaming query.")
+            .param("initial", "The initial state value, commonly `avenger.previous.<var>`.")
+            .param("reducer", "A lambda `(state, row) -> next_state` where `row` is a STRUCT of the stream's declared columns.")
+            .param("finisher", "An optional lambda `state -> result`.")
+            .safe()
+            .form("(source: ANY, initial: ANY, reducer: ANY) -> ANY", planned_by_the_pass)
+            .form("(source: ANY, initial: ANY, reducer: ANY, finisher: ANY) -> ANY", planned_by_the_pass),
+    );
+    functions.push(
+        Function::table("STREAM_CHANGES", "Observes post-evaluation changes of an expression as a `(value T)` stream.")
+            .description("Usable in stream read positions: `STREAM_NEW(STREAM_CHANGES(expr))`, `STREAM_REDUCE(STREAM_CHANGES(expr), ...)`, `FROM STREAM_CHANGES(expr)` in a derived stream, `STREAM_MERGE(...)`, and `IN` stream component arguments.")
+            .param("expr", "A scalar expression whose distinct post-evaluation values are emitted.")
+            .form("(expr: ANY) -> ANY", planned_by_the_pass),
+    );
     functions
 }
 

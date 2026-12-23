@@ -1,19 +1,19 @@
 -- Move the mass cutoff to change the available species. Click a label,
 -- then use the arrow keys to move through the visible list.
-DECLARE max_mass INT64 DEFAULT 6000;
-DECLARE chosen STRING DEFAULT 'Adelie';
+DECLARE max_mass INT64 DEFAULT 6000 WITH STREAM;
+DECLARE chosen STRING DEFAULT 'Adelie' WITH STREAM;
 
 IMPORT MODULE tables.penguins;
 IMPORT MODULE avenger.controls.*;
 
 FROM (
     FROM one_row
-    |> AGGREGATE slider(&max_mass, domain => [2500, 6500], step => 100,
+    |> AGGREGATE slider(max_mass, &max_mass, domain => [2500, 6500], step => 100,
                         title => 'Maximum mass (g)') AS control
 ) CROSS JOIN (
     FROM penguins
     |> WHERE body_mass_g <= max_mass
-    |> AGGREGATE radio(&chosen, species, title => 'Species', id => 'picker') AS radio
+    |> AGGREGATE radio(chosen, &chosen, species, title => 'Species', id => 'picker') AS radio
 ) CROSS JOIN (
     FROM penguins
     |> WHERE body_mass_g <= max_mass AND species = chosen

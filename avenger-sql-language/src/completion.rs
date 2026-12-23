@@ -117,8 +117,9 @@ const STATEMENTS: &[&str] = &[
     "FROM",
     "DECLARE",
     "SET",
+    "INSERT INTO",
     "CREATE VIEW",
-    "CREATE EVENT STREAM",
+    "CREATE STREAM",
     "CREATE TABLE",
     "CREATE FUNCTION",
     "CREATE COMPONENT",
@@ -556,21 +557,11 @@ impl Document {
             .as_ref()
             .and_then(|token| self.model().place_at(token.text_range().start()));
         let binding = before.as_ref().and_then(|token| {
-            let (list, function) = self.argument_list(token)?;
+            let (_list, function) = self.argument_list(token)?;
             if function.family == Family::Widget {
                 return Some("ANY");
             }
-            if function.name != "text_input" || token.text() != "&" {
-                return None;
-            }
-            let output = list.arguments().any(|arg| {
-                arg.syntax().text_range().contains_range(token.text_range())
-                    && arg
-                        .label()
-                        .and_then(|n| n.text())
-                        .is_some_and(|s| s.eq_ignore_ascii_case("submissions"))
-            });
-            Some(if output { "INT64" } else { "STRING" })
+            None
         });
         let mut expression = false;
         let mut names = false;
@@ -650,7 +641,7 @@ impl Document {
                             matches!(
                                 n.kind(),
                                 SyntaxKind::CREATE_TABLE_STMT
-                                    | SyntaxKind::CREATE_EVENT_STREAM_STMT
+                                    | SyntaxKind::CREATE_STREAM_STMT
                                     | SyntaxKind::CREATE_EXTERNAL_TABLE_STMT
                                     | SyntaxKind::CREATE_VIEW_STMT
                                     | SyntaxKind::CREATE_FUNCTION_STMT
@@ -659,7 +650,23 @@ impl Document {
                 }
                 Expected::Name(NameRole::Function(FunctionRole::Table)) => table_functions = true,
                 Expected::Name(NameRole::Variable) => {
-                    self.variables(&root, start, binding, &mut items)
+                    self.variables(&root, start, binding, false, &mut items);
+                    if before.as_ref().is_some_and(|t| t.text() == "&") {
+                        for stream in root
+                            .descendants()
+                            .filter_map(ast::CreateStreamStmt::cast)
+                            .filter(|s| s.column_list().is_some())
+                        {
+                            if let Some(names) = stream.path().and_then(|p| p.names()) {
+                                items.simple(
+                                    crate::quote(&names.join(".")),
+                                    CompletionKind::Query,
+                                    Some("writable stream".into()),
+                                    rank::VARIABLE,
+                                );
+                            }
+                        }
+                    }
                 }
                 Expected::Name(NameRole::Parameter) => {
                     if let Some(before) = &before {
@@ -795,7 +802,29 @@ impl Document {
                 self.columns(scope, expected, calls, &mut items);
             }
             if calls {
-                self.variables(&root, start, binding, &mut items);
+                let in_declare_default = before.as_ref().is_some_and(|t| {
+                    t.parent_ancestors()
+                        .any(|n| n.kind() == SyntaxKind::DECLARE_STMT)
+                });
+                let after_amp = before.as_ref().is_some_and(|t| t.text() == "&");
+                let offer_avenger_prev = binding.is_none() && !in_declare_default && !after_amp;
+                self.variables(&root, start, binding, offer_avenger_prev, &mut items);
+                if after_amp {
+                    for stream in root
+                        .descendants()
+                        .filter_map(ast::CreateStreamStmt::cast)
+                        .filter(|s| s.column_list().is_some())
+                    {
+                        if let Some(names) = stream.path().and_then(|p| p.names()) {
+                            items.simple(
+                                crate::quote(&names.join(".")),
+                                CompletionKind::Query,
+                                Some("writable stream".into()),
+                                rank::VARIABLE,
+                            );
+                        }
+                    }
+                }
                 let chart = before
                     .as_ref()
                     .is_some_and(|before| self.in_chart_call(before));
@@ -1163,6 +1192,52 @@ impl Document {
             push_fields(marks, items);
             return;
         }
+        if !nested
+            && qualifier
+                .as_deref()
+                .is_some_and(|q| q.eq_ignore_ascii_case("avenger"))
+        {
+            let mut probe = Items::default();
+            self.variables(
+                &self.root(),
+                dot.text_range().start(),
+                None,
+                false,
+                &mut probe,
+            );
+            if !probe.entries.is_empty() {
+                items.simple(
+                    "previous".to_string(),
+                    CompletionKind::Module,
+                    Some("previous-tick variable values".to_string()),
+                    rank::COLUMN,
+                );
+                return;
+            }
+        }
+        if nested
+            && qualifier
+                .as_deref()
+                .is_some_and(|q| q.eq_ignore_ascii_case("previous"))
+        {
+            let prev_dot = name.as_ref().and_then(SyntaxToken::prev_token);
+            let prev_name = prev_dot
+                .as_ref()
+                .and_then(SyntaxToken::prev_token)
+                .filter(|t| !t.kind().is_trivia());
+            let prev_nested = prev_name
+                .as_ref()
+                .and_then(SyntaxToken::prev_token)
+                .is_some_and(|t| t.kind() == SyntaxKind::DOT);
+            if !prev_nested
+                && prev_name
+                    .as_ref()
+                    .is_some_and(|t| unquote(t.text()).eq_ignore_ascii_case("avenger"))
+            {
+                self.variables(&self.root(), dot.text_range().start(), None, false, items);
+                return;
+            }
+        }
         let Some(scope) = scope.filter(|_| !nested) else {
             if let Some(fields) =
                 (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
@@ -1246,8 +1321,10 @@ impl Document {
         root: &SyntaxNode,
         start: Offset,
         binding: Option<&str>,
+        offer_avenger_prev: bool,
         items: &mut Items,
     ) {
+        let mut any_var = false;
         for stmt in statements(root).filter(|stmt| before_statement(&self.text, stmt, start)) {
             let ast::Stmt::DeclareStmt(declare) = stmt else {
                 continue;
@@ -1287,6 +1364,7 @@ impl Document {
                 }) {
                     continue;
                 }
+                any_var = true;
                 items.push(CompletionItem {
                     filter: None,
                     sort: sort(rank::VARIABLE, &text),
@@ -1297,6 +1375,14 @@ impl Document {
                     documentation: declare.options().as_ref().and_then(options_description),
                 });
             }
+        }
+        if offer_avenger_prev && any_var {
+            items.simple(
+                "avenger".to_string(),
+                CompletionKind::Module,
+                Some("avenger.previous.<variable>".to_string()),
+                rank::VARIABLE,
+            );
         }
     }
 
@@ -1403,7 +1489,9 @@ impl Document {
     /// after a pipe `CALL`, only the temporary ones with a table parameter, which takes its input.
     /// Each table function of the library takes a table.
     fn table_functions(&self, root: &SyntaxNode, start: Offset, pipe: bool, items: &mut Items) {
-        for function in (self.library.functions()).filter(|f| f.kind == FunctionKind::Table) {
+        for function in (self.library.functions())
+            .filter(|f| f.kind == FunctionKind::Table && f.name != "STREAM_CHANGES")
+        {
             items.push(self.function_item(function));
         }
         for create in temporary_functions(&self.text, root, start) {
@@ -1440,6 +1528,20 @@ impl Document {
                 && !token_before(root, start).is_some_and(|t| {
                     t.parent_ancestors()
                         .any(|n| ast::ComponentBody::can_cast(n.kind()))
+                })
+            {
+                continue;
+            }
+            if function.name == "STREAM_REDUCE"
+                && !token_before(root, start).is_some_and(|t| {
+                    t.parent_ancestors().any(|n| {
+                        matches!(
+                            n.kind(),
+                            SyntaxKind::SET_STMT
+                                | SyntaxKind::CREATE_TABLE_STMT
+                                | SyntaxKind::INSERT_STMT
+                        )
+                    })
                 })
             {
                 continue;
@@ -1614,6 +1716,17 @@ impl Document {
             }
         }
         match kind {
+            // `WITH STREAM` requires a single variable declaration.
+            SyntaxKind::WITH_KW => before
+                .parent_ancestors()
+                .take_while(|n| {
+                    !matches!(
+                        n.kind(),
+                        SyntaxKind::QUERY | SyntaxKind::PAREN_EXPR | SyntaxKind::CALL_EXPR
+                    )
+                })
+                .find_map(ast::DeclareStmt::cast)
+                .is_none_or(|declare| declare.names().count() <= 1),
             // A script view takes no options. A scheduled table needs
             // declared columns for reads of its previous rows.
             SyntaxKind::OPTIONS_KW if self.role == Role::Script => {
@@ -2272,10 +2385,17 @@ pub(crate) fn sql_parameters(
             if !available.contains(&name.to_ascii_lowercase()) {
                 return None;
             }
+            let amp = parameter
+                .mode()
+                .is_some_and(|m| matches!(m.kind(), SyntaxKind::OUT_KW | SyntaxKind::INOUT_KW));
             Some(CompletionItem {
                 filter: None,
                 sort: sort(rank::ARGUMENT, &name),
-                insert: format!("{name} => "),
+                insert: if amp {
+                    format!("{name} => &")
+                } else {
+                    format!("{name} => ")
+                },
                 label: name,
                 kind: CompletionKind::Parameter,
                 detail: Some(header.parameter_label(&parameter)),
@@ -2684,13 +2804,13 @@ fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
 
 /// Only a stream definition can read a producer directly. A SET or a typed table
 /// can keep a cursor across deliveries and read NEW_EVENTS, even in a subquery.
-fn event_sources(root: &SyntaxNode, before: &SyntaxToken, start: Offset, items: &mut Items) {
+fn event_sources(root: &SyntaxNode, before: &SyntaxToken, _start: Offset, items: &mut Items) {
     let Some(producer) = before
         .parent_ancestors()
         .find_map(|node| match ast::Stmt::cast(node)? {
-            ast::Stmt::CreateEventStreamStmt(_) => Some(true),
-            ast::Stmt::SetStmt(_) => Some(false),
-            ast::Stmt::CreateTableStmt(table) if table.column_list().is_some() => Some(false),
+            ast::Stmt::CreateStreamStmt(_) => Some(true),
+            ast::Stmt::SetStmt(_) | ast::Stmt::InsertStmt(_) => Some(false),
+            ast::Stmt::CreateTableStmt(_) => Some(false),
             _ => None,
         })
     else {
@@ -2709,26 +2829,27 @@ fn event_sources(root: &SyntaxNode, before: &SyntaxToken, start: Offset, items: 
             rank::COLUMN,
         );
         items.simple(
-            "MERGE_EVENTS".into(),
+            "STREAM_MERGE".into(),
+            CompletionKind::Query,
+            None,
+            rank::COLUMN,
+        );
+        items.simple(
+            "STREAM_CHANGES".into(),
             CompletionKind::Query,
             None,
             rank::COLUMN,
         );
     } else {
         items.simple(
-            "NEW_EVENTS(avenger.events)".into(),
+            "STREAM_NEW(avenger.events)".into(),
             CompletionKind::Query,
             Some("new input events".into()),
             rank::COLUMN,
         );
     }
-    for stream in root
-        .descendants()
-        .filter_map(ast::CreateEventStreamStmt::cast)
-    {
-        if stream.syntax().text_range().end() > start
-            || component(stream.syntax()).is_some_and(|body| Some(&body) != owner.as_ref())
-        {
+    for stream in root.descendants().filter_map(ast::CreateStreamStmt::cast) {
+        if component(stream.syntax()).is_some_and(|body| Some(&body) != owner.as_ref()) {
             continue;
         }
         if let Some(names) = stream.path().and_then(|p| p.names()) {
@@ -2736,14 +2857,43 @@ fn event_sources(root: &SyntaxNode, before: &SyntaxToken, start: Offset, items: 
             let label = if producer {
                 name
             } else {
-                format!("NEW_EVENTS({name})")
+                format!("STREAM_NEW({name})")
+            };
+            let detail = if stream.column_list().is_some() {
+                "writable stream"
+            } else {
+                "derived stream"
             };
             items.simple(
                 label,
                 CompletionKind::Query,
-                Some("event stream".into()),
+                Some(detail.into()),
                 rank::COLUMN,
             );
+        }
+    }
+    for decl in root.descendants().filter_map(ast::DeclareStmt::cast) {
+        if decl.with_stream_clause().is_none() {
+            continue;
+        }
+        if component(decl.syntax()).is_some_and(|body| Some(&body) != owner.as_ref()) {
+            continue;
+        }
+        for name_node in decl.names() {
+            if let Some(raw) = name_node.text() {
+                let name = crate::quote(&raw);
+                let label = if producer {
+                    name
+                } else {
+                    format!("STREAM_NEW({name})")
+                };
+                items.simple(
+                    label,
+                    CompletionKind::Query,
+                    Some("variable stream".into()),
+                    rank::COLUMN,
+                );
+            }
         }
     }
 }

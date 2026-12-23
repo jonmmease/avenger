@@ -192,6 +192,23 @@ fn oracle(env: &Env, prefix: &str, insert: &str, item: Item) -> Option<String> {
                     }
                 }
             }
+            if insert.eq_ignore_ascii_case("avenger") || insert.eq_ignore_ascii_case("previous") {
+                let parse = avenger_sql_syntax::parse(prefix);
+                for declare in parse
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::DeclareStmt::cast)
+                {
+                    if let Some(name) = declare.names().next().and_then(|n| n.text()) {
+                        if insert.eq_ignore_ascii_case("avenger") {
+                            suffixes.push(format!(".previous.{name}"));
+                        } else {
+                            suffixes.push(format!(".{name}"));
+                        }
+                        break;
+                    }
+                }
+            }
             first_valid(
                 suffixes
                     .into_iter()

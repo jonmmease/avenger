@@ -933,22 +933,35 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     let (unimported, _) = complete("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE $0");
     assert!(item(&unimported, "slider").is_none());
 
-    let script = |rest: &str| {
-        format!("DECLARE f STRING DEFAULT '';\nIMPORT MODULE avenger.controls.slider; IMPORT MODULE avenger.controls.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> SELECT {rest}")
+    let mut project = avenger_sql_language::Project::new(
+        std::sync::Arc::new(common::catalog()),
+        std::sync::Arc::new(avenger_sql::library::Library::new()),
+        avenger_sql::analysis::Options::default(),
+    );
+    let complete_project = |project: &mut avenger_sql_language::Project, text: &str| {
+        let pos = text.find("$0").unwrap();
+        let clean = text.replacen("$0", "", 1);
+        project.add(
+            "chart.av.sql",
+            avenger_sql_language::FileRole::Chart,
+            &clean,
+        );
+        project.completions(
+            "chart.av.sql",
+            avenger_sql_language::Offset::from(pos as u32),
+        )
     };
-    let (completions, _) = complete(&script("$0"));
+    let script = |rest: &str| {
+        format!("DECLARE f STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.slider; IMPORT MODULE avenger.controls.range_slider; IMPORT MODULE avenger.controls.text_input;\nFROM penguins |> SELECT {rest}")
+    };
+    let completions = complete_project(&mut project, &script("$0"));
     let input = item(&completions, "text_input").unwrap();
     assert_eq!(
         input.kind,
         CompletionKind::Function(FunctionRole::Component)
     );
-    assert!(input
-        .documentation
-        .as_deref()
-        .unwrap()
-        .contains("## `text_input`"));
-    // A widget's options complete by name, after its target.
-    let (completions, _) = complete(&script("text_input(&f, $0) AS chart"));
+    // A component's options complete by name, after its arguments.
+    let completions = complete_project(&mut project, &script("text_input(f, &f, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
     for name in ["placeholder", "update", "clear_on_submit", "title", "id"] {
         assert!(parameters.contains(&name), "{name}: {parameters:?}");
@@ -959,12 +972,13 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         "placeholder => "
     );
     assert!(!parameters.contains(&"comparison") && !parameters.contains(&"selection_field"));
-    // Writable targets of `text_input` complete variables, not selections.
-    let (completions, _) = complete(
-        "DECLARE f SELECTION; DECLARE query STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(&$0) AS chart",
+    // Writable stream targets complete WITH STREAM variables and writable streams.
+    let completions = complete_project(
+        &mut project,
+        "DECLARE f SELECTION; DECLARE query STRING DEFAULT '' WITH STREAM; CREATE STREAM edits (value STRING); IMPORT MODULE avenger.controls.text_input; FROM one_row |> SELECT text_input(query, &$0) AS chart",
     );
     assert!(item(&completions, "query").is_some());
-    assert!(item(&completions, "f").is_none());
+    assert!(item(&completions, "edits").is_some());
 }
 
 #[test]
@@ -1000,7 +1014,7 @@ FROM penguins
 fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script() {
     // The marks with keys after `keys.`, each with the struct of its keys.
     let (completions, _) = complete(&format!(
-        "{EVENT_MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT keys.$0"
+        "{EVENT_MARKS}DECLARE x STRING; SET x = (FROM STREAM_NEW(avenger.events) |> SELECT keys.$0)"
     ));
     assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
     let dots = item(&completions, "dots").unwrap();
@@ -1008,7 +1022,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // Every mark with an `id` after `inverted.`, behind a range variable too, and beside a
     // mark that the statement names, whose column holds only that mark.
     let (completions, _) = complete(&format!(
-        "{EVENT_MARKS}FROM NEW_EVENTS(avenger.events) AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0"
+        "{EVENT_MARKS}DECLARE x FLOAT64; SET x = (FROM STREAM_NEW(avenger.events) AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0)"
     ));
     assert_eq!(
         labels(&completions, CompletionKind::Field),
@@ -1022,7 +1036,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // The same after a struct column of the events since the last tick of a statement.
     let (completions, _) = complete(&format!(
         "{EVENT_MARKS}CREATE TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
-  FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT keys.$0
+  FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT keys.$0
 )"
     ));
     assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
@@ -1032,7 +1046,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // The facets with an `id` after `facet.`, each with the struct of its key, also of a
     // statement below the read.
     let (completions, _) = complete(
-        "FROM NEW_EVENTS(avenger.events) |> SELECT facet.$0;
+        "DECLARE x STRING; SET x = (FROM STREAM_NEW(avenger.events) |> SELECT facet.$0);
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'dots') AS chart
    GROUP BY island, species
@@ -1042,20 +1056,6 @@ FROM penguins
     assert_eq!(labels(&completions, CompletionKind::Field), ["by_island"]);
     let facet = item(&completions, "by_island").unwrap();
     assert_eq!(facet.detail.as_deref(), Some("STRUCT<island STRING>"));
-    // The variables whose `SET`s ask for their rows after `value.`, also of a `SET` below
-    // the read.
-    let (completions, _) = complete(
-        "DECLARE gap FLOAT64 DEFAULT 0.5;
-DECLARE n INT64 DEFAULT 0;
-FROM NEW_EVENTS(avenger.events) |> SELECT value.$0;
-SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
-SET n = n + 1 OPTIONS (every = 1000);",
-    );
-    assert_eq!(labels(&completions, CompletionKind::Field), ["gap"]);
-    assert_eq!(
-        item(&completions, "gap").unwrap().detail.as_deref(),
-        Some("FLOAT64")
-    );
 }
 
 #[test]
@@ -1214,7 +1214,7 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     );
     // Outside `tools => [...]`, components complete and tools do not.
     let (found, _) = components("FROM penguins |> AGGREGATE $0 AS chart");
-    assert_eq!(found, ["tally", "text_input"]);
+    assert_eq!(found, ["tally"]);
     // Inside `tools => [...]`, SQL tools complete alongside built-in tool constructors, and
     // components do not leak.
     let (found, completions) = components(
@@ -1226,15 +1226,14 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     let (found, completions) = components(
         "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [$0]) AS chart",
     );
-    assert_eq!(found, ["tally", "text_input"]);
-    assert!(item(&completions, "text_input").is_some());
+    assert_eq!(found, ["tally"]);
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
     assert!(item(&completions, "item").is_some());
     let (_, wrapped) = components(
         "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item($0)]) AS chart",
     );
-    for name in ["layout", "text_box", "text_input", "tally"] {
+    for name in ["layout", "text_box", "tally"] {
         assert!(item(&wrapped, name).is_some(), "{name}");
     }
     assert!(item(&wrapped, "mark_symbol").is_none());
@@ -1279,30 +1278,47 @@ fn selection_targets_complete_in_assignments_and_calls() {
 }
 #[test]
 fn text_input_offers_named_outputs_but_no_column() {
+    let mut project = avenger_sql_language::Project::new(
+        std::sync::Arc::new(common::catalog()),
+        std::sync::Arc::new(avenger_sql::library::Library::new()),
+        avenger_sql::analysis::Options::default(),
+    );
+    let complete_project = |project: &mut avenger_sql_language::Project, text: &str| {
+        let pos = text.find("$0").unwrap();
+        let clean = text.replacen("$0", "", 1);
+        project.add(
+            "chart.av.sql",
+            avenger_sql_language::FileRole::Chart,
+            &clean,
+        );
+        project.completions(
+            "chart.av.sql",
+            avenger_sql_language::Offset::from(pos as u32),
+        )
+    };
     let header = "IMPORT MODULE avenger.controls.*;
         CREATE TYPE Phrase AS STRING;
-        DECLARE q Phrase DEFAULT '';
-        DECLARE attempts INT64;
+        DECLARE q Phrase DEFAULT '' WITH STREAM;
+        CREATE STREAM submits (value STRING);
         FROM one_row |> SELECT text_input(";
-    let (values, _) = complete(&format!("{header}&q, submissions => &$0) AS chart"));
-    assert!(item(&values, "attempts").is_some() && item(&values, "q").is_none());
-    let (targets, _) = complete(&format!("{header}&$0) AS chart"));
-    assert!(item(&targets, "q").is_some() && item(&targets, "attempts").is_none());
-    let (items, _) = complete(&format!("{header}&q, $0) AS chart"));
-    assert_eq!(
-        item(&items, "submissions").unwrap().insert,
-        "submissions => &"
+    let values = complete_project(
+        &mut project,
+        &format!("{header}q, on_submit => &$0) AS chart"),
     );
+    assert!(item(&values, "submits").is_some());
+    let items = complete_project(&mut project, &format!("{header}q, $0) AS chart"));
+    assert_eq!(item(&items, "on_submit").unwrap().insert, "on_submit => &");
     let params = labels(&items, CompletionKind::Parameter);
     for name in [
-        "submissions",
+        "on_input",
+        "on_submit",
         "update",
         "placeholder",
         "clear_on_submit",
         "initial_text",
         "autofocus",
     ] {
-        assert!(params.contains(&name), "{params:?}");
+        assert!(params.contains(&name), "{name}: {params:?}");
     }
     assert!(!params.contains(&"column") && !params.contains(&"domain"));
 }
@@ -1511,16 +1527,20 @@ fn byte_column_in_an_incomplete_aggregate() {
 fn new_events_is_offered_only_to_statements_that_keep_a_cursor() {
     for (statement, allowed) in [
         ("FROM $0", false),
-        ("CREATE EVENT STREAM $0", false),
+        ("CREATE STREAM $0", false),
         ("CREATE VIEW v AS (FROM $0)", false),
-        ("CREATE TABLE t AS (FROM $0)", false),
+        ("CREATE TABLE t AS (FROM $0)", true),
         ("CREATE TABLE t (seq INT64) AS (FROM $0)", true),
         ("DECLARE n INT64; SET n = (FROM $0", true),
+        (
+            "CREATE STREAM out_s (x INT64); INSERT INTO out_s FROM $0",
+            true,
+        ),
     ] {
         let (items, _) = complete(&format!(
-            "CREATE EVENT STREAM taps AS (FROM avenger.events); {statement}"
+            "CREATE STREAM taps AS (FROM avenger.events); {statement}"
         ));
-        for label in ["NEW_EVENTS(avenger.events)", "NEW_EVENTS(taps)"] {
+        for label in ["STREAM_NEW(avenger.events)", "STREAM_NEW(taps)"] {
             assert_eq!(
                 item(&items, label).is_some(),
                 allowed,
@@ -1534,23 +1554,24 @@ fn new_events_is_offered_only_to_statements_that_keep_a_cursor() {
 #[test]
 fn event_streams_are_local_to_their_component() {
     let script = "CREATE COMPONENT tally() BEGIN
-        CREATE EVENT STREAM private_hits AS (FROM avenger.events);
+        CREATE STREAM private_hits AS (FROM avenger.events);
         FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart;
         END;
-        CREATE EVENT STREAM hits AS (FROM avenger.events);";
+        CREATE STREAM hits AS (FROM avenger.events);";
     let (items, _) = complete(&format!("{script} DECLARE n INT64; SET n = (FROM $0);"));
-    assert!(item(&items, "NEW_EVENTS(hits)").is_some());
-    assert!(item(&items, "NEW_EVENTS(avenger.events)").is_some());
-    assert!(item(&items, "NEW_EVENTS(private_hits)").is_none());
-    let (items, _) = complete(&format!("{script} CREATE EVENT STREAM more AS (FROM $0);"));
+    assert!(item(&items, "STREAM_NEW(hits)").is_some());
+    assert!(item(&items, "STREAM_NEW(avenger.events)").is_some());
+    assert!(item(&items, "STREAM_NEW(private_hits)").is_none());
+    let (items, _) = complete(&format!("{script} CREATE STREAM more AS (FROM $0);"));
     assert!(item(&items, "hits").is_some());
     assert!(item(&items, "private_hits").is_none());
-    assert!(item(&items, "MERGE_EVENTS").is_some());
-    assert!(item(&items, "NEW_EVENTS(avenger.events)").is_none());
+    assert!(item(&items, "STREAM_MERGE").is_some());
+    assert!(item(&items, "STREAM_CHANGES").is_some());
+    assert!(item(&items, "STREAM_NEW(avenger.events)").is_none());
     let (items, _) = complete(&format!(
         "{script} CREATE TOOL other() BEGIN
-        CREATE EVENT STREAM local_hits AS (FROM avenger.events);
-        CREATE EVENT STREAM more AS (FROM $0); END;"
+        CREATE STREAM local_hits AS (FROM avenger.events);
+        CREATE STREAM more AS (FROM $0); END;"
     ));
     assert!(item(&items, "hits").is_some());
     assert!(item(&items, "local_hits").is_some());

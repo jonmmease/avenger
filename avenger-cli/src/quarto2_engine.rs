@@ -768,8 +768,8 @@ mod tests {
         let path = root.path().join("page.av.qmd");
         let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.text_input;
 DECLARE b SELECTION;
-DECLARE n STRING DEFAULT '1';
-FROM one_row |> SELECT text_input(&n) AS control\n```\n
+DECLARE n STRING DEFAULT '1' WITH STREAM;
+FROM one_row |> SELECT text_input(n, &n) AS control\n```\n
 ```{avenger-sql}\nFROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
 ```{avenger-sql}\nSET b = x = CAST(n AS INT64) OPTIONS (id='pick')\n```\n";
         std::fs::write(&path, text).unwrap();

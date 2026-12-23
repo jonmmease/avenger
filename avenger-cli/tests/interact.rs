@@ -227,7 +227,7 @@ fn a_stream_can_retry_inspections_mid_drag_before_eof() {
     assert!(error["message"]
         .as_str()
         .unwrap()
-        .contains("NEW_EVENTS(avenger.events)"));
+        .contains("STREAM_NEW(avenger.events)"));
     writeln!(input, "show events").unwrap();
     let query = read();
     assert!(query["events"]
@@ -398,7 +398,7 @@ CREATE PUBLIC TABLE points AS (
     .unwrap();
     let setup = "IMPORT MODULE measurements;
 DECLARE k INT64 DEFAULT 0;
-SET k = k + 1 OPTIONS (every = 'frame');
+SET k = avenger.previous.k + 1 OPTIONS (every = 'frame');
 CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
     let chart =
         "FROM live |> ORDER BY x |> AGGREGATE mark_symbol(x => x, y => y, size => r) AS chart";
@@ -468,11 +468,10 @@ fn inspection_tracks_the_last_assignment_even_when_only_inspection_reads_it() {
     let dir = project();
     let source = "DECLARE c INT64 DEFAULT 0;
 DECLARE hidden, x, earlier INT64;
-SET c = c + 1 OPTIONS (every = 'frame');
+SET c = avenger.previous.c + 1 OPTIONS (every = 'frame');
 SET hidden = c + 100;
+SET earlier = x + 10;
 SET x = c + 200;
-SET earlier = x;
-SET x = 11;
 FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n + x, y => earlier) AS chart";
     fs::write(dir.path().join("state.av.sql"), source).unwrap();
     fs::write(dir.path().join("state.av.qmd"), format!(
@@ -501,7 +500,7 @@ end",
         );
         let mut reports = json_lines(&stdout);
         for c in [1, 4] {
-            let expected = serde_json::json!({"c":c, "hidden":c+100, "x":11, "earlier":c+200});
+            let expected = serde_json::json!({"c":c, "hidden":c+100, "x":c+200, "earlier":c+210});
             assert_eq!(reports.next().unwrap()["variables"], expected, "{stdout}");
             assert_eq!(reports.next().unwrap()["rows"][0], expected, "{stdout}");
         }
@@ -513,13 +512,13 @@ fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
     let dir = project();
     fs::write(
         dir.path().join("input.av.sql"),
-        "DECLARE bins_text STRING DEFAULT '20';
+        "DECLARE bins_text STRING DEFAULT '20' WITH STREAM;
 DECLARE bins INT64;
 DECLARE doubled INT64;
 IMPORT MODULE avenger.controls.text_input;
 SET bins = CAST(bins_text AS INT64);
 SET doubled = 2 * bins;
-FROM one_row |> SELECT text_input(&bins_text) AS controls;",
+FROM one_row |> SELECT text_input(bins_text, &bins_text) AS controls;",
     )
     .unwrap();
     fs::write(
@@ -569,8 +568,10 @@ fn frame_zero_runs_once_and_starts_periods() {
         &target,
         "DECLARE c INT64 DEFAULT 0;
 DECLARE p INT64 DEFAULT 0;
-SET c = c + 1 OPTIONS (every = 'frame', events = TRUE);
-SET p = p + 1 OPTIONS (every = 100);
+DECLARE c_changes INT64 DEFAULT 0;
+SET c = avenger.previous.c + 1 OPTIONS (every = 'frame');
+SET p = avenger.previous.p + 1 OPTIONS (every = 100);
+SET c_changes = avenger.previous.c_changes + (FROM STREAM_NEW(STREAM_CHANGES(c)) |> AGGREGATE COUNT(*));
 FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS chart",
     )
     .unwrap();
@@ -590,19 +591,19 @@ FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS char
     let mut reports = json_lines(&stdout);
     assert_eq!(
         reports.next().unwrap()["variables"],
-        serde_json::json!({"c":1,"p":0})
+        serde_json::json!({"c":1,"p":0,"c_changes":0})
     );
     assert_eq!(
         reports.next().unwrap()["events"].as_array().unwrap().len(),
-        1
+        0
     );
     assert_eq!(
         reports.next().unwrap()["variables"],
-        serde_json::json!({"c":2,"p":0})
+        serde_json::json!({"c":2,"p":0,"c_changes":1})
     );
     assert_eq!(
         reports.next().unwrap()["variables"],
-        serde_json::json!({"c":3,"p":1})
+        serde_json::json!({"c":3,"p":1,"c_changes":2})
     );
     let profile = reports.next().unwrap();
     assert_eq!(profile["changed_frames"], 2);
@@ -1393,7 +1394,7 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
     let target = dir.path().join("clicks.av.sql");
     let script = dir.path().join("steps.txt");
     fs::write(&target,"DECLARE picked SELECTION;
-        DECLARE clicks INT64 DEFAULT 0; SET clicks = clicks + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
+        DECLARE clicks INT64 DEFAULT 0; SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
         FROM UNNEST([1,2,3]) AS x
         |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
     fs::write(
@@ -1635,8 +1636,12 @@ show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird",
 fn text_input_keeps_a_draft_and_counts_repeated_submissions() {
     let dir = project();
     fs::write(dir.path().join("guess.av.sql"),"IMPORT MODULE avenger.controls.text_input;
-        DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
-        FROM one_row |> SELECT text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS chart").unwrap();
+        DECLARE guess STRING DEFAULT '' WITH STREAM;
+        DECLARE attempts INT64 DEFAULT 0;
+        CREATE STREAM submits (value STRING);
+        INSERT INTO guess FROM STREAM_NEW(submits) |> SELECT value;
+        SET attempts = avenger.previous.attempts + (FROM STREAM_NEW(submits) |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT text_input(value => guess, on_submit => &submits, update => 'submit', clear_on_submit => TRUE) AS chart").unwrap();
     fs::write(
         dir.path().join("keys.txt"),
         "key Tab
@@ -1932,7 +1937,49 @@ fn replay_at(sql: &str, steps: &str, options: &[&str]) -> Vec<Value> {
     json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect()
 }
 
-const PANELS: &str = include_str!("events/slider.av.sql");
+const PANELS: &str = "-- One large target per plot makes the host's hit testing unambiguous.
+CREATE COMPONENT slider(v FLOAT64 COLUMN)
+OPTIONS (focusable = TRUE)
+BEGIN
+  DECLARE hovered STRING DEFAULT '';
+  DECLARE seen STRING DEFAULT 'none';
+  CREATE STREAM moves AS (
+    FROM avenger.events
+    |> WHERE type IN ('cursor_moved', 'cursor_left')
+    |> SELECT type, mark_id
+  );
+  SET hovered = IFNULL((
+    FROM STREAM_NEW(moves)
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT IF(type = 'cursor_moved', IFNULL(mark_id, ''), '')
+  ), avenger.previous.hovered);
+
+  CREATE STREAM presses AS (
+    FROM avenger.events
+    |> WHERE type = 'key_press'
+    |> SELECT mark_id, inverted.thumb.x AS value_at_press
+  );
+  SET seen = IFNULL((
+    FROM STREAM_NEW(presses)
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT CONCAT(IFNULL(mark_id, 'missing'), ' ',
+                     IFNULL(CAST(value_at_press AS STRING), 'missing'))
+  ), avenger.previous.seen);
+
+  FROM GROUP ROWS
+  |> AGGREGATE mark_symbol(
+    x => x(v, scale => scale(domain => [0,10])),
+    y => y(v, scale => scale(domain => [0,10])),
+    size => value(1600), fill => value(IF(hovered = 'thumb', '#cc3311','#007799')),
+    id => 'thumb', width => 180, height => 140
+  ) AS chart;
+END;
+
+FROM UNNEST(['A','B']) AS side CROSS JOIN UNNEST([5.0]) AS val
+|> AGGREGATE slider(val, id => 'player') AS chart GROUP BY side
+|> AGGREGATE facet_wrap(chart, side, id => 'sides') AS chart;";
 
 #[test]
 fn recording_has_independent_frame_and_report_positions() {
@@ -1951,7 +1998,7 @@ fn recording_has_independent_frame_and_report_positions() {
 #[test]
 fn crossing_panels_records_both_hits_and_the_gap() {
     let sql=format!("CREATE TABLE hits(seq INT64,side STRING) AS (
-        FROM avenger.previous.hits |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> SELECT seq,facet.sides.side)
+        FROM avenger.previous.hits |> UNION ALL (FROM STREAM_NEW(avenger.events) |> SELECT seq,facet.sides.side)
     );
 {PANELS}");
     let trace = replay(&sql,"move 140 110\nmove 360 110\nmove 250 110\nshow events\nshow query FROM hits |> ORDER BY seq");
@@ -1965,7 +2012,7 @@ fn crossing_panels_records_both_hits_and_the_gap() {
 #[test]
 fn pager_and_playback_respond_to_real_keys() {
     let pager = "DECLARE page INT64 DEFAULT 0;
-        SET page = avenger.previous.page + (FROM NEW_EVENTS(avenger.events)
+        SET page = avenger.previous.page + (FROM STREAM_NEW(avenger.events)
           |> WHERE type='key_press' AND key='ArrowRight' |> AGGREGATE COUNT(*));
         FROM UNNEST([1,2]) AS n |> AGGREGATE mark_symbol(x=>n,y=>page) AS chart";
     let trace = replay(
@@ -1974,8 +2021,12 @@ fn pager_and_playback_respond_to_real_keys() {
     );
     assert_eq!(trace[0]["variables"]["page"], 1);
     assert_eq!(trace[1]["variables"]["page"], 2);
+    let playback = "IMPORT MODULE avenger.controls;
+DECLARE yr FLOAT64 DEFAULT 10 WITH STREAM;
+FROM UNNEST([10.0, 30.0]) AS col_yr
+|> AGGREGATE controls.playback(yr, &yr, col_yr, domain => [10.0, 30.0], step => 5, every => 200, loop => TRUE, id => 'play') AS chart";
     let trace = replay(
-        include_str!("events/playback.av.sql"),
+        playback,
         "key Tab\nkey ArrowRight\nshow variable yr\nkey End\nshow variable yr",
     );
     assert_eq!(trace[0]["variables"]["yr"], 15.0);
@@ -2011,8 +2062,8 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
     ] {
         let sql = source.replace("BEGIN", "BEGIN
             DECLARE clicks, hits INT64 DEFAULT 0;
-            SET clicks = avenger.previous.clicks + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
-            SET hits = avenger.previous.hits + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
+            SET clicks = avenger.previous.clicks + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+            SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
         let trace = replay(&sql,&format!("move {a}\nshow variables\nmove {b}\nshow variables\nmove {gap}\nshow variables\nclick {a}\nmove {b}\nkey ArrowRight\nshow variables"));
         assert_eq!(pair(&trace[0], "hovered"), ["thumb", ""]);
         assert_eq!(pair(&trace[1], "hovered"), ["", "thumb"]);
@@ -2027,9 +2078,9 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
 fn repeated_controls_read_only_their_private_timer_rows() {
     let sql = PANELS.replace("DECLARE seen", "DECLARE tick, received, total INT64 DEFAULT 0; DECLARE seen")
           .replace("SET seen", "
-          SET tick = tick + IF(hovered = 'thumb', 2, 1) OPTIONS (every = 100, events = TRUE);
-          SET received = received + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
-          SET total = total + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
+          SET tick = avenger.previous.tick + IF(hovered = 'thumb', 2, 1) OPTIONS (every = 100);
+          SET received = avenger.previous.received + (FROM STREAM_NEW(STREAM_CHANGES(tick)) |> AGGREGATE COUNT(*));
+          SET total = avenger.previous.total + (FROM STREAM_NEW(STREAM_CHANGES(tick)) |> AGGREGATE IFNULL(SUM(value),0));
           SET seen");
     let trace = replay(&sql, "move 140 110\nwait 60f\nshow variables");
     assert_eq!(pair(&trace[0], "tick"), [10, 5]);
@@ -2509,15 +2560,18 @@ fn a_profiled_draw_warns_once_for_an_unavailable_image() {
 #[test]
 fn focus_visits_private_buttons_and_only_one_handles_space() {
     let dir = project();
-    let sql = "DECLARE a INT64; DECLARE b INT64;
-          CREATE COMPONENT focus_part(OUT n INT64) OPTIONS (focusable = TRUE)
+    let sql = "DECLARE a INT64 DEFAULT 0 WITH STREAM REDUCE (acc, n) -> acc + n;
+          DECLARE b INT64 DEFAULT 0 WITH STREAM REDUCE (acc, n) -> acc + n;
+          CREATE COMPONENT focus_part(OUT on_press STREAM (value INT64)) OPTIONS (focusable = TRUE)
           BEGIN
-            SET n = IFNULL(n, 0) + (FROM NEW_EVENTS(avenger.events)
-              |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
-              |> AGGREGATE COUNT(*));
+            INSERT INTO on_press
+            FROM STREAM_NEW(avenger.events)
+            |> WHERE type = 'key_release' AND key = 'Space' AND focused = '.'
+            |> AGGREGATE COUNT(*) AS value
+            |> WHERE value > 0;
             FROM one_row |> SELECT text_box('button') AS chart;
           END;
-          CREATE COMPONENT pair(OUT x INT64, OUT y INT64)
+          CREATE COMPONENT pair(OUT x STREAM (value INT64), OUT y STREAM (value INT64))
           BEGIN
             FROM one_row |> SELECT layout(focus_part(&x, id => 'lo'), focus_part(&y, id => 'hi')) AS chart;
           END;
@@ -2630,8 +2684,8 @@ keyup Space";
 fn radio_wraps_and_clicks_the_label_to_clear() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE n INT64;
-         FROM one_row |> AGGREGATE radio(&n, domain => [30, 10, 20],
+         DECLARE n INT64 WITH STREAM;
+         FROM one_row |> AGGREGATE radio(n, &n, domain => [30, 10, 20],
              clear_label => 'All', title => '') AS chart",
         "key Tab
 key ArrowRight
@@ -2658,11 +2712,11 @@ show variables",
 fn radio_tabs_between_groups_and_fits_distinct_non_null_values() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE a INT64;
-         DECLARE b INT64;
+         DECLARE a INT64 WITH STREAM;
+         DECLARE b INT64 WITH STREAM;
          FROM UNNEST([4, NULL, 8, 4]) AS x
-         |> AGGREGATE layout(radio(&a, x, sort => 'descending'),
-                             radio(&b, domain => [20, 10])) AS chart",
+         |> AGGREGATE layout(radio(a, &a, x, sort => 'descending'),
+                             radio(b, &b, domain => [20, 10])) AS chart",
         "key Tab
 key ArrowRight
 show variables
@@ -2687,8 +2741,8 @@ show variables",
 fn sql_slider_snaps_from_the_low_end_and_escape_restores_null() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.slider;
-         DECLARE n INT64;
-         FROM one_row |> AGGREGATE slider(&n, domain => [1, 23], step => 3) AS chart",
+         DECLARE n INT64 WITH STREAM;
+         FROM one_row |> AGGREGATE slider(n, &n, domain => [1, 23], step => 3) AS chart",
         "move 21 28
 down
 move 150 28
@@ -2724,8 +2778,8 @@ fn range_edits(initial: &str, options: &str, script: &str) -> serde_json::Value 
     let trace = replay(
         &format!(
             "IMPORT MODULE avenger.controls.range_slider;
-         DECLARE n STRUCT<low INT64, high INT64> DEFAULT {initial};
-         FROM one_row |> AGGREGATE range_slider(&n, {options}) AS chart"
+         DECLARE n STRUCT<low INT64, high INT64> DEFAULT {initial} WITH STREAM;
+         FROM one_row |> AGGREGATE range_slider(n, &n, {options}) AS chart"
         ),
         script,
     );
@@ -2818,8 +2872,8 @@ fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
     use serde_json::json;
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE picked ARRAY<INT64>;
-         FROM one_row |> AGGREGATE checkboxes(&picked,
+         DECLARE picked ARRAY<INT64> WITH STREAM;
+         FROM one_row |> AGGREGATE checkboxes(picked, &picked,
              domain => [30, 10, NULL, 30, 20], title => '') AS chart",
         "key Tab
 key ArrowLeft
@@ -2861,16 +2915,19 @@ show variables",
 fn checkbox_cancels_pending_presses_and_routes_space_to_one_child() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE flag BOOL;
-         DECLARE other BOOL DEFAULT FALSE;
-         CREATE COMPONENT switches(INOUT a BOOL, INOUT b BOOL)
+         DECLARE flag BOOL WITH STREAM;
+         DECLARE other BOOL DEFAULT FALSE WITH STREAM;
+         CREATE COMPONENT switches(
+             a BOOL NOT AGGREGATE, OUT on_a STREAM (value BOOL),
+             b BOOL NOT AGGREGATE, OUT on_b STREAM (value BOOL)
+         )
          BEGIN
             FROM one_row |> SELECT layout(
-                checkbox(&a, label => 'Show grid'), checkbox(&b, label => ''),
+                checkbox(a, &on_a, label => 'Show grid'), checkbox(b, &on_b, label => ''),
                 flex_direction => 'column', gap => 8
             ) AS chart;
          END;
-         FROM one_row |> SELECT switches(&flag, &other) AS chart",
+         FROM one_row |> SELECT switches(flag, &flag, other, &other) AS chart",
         "move 12 12
 down
 key Escape
@@ -2919,10 +2976,11 @@ show variables",
 fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE a, b BOOL DEFAULT FALSE;
+         DECLARE a BOOL DEFAULT FALSE WITH STREAM;
+         DECLARE b BOOL DEFAULT FALSE WITH STREAM;
          FROM one_row |> SELECT layout(
-             checkbox(&a, label => 'Show grid'),
-             item(checkbox(&b, label => 'Line'), align_self => 'stretch'),
+             checkbox(a, &a, label => 'Show grid'),
+             item(checkbox(b, &b, label => 'Line'), align_self => 'stretch'),
              text_box('wide', min_width => 160),
              flex_direction => 'column', gap => 8
          ) AS chart",
@@ -2941,8 +2999,8 @@ fn listbox_cancels_a_press_when_rows_reorder_before_release() {
     let trace=replay_at(
         "DECLARE reverse_order BOOL DEFAULT FALSE;
 DECLARE picked STRING DEFAULT 'none';
-SET reverse_order = IF((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT reverse_order, reverse_order);
-SET picked = COALESCE((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.sizes.token), picked);
+SET reverse_order = IF((FROM STREAM_NEW(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT avenger.previous.reverse_order, avenger.previous.reverse_order);
+SET picked = COALESCE((FROM STREAM_NEW(avenger.events) |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.sizes.token), avenger.previous.picked);
 FROM one_row
 |> SELECT listbox(ARRAY(
   FROM UNNEST(['a','b']) AS code
@@ -3064,9 +3122,9 @@ show variable market",
 fn dropdown_pages_stop_at_the_last_enabled_choice() {
     let trace = replay_at(
         "IMPORT MODULE avenger.controls.dropdown;
-         DECLARE n INT64 DEFAULT 2;
+         DECLARE n INT64 DEFAULT 2 WITH STREAM;
          FROM UNNEST([1,2,3,4,5]) AS v
-         |> AGGREGATE dropdown(&n, v, option_disabled => v IN (1,5)) AS chart",
+         |> AGGREGATE dropdown(n, &n, v, option_disabled => v IN (1,5)) AS chart",
         "key Tab\nkey Enter\nkey PageDown\nkey Enter\nshow variable n\nkey Enter\nkey PageUp\nkey Enter\nshow variable n",
         &["--size", "430x340"],
     );
@@ -3109,10 +3167,11 @@ fn dropdown_long_labels_fit_the_same_trigger_and_empty_lists_skip_focus() {
     let dir = project();
     let shot = |name: &str| dir.path().join(name);
     let sql="IMPORT MODULE avenger.controls.dropdown;
-        DECLARE empty, picked STRING;
+        DECLARE empty STRING WITH STREAM;
+        DECLARE picked STRING WITH STREAM;
         FROM one_row |> AGGREGATE layout(
-          dropdown(&empty,domain=>ARRAY<STRING>[],id=>'empty'),
-          dropdown(&picked,domain=>['A very long option that cannot possibly fit in one field without truncation'],id=>'field'),
+          dropdown(empty,&empty,domain=>ARRAY<STRING>[],id=>'empty'),
+          dropdown(picked,&picked,domain=>['A very long option that cannot possibly fit in one field without truncation'],id=>'field'),
           flex_direction=>'column',align_items=>'start',gap=>8
         ) AS chart";
     let trace = replay_at(
@@ -3196,8 +3255,8 @@ shot changed.png",
 fn color_picker_previews_edits_until_confirmation_and_preserves_equivalent_colors() {
     let trace = replay_at(
         r#"IMPORT MODULE avenger.controls.color_picker;
-        DECLARE ink STRING DEFAULT 'red';
-        FROM one_row |> SELECT color_picker(&ink, palette => ['red', '#F00', 'blue'],
+        DECLARE ink STRING DEFAULT 'red' WITH STREAM;
+        FROM one_row |> SELECT color_picker(ink, &ink, palette => ['red', '#F00', 'blue'],
             alpha => TRUE, clear_label => 'Automatic', id => 'pick') AS chart;"#,
         r#"key Tab
 key Enter
@@ -3256,8 +3315,8 @@ show variables"#,
 fn color_picker_drag_supersedes_the_last_swatch_and_apply_keeps_opacity() {
     let trace = replay_at(
         r#"IMPORT MODULE avenger.controls.color_picker;
-        DECLARE ink STRING DEFAULT '#356ad4';
-        FROM one_row |> SELECT color_picker(&ink, alpha => TRUE, id => 'pick') AS chart;"#,
+        DECLARE ink STRING DEFAULT '#356ad4' WITH STREAM;
+        FROM one_row |> SELECT color_picker(ink, &ink, alpha => TRUE, id => 'pick') AS chart;"#,
         r#"key Tab
 key Enter
 click 32 90
@@ -3291,8 +3350,8 @@ show variables"#,
 fn color_picker_uses_compact_rails_in_a_short_host() {
     let trace = replay_at(
         r#"IMPORT MODULE avenger.controls.color_picker;
-        DECLARE ink STRING;
-        FROM one_row |> SELECT color_picker(&ink, palette => [], id => 'pick') AS chart;"#,
+        DECLARE ink STRING WITH STREAM;
+        FROM one_row |> SELECT color_picker(ink, &ink, palette => [], id => 'pick') AS chart;"#,
         r#"key Tab
 key Enter
 show variables
@@ -3448,9 +3507,16 @@ show events"#,
         .filter_map(|r| r.get("variables"))
         .collect::<Vec<_>>();
     assert_eq!(vars[0]["adjustment"], 1);
+    let top_level: serde_json::Map<String, Value> = vars[1]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| !k.contains('.'))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     assert_eq!(
-        vars[1],
-        &serde_json::json!({"labels":true,"prefix":"ABC","adjustment":0,"chart_title":""})
+        Value::Object(top_level),
+        serde_json::json!({"labels":true,"prefix":"ABC","adjustment":0,"chart_title":""})
     );
     let actions = trace
         .iter()
@@ -3468,9 +3534,9 @@ fn scrolling_a_popup_moves_plot_keys_and_inversions_without_clicking_through() {
     let sql="DECLARE hits INT64 DEFAULT 0;
 DECLARE picked INT64 DEFAULT 0;
 DECLARE last_y FLOAT64 DEFAULT 0.0;
-SET picked = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.front.i),picked);
-SET last_y = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT inverted.front.y),last_y);
-SET hits = hits + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='behind' |> AGGREGATE COUNT(*));
+SET picked = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.front.i), avenger.previous.picked);
+SET last_y = IFNULL((FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='front' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT inverted.front.y), avenger.previous.last_y);
+SET hits = avenger.previous.hits + (FROM STREAM_NEW(avenger.events) |> WHERE type='click' AND mark_id='behind' |> AGGREGATE COUNT(*));
 FROM UNNEST([1,2,3]) AS i
 |> AGGREGATE layout(
   popup(text_box('Inspect'), mark_canvas_rect(x=>0,y=>(i-1)*80,width=>120,height=>80,fill=>value('#147848'), keys=>['i'],id=>'front',coord=>canvas(view_box=>[120,240])),id=>'menu'),
@@ -3558,9 +3624,16 @@ show events"#,
         &["--size", "430x320"],
     );
     let vars = trace.iter().find_map(|r| r.get("variables")).unwrap();
+    let top_level: serde_json::Map<String, Value> = vars
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| !k.contains('.'))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     assert_eq!(
-        vars,
-        &serde_json::json!({"labels":true,"prefix":"Hi","adjustment":1,"chart_title":""})
+        Value::Object(top_level),
+        serde_json::json!({"labels":true,"prefix":"Hi","adjustment":1,"chart_title":""})
     );
     let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
     let sessions = events

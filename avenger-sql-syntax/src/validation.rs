@@ -37,14 +37,11 @@ const IN_MODULE_TABLES: &str = "a module can describe columns of its own tables 
 
 /// The diagnostics of the checks of the validation pass on the tree `root` of a text of `role`,
 /// a script of cells that start at `cells`, or none.
-pub(crate) fn validate(root: &SyntaxNode, role: Role, cells: &[TextSize]) -> Vec<Diagnostic> {
+pub(crate) fn validate(root: &SyntaxNode, role: Role, _cells: &[TextSize]) -> Vec<Diagnostic> {
     let mut validator = Validator {
         in_module: role == Role::Module,
         diagnostics: Vec::new(),
     };
-    if let (Some(script), Role::Script) = (ast::Script::cast(root.clone()), role) {
-        validator.declare_order(script.stmts(), cells);
-    }
     for node in root.descendants() {
         validator.node(&node);
     }
@@ -68,8 +65,8 @@ const TOOL_FORMS: &str =
 /// The help of a statement that a component's or a tool's body does not hold, also in the parser.
 pub(crate) fn body_holds(tool: bool) -> &'static str {
     match tool {
-        true => "a tool's body holds DECLARE statements, then SET, CREATE TABLE and CREATE FUNCTION statements, then one query, its view",
-        false => "a component's body holds DECLARE statements, then SET, CREATE TABLE and CREATE FUNCTION statements, then one query, its view",
+        true => "a tool's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
+        false => "a component's body holds DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE VIEW and CREATE FUNCTION statements, ending with one query, its view",
     }
 }
 
@@ -134,25 +131,8 @@ impl Validator {
     fn node_kind(&mut self, node: &SyntaxNode) {
         match node.kind() {
             DECLARE_STMT => self.declare(node),
-            CREATE_EVENT_STREAM_STMT => {
-                let stream = cast::<ast::CreateEventStreamStmt>(node);
-                if self.in_module {
-                    self.error(
-                        DiagnosticCode::InvalidStatement,
-                        node.text_range(),
-                        "Declare an event stream in a script, component or tool body",
-                    );
-                }
-                if let Some(path) = stream.path() {
-                    if path.name_refs().count() > 1 {
-                        self.error(
-                            DiagnosticCode::InvalidStatement,
-                            path.syntax().text_range(),
-                            "An event stream has a single local name",
-                        );
-                    }
-                }
-            }
+            INSERT_STMT => self.insert(cast::<ast::InsertStmt>(node)),
+            CREATE_STREAM_STMT => self.create_stream(cast::<ast::CreateStreamStmt>(node)),
             CREATE_TABLE_STMT => {
                 let statement = cast::<ast::CreateTableStmt>(node);
                 self.create(&statement, &[TABLE_KW]);
@@ -306,37 +286,6 @@ impl Validator {
         }
     }
 
-    /// As in GoogleSQL, every `DECLARE` of a script comes before its other statements, and in a
-    /// script of cells, which start at `cells`, before the other statements of its cell.
-    fn declare_order(&mut self, statements: impl Iterator<Item = ast::Stmt>, cells: &[TextSize]) {
-        let mut after_others = false;
-        let mut cell = 0;
-        for statement in statements {
-            let start = statement.range().start();
-            while cell < cells.len() && cells[cell] <= start {
-                cell += 1;
-                after_others = false;
-            }
-            if matches!(
-                statement,
-                ast::Stmt::ImportStylesheetStmt(_)
-                    | ast::Stmt::ImportStmt(_)
-                    | ast::Stmt::CreateTypeStmt(_)
-            ) {
-                continue;
-            }
-            let declare = matches!(statement, ast::Stmt::DeclareStmt(_));
-            if declare && after_others {
-                let message = match cells.is_empty() {
-                    true => "a DECLARE comes before the other statements of a script",
-                    false => "a DECLARE comes before the other statements of its cell",
-                };
-                self.error(DiagnosticCode::DeclareOrder, statement.range(), message);
-            }
-            after_others |= !declare;
-        }
-    }
-
     /// Whether the text is a chart script.
     fn in_chart(&self) -> bool {
         !self.in_module
@@ -400,6 +349,146 @@ impl Validator {
                 TextRange::empty(declare.range().end()),
                 "a DECLARE takes a type, a DEFAULT, or both",
             );
+        }
+        if let Some(with_stream) = declare.with_stream_clause() {
+            if declare.names().count() > 1 {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    with_stream.range(),
+                    "WITH STREAM requires a single variable declaration",
+                );
+            }
+            if let Some(ty) = declare.ty() {
+                if ty
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .eq_ignore_ascii_case("SELECTION")
+                {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        with_stream.range(),
+                        "SELECTION variables cannot use WITH STREAM",
+                    );
+                }
+            }
+        }
+    }
+
+    fn stream_columns(&mut self, list: &ast::ColumnList) {
+        let mut count = 0usize;
+        for col in list.column_defs() {
+            count += 1;
+            if let Some(range) = tokens_range(col.syntax(), &[NOT_KW], NULL_KW) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "Stream columns are always nullable; remove NOT NULL",
+                );
+            }
+        }
+        if count == 0 {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                list.range(),
+                "A stream requires at least one column",
+            );
+        }
+    }
+
+    fn create_stream(&mut self, stream: ast::CreateStreamStmt) {
+        let node = stream.syntax();
+        if self.in_module {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                node.text_range(),
+                "Declare a stream in a script, component or tool body",
+            );
+        }
+        if let Some(range) = tokens_range(node, &[OR_KW], REPLACE_KW) {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "CREATE STREAM does not support OR REPLACE",
+            );
+        }
+        if let Some(range) = tokens_range(node, &[IF_KW], EXISTS_KW) {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "CREATE STREAM does not support IF NOT EXISTS",
+            );
+        }
+        if let Some(scope) = stream.scope_token() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                scope.text_range(),
+                "CREATE STREAM takes no visibility or TEMP modifier",
+            );
+        }
+        if let Some(path) = stream.path() {
+            if path.name_refs().count() > 1 {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    path.syntax().text_range(),
+                    "A stream has a single local name",
+                );
+            }
+        }
+        let has_columns = stream.column_list().is_some();
+        let has_as = stream.as_kw().is_some();
+        match (has_columns, has_as) {
+            (true, true) => {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    stream.range(),
+                    "CREATE STREAM takes either a column list or AS query, not both",
+                );
+            }
+            (false, false) if stream.path().is_some() => {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    stream.range(),
+                    "CREATE STREAM requires a column list or AS query",
+                );
+            }
+            (false, false) => {}
+            (true, false) => {
+                if let Some(list) = stream.column_list() {
+                    self.stream_columns(&list);
+                }
+            }
+            (false, true) => {}
+        }
+    }
+
+    fn insert(&mut self, insert: ast::InsertStmt) {
+        if self.in_module {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                insert.range(),
+                "INSERT belongs to a script, component or tool body",
+            );
+        }
+        if let Some(path) = insert.path() {
+            if path.name_refs().count() > 1 {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    path.syntax().text_range(),
+                    "INSERT targets a single local stream name",
+                );
+            }
+        }
+        if let Some(values) = insert.values_clause() {
+            for row in values.values_rows() {
+                if row.exprs().next().is_none() {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        row.range(),
+                        "VALUES row requires at least one expression",
+                    );
+                }
+            }
         }
     }
 
@@ -550,18 +639,10 @@ impl Validator {
             return;
         };
         let statements: Vec<ast::Stmt> = body.stmts().collect();
-        let mut after_others = false;
         for (index, stmt) in statements.iter().enumerate() {
             let last = index + 1 == statements.len();
             let range = stmt.range();
             match stmt {
-                ast::Stmt::DeclareStmt(_) if after_others => {
-                    self.error(
-                        DiagnosticCode::DeclareOrder,
-                        range,
-                        &format!("a DECLARE comes before the other statements of a {noun}'s body"),
-                    );
-                }
                 ast::Stmt::DeclareStmt(_) => {}
                 ast::Stmt::Query(_) if !last => {
                     self.error(
@@ -573,10 +654,10 @@ impl Validator {
                     )
                     .help(holds);
                 }
-                ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
+                ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) | ast::Stmt::InsertStmt(_) => {}
                 ast::Stmt::CreateTableStmt(_)
                 | ast::Stmt::CreateViewStmt(_)
-                | ast::Stmt::CreateEventStreamStmt(_) => {}
+                | ast::Stmt::CreateStreamStmt(_) => {}
                 ast::Stmt::CreateFunctionStmt(_) => {}
                 _ => {
                     self.error(
@@ -587,7 +668,6 @@ impl Validator {
                     .help(holds);
                 }
             }
-            after_others |= !matches!(stmt, ast::Stmt::DeclareStmt(_));
         }
         if !matches!(statements.last(), Some(ast::Stmt::Query(_))) {
             let range = match (body.begin_kw(), body.end_kw()) {
@@ -606,6 +686,28 @@ impl Validator {
     /// The mode of a parameter of a component: a target takes no `DEFAULT` and no `NOT
     /// AGGREGATE`, and a selection target is `INOUT`.
     fn component_parameter(&mut self, parameter: &ast::Parameter) {
+        if let Some(ast::ParamType::StreamType(stream)) = parameter.param_type() {
+            if let Some(list) = stream.column_list() {
+                self.stream_columns(&list);
+            }
+            if let Some(mode) = parameter.mode() {
+                if mode.kind() == INOUT_KW {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        mode.text_range(),
+                        "a stream parameter is IN or OUT, not INOUT",
+                    );
+                }
+            }
+            if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "NOT AGGREGATE does not apply to a stream parameter",
+                );
+            }
+            return;
+        }
         let Some(mode) = parameter.mode() else {
             return;
         };
@@ -639,6 +741,20 @@ impl Validator {
                 "a selection target is INOUT, since the caller's selection holds its clauses",
             )
             .help("write `INOUT name SELECTION`");
+        } else if !selection && mode.kind() == OUT_KW {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                parameter.range(),
+                "OUT parameters must be STREAM (...); non-stream scalar OUT parameters are not supported",
+            )
+            .help("use `OUT on_change STREAM (value T)` and emit updates with `INSERT INTO`");
+        } else if !selection && mode.kind() == INOUT_KW {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                parameter.range(),
+                "INOUT parameters are only supported for SELECTION; variable INOUT parameters are not supported",
+            )
+            .help("accept `(value T NOT AGGREGATE, OUT on_change STREAM (value T))` and pass `(v, &v)`");
         }
     }
 
@@ -686,6 +802,13 @@ impl Validator {
                 DiagnosticCode::InvalidStatement,
                 mode.text_range(),
                 "a mode belongs to a parameter of a component, and a function's parameters are values",
+            );
+        }
+        if let Some(ast::ParamType::StreamType(stream)) = parameter.param_type() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                stream.range(),
+                "a stream parameter belongs to a component or tool",
             );
         }
         let kind = function.function_kind();

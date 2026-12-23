@@ -555,12 +555,22 @@ impl Pass<'_> {
         if let Some(table) = self.temp_table(&names, path_range) {
             return self.close(table.rows, Some((name, definition)), false, path_range);
         }
-        if self
-            .read_table(&names.join("."))
-            .and_then(|n| self.stream_named(&n))
-            .is_some()
+        if names.len() == 1
+            && (self.in_stream_param(&names[0]).is_some()
+                || self.out_stream_param(&names[0]).is_some())
+            || self
+                .read_table(&names.join("."))
+                .and_then(|n| self.stream_named(&n))
+                .is_some()
         {
-            self.error(path_range,format!("An event stream has no batch history. Use NEW_EVENTS({}) in SET or a typed table.",names.join(".")));
+            self.error(
+                path_range,
+                format!(
+                    "Stream `{}` cannot be scanned directly here. Use FROM STREAM_NEW({}) in SET, CREATE TABLE, or INSERT INTO (or materialize it in a CREATE TABLE for views and queries).",
+                    names.join("."),
+                    names.join(".")
+                ),
+            );
             return Rows::failed(vec![], vec![]);
         }
         self.stored_table(&names, path_range, name, definition)
@@ -586,15 +596,21 @@ impl Pass<'_> {
             .find(|table| table.name.eq_ignore_ascii_case(&wanted))
             .cloned();
         let Some(table) = found else {
+            let is_view = self.view_names.contains(&wanted.to_ascii_lowercase());
             let unscheduled =
                 (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&wanted));
-            let message = match unscheduled {
-                true => format!(
+            let message = if is_view {
+                format!(
+                    "Views do not materialize snapshots, so `avenger.previous.{wanted}` is not available. Use `CREATE TABLE {wanted} (...) AS (...)` instead."
+                )
+            } else if unscheduled {
+                format!(
                     "`{wanted}` needs a column list for its previous rows. Declare the columns before AS."
-                ),
-                false => format!(
+                )
+            } else {
+                format!(
                     "No typed temporary table has the name `{wanted}`. Declare it with CREATE TABLE {wanted} (x INT64) AS (...)."
-                ),
+                )
             };
             self.error(path_range, message);
             return Some(Rows::failed(Vec::new(), Vec::new()));
@@ -645,7 +661,7 @@ impl Pass<'_> {
         }
         if same_path(names, &super::EVENTS.map(String::from)) {
             let mut diagnostic=super::Diagnostic::new(path_range,
-                "avenger.events is a stream. Use FROM NEW_EVENTS(avenger.events) in a variable SET or typed CREATE TABLE, or start a CREATE EVENT STREAM with FROM avenger.events.");
+                "avenger.events is a stream. Use FROM STREAM_NEW(avenger.events) in a variable SET, typed CREATE TABLE, or INSERT INTO, or start a CREATE STREAM with FROM avenger.events.");
             diagnostic.code = Some(super::DiagnosticCode::Events("raw-stream"));
             self.diagnostics.push(diagnostic);
             return Rows::failed(vec![], vec![]);
@@ -655,7 +671,7 @@ impl Pass<'_> {
         {
             self.error(
                 path_range,
-                "Use FROM NEW_EVENTS(avenger.events) to read new input rows.",
+                "Use FROM STREAM_NEW(avenger.events) to read new input rows.",
             );
             return Rows::failed(vec![], vec![]);
         }

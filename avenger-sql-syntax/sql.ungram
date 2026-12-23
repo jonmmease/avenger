@@ -78,8 +78,9 @@ Stmt =
 | ImportStylesheetStmt
 | DeclareStmt
 | SetStmt
+| InsertStmt
 | CreateTableStmt
-| CreateEventStreamStmt
+| CreateStreamStmt
 | CreateFunctionStmt
 | CreateComponentStmt
 | CreateConstantStmt
@@ -106,13 +107,13 @@ ImportStylesheetStmt =
 ImportStmt =
   'import' 'public'? 'module' Path ('.' '*')? Alias? Options?
 
-// As in GoogleSQL, every `DECLARE` of a script comes before its other statements, and a
-// `DECLARE` takes a type, a `DEFAULT`, or both: checks of the validation pass.
-// The names take no trailing comma, since a type can follow them. `OPTIONS` hold the properties
-// of a `SELECTION`, as GoogleSQL's DDL holds them, which the analysis checks.
-/// `DECLARE names [type] [OPTIONS (...)] [DEFAULT value]`
+/// `DECLARE names [type] [OPTIONS (...)] [DEFAULT value] [WITH STREAM [REDUCE lambda]]`
 DeclareStmt =
-  'declare' (Name (',' Name)*) Type? Options? ('default' Expr)?
+  'declare' (Name (',' Name)*) Type? Options? ('default' Expr)? WithStreamClause?
+
+/// `WITH STREAM [REDUCE (cur, next) -> expr]`
+WithStreamClause =
+  'with' 'stream' ('reduce' LambdaArg)?
 
 /// `SET name = value [OPTIONS (...)]`, or `SET (names) = value [OPTIONS (...)]`. The options
 /// are an extension of GoogleSQL: they hold the schedule of the statement, which the analysis
@@ -120,13 +121,27 @@ DeclareStmt =
 SetStmt =
   'set' (NameRef | NameList) '=' Expr Options?
 
+/// `INSERT [INTO] name [(columns)] [OPTIONS (...)] (query | VALUES (...), ...)`
+InsertStmt =
+  'insert' 'into'? Path NameList? Options? (ValuesClause | Query)
+
+/// `VALUES (expr, ...), ...`
+ValuesClause =
+  'values' ValuesRow (',' ValuesRow)*
+
+/// `(expr, ...)`
+ValuesRow =
+  '(' (Expr (',' Expr)* ','?)? ')'
+
 // In a script or a data script, a `CREATE` is `TEMP` or `TEMPORARY`, or has no scope, though a
 // script's table and a data script's function are `TEMP`; in a module, it is `PUBLIC` or
 // `PRIVATE`, and takes no `OR REPLACE` or `IF NOT EXISTS`. `OR REPLACE` and `IF NOT EXISTS`
 // don't go together. These are checks of the validation pass.
-/// A private stream in a script or component body.
-CreateEventStreamStmt =
-  'create' 'event' 'stream' Path 'as' ParenQuery
+/// A private stream in a script or component body: `CREATE STREAM name (columns)` or
+/// `CREATE STREAM name AS query`.
+CreateStreamStmt =
+  'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
+  'stream' ('if' 'not' 'exists')? Path ColumnList? ('as' Query)?
 
 /// `CREATE [OR REPLACE] [TEMP] TABLE [IF NOT EXISTS] name [(columns)] [OPTIONS (...)] [AS query]`
 CreateTableStmt =
@@ -269,6 +284,11 @@ ParamType =
 | AnyTable
 | SelectorType
 | OutputNameType
+| StreamType
+
+/// `STREAM (col1 TYPE, ...)`
+StreamType =
+  'stream' ColumnList
 
 /// A column or an ordered group of columns from a table parameter.
 SelectorType =

@@ -30,7 +30,7 @@ const UNSUPPORTED_STATEMENTS: &[&str] = &[
     // DDL.
     "ALTER", "DROP", "UNDROP", "RENAME", "TRUNCATE", "GRANT", "REVOKE", "DEFINE", "CLONE",
     // DML.
-    "INSERT", "UPDATE", "DELETE", "MERGE",
+    "UPDATE", "DELETE", "MERGE",
     // The rest.
     "EXPORT", "LOAD", "ASSERT", "DESCRIBE", "DESC", "SHOW", "EXPLAIN", "ANALYZE", "GRAPH",
 ];
@@ -49,6 +49,7 @@ const LOAD_DATA: &[&str] = &["LOAD", "DATA"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Object {
     Table,
+    Stream,
     Function(FunctionKind),
     Constant,
     Type,
@@ -60,7 +61,7 @@ enum Object {
 
 /// The help of a statement that a script doesn't hold.
 const SCRIPT_HOLDS: &str =
-    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TABLE, CREATE FUNCTION, CREATE VIEW, CREATE EXTERNAL TABLE, IMPORT STYLESHEET and LOAD DATA";
+    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, INSERT INTO, CREATE STREAM, CREATE TABLE, CREATE FUNCTION, CREATE VIEW, CREATE EXTERNAL TABLE, IMPORT STYLESHEET and LOAD DATA";
 
 /// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
 /// that takes its place in a body that runs again as events arrive.
@@ -232,6 +233,9 @@ impl Parser<'_> {
         if self.at_keyword("SET") {
             return Some(self.set_variable());
         }
+        if self.at_keyword("INSERT") {
+            return Some(self.insert());
+        }
         if self.at_keyword("CREATE") {
             return Some(self.create());
         }
@@ -387,7 +391,7 @@ impl Parser<'_> {
         marker.complete(self, IMPORT_STMT)
     }
 
-    /// `DECLARE names [type] [DEFAULT value]`
+    /// `DECLARE names [type] [OPTIONS (...)] [DEFAULT value] [WITH STREAM [REDUCE lambda]]`
     fn declare(&mut self) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
@@ -396,14 +400,96 @@ impl Parser<'_> {
         // The type is optional, so it can start where the text ends.
         self.record(Expected::Type);
         let options = self.at_keyword("OPTIONS") && self.nth(1) == L_PAREN;
-        if !self.at_keyword("DEFAULT") && !options && !at_end {
+        if !self.at_keyword("DEFAULT") && !self.at_keyword("WITH") && !options && !at_end {
             self.ty();
         }
         self.options();
         if self.eat_keyword("DEFAULT") {
             self.expr();
         }
+        if self.at_keyword("WITH") {
+            let with_stream = self.start();
+            self.bump_keyword();
+            self.expect_keyword("STREAM");
+            if self.eat_keyword("REDUCE") {
+                self.lambda_expr();
+            }
+            with_stream.complete(self, WITH_STREAM_CLAUSE);
+        }
         marker.complete(self, DECLARE_STMT)
+    }
+
+    /// Whether `(` starts an `INSERT` target column list `(col1, col2, ...)` rather than a
+    /// parenthesized query.
+    fn insert_column_list(&self) -> bool {
+        if self.current() != L_PAREN {
+            return false;
+        }
+        let mut i = 1;
+        if !self.ident_at(i) {
+            return false;
+        }
+        i += 1;
+        while self.nth(i) == COMMA {
+            i += 1;
+            if self.nth(i) == R_PAREN {
+                break;
+            }
+            if !self.ident_at(i) {
+                return false;
+            }
+            i += 1;
+        }
+        if self.nth(i) != R_PAREN {
+            return false;
+        }
+        let next = i + 1;
+        self.nth(next) == L_PAREN
+            || ["OPTIONS", "VALUES", "SELECT", "FROM", "WITH"]
+                .iter()
+                .any(|kw| self.keyword_at(next, kw))
+    }
+
+    /// `INSERT [INTO] target [(col1, col2, ...)] [OPTIONS (...)] (query | VALUES (...), ...) [OPTIONS (...)]`
+    fn insert(&mut self) -> super::CompletedMarker {
+        let marker = self.start();
+        self.bump_keyword();
+        self.eat_keyword("INTO");
+        self.record_name(NameRole::Table);
+        if self.path(NameRole::Table).is_none() {
+            self.skip_until(|p| p.current() == SEMICOLON);
+            return marker.complete(self, INSERT_STMT);
+        }
+        if self.insert_column_list() {
+            self.name_list(NameRole::Column);
+        }
+        let had_options = self.at_keyword("OPTIONS");
+        if had_options {
+            self.options();
+        }
+        if self.at_keyword("VALUES") {
+            let values = self.start();
+            self.bump_keyword();
+            self.comma_list(Self::values_row);
+            values.complete(self, VALUES_CLAUSE);
+        } else {
+            self.query();
+        }
+        if !had_options && self.at_keyword("OPTIONS") {
+            self.options();
+        }
+        marker.complete(self, INSERT_STMT)
+    }
+
+    /// `(expr1, expr2, ...)` inside `INSERT ... VALUES`
+    fn values_row(&mut self) {
+        let row = self.start();
+        self.parens(|p| {
+            if p.current() != R_PAREN && !p.at_eof() {
+                p.comma_list_until(Self::expr, |p| p.current() == R_PAREN);
+            }
+        });
+        row.complete(self, VALUES_ROW);
     }
 
     /// `SET name = value [OPTIONS (...)]` or `SET (names) = value [OPTIONS (...)]`
@@ -461,14 +547,6 @@ impl Parser<'_> {
     fn create(&mut self) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
-        if self.eat_keyword("EVENT") {
-            self.expect_keyword("STREAM");
-            self.record_name(NameRole::Table);
-            if self.path(NameRole::Table).is_some() && self.expect_keyword("AS") {
-                self.parenthesized_query();
-            }
-            return marker.complete(self, CREATE_EVENT_STREAM_STMT);
-        }
         self.eat_keywords(&["OR", "REPLACE"]);
         // A script creates local objects and a module public or private ones, as the
         // validation pass checks, so the parser expects the scopes of the text that it reads.
@@ -500,6 +578,8 @@ impl Parser<'_> {
             Some(Object::Function(FunctionKind::Scalar))
         } else if self.eat_keyword("TABLE") {
             Some(Object::Table)
+        } else if self.eat_keyword("STREAM") {
+            Some(Object::Stream)
         } else if self.eat_keyword("TYPE") {
             Some(Object::Type)
         } else if self.eat_keyword("COMPONENT") {
@@ -589,7 +669,9 @@ impl Parser<'_> {
             return marker.complete(self, ERROR);
         };
         let role = match object {
-            Object::Table | Object::ExternalTable | Object::View => NameRole::Table,
+            Object::Table | Object::Stream | Object::ExternalTable | Object::View => {
+                NameRole::Table
+            }
             Object::Function(kind) => NameRole::Function(kind.into()),
             // A component or tool's name has a role of its own, whose call stands where an
             // aggregate expression can, as a widget's does.
@@ -601,7 +683,8 @@ impl Parser<'_> {
         self.record_name(role);
         let named = match object {
             Object::Table | Object::ExternalTable | Object::View => self.table_path(),
-            Object::Function(_)
+            Object::Stream
+            | Object::Function(_)
             | Object::Component(_)
             | Object::Constant
             | Object::Type
@@ -614,6 +697,7 @@ impl Parser<'_> {
             Object::View => Some(CREATE_VIEW_STMT),
             Object::Schema => Some(CREATE_SCHEMA_STMT),
             Object::Table
+            | Object::Stream
             | Object::Function(_)
             | Object::Component(_)
             | Object::Constant
@@ -627,6 +711,14 @@ impl Parser<'_> {
             Object::Table => {
                 self.create_table();
                 CREATE_TABLE_STMT
+            }
+            Object::Stream => {
+                if named {
+                    self.create_stream();
+                } else {
+                    self.skip_until(|p| p.current() == SEMICOLON);
+                }
+                CREATE_STREAM_STMT
             }
             Object::Function(kind) => {
                 self.create_function(kind);
@@ -958,6 +1050,16 @@ impl Parser<'_> {
         );
         self.skip_statement();
         true
+    }
+
+    /// The rest of `CREATE STREAM`, after its name: `(columns)` or `AS query`.
+    fn create_stream(&mut self) {
+        if self.current() == L_PAREN {
+            self.column_list();
+        }
+        if self.eat_keyword("AS") {
+            self.query();
+        }
     }
 
     /// The rest of `CREATE TABLE`, after its name.
@@ -1498,6 +1600,11 @@ impl Parser<'_> {
             let any = self.start();
             self.eat_keywords(&["ANY", "TABLE"]);
             any.complete(self, ANY_TABLE);
+        } else if self.keyword_at(0, "STREAM") && self.nth(1) == L_PAREN {
+            let stream = self.start();
+            self.bump_keyword();
+            self.column_list();
+            stream.complete(self, STREAM_TYPE);
         } else if self.keyword_at(0, "TABLE") && self.nth(1) == LT {
             self.error(
                 DiagnosticCode::Unsupported,

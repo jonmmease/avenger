@@ -205,13 +205,21 @@ pub async fn run_delivery(text: &str, events: &[avenger_chart::events::Event]) -
     let mut checked = analysis(text);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let input = event_batch(events);
+    let input_with_origin = event_batch_with_origin(events);
     for stmt in &mut checked.statements {
-        if let StatementPlan::Variable { plan, .. } = &mut stmt.plan {
-            *plan = replace_held(plan, |provider| {
-                matches!(provider, Held::NewEvents(_)).then(|| input.clone())
-            })
-            .unwrap();
-        }
+        let plan = match &mut stmt.plan {
+            StatementPlan::Variable { plan, .. } | StatementPlan::Insert { plan, .. } => plan,
+            _ => continue,
+        };
+        *plan = replace_held(plan, |provider| match provider {
+            Held::NewEvents(ne) if ne.stream.is_none() => Some(if ne.with_origin {
+                input_with_origin.clone()
+            } else {
+                input.clone()
+            }),
+            _ => None,
+        })
+        .unwrap();
     }
     checked.run(&session()).await.unwrap()
 }
@@ -225,5 +233,27 @@ pub fn event_batch(
         .unwrap();
     std::sync::Arc::new(
         datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap(),
+    )
+}
+
+pub fn event_batch_with_origin(
+    events: &[avenger_chart::events::Event],
+) -> std::sync::Arc<dyn datafusion::catalog::TableProvider> {
+    let queue = avenger_streaming::EventQueue::new(avenger_chart::events::schema()).unwrap();
+    let batch = queue
+        .append_numbered(avenger_chart::events::frame(events))
+        .unwrap();
+    let seqs = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    let origins = avenger_streaming::host_origin_array(1, seqs);
+    let mut columns = batch.columns().to_vec();
+    columns.push(Arc::new(origins));
+    let with_origin = RecordBatch::try_new(queue.origin_schema(), columns).unwrap();
+    std::sync::Arc::new(
+        datafusion::datasource::MemTable::try_new(with_origin.schema(), vec![vec![with_origin]])
+            .unwrap(),
     )
 }

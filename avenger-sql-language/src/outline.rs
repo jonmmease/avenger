@@ -89,19 +89,34 @@ impl Document {
                         });
                     }
                 }
-                ast::Stmt::CreateEventStreamStmt(create) => {
+                ast::Stmt::InsertStmt(insert) => {
+                    let Some(path) = insert.path() else {
+                        continue;
+                    };
+                    symbols.push(Symbol {
+                        name: path_name(&path),
+                        kind: SymbolKind::Variable,
+                        detail: Some("INSERT".to_string()),
+                        range,
+                        name_range: path.syntax().text_range(),
+                        children: insert
+                            .query()
+                            .map(|query| self.operator_symbols(&unwrapped(query)))
+                            .unwrap_or_default(),
+                    });
+                }
+                ast::Stmt::CreateStreamStmt(create) => {
                     let Some(path) = create.name_path() else {
                         continue;
                     };
                     symbols.push(Symbol {
                         name: path_name(&path),
                         kind: SymbolKind::Table,
-                        detail: Some("EVENT STREAM".to_string()),
+                        detail: Some("STREAM".to_string()),
                         range,
                         name_range: path.syntax().text_range(),
                         children: create
-                            .paren_query()
-                            .and_then(|p| p.query())
+                            .query()
                             .map(|query| self.operator_symbols(&unwrapped(query)))
                             .unwrap_or_default(),
                     });

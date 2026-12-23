@@ -62,7 +62,7 @@ async fn a_named_argument_after_an_omitted_one_binds() {
 #[tokio::test]
 async fn the_result_is_the_last_query_of_a_script_after_its_variables() {
     let script = "DECLARE heavy FLOAT64 DEFAULT 5000;
-SET heavy = heavy + 500;
+SET heavy = avenger.previous.heavy + 500;
 FROM penguins |> WHERE body_mass_g >= heavy";
     assert_eq!(count(script).await, 33);
     assert_eq!(

@@ -136,6 +136,7 @@ impl TableRows {
 pub struct NewEvents {
     pub(crate) log: EventQueue,
     pub(crate) source: Option<Arc<avenger_streaming::producer::Producer>>,
+    with_origin: bool,
     table: Arc<dyn TableProvider>,
     slot: BatchSlot,
     read: Arc<AtomicI64>,
@@ -182,7 +183,14 @@ impl fmt::Debug for NewEvents {
 
 impl NewEvents {
     pub fn derived(source: Arc<avenger_streaming::producer::Producer>) -> Result<Self> {
-        let mut reader = Self::new(&source.log)?;
+        Self::derived_with_origin(source, false)
+    }
+
+    pub fn derived_with_origin(
+        source: Arc<avenger_streaming::producer::Producer>,
+        with_origin: bool,
+    ) -> Result<Self> {
+        let mut reader = Self::new_with_origin(&source.log, with_origin)?;
         reader.source = Some(source);
         Ok(reader)
     }
@@ -192,14 +200,28 @@ impl NewEvents {
     }
 
     pub fn new(log: &EventQueue) -> Result<Self> {
+        Self::new_with_origin(log, false)
+    }
+
+    pub fn new_with_origin(log: &EventQueue, with_origin: bool) -> Result<Self> {
         let slot = BatchSlot::default();
+        let schema = if with_origin {
+            log.origin_schema()
+        } else {
+            log.schema()
+        };
         Ok(Self {
             log: log.clone(),
             source: None,
-            table: Arc::new(BatchSlotTable::new(log.schema(), slot.clone())),
+            with_origin,
+            table: Arc::new(BatchSlotTable::new(schema, slot.clone())),
             slot,
             read: Arc::new(AtomicI64::new(log.subscribe())),
         })
+    }
+
+    pub fn with_origin(&self) -> bool {
+        self.with_origin
     }
 
     pub fn table(&self) -> Arc<dyn TableProvider> {
@@ -216,7 +238,11 @@ impl NewEvents {
 
     pub(crate) fn fill<'a>(&'a self, store: &'a ResultStore) -> Result<Binding<'a>> {
         let end = self.log.position();
-        let rows = self.log.unread(self.read(), end)?;
+        let rows = if self.with_origin {
+            self.log.unread_with_origin(self.read(), end)?
+        } else {
+            self.log.unread(self.read(), end)?
+        };
         *self.slot.lock().unwrap() = rows;
         store.provider_changed(&self.table);
         Ok(Binding {
@@ -239,6 +265,8 @@ pub struct Scheduled {
     /// Last raw `seq`, including zero for a document that has seen no events.
     /// Absent on the initial open, before a host has saved any graph.
     pub event_seq: Option<i64>,
+    /// Monotonic tick counter preserved across live reloads for global `(tick_id, pos)` ordering.
+    pub tick_id: i64,
     /// Last sequence positions by fully qualified stream name.
     pub streams: BTreeMap<String, Sequences>,
     /// What the graph holds of each variable of a `SET` with a schedule, by the name of the
@@ -247,6 +275,10 @@ pub struct Scheduled {
     /// What the graph holds of each temporary table with a schedule, by the name of the
     /// table, with its rows.
     pub rows: BTreeMap<String, KeptStatement<Vec<RecordBatch>>>,
+    /// Timer state of scheduled `INSERT INTO` statements, keyed by `(stream_name, writer_order)`.
+    pub inserts: BTreeMap<(String, usize), KeptStatement<()>>,
+    /// Last observed value of each `STREAM_CHANGES` emitter, keyed by target stream name.
+    pub changes: BTreeMap<String, ScalarValue>,
 }
 
 /// Inputs used only to match a statement across a reload. Arrow batches
@@ -278,9 +310,12 @@ impl Scheduled {
     pub fn extend(&mut self, later: Scheduled) {
         // An edit can temporarily remove a stream or all event readers.
         self.event_seq = self.event_seq.max(later.event_seq);
+        self.tick_id = self.tick_id.max(later.tick_id);
         self.streams.extend(later.streams);
         self.values.extend(later.values);
         self.rows.extend(later.rows);
+        self.inserts.extend(later.inserts);
+        self.changes.extend(later.changes);
     }
 }
 

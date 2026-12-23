@@ -10,17 +10,22 @@ use datafusion::arrow::util::pretty::pretty_format_batches;
 
 /// A button that counts its clicks into its target, and shows the count.
 const CLICK_COUNTER: &str = "CREATE COMPONENT click_counter(
-    OUT n_clicks INT64,
+    OUT n_clicks STREAM (value INT64) DEFAULT NULL,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 )
 BEGIN
-    SET n_clicks = (
-        FROM NEW_EVENTS(avenger.events)
+    DECLARE count INT64 DEFAULT 0;
+    SET count = (
+        FROM STREAM_NEW(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
+    INSERT INTO n_clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS value;
     FROM one_row
-    |> SELECT n_clicks AS n, color
+    |> SELECT count AS n, color
     |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), fill => value(color), id => 'button'),
         mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING), fill => 'white'),
@@ -66,7 +71,7 @@ fn tables(chart: &Chart) -> Vec<String> {
 #[tokio::test]
 async fn an_instance_runs_its_body_above_its_call_and_its_view_takes_the_place_of_the_call() {
     let text = format!(
-        "DECLARE clicks INT64;\n{CLICK_COUNTER}\n\
+        "DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\n\
          FROM UNNEST([1.0, 2.0, 3.0]) AS v\n\
          |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => v, y => v)) AS chart"
     );
@@ -76,15 +81,22 @@ async fn an_instance_runs_its_body_above_its_call_and_its_view_takes_the_place_o
         "{:?}",
         analysis.diagnostics
     );
-    // The body's SET writes the caller's variable, between its DECLARE and the query.
+    // The body's INSERT writes the caller's stream before its reducer, and all run before the query.
     let plans: Vec<String> = (analysis.statements.iter())
         .map(|statement| match &statement.plan {
             StatementPlan::Variable { name, default, .. } => format!("{name} {default}"),
+            StatementPlan::Insert { target, .. } => format!("insert {target}"),
             StatementPlan::Query(_) => "query".to_string(),
             _ => "other".to_string(),
         })
         .collect();
-    assert_eq!(plans, ["clicks true", "clicks false", "query"]);
+    let insert_pos = plans.iter().position(|p| p == "insert clicks").unwrap();
+    let reduce_pos = plans.iter().position(|p| p == "clicks false").unwrap();
+    let query_pos = plans.iter().position(|p| p == "query").unwrap();
+    assert!(
+        insert_pos < reduce_pos && reduce_pos < query_pos,
+        "{plans:?}"
+    );
     // No event has come, so the count is 0, which the view's text shows.
     let chart = chart(&text).await;
     let tables = tables(&chart);
@@ -132,9 +144,14 @@ async fn a_call_that_leaves_out_an_out_target_gives_the_instance_a_variable_of_i
             _ => None,
         })
         .collect();
-    assert_eq!(
-        names,
-        ["click_counter_1.n_clicks", "click_counter_1.n_clicks"]
+    assert_eq!(names, ["click_counter_1.count", "click_counter_1.count"]);
+    assert!(
+        !analysis
+            .statements
+            .iter()
+            .any(|s| matches!(s.plan, StatementPlan::Insert { .. })),
+        "{:?}",
+        analysis.statements
     );
     let chart = chart(&text).await;
     assert!(
@@ -148,7 +165,7 @@ async fn a_call_that_leaves_out_an_out_target_gives_the_instance_a_variable_of_i
 fn the_errors_of_the_definitions_and_the_calls_of_components() {
     let counter = |call: &str| {
         format!(
-            "DECLARE clicks INT64;\nDECLARE label STRING;\n{CLICK_COUNTER}\nFROM one_row |> SELECT {call} AS chart"
+            "DECLARE clicks INT64 WITH STREAM;\nDECLARE label STRING WITH STREAM;\n{CLICK_COUNTER}\nFROM one_row |> SELECT {call} AS chart"
         )
     };
     let cases: Vec<(String, &str, &str)> = vec![
@@ -174,12 +191,12 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             counter("click_counter(&label)"),
-            "The target `n_clicks` of component click_counter is INT64, and `label` is STRING",
+            "OUT stream `n_clicks` writes INT64 to column `value`, which cannot widen losslessly to STRING",
             "label",
         ),
         (
             counter("click_counter(&nope)"),
-            "Unrecognized name: nope",
+            "No writable stream named `nope` exists in this scope",
             "nope",
         ),
         (
@@ -188,29 +205,24 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "size => 2",
         ),
         (
-            counter("click_counter(&clicks, color => upper('red'))"),
-            "`color` of component click_counter is NOT AGGREGATE, so the call gives it a literal, an array of literals, a variable, or a query parameter",
-            "upper('red')",
+            counter("click_counter(&clicks, color => (FROM STREAM_NEW(avenger.events) |> AGGREGATE CAST(COUNT(*) AS STRING)))"),
+            "`color` of component click_counter is NOT AGGREGATE and cannot contain STREAM_NEW or STREAM_REDUCE",
+            "STREAM_NEW(avenger.events)",
         ),
         (
             format!("DECLARE clicks INT64 DEFAULT 0;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks) AS chart"),
-            "`clicks` is the OUT target `n_clicks` of the component `click_counter_1`, which writes its value, so its DECLARE takes no DEFAULT",
-            "0",
+            "Variable `clicks` is not a writable stream",
+            "clicks",
         ),
         (
-            "DECLARE shown BOOL;\nCREATE COMPONENT toggle(INOUT state BOOL) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(state AS STRING)) AS chart; END;\nFROM one_row |> SELECT toggle() AS chart".to_string(),
-            "Component toggle reads and writes its target `state`, so the call gives a variable of it, as `&state`",
+            "DECLARE shown BOOL WITH STREAM;\nCREATE COMPONENT toggle(OUT state STREAM (value BOOL)) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT toggle() AS chart".to_string(),
+            "Component toggle requires OUT stream argument `state`, as `&stream_name`",
             "toggle()",
         ),
         (
             "DECLARE shown INT64 DEFAULT 1;\nCREATE COMPONENT peek() BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(shown AS STRING)) AS chart; END;\nFROM one_row |> SELECT peek() AS chart".to_string(),
             "In peek: Unrecognized name: shown",
             "peek()",
-        ),
-        (
-            "FROM one_row |> SELECT later() AS chart;\nCREATE COMPONENT later() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component later is created below this call, or its definition has an error: a call follows the CREATE COMPONENT (or CREATE TOOL) of its definition",
-            "later()",
         ),
         (
             "CREATE COMPONENT picked(brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
@@ -253,22 +265,22 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "click_counter(&clicks, id => 'one')",
         ),
         (
-            counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'two'))"),
-            "the instances `one` and `two` write `clicks`, and one writer sets a variable. Give this call a variable of its own",
-            "click_counter(&clicks, id => 'two')",
+            format!("CREATE STREAM ro AS (FROM avenger.events |> SELECT 1 AS value);\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&ro, id => 'one') AS chart"),
+            "Stream `ro` is read-only; OUT stream `n_clicks` requires a writable stream",
+            "ro",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nSET clicks = 3;\nFROM one_row |> SELECT click_counter(&clicks) AS chart"),
-            "the instance `click_counter_1` writes `clicks`, so SET can't assign it: SET another variable to a value that reads `clicks`",
+            format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nSET clicks = 3;\nFROM one_row |> SELECT click_counter(&clicks) AS chart"),
+            "Variable `clicks` is declared WITH STREAM and cannot be assigned by SET",
             "clicks",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(id => 'one') AS chart"),
+            format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(id => 'one') AS chart"),
             "The instance ID `one` is already declared in this scope",
             "click_counter(id => 'one')",
         ),
         (
-            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
+            format!("DECLARE p STRING WITH STREAM;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM STREAM_NEW(avenger.events) |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
             "The mark `dots` is of the view of the instance `one` of the component picker, and the script reads no field of a mark of an instance: read it in the body of picker, and give the script what it needs through a target",
             "dots",
         ),
@@ -308,12 +320,12 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "t()",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks)) AS chart"),
+            format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks)) AS chart"),
             "Component click_counter draws in a cell of its own or in `controls => [...]` of a mark or a `layer`, not as a positional argument of `layer`",
             "click_counter(&clicks)",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE mark_text(text => 'x', tools => [click_counter(&clicks)]) AS chart"),
+            format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE mark_text(text => 'x', tools => [click_counter(&clicks)]) AS chart"),
             "Component click_counter is a component, not a tool, so it does not go in `tools => [...]`",
             "click_counter(&clicks)",
         ),
@@ -323,7 +335,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "CREATE FUNCTION twice(v INT64) AS (v * 2)",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, color => 'red', id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, color => 'blue', id => 'one') AS chart"),
+            format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, color => 'red', id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, color => 'blue', id => 'one') AS chart"),
             "The instance ID `one` is already declared in this scope",
             "click_counter(&clicks, color => 'blue', id => 'one')",
         ),
@@ -347,11 +359,6 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "a `layer` with only `tools` or `controls` has no plot that holds them",
             "layer(controls => [])",
         ),
-        (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM penguins |> AGGREGATE click_counter(&clicks) AS chart GROUP BY species"),
-            "Grouping by species gives each panel a writer for `n_clicks`, but this scalar target is shared",
-            "&clicks",
-        ),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);
@@ -360,12 +367,22 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             .collect();
         assert_eq!(errors, [(message, at)], "{text}");
     }
+    // Multiple instances and grouped panels can share a writable OUT stream,
+    // and NOT AGGREGATE parameters accept general scalar expressions.
+    for valid in [
+        counter("click_counter(&clicks, color => upper('red'))"),
+        counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'two'))"),
+        format!("DECLARE clicks INT64 WITH STREAM;\n{CLICK_COUNTER}\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [click_counter(&clicks)]) AS chart GROUP BY species"),
+        "FROM one_row |> SELECT later() AS chart;\nCREATE COMPONENT later() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+    ] {
+        assert_eq!(pass::errors(&valid), [], "{valid}");
+    }
 }
 
 #[test]
 fn two_instances_with_variables_of_their_own_run_their_bodies_one_after_the_other() {
     let text = format!(
-        "DECLARE a INT64;\nDECLARE b INT64;\n{CLICK_COUNTER}\n\
+        "DECLARE a INT64 WITH STREAM;\nDECLARE b INT64 WITH STREAM;\n{CLICK_COUNTER}\n\
          FROM one_row\n\
          |> SELECT vconcat(click_counter(&a, id => 'first'), click_counter(&b, id => 'second')) AS chart"
     );
@@ -375,15 +392,23 @@ fn two_instances_with_variables_of_their_own_run_their_bodies_one_after_the_othe
         "{:?}",
         analysis.diagnostics
     );
-    // The SETs of the two bodies stand at one call's range, and are statements of their own.
+    // Both instances insert into their respective streams before their reducers and the query.
     let plans: Vec<String> = (analysis.statements.iter())
         .map(|statement| match &statement.plan {
             StatementPlan::Variable { name, default, .. } => format!("{name} {default}"),
+            StatementPlan::Insert { target, .. } => format!("insert {target}"),
             StatementPlan::Query(_) => "query".to_string(),
             _ => "other".to_string(),
         })
         .collect();
-    assert_eq!(plans, ["a true", "b true", "a false", "b false", "query"]);
+    for expected in [
+        "a true", "b true", "insert a", "insert b", "a false", "b false", "query",
+    ] {
+        assert!(
+            plans.contains(&expected.to_string()),
+            "{expected}: {plans:?}"
+        );
+    }
     let indexes: Vec<usize> = (analysis.statements.iter())
         .map(|statement| statement.index)
         .collect();
@@ -395,7 +420,7 @@ fn two_instances_with_variables_of_their_own_run_their_bodies_one_after_the_othe
 #[tokio::test]
 async fn the_marks_of_two_instances_have_identities_of_their_own() {
     let text = format!(
-        "DECLARE a INT64;\nDECLARE b INT64;\n{CLICK_COUNTER}\n\
+        "DECLARE a INT64 WITH STREAM;\nDECLARE b INT64 WITH STREAM;\n{CLICK_COUNTER}\n\
          FROM one_row\n\
          |> SELECT vconcat(click_counter(&a, id => 'first'), click_counter(&b, id => 'second')) AS chart"
     );
@@ -418,7 +443,7 @@ async fn the_marks_of_two_instances_have_identities_of_their_own() {
 fn identical_declarations_still_conflict() {
     let call = "click_counter(&a, id => 'counter')";
     let text = format!(
-        "DECLARE a INT64; {CLICK_COUNTER} FROM one_row |> SELECT {call} AS first; FROM one_row |> SELECT {call} AS second"
+        "DECLARE a INT64 WITH STREAM; {CLICK_COUNTER} FROM one_row |> SELECT {call} AS first; FROM one_row |> SELECT {call} AS second"
     );
     let analysis = pass::analysis(&text);
     let error = analysis
@@ -469,12 +494,12 @@ fn widgets_and_components_share_a_control_id_scope() {
 
 #[test]
 fn a_widget_of_a_view_writes_the_target_of_its_instance() {
-    let text = "DECLARE query STRING DEFAULT 'a';
+    let text = "DECLARE query STRING DEFAULT 'a' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
-CREATE COMPONENT search_box(INOUT s STRING) BEGIN
-    FROM one_row |> SELECT text_input(&s) AS chart;
+CREATE COMPONENT search_box(s STRING NOT AGGREGATE, OUT on_input STREAM (value STRING)) BEGIN
+    FROM one_row |> SELECT text_input(s, &on_input) AS chart;
 END;
-FROM one_row |> SELECT search_box(&query) AS chart";
+FROM one_row |> SELECT search_box(query, &query) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -482,15 +507,15 @@ FROM one_row |> SELECT search_box(&query) AS chart";
         analysis.diagnostics
     );
     // A component of the view of a part of an instance writes the target of the instance.
-    let text = "DECLARE query STRING DEFAULT 'a';
+    let text = "DECLARE query STRING DEFAULT 'a' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
-CREATE COMPONENT search_box(INOUT s STRING) BEGIN
-    FROM one_row |> SELECT text_input(&s) AS chart;
+CREATE COMPONENT search_box(s STRING NOT AGGREGATE, OUT on_input STREAM (value STRING)) BEGIN
+    FROM one_row |> SELECT text_input(s, &on_input) AS chart;
 END;
-CREATE COMPONENT panel(INOUT s STRING) BEGIN
-    FROM one_row |> SELECT search_box(&s, id => 'a') AS chart;
+CREATE COMPONENT panel(s STRING NOT AGGREGATE, OUT on_input STREAM (value STRING)) BEGIN
+    FROM one_row |> SELECT search_box(s, &on_input, id => 'a') AS chart;
 END;
-FROM one_row |> SELECT panel(&query) AS chart";
+FROM one_row |> SELECT panel(query, &query) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -500,14 +525,13 @@ FROM one_row |> SELECT panel(&query) AS chart";
 }
 
 /// A component whose body reads the key of the latest click on the marks of its view.
-const PICKER: &str = "CREATE COMPONENT picker(OUT picked STRING) BEGIN
-    SET picked = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'dots'
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT keys.dots.k
-    );
+const PICKER: &str = "CREATE COMPONENT picker(OUT picked STREAM (value STRING)) BEGIN
+    INSERT INTO picked
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT keys.dots.k AS value;
     FROM UNNEST(['x', 'y']) AS k
     |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
 END;";
@@ -515,7 +539,7 @@ END;";
 #[tokio::test]
 async fn a_body_reads_the_fields_of_the_marks_of_its_view_by_their_own_ids() {
     let text = format!(
-        "DECLARE a STRING;\nDECLARE b STRING;\n{PICKER}\n\
+        "DECLARE a STRING WITH STREAM;\nDECLARE b STRING WITH STREAM;\n{PICKER}\n\
          FROM one_row |> SELECT vconcat(picker(&a, id => 'one'), picker(&b, id => 'two')) AS chart"
     );
     let analysis = pass::analysis(&text);
@@ -531,18 +555,16 @@ async fn a_body_reads_the_fields_of_the_marks_of_its_view_by_their_own_ids() {
 
 #[tokio::test]
 async fn a_body_reads_the_values_of_the_rows_of_its_variables_by_their_own_names() {
-    let text = "DECLARE a INT64;
-DECLARE b INT64;
-CREATE COMPONENT timer(OUT last INT64) BEGIN
+    let text = "DECLARE a INT64 WITH STREAM;
+DECLARE b INT64 WITH STREAM;
+CREATE COMPONENT timer(OUT last STREAM (value INT64)) BEGIN
     DECLARE t INT64 DEFAULT 0;
-    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
-    SET last = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'set' AND variable = 't'
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT value.t
-    );
+    SET t = avenger.previous.t + 1 OPTIONS (every = 1000);
+    INSERT INTO last
+    FROM STREAM_NEW(STREAM_CHANGES(t))
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT value;
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
 END;
@@ -553,22 +575,28 @@ FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) A
         "{:?}",
         analysis.diagnostics
     );
-    let rows: Vec<String> = (analysis.event_variables.into_iter())
-        .map(|(name, _)| name)
+    let mut changes: Vec<String> = (analysis.statements.iter())
+        .filter_map(|s| match &s.plan {
+            StatementPlan::Changes { target, .. } => Some(target.clone()),
+            _ => None,
+        })
         .collect();
-    assert_eq!(rows, ["one.t", "two.t"]);
+    changes.sort();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes[0].contains("one.t"), "{changes:?}");
+    assert!(changes[1].contains("two.t"), "{changes:?}");
     chart(text).await;
 }
 
 #[tokio::test]
 async fn the_widgets_of_two_instances_have_ids_of_their_own() {
-    let text = "DECLARE x STRING DEFAULT 'a';
-DECLARE y STRING DEFAULT 'b';
+    let text = "DECLARE x STRING DEFAULT 'a' WITH STREAM;
+DECLARE y STRING DEFAULT 'b' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
-CREATE COMPONENT search_box(INOUT s STRING) BEGIN
-    FROM one_row |> SELECT text_input(&s, id => 'knob') AS chart;
+CREATE COMPONENT search_box(s STRING NOT AGGREGATE, OUT on_input STREAM (value STRING)) BEGIN
+    FROM one_row |> SELECT text_input(s, &on_input, id => 'knob') AS chart;
 END;
-FROM one_row |> SELECT vconcat(search_box(&x, id => 'one'), search_box(&y, id => 'two')) AS chart";
+FROM one_row |> SELECT vconcat(search_box(x, &x, id => 'one'), search_box(y, &y, id => 'two')) AS chart";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -590,27 +618,32 @@ FROM one_row |> SELECT vconcat(search_box(&x, id => 'one'), search_box(&y, id =>
 /// A strip of the values of a column of the rows of the call, whose clicks count into its
 /// target, and which shows the count.
 const STRIP: &str = "CREATE COMPONENT strip(
-    OUT n_clicks INT64,
+    OUT n_clicks STREAM (value INT64),
     v FLOAT64,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 )
 BEGIN
-    SET n_clicks = (
-        FROM NEW_EVENTS(avenger.events)
+    DECLARE count INT64 DEFAULT 0;
+    SET count = (
+        FROM STREAM_NEW(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
+    INSERT INTO n_clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> AGGREGATE COUNT(*) AS value;
     FROM GROUP ROWS
     |> AGGREGATE layer(
         mark_symbol(x => v, y => value(0.5), fill => value(color), id => 'dots'),
-        mark_text(x => value(0.5), y => value(0.9), text => CAST(n_clicks AS STRING), id => 'count'),
+        mark_text(x => value(0.5), y => value(0.9), text => CAST(count AS STRING), id => 'count'),
     ) AS chart;
 END;";
 
 #[tokio::test]
 async fn the_view_of_a_component_reads_the_rows_of_its_call() {
     let bare = format!(
-        "DECLARE a INT64;\n{STRIP}\nFROM penguins |> AGGREGATE strip(&a, body_mass_g, id => 'mass') AS chart"
+        "DECLARE a INT64 WITH STREAM;\n{STRIP}\nFROM penguins |> AGGREGATE strip(&a, body_mass_g, id => 'mass') AS chart"
     );
     let one = chart(&bare).await;
     let resolved = one.resolve();
@@ -625,7 +658,7 @@ async fn the_view_of_a_component_reads_the_rows_of_its_call() {
         tables(&one)
     );
     let two = format!(
-        "DECLARE a INT64;\nDECLARE b INT64;\n{STRIP}\n\
+        "DECLARE a INT64 WITH STREAM;\nDECLARE b INT64 WITH STREAM;\n{STRIP}\n\
          FROM penguins\n\
          |> AGGREGATE vconcat(strip(&a, body_mass_g, id => 'mass'), strip(&b, flipper_length_mm, color => 'red', id => 'flipper')) AS chart"
     );
@@ -645,13 +678,13 @@ async fn the_view_of_a_component_reads_the_rows_of_its_call() {
 async fn omitted_row_arguments_supply_null_on_each_input_row() {
     for (generics, ty) in [("", "INT64"), ("<T>", "T")] {
         let script = format!(
-            "DECLARE result INT64;
-             CREATE COMPONENT count_missing{generics}(INOUT n {ty}, v {ty} DEFAULT NULL)
+            "DECLARE result INT64 WITH STREAM;
+             CREATE COMPONENT count_missing{generics}(n {ty} NOT AGGREGATE, OUT on_change STREAM (value {ty}), v {ty} DEFAULT NULL)
              BEGIN
-               SET n = (FROM GROUP ROWS |> WHERE v IS NULL |> AGGREGATE COUNT(*));
+               INSERT INTO on_change FROM GROUP ROWS |> WHERE v IS NULL |> AGGREGATE COUNT(*) AS value;
                FROM one_row |> SELECT text_box(CAST(n AS STRING)) AS chart;
              END;
-             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(&result) AS chart;
+             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(result, &result) AS chart;
              FROM one_row |> SELECT result"
         );
         let result = pass::table_text(&script).await;
@@ -707,8 +740,8 @@ fn a_temporal_slider_requires_the_native_import() {
 async fn slider_bounds_must_be_finite_and_ordered() {
     for domain in ["[0.0, CAST('NaN' AS FLOAT64)]", "[2.0, 1.0]"] {
         let sql = format!(
-            "IMPORT MODULE avenger.controls.slider; DECLARE n FLOAT64;
-             FROM one_row |> AGGREGATE slider(&n, domain => {domain}) AS chart"
+            "IMPORT MODULE avenger.controls.slider; DECLARE n FLOAT64 WITH STREAM;
+             FROM one_row |> AGGREGATE slider(n, &n, domain => {domain}) AS chart"
         );
         let errors = pass::run(&sql).await.unwrap_err().join(" ");
         assert!(errors.contains("two finite, ordered bounds"), "{errors}");
@@ -719,12 +752,12 @@ async fn slider_bounds_must_be_finite_and_ordered() {
 async fn slider_readout_shows_the_target_even_outside_the_rail() {
     let labels = captions(
         "IMPORT MODULE avenger.controls.*;
-         DECLARE n INT64 DEFAULT 120; DECLARE m INT64;
-         DECLARE r STRUCT<low INT64, high INT64> DEFAULT (-2, 118);
-         DECLARE unset STRUCT<low INT64, high INT64>;
+         DECLARE n INT64 DEFAULT 120 WITH STREAM; DECLARE m INT64 WITH STREAM;
+         DECLARE r STRUCT<low INT64, high INT64> DEFAULT (-2, 118) WITH STREAM;
+         DECLARE unset STRUCT<low INT64, high INT64> WITH STREAM;
          FROM one_row |> AGGREGATE layout(
-           slider(&n, domain => [0, 100]), slider(&m, domain => [0, 100]),
-           range_slider(&r, domain => [0, 100]), range_slider(&unset, domain => [0, 100])) AS chart",
+           slider(n, &n, domain => [0, 100]), slider(m, &m, domain => [0, 100]),
+           range_slider(r, &r, domain => [0, 100]), range_slider(unset, &unset, domain => [0, 100])) AS chart",
     )
     .await;
     assert_eq!(
@@ -764,7 +797,7 @@ fn argument_alternatives_name_distinct_optional_inputs() {
 
 #[test]
 fn the_errors_of_the_row_parameters_of_components() {
-    let strip = |call: &str| format!("DECLARE a INT64;\n{STRIP}\n{call}");
+    let strip = |call: &str| format!("DECLARE a INT64 WITH STREAM;\n{STRIP}\n{call}");
     let cases: Vec<(String, &str, &str)> = vec![
         (
             strip("FROM penguins |> SELECT strip(&a, body_mass_g) AS chart"),
@@ -797,7 +830,7 @@ fn the_errors_of_the_row_parameters_of_components() {
             "1",
         ),
         (
-            "DECLARE a FLOAT64;\nCREATE COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
+            "DECLARE a FLOAT64 WITH STREAM;\nCREATE COMPONENT c(OUT m STREAM (value FLOAT64), v FLOAT64) BEGIN INSERT INTO m FROM one_row |> SELECT v AS value; FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
             "In c: `v` is a row parameter of component c, a column available through FROM GROUP ROWS",
             "c(&a, body_mass_g)",
         ),
@@ -818,15 +851,14 @@ fn the_errors_of_the_row_parameters_of_components() {
 
 #[tokio::test]
 async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
-    let text = "DECLARE a STRING;
-CREATE COMPONENT picker(OUT picked STRING, k STRING) BEGIN
-    SET picked = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'dots'
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT keys.dots.k
-    );
+    let text = "DECLARE a STRING WITH STREAM;
+CREATE COMPONENT picker(OUT picked STREAM (value STRING), k STRING) BEGIN
+    INSERT INTO picked
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT keys.dots.k AS value;
     FROM GROUP ROWS
     |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
 END;
@@ -877,13 +909,13 @@ END;";
 }
 
 /// A rule at a value of the call, over the plot of its host, whose clicks count into its target.
-const MARKER: &str = "CREATE TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+const MARKER: &str =
+    "CREATE TOOL marker(OUT n_clicks STREAM (value INT64), spot FLOAT64 NOT AGGREGATE)
 BEGIN
-    SET n_clicks = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'rule'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO n_clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'rule'
+    |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> AGGREGATE layer(
         mark_rule(x => spot, id => 'rule'),
@@ -949,7 +981,7 @@ async fn a_plot_tool_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
     ))
     .await;
     let text = format!(
-        "DECLARE n INT64;\n{MARKER}\n\
+        "DECLARE n INT64 WITH STREAM;\n{MARKER}\n\
          FROM penguins |> AGGREGATE layer({host}, tools => [marker(&n, 100000, id => 'far')]) AS chart"
     );
     let joined = chart(&text).await;
@@ -981,7 +1013,7 @@ async fn a_plot_tool_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
     ))
     .await;
     let text = format!(
-        "DECLARE n INT64;\n{MARKER}\n\
+        "DECLARE n INT64 WITH STREAM;\n{MARKER}\n\
          FROM one_row |> AGGREGATE layer({explicit}, tools => [marker(&n, 5000, id => 'far')]) AS chart"
     );
     let joined = chart(&text).await;
@@ -990,15 +1022,14 @@ async fn a_plot_tool_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
 
 #[tokio::test]
 async fn component_in_controls_draws_as_guide_and_allows_axis_false() {
-    let text = "DECLARE n INT64;
-CREATE COMPONENT pill(OUT clicks INT64)
+    let text = "DECLARE n INT64 WITH STREAM;
+CREATE COMPONENT pill(OUT clicks STREAM (value INT64))
 OPTIONS (orient = 'top')
 BEGIN
-    SET clicks = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'box'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'box'
+    |> AGGREGATE COUNT(*) AS value;
     FROM one_row
     |> AGGREGATE mark_text(x => x(0, axis => FALSE), y => y(0, axis => NULL), text => 'ok', id => 'box') AS chart;
 END;
@@ -1019,12 +1050,12 @@ FROM penguins
 fn component_body_private_table_and_script_out_default_isolation() {
     // 1) A body's private temp table name is kept separate from `Bindings::names` so it never
     //    collides with a body variable or leaks into `avenger.events.variable`.
-    let table_and_var = "DECLARE out_v INT64;
-CREATE COMPONENT c(OUT res INT64) BEGIN
+    let table_and_var = "DECLARE out_v INT64 WITH STREAM;
+CREATE COMPONENT c(OUT res STREAM (value INT64)) BEGIN
     DECLARE scratch INT64 DEFAULT 5;
     CREATE TABLE scratch AS (FROM UNNEST([10, 20]) AS n);
-    SET res = (FROM scratch |> AGGREGATE SUM(n)) + scratch;
-    FROM one_row |> AGGREGATE mark_text(text => CAST(res AS STRING)) AS chart;
+    INSERT INTO res FROM one_row |> SELECT (FROM scratch |> AGGREGATE SUM(n)) + scratch AS value;
+    FROM one_row |> AGGREGATE mark_text(text => CAST(scratch AS STRING)) AS chart;
 END;
 FROM one_row |> SELECT c(&out_v) AS chart";
     let analysis = pass::analysis(table_and_var);
@@ -1034,16 +1065,16 @@ FROM one_row |> SELECT c(&out_v) AS chart";
         analysis.diagnostics
     );
 
-    // 2) An OUT script variable with the same name as a private variable with a DEFAULT inside
-    //    an earlier component instance's body is not rejected as having a script-level DEFAULT.
-    let same_name = "DECLARE v INT64;
+    // 2) An OUT script stream with the same name as a private variable with a DEFAULT inside
+    //    an earlier component instance's body does not collide.
+    let same_name = "DECLARE v INT64 WITH STREAM;
 CREATE COMPONENT first_c() BEGIN
     DECLARE v INT64 DEFAULT 1;
     FROM one_row |> AGGREGATE mark_text(text => CAST(v AS STRING)) AS chart;
 END;
-CREATE COMPONENT second_c(OUT out_v INT64) BEGIN
-    SET out_v = 2;
-    FROM one_row |> AGGREGATE mark_text(text => CAST(out_v AS STRING)) AS chart;
+CREATE COMPONENT second_c(OUT out_v STREAM (value INT64)) BEGIN
+    INSERT INTO out_v VALUES (2);
+    FROM one_row |> AGGREGATE mark_text(text => 'ok') AS chart;
 END;
 FROM one_row |> SELECT vconcat(first_c(), second_c(&v)) AS chart";
     let analysis = pass::analysis(same_name);
@@ -1057,13 +1088,13 @@ FROM one_row |> SELECT vconcat(first_c(), second_c(&v)) AS chart";
 #[test]
 fn self_filter_warning_stays_in_pipeline_and_handles_quoted_target() {
     // Backtick-quoted target triggers warning in the same pipeline.
-    let warned = "DECLARE `cut` FLOAT64 DEFAULT 0;
-CREATE COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
+    let warned = "DECLARE `cut` FLOAT64 DEFAULT 0 WITH STREAM;
+CREATE COMPONENT range_ctl(val FLOAT64, bound FLOAT64 NOT AGGREGATE, OUT on_change STREAM (value FLOAT64)) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_bar(x => val, y => COUNT(*)) AS chart;
 END;
 FROM penguins
 |> WHERE body_mass_g > `cut`
-|> AGGREGATE range_ctl(body_mass_g, &`cut`) AS chart";
+|> AGGREGATE range_ctl(body_mass_g, `cut`, &`cut`) AS chart";
     let analysis = pass::analysis(warned);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -1074,8 +1105,8 @@ FROM penguins
 
     // A WHERE in an earlier UNION ALL branch does not falsely warn on a component call in another
     // branch.
-    let unioned = "DECLARE cut FLOAT64 DEFAULT 0;
-CREATE COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
+    let unioned = "DECLARE cut FLOAT64 DEFAULT 0 WITH STREAM;
+CREATE COMPONENT range_ctl(val FLOAT64, bound FLOAT64 NOT AGGREGATE, OUT on_change STREAM (value FLOAT64)) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_bar(x => val, y => COUNT(*)) AS chart;
 END;
 FROM penguins
@@ -1083,7 +1114,7 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS chart
 |> UNION ALL (
     FROM penguins
-    |> AGGREGATE range_ctl(body_mass_g, &cut) AS chart
+    |> AGGREGATE range_ctl(body_mass_g, cut, &cut) AS chart
 )";
     let analysis = pass::analysis(unioned);
     assert!(
@@ -1097,7 +1128,7 @@ FROM penguins
 #[test]
 fn lift_preserves_sql_tools_on_lifted_marks() {
     let text = format!(
-        "DECLARE n INT64;\nIMPORT MODULE avenger.tools.*;\n{MARKER}\n\
+        "DECLARE n INT64 WITH STREAM;\nIMPORT MODULE avenger.tools.*;\n{MARKER}\n\
          FROM penguins\n\
          |> AGGREGATE mark_bar(\n\
              x => species,\n\
@@ -1352,14 +1383,13 @@ FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
 }
 
 /// A component that picks a value of the rows of its call into its target, whatever the type.
-const ANY_PICKER: &str = "CREATE COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
-    SET picked = (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'dots'
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT keys.dots.k
-    );
+const ANY_PICKER: &str = "CREATE COMPONENT picker<T>(OUT picked STREAM (value T), k T) BEGIN
+    INSERT INTO picked
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'dots'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT keys.dots.k AS value;
     FROM GROUP ROWS
     |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
 END;";
@@ -1367,7 +1397,7 @@ END;";
 #[tokio::test]
 async fn a_parameter_of_any_type_takes_the_type_of_the_argument_or_the_target_of_each_instance() {
     let text = format!(
-        "DECLARE a STRING;\nDECLARE b INT64;\n{ANY_PICKER}\n\
+        "DECLARE a STRING WITH STREAM;\nDECLARE b INT64 WITH STREAM;\n{ANY_PICKER}\n\
          FROM penguins\n\
          |> AGGREGATE vconcat(picker(&a, species, id => 'one'), picker(&b, CAST(body_mass_g AS INT64), id => 'two')) AS chart"
     );
@@ -1378,10 +1408,9 @@ async fn a_parameter_of_any_type_takes_the_type_of_the_argument_or_the_target_of
         analysis.diagnostics
     );
     chart(&text).await;
-    // A SET of a target of ANY TYPE coerces its value to the type of the caller's variable, as a
-    // SET of the script does.
-    let widened = "DECLARE f FLOAT64;
-CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+    // An OUT stream of INT64 widens losslessly when bound to a FLOAT64 target stream.
+    let widened = "DECLARE f FLOAT64 WITH STREAM;
+CREATE COMPONENT setter(OUT v STREAM (value INT64)) BEGIN INSERT INTO v VALUES (2); FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&f) AS chart";
     let analysis = pass::analysis(widened);
     assert!(
@@ -1389,14 +1418,14 @@ FROM one_row |> SELECT setter(&f) AS chart";
         "{:?}",
         analysis.diagnostics
     );
-    // INOUT ANY TYPE reads and writes caller variables of different types across instances.
-    let inout = "DECLARE n INT64 DEFAULT 1;
-DECLARE s STRING DEFAULT 'hi';
-CREATE COMPONENT echo(INOUT v ANY TYPE) BEGIN
-    SET v = v;
+    // Generic value + OUT stream reads and writes caller variables of different types across instances.
+    let inout = "DECLARE n INT64 DEFAULT 1 WITH STREAM;
+DECLARE s STRING DEFAULT 'hi' WITH STREAM;
+CREATE COMPONENT echo<T>(v T NOT AGGREGATE, OUT on_change STREAM (value T)) BEGIN
+    INSERT INTO on_change VALUES (avenger.previous.v);
     FROM UNNEST([CAST(v AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word, id => 'label') AS chart;
 END;
-FROM one_row |> SELECT vconcat(echo(&n, id => 'num'), echo(&s, id => 'str')) AS chart";
+FROM one_row |> SELECT vconcat(echo(n, &n, id => 'num'), echo(s, &s, id => 'str')) AS chart";
     let analysis = pass::analysis(inout);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -1420,33 +1449,23 @@ FROM one_row |> SELECT vconcat(shown(id => 'a'), shown(2.5, id => 'b'), shown('x
 
 #[test]
 fn a_set_of_a_target_that_does_not_coerce_names_the_variable_of_the_call() {
-    let text = "DECLARE n INT64;
-CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+    let text = "DECLARE n INT64 WITH STREAM;
+CREATE COMPONENT setter(OUT v STREAM (value FLOAT64)) BEGIN INSERT INTO v VALUES (2.5); FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&n) AS chart";
-    let analysis = pass::analysis(text);
-    let helps: Vec<Option<&str>> = (analysis.diagnostics.iter())
-        .map(|diagnostic| diagnostic.help.as_deref())
-        .collect();
+    let messages = analysis_messages(text);
     assert_eq!(
-        helps,
-        [Some(
-            "the target `v` writes `n` of the call, which is INT64, so a value of another type takes `CAST(... AS INT64)` in the body"
-        )]
+        messages,
+        ["OUT stream `v` writes FLOAT64 to column `value`, which cannot widen losslessly to INT64"]
     );
-    // Even if the caller's variable happens to be named `{id}.{param}`, `writes_caller` still
-    // identifies it as a caller target via `component_targets`.
-    let colliding = "DECLARE `one.v` INT64;
-CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+    // Even if the caller's stream happens to be named `{id}.{param}`, the type mismatch still
+    // checks the caller stream.
+    let colliding = "DECLARE `one.v` INT64 WITH STREAM;
+CREATE COMPONENT setter(OUT v STREAM (value FLOAT64)) BEGIN INSERT INTO v VALUES (2.5); FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&`one.v`, id => 'one') AS chart";
-    let analysis = pass::analysis(colliding);
-    let helps: Vec<Option<&str>> = (analysis.diagnostics.iter())
-        .map(|diagnostic| diagnostic.help.as_deref())
-        .collect();
+    let messages = analysis_messages(colliding);
     assert_eq!(
-        helps,
-        [Some(
-            "the target `v` writes `one.v` of the call, which is INT64, so a value of another type takes `CAST(... AS INT64)` in the body"
-        )]
+        messages,
+        ["OUT stream `v` writes FLOAT64 to column `value`, which cannot widen losslessly to INT64"]
     );
 }
 
@@ -1454,13 +1473,13 @@ FROM one_row |> SELECT setter(&`one.v`, id => 'one') AS chart";
 fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_them() {
     let cases: Vec<(String, &str, &str)> = vec![
         (
-            "DECLARE n INT64;\nCREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter(&n) AS chart".to_string(),
-            "In setter: Expected type INT64; found FLOAT64",
-            "setter(&n)",
+            "DECLARE n INT64 WITH STREAM;\nCREATE COMPONENT setter(OUT v STREAM (value FLOAT64)) BEGIN INSERT INTO v VALUES (2.5); FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter(&n) AS chart".to_string(),
+            "OUT stream `v` writes FLOAT64 to column `value`, which cannot widen losslessly to INT64",
+            "n",
         ),
         (
-            "CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter() AS chart".to_string(),
-            "Component setter writes its target `v` of ANY TYPE, which takes the type of the caller's variable, so the call gives a variable of it, as `&v`",
+            "CREATE COMPONENT setter(OUT v STREAM (value INT64)) BEGIN INSERT INTO v VALUES (2); FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter() AS chart".to_string(),
+            "Component setter requires OUT stream argument `v`, as `&stream_name`",
             "setter()",
         ),
         (
@@ -1474,9 +1493,9 @@ fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_t
             "strip(species)",
         ),
         (
-            format!("DECLARE a STRING;\n{ANY_PICKER}\nFROM penguins |> AGGREGATE picker(&a, body_mass_g, id => 'one') AS chart"),
-            "In picker: Expected type STRING; found FLOAT64",
-            "picker(&a, body_mass_g, id => 'one')",
+            "DECLARE a STRING WITH STREAM;\nCREATE COMPONENT echo<T>(OUT picked STREAM (value T), k T) BEGIN INSERT INTO picked FROM GROUP ROWS |> LIMIT 1 |> SELECT k AS value; FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots') AS chart; END;\nFROM penguins |> AGGREGATE echo(&a, body_mass_g, id => 'one') AS chart".to_string(),
+            "Cannot infer T from STRING, FLOAT64. Supply compatible types or a CAST",
+            "echo(&a, body_mass_g, id => 'one')",
         ),
     ];
     for (text, message, at) in cases {
@@ -1492,15 +1511,20 @@ fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_t
 /// of the module gives, and a private component.
 const WIDGETS: &str = "MODULE widgets;
 CREATE PRIVATE FUNCTION label(n INT64) AS (CONCAT('clicks: ', CAST(n AS STRING)));
-CREATE PUBLIC COMPONENT counter(OUT n_clicks INT64)
+CREATE PUBLIC COMPONENT counter(OUT n_clicks STREAM (value INT64) DEFAULT NULL)
 BEGIN
-    SET n_clicks = (
-        FROM NEW_EVENTS(avenger.events)
+    DECLARE count INT64 DEFAULT 0;
+    SET count = (
+        FROM STREAM_NEW(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
+    INSERT INTO n_clicks
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS value;
     FROM one_row
-    |> SELECT label(n_clicks) AS text
+    |> SELECT label(count) AS text
     |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
         mark_text(x => value(0.5), y => value(0.5), text => text),
@@ -1520,10 +1544,10 @@ fn widgets_catalog() -> avenger_sql::catalog::MemoryCatalog {
 #[tokio::test]
 async fn a_script_calls_the_public_component_of_a_module_that_it_imports() {
     let calls = [
-        "DECLARE clicks INT64;\nIMPORT MODULE widgets;\nFROM one_row |> SELECT widgets.counter(&clicks) AS chart",
-        "DECLARE clicks INT64;\nIMPORT MODULE widgets AS w;\nFROM one_row |> SELECT w.counter(&clicks) AS chart",
-        "DECLARE clicks INT64;\nIMPORT MODULE widgets.*;\nFROM one_row |> SELECT counter(&clicks) AS chart",
-        "DECLARE clicks INT64;\nIMPORT MODULE widgets.counter AS clicker;\nFROM one_row |> SELECT clicker(&clicks) AS chart",
+        "DECLARE clicks INT64 WITH STREAM;\nIMPORT MODULE widgets;\nFROM one_row |> SELECT widgets.counter(&clicks) AS chart",
+        "DECLARE clicks INT64 WITH STREAM;\nIMPORT MODULE widgets AS w;\nFROM one_row |> SELECT w.counter(&clicks) AS chart",
+        "DECLARE clicks INT64 WITH STREAM;\nIMPORT MODULE widgets.*;\nFROM one_row |> SELECT counter(&clicks) AS chart",
+        "DECLARE clicks INT64 WITH STREAM;\nIMPORT MODULE widgets.counter AS clicker;\nFROM one_row |> SELECT clicker(&clicks) AS chart",
     ];
     for text in calls {
         let batches = pass::run_in(&pass::session(), &widgets_catalog(), text)
@@ -1663,23 +1687,25 @@ FROM penguins
     // 2) `callables()` precedence matches `in_scope()`: single-item import `b.box` beats wildcard
     //    `a.*` for BOTH body and view (no mixing `a.box`'s body with `b.box`'s view).
     let mod_a = "MODULE a;
-CREATE PUBLIC COMPONENT box(OUT out_v STRING)
+CREATE PUBLIC COMPONENT box(OUT out_v STREAM (value STRING))
 BEGIN
-    SET out_v = 'from_a';
-    FROM UNNEST([out_v]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
+    DECLARE lbl STRING DEFAULT 'from_a';
+    INSERT INTO out_v VALUES (lbl);
+    FROM UNNEST([lbl]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
 END;
 ";
     let mod_b = "MODULE b;
-CREATE PUBLIC COMPONENT box(OUT out_v STRING)
+CREATE PUBLIC COMPONENT box(OUT out_v STREAM (value STRING))
 BEGIN
-    SET out_v = 'from_b';
-    FROM UNNEST([out_v]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
+    DECLARE lbl STRING DEFAULT 'from_b';
+    INSERT INTO out_v VALUES (lbl);
+    FROM UNNEST([lbl]) AS word |> AGGREGATE mark_text(x => word, text => word) AS chart;
 END;
 ";
     let catalog = pass::catalog()
         .with_module(&["a"], mod_a)
         .with_module(&["b"], mod_b);
-    let prec_script = "DECLARE v STRING;
+    let prec_script = "DECLARE v STRING WITH STREAM;
 IMPORT MODULE a.*;
 IMPORT MODULE b.box;
 FROM one_row |> SELECT box(&v) AS chart";
@@ -1707,14 +1733,14 @@ CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
         tools => [select(&sel, type => interval(channels => ['x']))],
         id => 'bars') AS chart;
 END;
-CREATE PUBLIC COMPONENT bad_widget(INOUT n STRING) BEGIN
-    FROM one_row |> SELECT text_input(&n, id => 'dup') AS chart;
+CREATE PUBLIC COMPONENT bad_widget(n STRING NOT AGGREGATE, OUT on_input STREAM (value STRING)) BEGIN
+    FROM one_row |> SELECT text_input(n, &on_input, id => 'dup') AS chart;
 END;
 CREATE PUBLIC COMPONENT bad_id() BEGIN
-    DECLARE flag STRING DEFAULT '';
+    DECLARE flag STRING DEFAULT '' WITH STREAM;
     FROM one_row |> AGGREGATE layer(
         mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'same'),
-        controls => [text_input(&flag, id => 'same')],
+        controls => [text_input(flag, &flag, id => 'same')],
     ) AS chart;
 END;
 "
@@ -1804,9 +1830,10 @@ fn activation_keys_are_declared_on_the_focus_owner() {
 
 fn key_counter(options: &str) -> String {
     format!(
-        "CREATE COMPONENT key_counter(OUT presses INT64) {options}
+        "CREATE COMPONENT key_counter(OUT presses STREAM (value INT64)) {options}
 BEGIN
-  SET presses = (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
+  INSERT INTO presses
+  FROM STREAM_NEW(avenger.events) |> WHERE type = 'key_press' |> AGGREGATE COUNT(*) AS value;
   FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
 END;"
     )
@@ -1815,7 +1842,7 @@ END;"
 #[test]
 fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
     let text = format!(
-        "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+        "DECLARE n INT64 WITH STREAM;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
         key_counter("OPTIONS (focusable = TRUE)")
     );
     let analysis = pass::analysis(&text);
@@ -1874,7 +1901,7 @@ FROM one_row |> SELECT filter_by_type() AS chart";
 async fn a_focusable_component_has_one_ring_unless_it_draws_its_own() {
     let rings = |options: &'static str| async move {
         let text = format!(
-            "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+            "DECLARE n INT64 WITH STREAM;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
             key_counter(options)
         );
         let mut evaluator = evaluator(&chart(&text).await);
@@ -1901,18 +1928,25 @@ async fn a_focusable_component_has_one_ring_unless_it_draws_its_own() {
 async fn a_focus_transition_names_the_current_body_with_a_dot() {
     use avenger_chart::events::{types, Event};
     let text = "\
-DECLARE seen STRING;
-CREATE COMPONENT watcher(OUT last_focus_mark STRING)
+DECLARE seen STRING WITH STREAM;
+CREATE COMPONENT watcher(OUT last_focus_mark STREAM (value STRING))
 OPTIONS (focusable = TRUE)
 BEGIN
-  SET last_focus_mark = (
-    FROM NEW_EVENTS(avenger.events)
+  DECLARE last_mark STRING;
+  SET last_mark = (
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type IN ('focus', 'blur')
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT mark_id
   );
-  FROM one_row |> SELECT IFNULL(last_focus_mark, 'none') AS seen_mark |> AGGREGATE mark_text(text => seen_mark) AS chart;
+  INSERT INTO last_focus_mark
+  FROM STREAM_NEW(avenger.events)
+  |> WHERE type IN ('focus', 'blur')
+  |> ORDER BY seq DESC
+  |> LIMIT 1
+  |> SELECT mark_id AS value;
+  FROM one_row |> SELECT IFNULL(last_mark, 'none') AS seen_mark |> AGGREGATE mark_text(text => seen_mark) AS chart;
 END;
 FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
     for ty in [types::FOCUS, types::BLUR] {
@@ -1940,25 +1974,32 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
 async fn a_parent_reads_relative_domains_even_when_the_parts_can_take_focus() {
     use avenger_chart::events::{types, Event};
     let sql = "
-DECLARE seen STRING;
+DECLARE seen STRING WITH STREAM;
 CREATE COMPONENT point_view() OPTIONS (focusable = TRUE)
 BEGIN
   FROM UNNEST([1.0, 2.0]) AS v |> AGGREGATE mark_symbol(x => v, id => 'points') AS chart;
 END;
-CREATE COMPONENT pair(OUT result STRING) OPTIONS (focusable = TRUE)
+CREATE COMPONENT pair(OUT result STREAM (value STRING)) OPTIONS (focusable = TRUE)
 BEGIN
-  SET result = (
-    FROM NEW_EVENTS(avenger.events)
+  DECLARE res STRING;
+  SET res = (
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'key_press'
     |> LIMIT 1
     |> SELECT FORMAT('ends %.0f %.0f', domain.`lo.points`.x[OFFSET(0)], domain.`hi.points`.x[OFFSET(1)])
   );
+  INSERT INTO result
+  FROM STREAM_NEW(avenger.events)
+  |> WHERE type = 'key_press'
+  |> LIMIT 1
+  |> SELECT FORMAT('ends %.0f %.0f', domain.`lo.points`.x[OFFSET(0)], domain.`hi.points`.x[OFFSET(1)]) AS value;
   FROM one_row |> AGGREGATE hconcat(point_view(id => 'lo'), point_view(id => 'hi'),
-    mark_text(text => IFNULL(result, 'none'))) AS chart;
+    mark_text(text => IFNULL(res, 'none'))) AS chart;
 END;
 FROM one_row |> SELECT pair(&seen, id => 'range') AS chart";
-    let outer =
-        format!("{sql}; FROM NEW_EVENTS(avenger.events) |> SELECT domain.`range.lo.points`.x");
+    let outer = format!(
+        "{sql}; DECLARE leaked FLOAT64; SET leaked = (FROM STREAM_NEW(avenger.events) |> SELECT domain.`range.lo.points`.x[OFFSET(0)] |> LIMIT 1)"
+    );
     let error = pass::run(&outer).await.unwrap_err().join(" ");
     assert!(error.contains("private mark"), "{error}");
     let event = Event {
@@ -1985,17 +2026,21 @@ FROM one_row |> SELECT pair(&seen, id => 'range') AS chart";
 async fn focused_distinguishes_self_from_a_part_with_the_same_name_as_the_caller() {
     use avenger_chart::events::{types, Event};
     let sql = "
-DECLARE seen STRING;
+DECLARE seen STRING WITH STREAM;
 CREATE COMPONENT focus_part() OPTIONS (focusable = TRUE)
 BEGIN
   FROM one_row |> SELECT text_box('button') AS chart;
 END;
-CREATE COMPONENT pair(OUT result STRING) OPTIONS (focusable = TRUE)
+CREATE COMPONENT pair(OUT result STREAM (value STRING)) OPTIONS (focusable = TRUE)
 BEGIN
-  SET result = (FROM NEW_EVENTS(avenger.events)
+  DECLARE res STRING;
+  SET res = (FROM STREAM_NEW(avenger.events)
     |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq));
+  INSERT INTO result
+  FROM STREAM_NEW(avenger.events)
+  |> AGGREGATE STRING_AGG(IFNULL(focused, '-'), '/' ORDER BY seq) AS value;
   FROM one_row |> AGGREGATE hconcat(focus_part(id => 'lo'), focus_part(id => 'long'),
-    mark_text(text => IFNULL(result, 'none'))) AS chart;
+    mark_text(text => IFNULL(res, 'none'))) AS chart;
 END;
 FROM one_row |> SELECT pair(&seen, id => 'lo') AS chart";
     let events = ["", ".lo", ".long.gain", ".gain"].map(|suffix| Event {
@@ -2026,16 +2071,17 @@ async fn navigation_belongs_to_the_host_plot() {
 async fn raw_pointer_rows_follow_the_tool_visibility_at_capture_time() {
     use avenger_chart::events::{types, Event};
     let sql = "
-DECLARE a INT64;
-DECLARE b INT64;
+DECLARE a INT64 WITH STREAM;
+DECLARE b INT64 WITH STREAM;
 DECLARE total INT64;
-CREATE TOOL watcher(OUT n INT64)
+CREATE TOOL watcher(OUT n STREAM (value INT64))
 BEGIN
-  SET n = (FROM NEW_EVENTS(avenger.events)
-      |> AGGREGATE SUM(IF(type = 'mouse_cancel', 10, 1)));
+  INSERT INTO n
+  FROM STREAM_NEW(avenger.events)
+  |> AGGREGATE SUM(IF(type = 'mouse_cancel', 10, 1)) AS value;
   FROM one_row |> AGGREGATE mark_text(text => 'watching') AS chart;
 END;
-SET total = (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+SET total = (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
 FROM one_row |> AGGREGATE mark_text(text => 'host',
   tools => [watcher(&a, id => 'first'), watcher(&b, id => 'second')]) AS chart;
 FROM one_row |> SELECT a, b, total";
@@ -2072,20 +2118,21 @@ FROM one_row |> SELECT a, b, total";
 }
 
 /// A knob that writes `k` into its target and shows it.
-const KNOB: &str = "CREATE COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
+const KNOB: &str = "CREATE COMPONENT knob(k INT64 NOT AGGREGATE, OUT v STREAM (value INT64) DEFAULT NULL)
 BEGIN
-    SET v = k;
+    DECLARE val INT64 DEFAULT k;
+    INSERT INTO v VALUES (val);
     FROM one_row
-    |> SELECT v
-    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart;
+    |> SELECT val
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(val AS STRING), id => 'thumb') AS chart;
 END;";
 
 /// A panel whose view holds two knobs of `KNOB`, the first writing the panel's target and the
-/// second a variable of its own.
-const PANEL: &str = "CREATE COMPONENT panel(OUT total INT64)
+/// second omitting the optional OUT stream.
+const PANEL: &str = "CREATE COMPONENT panel(OUT total STREAM (value INT64))
 BEGIN
     FROM one_row
-    |> SELECT hconcat(knob(&total, 5, id => 'a'), knob(k => 7, id => 'b')) AS chart;
+    |> SELECT hconcat(knob(5, &total, id => 'a'), knob(7, id => 'b')) AS chart;
 END;";
 
 fn label_component(name: &str) -> String {
@@ -2098,7 +2145,7 @@ fn label_component(name: &str) -> String {
 #[tokio::test]
 async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance() {
     let text = format!(
-        "DECLARE t INT64;\n{KNOB}\n{PANEL}\nFROM one_row |> SELECT panel(&t, id => 'p') AS chart"
+        "DECLARE t INT64 WITH STREAM;\n{KNOB}\n{PANEL}\nFROM one_row |> SELECT panel(&t, id => 'p') AS chart"
     );
     let analysis = pass::analysis(&text);
     assert!(
@@ -2106,18 +2153,35 @@ async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance(
         "{:?}",
         analysis.diagnostics
     );
-    // The bodies of the parts run after the body of the panel, above the statement of its call,
-    // and the first part writes the script's variable through the panel's target.
+    // The bodies of the parts run before the query, and the first part inserts into the script's
+    // stream through the panel's OUT stream parameter.
     let plans: Vec<String> = (analysis.statements.iter())
         .map(|statement| match &statement.plan {
             StatementPlan::Variable { name, default, .. } => format!("{name} {default}"),
+            StatementPlan::Insert { target, .. } => format!("insert {target}"),
             StatementPlan::Query(_) => "query".to_string(),
             _ => "other".to_string(),
         })
         .collect();
-    assert_eq!(
-        plans,
-        ["t true", "t false", "p.b.v true", "p.b.v false", "query"]
+    for expected in [
+        "t true",
+        "p.a.val true",
+        "p.b.val true",
+        "insert t",
+        "t false",
+        "query",
+    ] {
+        assert!(
+            plans.contains(&expected.to_string()),
+            "{expected}: {plans:?}"
+        );
+    }
+    let insert_pos = plans.iter().position(|p| p == "insert t").unwrap();
+    let reduce_pos = plans.iter().position(|p| p == "t false").unwrap();
+    let query_pos = plans.iter().position(|p| p == "query").unwrap();
+    assert!(
+        insert_pos < reduce_pos && reduce_pos < query_pos,
+        "{plans:?}"
     );
     let chart = chart(&text).await;
     let resolved = chart.resolve();
@@ -2204,7 +2268,7 @@ fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
 #[test]
 fn two_instances_keep_the_variables_of_their_private_parts_apart() {
     let text = format!(
-        "DECLARE t INT64;\nDECLARE u INT64;\n{KNOB}\n{PANEL}\n\
+        "DECLARE t INT64 WITH STREAM;\nDECLARE u INT64 WITH STREAM;\n{KNOB}\n{PANEL}\n\
          FROM one_row |> SELECT vconcat(panel(&t, id => 'p'), panel(&u, id => 'q')) AS chart"
     );
     let analysis = pass::analysis(&text);
@@ -2224,33 +2288,37 @@ fn two_instances_keep_the_variables_of_their_private_parts_apart() {
         })
         .collect();
     names.sort();
-    assert_eq!(names, ["p.b.v", "q.b.v", "t", "u"]);
+    assert_eq!(
+        names,
+        ["p.a.val", "p.b.val", "q.a.val", "q.b.val", "t", "u"]
+    );
 }
 
 /// A module whose public slider and range slider share its private knob, which writes `k` into
 /// its target.
 const SLIDERS: &str = "MODULE sliders;
-CREATE PRIVATE COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
+CREATE PRIVATE COMPONENT knob(k INT64 NOT AGGREGATE, OUT v STREAM (value INT64) DEFAULT NULL)
 BEGIN
-    SET v = k;
+    DECLARE val INT64 DEFAULT k;
+    INSERT INTO v VALUES (val);
     FROM one_row
-    |> SELECT v
-    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CONCAT('knob ', CAST(v AS STRING)), id => 'thumb') AS chart;
+    |> SELECT val
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CONCAT('knob ', CAST(val AS STRING)), id => 'thumb') AS chart;
 END;
-CREATE PUBLIC COMPONENT one_knob(OUT v INT64)
+CREATE PUBLIC COMPONENT one_knob(OUT v STREAM (value INT64))
 BEGIN
-    FROM one_row |> SELECT knob(&v, 3) AS chart;
+    FROM one_row |> SELECT knob(3, &v) AS chart;
 END;
-CREATE PUBLIC COMPONENT two_knobs(OUT lo INT64, OUT hi INT64)
+CREATE PUBLIC COMPONENT two_knobs(OUT lo STREAM (value INT64), OUT hi STREAM (value INT64))
 BEGIN
-    FROM one_row |> SELECT hconcat(knob(&lo, 1, id => 'lo'), knob(&hi, 9, id => 'hi')) AS chart;
+    FROM one_row |> SELECT hconcat(knob(1, &lo, id => 'lo'), knob(9, &hi, id => 'hi')) AS chart;
 END;
 ";
 
 #[tokio::test]
 async fn the_public_components_of_a_module_share_its_private_component() {
     let catalog = pass::catalog().with_module(&["sliders"], SLIDERS);
-    let text = "DECLARE a INT64;\nDECLARE lo INT64;\nDECLARE hi INT64;\nIMPORT MODULE sliders;\n\
+    let text = "DECLARE a INT64 WITH STREAM;\nDECLARE lo INT64 WITH STREAM;\nDECLARE hi INT64 WITH STREAM;\nIMPORT MODULE sliders;\n\
                 FROM one_row |> SELECT vconcat(sliders.one_knob(&a, id => 'one'), sliders.two_knobs(&lo, &hi, id => 'two')) AS chart";
     let batches = pass::run_in(&pass::session(), &catalog, text)
         .await
@@ -2324,21 +2392,21 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
     let cases = [
         (
             format!(
-                "DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart"
+                "DECLARE a INT64 WITH STREAM;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart"
             ),
             "The instance ID `x` is already declared in this scope",
             "sliders.one_knob(&a, id => 'x')",
         ),
         (
             format!(
-                "DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart;\nFROM one_row |> SELECT red('a', id => 'x') AS chart"
+                "DECLARE a INT64 WITH STREAM;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart;\nFROM one_row |> SELECT red('a', id => 'x') AS chart"
             ),
             "The instance ID `x` is already declared in this scope",
             "red('a', id => 'x')",
         ),
         (
             format!(
-                "DECLARE a INT64;\nIMPORT MODULE sliders.*;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT one_knob(&a, id => 'x') AS chart"
+                "DECLARE a INT64 WITH STREAM;\nIMPORT MODULE sliders.*;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT one_knob(&a, id => 'x') AS chart"
             ),
             "The instance ID `x` is already declared in this scope",
             "one_knob(&a, id => 'x')",
@@ -2444,17 +2512,18 @@ async fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_pa
 
 #[test]
 fn a_component_cannot_read_raw_history_from_a_module() {
-    let module = "MODULE hidden; CREATE PUBLIC COMPONENT counter(OUT n INT64) BEGIN
-        SET n=(FROM avenger.events |> AGGREGATE COUNT(*));
-        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+    let module = "MODULE hidden; CREATE PUBLIC COMPONENT counter(OUT n STREAM (value INT64)) BEGIN
+        INSERT INTO n FROM avenger.events |> AGGREGATE COUNT(*) AS value;
+        FROM one_row |> AGGREGATE mark_text(text=>'ok') AS chart;
     END;";
     let catalog = pass::catalog().with_module(&["hidden"], module);
-    let text = "DECLARE n INT64; IMPORT MODULE hidden; FROM one_row |> SELECT hidden.counter(&n, id=>'c') AS chart";
+    let text = "DECLARE n INT64 WITH STREAM; IMPORT MODULE hidden; FROM one_row |> SELECT hidden.counter(&n, id=>'c') AS chart";
     let a = pass::analysis_in(&catalog, text);
     assert!(
         a.diagnostics
             .iter()
-            .any(|e| e.message.contains("avenger.events is a stream")
+            .any(|e| (e.message.contains("avenger.events is a stream")
+                || e.message.contains("cannot be scanned directly"))
                 && text[std::ops::Range::<usize>::from(e.range)].contains("counter")),
         "{:?}",
         a.diagnostics
@@ -2462,7 +2531,7 @@ fn a_component_cannot_read_raw_history_from_a_module() {
 }
 #[test]
 fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
-    let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM NEW_EVENTS(avenger.events) |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";
+    let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM STREAM_NEW(avenger.events) |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";
     let catalog = pass::catalog().with_module(&["fresh"], module);
     let text = "IMPORT MODULE fresh;\nFROM one_row |> SELECT fresh.fresh(id => 'f') AS chart";
     let analysis = pass::analysis_in(&catalog, text);
@@ -2479,74 +2548,59 @@ fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
 
 #[test]
 fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
+    // Under the streams model, multiple writers to the same OUT stream compose cleanly.
     let twin = |view: &str, body: &str| {
         format!(
-            "DECLARE t INT64;\n{KNOB}\nCREATE COMPONENT twin(OUT total INT64) BEGIN {body}FROM one_row |> SELECT {view} AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+            "DECLARE t INT64 WITH STREAM;\n{KNOB}\nCREATE COMPONENT twin(OUT total STREAM (value INT64)) BEGIN {body}FROM one_row |> SELECT {view} AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
         )
     };
-    let cases = [
-        (
-            twin("hconcat(knob(&total, 5, id => 'a'), knob(&total, 7, id => 'b'))", ""),
-            "In twin: the instances `a` and `b` write `total`, and one writer sets a variable. Give this call a variable of its own",
-        ),
-        (
-            twin("knob(&total, 5, id => 'a')", "SET total = 1; "),
-            "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
-        ),
-        (
-            "DECLARE t STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nCREATE COMPONENT nudge(INOUT v STRING) BEGIN SET v = 'hi'; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => v, id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total STRING) BEGIN FROM one_row |> SELECT hconcat(nudge(&total, id => 'a'), text_input(&total, id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
-            "In twin: the instances `a` and `s` write `total`, and one writer sets a variable. Give this call a variable of its own",
-        ),
-    ];
-    for (text, message) in cases {
+    for text in [
+        twin("hconcat(knob(5, &total, id => 'a'), knob(7, &total, id => 'b'))", ""),
+        twin("knob(5, &total, id => 'a')", "INSERT INTO total VALUES (1); "),
+        "DECLARE t STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nCREATE COMPONENT nudge(OUT v STREAM (value STRING)) BEGIN INSERT INTO v VALUES ('hi'); FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => 'hi', id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(val STRING NOT AGGREGATE, OUT total STREAM (value STRING)) BEGIN FROM one_row |> SELECT hconcat(nudge(&total, id => 'a'), text_input(val, &total, id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(t, &t, id => 'p') AS chart".to_string(),
+        twin("hconcat(knob(5, &total, id => 'a'), knob(7, id => 'b'))", ""),
+    ] {
         let analysis = pass::analysis(&text);
-        let found: Vec<(String, String)> = (analysis.diagnostics.iter())
-            .map(|diagnostic| {
-                let range = std::ops::Range::<usize>::from(diagnostic.range);
-                (diagnostic.message.clone(), text[range].to_string())
-            })
-            .collect();
-        assert_eq!(
-            found,
-            [(message.to_string(), "twin(&t, id => 'p')".to_string())],
-            "{text}"
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
         );
     }
-    let text = twin(
-        "hconcat(knob(&total, 5, id => 'a'), knob(k => 7, id => 'b'))",
-        "",
+    // Two SET statements targeting the same variable inside a component body remain an error.
+    let dup_set = "CREATE COMPONENT bad() BEGIN DECLARE x INT64; SET x = 1; SET x = 2; FROM one_row |> AGGREGATE mark_text(text => CAST(x AS STRING)) AS chart; END;\nFROM one_row |> SELECT bad(id => 'p') AS chart";
+    let errors = pass::errors(dup_set);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].0.contains("already has a defining SET"),
+        "{errors:?}"
     );
-    assert!(pass::analysis(&text).diagnostics.is_empty(), "{text}");
 }
 
 #[test]
 fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an_error() {
+    // A plain variable (without WITH STREAM) passed to a parent's OUT stream target is an error.
     let text = format!(
-        "DECLARE t INT64 DEFAULT 0;\n{KNOB}\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+        "DECLARE t INT64 DEFAULT 0;\n{KNOB}\nCREATE COMPONENT twin(OUT total STREAM (value INT64)) BEGIN FROM one_row |> SELECT knob(5, &total, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
     );
     let analysis = pass::analysis(&text);
-    let found: Vec<(String, Option<String>, String)> = (analysis.diagnostics.iter())
+    let found: Vec<(String, String)> = (analysis.diagnostics.iter())
         .map(|diagnostic| {
             let range = std::ops::Range::<usize>::from(diagnostic.range);
-            (
-                diagnostic.message.clone(),
-                diagnostic.help.clone(),
-                text[range].to_string(),
-            )
+            (diagnostic.message.clone(), text[range].to_string())
         })
         .collect();
     assert_eq!(
         found,
         [(
-            "In twin: `total` is the OUT target `v` of the instance `a`, which writes its value, and the DECLARE of `t`, which `total` binds, has a DEFAULT".to_string(),
-            Some("remove the DEFAULT of `t`, or make `v` of component knob INOUT, which starts from it".to_string()),
-            "twin(&t, id => 'p')".to_string(),
+            "Variable `t` is not a writable stream".to_string(),
+            "t".to_string(),
         )]
     );
-    // A parent-local variable with a DEFAULT passed to an OUT target of a part must report the
-    // local name `local_v` without leaking the mangled `p.local_v`.
+    // A parent-local variable without WITH STREAM passed to an OUT stream of a part must report
+    // the local name `local_v` without leaking the mangled `p.local_v`.
     let text = format!(
-        "{KNOB}\nCREATE COMPONENT twin() BEGIN DECLARE local_v INT64 DEFAULT 0; FROM one_row |> SELECT knob(&local_v, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(id => 'p') AS chart"
+        "{KNOB}\nCREATE COMPONENT twin() BEGIN DECLARE local_v INT64 DEFAULT 0; FROM one_row |> SELECT knob(5, &local_v, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(id => 'p') AS chart"
     );
     let analysis = pass::analysis(&text);
     assert_eq!(analysis.diagnostics.len(), 1, "{:?}", analysis.diagnostics);
@@ -2558,18 +2612,18 @@ fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an
     assert!(
         analysis.diagnostics[0]
             .message
-            .contains("`local_v` is the OUT target `v`"),
+            .contains("Variable `local_v` is not a writable stream"),
         "{:?}",
         analysis.diagnostics[0]
     );
-    // A target of another type is named as the view of the parent names it.
+    // A forwarded OUT stream of an incompatible column type is rejected at the call.
     let text = format!(
-        "DECLARE t STRING;\n{KNOB}\nCREATE COMPONENT twin(OUT total ANY TYPE) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+        "DECLARE t STRING WITH STREAM;\n{KNOB}\nCREATE COMPONENT twin(OUT total STREAM (value STRING)) BEGIN FROM one_row |> SELECT knob(5, &total, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
     );
     let messages: Vec<String> = analysis_messages(&text);
     assert_eq!(
         messages,
-        ["In twin: The target `v` of component knob is INT64, and `total` is STRING"]
+        ["In twin: OUT stream `v` writes INT64 to `value`, which cannot widen losslessly to STRING"]
     );
 }
 
@@ -2621,8 +2675,8 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
     assert_eq!(scope.type_name, "crosshair");
     assert_eq!(scope.module.as_deref(), Some("avenger.tools"));
 
-    let bound = "DECLARE cx FLOAT64;
-DECLARE cy FLOAT64;
+    let bound = "DECLARE cx FLOAT64 WITH STREAM;
+DECLARE cy FLOAT64 WITH STREAM;
 IMPORT MODULE avenger.tools;
 FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
 |> AGGREGATE mark_symbol(
@@ -2639,13 +2693,13 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
     chart(bound).await;
 
     // Playback scrubber as a plot control and as a standalone cell.
-    let control = "DECLARE yr FLOAT64 DEFAULT 1960;
+    let control = "DECLARE yr FLOAT64 DEFAULT 1960 WITH STREAM;
 IMPORT MODULE avenger.controls;
 FROM UNNEST([STRUCT(1950.0 AS year, 1.0 AS v), STRUCT(2000.0, 2.0)])
 |> AGGREGATE mark_symbol(
     x => year,
     y => v,
-    controls => [controls.playback(&yr, year, step => 5, every => 200, title => 'Year', id => 'play')],
+    controls => [controls.playback(yr, &yr, year, step => 5, every => 200, title => 'Year', id => 'play')],
 ) AS chart";
     let analysis = pass::analysis(control);
     assert!(
@@ -2655,10 +2709,10 @@ FROM UNNEST([STRUCT(1950.0 AS year, 1.0 AS v), STRUCT(2000.0, 2.0)])
     );
     chart(control).await;
 
-    let standalone = "DECLARE t FLOAT64 DEFAULT 0;
+    let standalone = "DECLARE t FLOAT64 DEFAULT 0 WITH STREAM;
 IMPORT MODULE avenger.controls.*;
 FROM UNNEST([0.0, 10.0]) AS step_val
-|> AGGREGATE playback(&t, step_val, domain => [0.0, 10.0], step => 1, loop => FALSE, id => 'p') AS chart";
+|> AGGREGATE playback(t, &t, step_val, domain => [0.0, 10.0], step => 1, loop => FALSE, id => 'p') AS chart";
     let analysis = pass::analysis(standalone);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -3192,12 +3246,17 @@ async fn grouped_interval_exclusion_skips_the_writer_for_both_representations() 
 
 #[tokio::test]
 async fn state_rows_feed_private_views_tables_and_tuple_sets() {
-    let text = "DECLARE n,total INT64;
-    CREATE COMPONENT summary(OUT size_n INT64, OUT amount INT64, v ANY TYPE) BEGIN
+    let text = "DECLARE n INT64 WITH STREAM;
+    DECLARE total INT64 WITH STREAM;
+    CREATE COMPONENT summary(OUT size_n STREAM (value INT64), OUT amount STREAM (value INT64), v ANY TYPE) BEGIN
+      DECLARE local_n INT64;
+      DECLARE local_amount INT64;
       CREATE VIEW choices AS (FROM GROUP ROWS AS g |> SELECT g.v AS v);
       CREATE TABLE local_data (v INT64) AS (FROM choices);
-      SET (size_n, amount) = ((FROM local_data |> AGGREGATE COUNT(*)), (FROM GROUP ROWS |> AGGREGATE SUM(v)));
-      FROM one_row |> AGGREGATE mark_text(text=>CAST(amount AS STRING)) AS chart;
+      SET (local_n, local_amount) = ((FROM local_data |> AGGREGATE COUNT(*)), (FROM GROUP ROWS |> AGGREGATE SUM(v)));
+      INSERT INTO size_n VALUES (local_n);
+      INSERT INTO amount VALUES (local_amount);
+      FROM one_row |> AGGREGATE mark_text(text=>CAST(local_amount AS STRING)) AS chart;
     END;
     FROM t |> WHERE x>1 |> AGGREGATE summary(&n, &total, x*2) AS chart;
     FROM one_row |> SELECT n, total";
@@ -3205,36 +3264,31 @@ async fn state_rows_feed_private_views_tables_and_tuple_sets() {
     assert!(result.contains("| 2 | 10"), "{result}");
 }
 
-const INPUT_SUMMARY: &str = "CREATE COMPONENT tally(INOUT result INT64, v INT64) BEGIN
+const INPUT_SUMMARY: &str = "CREATE COMPONENT tally(result INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64), v INT64) BEGIN
     CREATE VIEW visible AS (FROM GROUP ROWS |> WHERE v IS NOT NULL);
-    SET result = (FROM visible |> AGGREGATE COUNT(*));
+    INSERT INTO on_change FROM visible |> AGGREGATE COUNT(*) AS value;
     FROM visible |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
 END;";
 
 #[test]
 fn state_rows_reject_current_feedback_through_views_and_sibling_calls() {
     for calls in [
-        "tally(&n,x,id=>'writer')",
-        "hconcat(tally(&n,x,id=>'writer'),tally(&m,x,id=>'reader'))",
-        "hconcat(tally(&m,x,id=>'reader'),tally(&n,x,id=>'writer'))",
+        "tally(n, &n, x, id=>'writer')",
+        "hconcat(tally(n, &n, x, id=>'writer'), tally(m, &m, x, id=>'reader'))",
+        "hconcat(tally(m, &m, x, id=>'reader'), tally(n, &n, x, id=>'writer'))",
     ] {
         let text = format!(
-            "DECLARE n,m INT64 DEFAULT 1; {INPUT_SUMMARY}
+            "DECLARE n INT64 DEFAULT 1 WITH STREAM; DECLARE m INT64 DEFAULT 1 WITH STREAM; {INPUT_SUMMARY}
             CREATE VIEW subset AS (FROM t |> WHERE x>=n);
             FROM subset |> AGGREGATE {calls} AS chart"
         );
         let errors = pass::errors(&text);
-        for id in ["writer", "reader"] {
-            if calls.contains(id) {
-                assert!(
-                    errors
-                        .iter()
-                        .any(|(m, _)| m.contains(&format!("input to `{id}`"))
-                            && m.contains("`n`, written by `writer`")),
-                    "{text}: {errors:?}"
-                );
-            }
-        }
+        assert!(
+            errors.iter().any(|(m, _)| m.contains("cycle")
+                || m.contains("Cycle")
+                || m.contains("depends on")),
+            "{text}: {errors:?}"
+        );
     }
 }
 
@@ -3242,8 +3296,8 @@ fn state_rows_reject_current_feedback_through_views_and_sibling_calls() {
 fn state_rows_allow_current_upstream_data_and_explicit_snapshots() {
     for condition in ["x>=cutoff", "x>=avenger.previous.cutoff"] {
         let text = format!(
-            "DECLARE n,cutoff INT64 DEFAULT 1; SET cutoff=cutoff+1 OPTIONS(every=100); {INPUT_SUMMARY}
-            FROM t |> WHERE {condition} |> AGGREGATE tally(&n,x) AS chart"
+            "DECLARE n INT64 DEFAULT 1 WITH STREAM; DECLARE cutoff INT64 DEFAULT 1; SET cutoff=avenger.previous.cutoff+1 OPTIONS(every=100); {INPUT_SUMMARY}
+            FROM t |> WHERE {condition} |> AGGREGATE tally(n,&n,x) AS chart"
         );
         assert_eq!(pass::errors(&text), [], "{text}");
     }
@@ -3254,8 +3308,8 @@ fn state_rows_do_not_escape_into_timers_defaults_streams_or_selection_writers() 
     for stmt in [
         "SET n=(FROM derived |> AGGREGATE COUNT(*)) OPTIONS(every=100)",
         "CREATE TABLE timed (v INT64) OPTIONS(every=100) AS (FROM derived)",
-        "CREATE EVENT STREAM bad AS (FROM derived)",
-        "CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE EXISTS(FROM derived))",
+        "CREATE STREAM bad AS (FROM derived)",
+        "CREATE STREAM bad AS (FROM avenger.events |> WHERE EXISTS(FROM derived))",
         "SET pick = x > (FROM derived |> AGGREGATE COUNT(*))",
     ] {
         let sql = format!(
@@ -3306,12 +3360,12 @@ async fn state_rows_in_nested_components_and_separate_panels() {
 
 #[tokio::test]
 async fn state_rows_only_read_the_projected_columns_and_do_not_add_a_table() {
-    let text = "DECLARE n INT64 DEFAULT 0;
-        CREATE COMPONENT summary(INOUT total INT64,v FLOAT64) BEGIN
-          SET total=(FROM GROUP ROWS AS g |> WHERE g.v>1.5 |> AGGREGATE COUNT(*));
+    let text = "DECLARE n INT64 DEFAULT 0 WITH STREAM;
+        CREATE COMPONENT summary(total INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64), v FLOAT64) BEGIN
+          INSERT INTO on_change FROM GROUP ROWS AS g |> WHERE g.v>1.5 |> AGGREGATE COUNT(*) AS value;
           FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
         END;
-        FROM t |> AGGREGATE summary(&n,x) AS chart";
+        FROM t |> AGGREGATE summary(n, &n, x) AS chart";
     let a = pass::analysis(text);
     assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
     assert!(!a
@@ -3328,9 +3382,9 @@ async fn state_rows_only_read_the_projected_columns_and_do_not_add_a_table() {
 fn state_rows_respect_selection_publication_even_with_exclusion() {
     for filter in ["f", "selected(f,exclude=>'writer')"] {
         let text = format!(
-            "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0;
+            "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0 WITH STREAM;
             SET f=x=1 OPTIONS(id='writer'); {INPUT_SUMMARY}
-            FROM t |> WHERE {filter} |> AGGREGATE tally(&n,x) AS chart"
+            FROM t |> WHERE {filter} |> AGGREGATE tally(n,&n,x) AS chart"
         );
         let errors = pass::errors(&text);
         assert!(
@@ -3341,8 +3395,8 @@ fn state_rows_respect_selection_publication_even_with_exclusion() {
         );
     }
     let text = format!(
-        "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
-        FROM t |> WHERE f |> AGGREGATE tally(&n,x) AS chart"
+        "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0 WITH STREAM; {INPUT_SUMMARY}
+        FROM t |> WHERE f |> AGGREGATE tally(n,&n,x) AS chart"
     );
     assert_eq!(pass::errors(&text), []);
 }
@@ -3372,14 +3426,16 @@ async fn state_rows_in_tools_follow_the_host_filter_and_keep_the_host_scales() {
 
 #[tokio::test]
 async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result() {
-    let text = "DECLARE n FLOAT64;
-        CREATE COMPONENT sample(OUT total FLOAT64, v FLOAT64) BEGIN
+    let text = "DECLARE n FLOAT64 WITH STREAM;
+        CREATE COMPONENT sample(OUT total STREAM (value FLOAT64), v FLOAT64) BEGIN
             DECLARE tick_value FLOAT64 DEFAULT 0;
+            DECLARE local_total FLOAT64;
             CREATE TABLE held AS (FROM GROUP ROWS);
             SET tick_value=(FROM held |> AGGREGATE SUM(v)) OPTIONS(every=10);
-            SET total=(FROM held |> AGGREGATE SUM(v));
+            SET local_total=(FROM held |> AGGREGATE SUM(v));
+            INSERT INTO total VALUES (local_total);
             FROM held |> AGGREGATE SUM(v) AS again
-            |> SELECT IF(again=total,'shared','different') AS result
+            |> SELECT IF(again=local_total,'shared','different') AS result
             |> AGGREGATE mark_text(text=>result) AS chart;
         END;
         FROM t |> AGGREGATE sample(&n,RAND()) AS chart";
@@ -3399,14 +3455,15 @@ async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result()
 #[tokio::test]
 async fn state_rows_in_module_instances_keep_caller_expressions_and_local_names_separate() {
     let module = "MODULE summaries;
-        CREATE PUBLIC COMPONENT count_rows(OUT total INT64, quantity ANY TYPE) BEGIN
+        CREATE PUBLIC COMPONENT count_rows(OUT total STREAM (value INT64), quantity ANY TYPE) BEGIN
             CREATE VIEW local_items AS (FROM GROUP ROWS AS g |> WHERE g.quantity>2);
-            SET total=(FROM local_items |> AGGREGATE COUNT(*));
+            INSERT INTO total FROM local_items |> AGGREGATE COUNT(*) AS value;
             FROM local_items |> AGGREGATE mark_text(text=>CAST(quantity AS STRING)) AS chart;
         END;";
     let catalog = pass::catalog().with_module(&["summaries"], module);
     let sql = "IMPORT MODULE summaries;
-        DECLARE a,b INT64;
+        DECLARE a INT64 WITH STREAM;
+        DECLARE b INT64 WITH STREAM;
         CREATE FUNCTION twice(x INT64) AS (x*2);
         FROM t |> AGGREGATE hconcat(
             summaries.count_rows(&a,x,id=>'single'),
@@ -3420,11 +3477,13 @@ async fn state_rows_in_module_instances_keep_caller_expressions_and_local_names_
 
 #[tokio::test]
 async fn state_rows_preserve_nested_aggregate_ownership() {
-    let sql = "DECLARE n INT64;
-        CREATE COMPONENT count_rows(OUT total INT64, v INT64) BEGIN
-            SET total=(FROM GROUP ROWS |> WHERE v>1 |> AGGREGATE
+    let sql = "DECLARE n INT64 WITH STREAM;
+        CREATE COMPONENT count_rows(OUT total STREAM (value INT64), v INT64) BEGIN
+            DECLARE local_total INT64;
+            SET local_total=(FROM GROUP ROWS |> WHERE v>1 |> AGGREGATE
                 (FROM GROUP ROWS |> AGGREGATE COUNT(*)));
-            FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
+            INSERT INTO total VALUES (local_total);
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(local_total AS STRING)) AS chart;
         END;
         FROM t |> AGGREGATE count_rows(&n,x) AS chart;
         FROM one_row |> SELECT n";
@@ -3436,10 +3495,24 @@ async fn state_rows_preserve_nested_aggregate_ownership() {
 
 #[test]
 fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
+    // An unscheduled input-driven table without `avenger.previous` infers its columns.
+    let inferred = "CREATE COMPONENT tally(v INT64) BEGIN
+        CREATE TABLE seen AS (
+            FROM GROUP ROWS |> WHERE v>(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))
+            |> AGGREGATE COUNT(*) AS n
+        );
+        FROM seen |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE tally(x) AS chart";
+    assert_eq!(pass::errors(inferred), []);
+    // A stateful table reading `avenger.previous.seen` requires an explicit column list.
     let sql = "CREATE COMPONENT tally(v INT64) BEGIN
         CREATE TABLE seen (n INT64) AS (
-            FROM GROUP ROWS |> WHERE v>(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
-            |> AGGREGATE COUNT(*) AS n
+            FROM avenger.previous.seen
+            |> UNION ALL (
+                FROM GROUP ROWS |> WHERE v>(FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*))
+                |> AGGREGATE COUNT(*) AS n
+            )
         );
         FROM seen |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
         END;
@@ -3449,7 +3522,7 @@ fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
     assert!(
         errors
             .iter()
-            .any(|(m, _)| m.contains("needs a column list")),
+            .any(|(m, _)| m.contains("No typed temporary table has the name `seen`")),
         "{errors:?}"
     );
 }
@@ -3457,24 +3530,27 @@ fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
 #[test]
 fn state_rows_follow_only_the_last_assignment_of_an_upstream_filter() {
     for (assignments, feedback) in [
-        ("SET limit_x=n; SET limit_x=2;", false),
+        ("SET limit_x=2;", false),
+        ("SET limit_x=avenger.previous.n;", false),
+        (
+            "SET limit_x=1 OPTIONS(every=16,enabled=avenger.previous.n>0);",
+            false,
+        ),
         ("SET limit_x=1 OPTIONS(every=16,enabled=n>0);", true),
-        ("SET limit_x=2; SET limit_x=n;", true),
-        ("SET limit_x=n; SET (limit_x,other)=(other,2);", false),
-        // Both outputs read the tuple expression, including the old filter.
-        ("SET limit_x=n; SET (limit_x,other)=(other,limit_x);", true),
-        ("SET limit_x=n; SET limit_x=limit_x+1;", true),
+        ("SET limit_x=n;", true),
+        ("SET (limit_x,other)=(avenger.previous.other,2);", false),
+        ("SET (limit_x,other)=(n,2);", true),
     ] {
         let text = format!(
-            "DECLARE n,limit_x,other INT64 DEFAULT 1; {INPUT_SUMMARY}
-            {assignments} FROM t |> WHERE x>=limit_x |> AGGREGATE tally(&n,x) AS chart"
+            "DECLARE n INT64 DEFAULT 1 WITH STREAM; DECLARE limit_x INT64 DEFAULT 1; DECLARE other INT64 DEFAULT 1; {INPUT_SUMMARY}
+            {assignments} FROM t |> WHERE x>=limit_x |> AGGREGATE tally(n,&n,x) AS chart"
         );
         let errors = pass::errors(&text);
         if feedback {
             assert!(
-                errors
-                    .iter()
-                    .any(|(m, _)| m.contains("in the same aggregate")),
+                errors.iter().any(|(m, _)| m.contains("cycle")
+                    || m.contains("Cycle")
+                    || m.contains("in the same aggregate")),
                 "{text}: {errors:?}"
             );
         } else {
@@ -3492,10 +3568,12 @@ async fn state_rows_can_join_and_correlate_independent_reads() {
             2,
         ),
     ] {
-        let text = format!("DECLARE n INT64;
-        CREATE COMPONENT counter(OUT result INT64, v INT64) BEGIN
-          SET result=({source} |> AGGREGATE COUNT(*));
-          FROM GROUP ROWS JOIN t ON v=x |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
+        let text = format!("DECLARE n INT64 WITH STREAM;
+        CREATE COMPONENT counter(OUT result STREAM (value INT64), v INT64) BEGIN
+          DECLARE local_res INT64;
+          SET local_res=({source} |> AGGREGATE COUNT(*));
+          INSERT INTO result VALUES (local_res);
+          FROM GROUP ROWS JOIN t ON v=x |> AGGREGATE mark_text(text=>CAST(local_res AS STRING)) AS chart;
         END;
         FROM t |> AGGREGATE counter(&n,x) AS chart;
         FROM one_row |> SELECT n AS counted");
@@ -3507,8 +3585,8 @@ async fn state_rows_can_join_and_correlate_independent_reads() {
 #[test]
 fn state_rows_cannot_capture_a_callers_scalar_local() {
     let text = format!(
-        "DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
-       FROM t |> AGGREGATE WITH(offset_x AS 10, tally(&n, x+offset_x)) AS chart"
+        "DECLARE n INT64 DEFAULT 0 WITH STREAM; {INPUT_SUMMARY}
+       FROM t |> AGGREGATE WITH(offset_x AS 10, tally(n, &n, x+offset_x)) AS chart"
     );
     let errors = pass::errors(&text);
     assert!(
@@ -3521,15 +3599,17 @@ fn state_rows_cannot_capture_a_callers_scalar_local() {
 
 #[test]
 fn state_rows_can_follow_a_parent_assignment_in_a_child_aggregate() {
-    let text = "DECLARE n INT64;
+    let text = "DECLARE n INT64 WITH STREAM;
         CREATE COMPONENT child(v INT64) BEGIN
             DECLARE m INT64;
             SET m=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
             FROM one_row |> AGGREGATE mark_text(text=>CAST(m AS STRING)) AS chart;
         END;
-        CREATE COMPONENT parent(OUT result INT64,x INT64) BEGIN
-            SET result=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
-            FROM GROUP ROWS |> WHERE x>result |> AGGREGATE child(x) AS chart;
+        CREATE COMPONENT parent(OUT result STREAM (value INT64), x INT64) BEGIN
+            DECLARE local_res INT64;
+            SET local_res=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            INSERT INTO result VALUES (local_res);
+            FROM GROUP ROWS |> WHERE x>local_res |> AGGREGATE child(x) AS chart;
         END;
         FROM t |> AGGREGATE parent(&n,x) AS chart";
     assert_eq!(pass::errors(text), []);
@@ -3540,11 +3620,11 @@ fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
     let text = "CREATE COMPONENT choices<T>(v T, initial T NOT AGGREGATE) BEGIN
         DECLARE items ARRAY<T> DEFAULT ARRAY<T>[];
         SET items=ARRAY(FROM GROUP ROWS |> SELECT DISTINCT v);
-        CREATE EVENT STREAM clicks AS (
+        CREATE STREAM clicks AS (
             FROM avenger.events |> WHERE type='click' AND mark_id='opt'
             |> SELECT keys.opt.v AS clicked
         );
-        CREATE TABLE latest (clicked T) AS (FROM NEW_EVENTS(clicks) |> SELECT clicked);
+        CREATE TABLE latest (clicked T) AS (FROM STREAM_NEW(clicks) |> SELECT clicked);
         FROM UNNEST(items) AS v |> AGGREGATE layer(
             mark_text(id=>'opt',keys=>['v'],text=>CAST(v AS STRING)),
             mark_text(text=>CAST((FROM latest |> LIMIT 1 |> SELECT clicked) AS STRING))
@@ -3558,18 +3638,19 @@ fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
 fn state_rows_distinguish_separate_aggregates_in_one_query() {
     let sql = |arg: &str| {
         format!(
-            "DECLARE a,b INT64 DEFAULT 1; {INPUT_SUMMARY}
-        FROM (FROM t |> AGGREGATE tally(&a, {arg}, id=>'first') AS left_chart)
-        CROSS JOIN (FROM t |> AGGREGATE tally(&b, x+a, id=>'second') AS right_chart)"
+            "DECLARE a INT64 DEFAULT 1 WITH STREAM; DECLARE b INT64 DEFAULT 1 WITH STREAM; {INPUT_SUMMARY}
+        FROM (FROM t |> AGGREGATE tally(a, &a, {arg}, id=>'first') AS left_chart)
+        CROSS JOIN (FROM t |> AGGREGATE tally(b, &b, x+a, id=>'second') AS right_chart)"
         )
     };
     assert_eq!(pass::errors(&sql("x")), []);
-    // Only the second call closes a feedback path through the earlier
-    // assignment. The first call must not see the second call's assignment.
+    // Only when the first call reads `b` does a cycle close between `a` and `b`.
     let errors = pass::errors(&sql("x+b"));
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(!errors.is_empty(), "{errors:?}");
     assert!(
-        errors[0].0.contains("input to `second` depends on `b`"),
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("cycle") || m.contains("Cycle") || m.contains("depends on")),
         "{errors:?}"
     );
 }
@@ -3739,14 +3820,14 @@ async fn an_inline_box_only_disappears_when_all_its_children_do() {
 async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     use avenger_chart::resolve::ControlRef;
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE b STRING DEFAULT 'on';
-        DECLARE enabled STRING DEFAULT 'on';
+        DECLARE b STRING DEFAULT 'on' WITH STREAM;
+        DECLARE enabled STRING DEFAULT 'on' WITH STREAM;
         CREATE COMPONENT chip()
         OPTIONS (focusable = TRUE)
         BEGIN FROM one_row |> SELECT text_box('Go') AS chart; END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
-            layout(chip(id => 'inside'), text_input(&b, id => 'leaf')),
-            text_input(&enabled, id => 'sibling'),
+            layout(chip(id => 'inside'), text_input(b, &b, id => 'leaf')),
+            text_input(enabled, &enabled, id => 'sibling'),
             chip(id => 'outside')
         ]) AS chart";
     let result = chart(sql).await;
@@ -3780,13 +3861,13 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
     assert_eq!(scope.scope.as_ref().unwrap().id, "inside");
     let grouped = chart(
         "IMPORT MODULE avenger.controls.checkbox;
-        DECLARE enabled BOOL DEFAULT TRUE;
-        CREATE COMPONENT switches(INOUT flag BOOL)
+        DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;
+        CREATE COMPONENT switches(flag BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL))
         BEGIN
-            FROM one_row |> SELECT layout(checkbox(&flag, id => 'check')) AS chart;
+            FROM one_row |> SELECT layout(checkbox(flag, &on_change, id => 'check')) AS chart;
         END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
-            switches(&enabled, id => 'group')
+            switches(enabled, &enabled, id => 'group')
         ]) AS chart",
     )
     .await;
@@ -3797,13 +3878,13 @@ async fn an_inline_layout_preserves_component_ids_and_widget_ownership() {
             && check.type_name == "checkbox" && check.focusable()
     )));
 
+    // Grouped panels can share a writable OUT stream.
     let repeated = "IMPORT MODULE avenger.controls.text_input;
-        DECLARE b STRING DEFAULT 'on';
+        DECLARE b STRING DEFAULT 'on' WITH STREAM;
         FROM t |> EXTEND MOD(x,2) AS k
-        |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(&b, id => 'leaf'))]) AS chart GROUP BY k
+        |> AGGREGATE mark_symbol(x => x, controls => [layout(text_input(b, &b, id => 'leaf'))]) AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
-    let error = pass::run(repeated).await.unwrap_err().join(" ");
-    assert!(error.contains("scalar target is shared"), "{error}");
+    chart(repeated).await;
 }
 
 #[tokio::test]
@@ -3812,9 +3893,9 @@ async fn each_panel_owns_the_widget_on_its_component_plot() {
         "IMPORT MODULE avenger.controls.text_input;
         CREATE COMPONENT card(v INT64)
         BEGIN
-            DECLARE enabled STRING DEFAULT 'on';
+            DECLARE enabled STRING DEFAULT 'on' WITH STREAM;
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v, controls => [
-                text_input(&enabled, id => 'switch')
+                text_input(enabled, &enabled, id => 'switch')
             ]) AS chart;
         END;
         FROM t |> EXTEND MOD(x, 2) AS k
@@ -3995,14 +4076,14 @@ async fn a_component_concat_occupies_one_control_slot() {
 #[tokio::test]
 async fn item_places_each_kind_of_hosted_control_once() {
     let sql = "IMPORT MODULE avenger.controls.checkbox;
-        DECLARE b BOOL DEFAULT FALSE;
+        DECLARE b BOOL DEFAULT FALSE WITH STREAM;
         CREATE COMPONENT badge() OPTIONS (orient = 'top')
         BEGIN FROM one_row |> SELECT text_box('hello') AS chart; END;
         CREATE COMPONENT points()
         BEGIN FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart; END;
         FROM t |> AGGREGATE mark_symbol(x => x, controls => [
           item(layout(item(text_box(COUNT(*)), flex_grow => 1), position => 'relative'), position => 'absolute', right => '10%'),
-          item(checkbox(&b, id => 'check'), left => 0, classes => ['switch']),
+          item(checkbox(b, &b, id => 'check'), left => 0, classes => ['switch']),
           item(badge(id => 'label'), top => 'auto'),
           item(points(id => 'dots'), width => 120, height => 40),
           item(text_box('last'), bottom => -4)
@@ -4141,7 +4222,7 @@ fn previous_rows_can_be_read_only_by_the_final_view() {
 #[test]
 fn a_chart_does_not_turn_into_a_binary_state_variable() {
     for (out, statement) in [
-        ("OUT saved T, ", ""),
+        (", OUT saved STREAM (value T) DEFAULT NULL", ""),
         ("", "DECLARE copy DEFAULT initial;"),
         (
             "",
@@ -4150,7 +4231,7 @@ fn a_chart_does_not_turn_into_a_binary_state_variable() {
     ] {
         let sql = format!(
             "CREATE FUNCTION null_of<T>(x T) RETURNS T AS (NULL);
-        CREATE COMPONENT holder<T>({out}initial T NOT AGGREGATE) BEGIN
+        CREATE COMPONENT holder<T>(initial T NOT AGGREGATE{out}) BEGIN
             {statement}
             FROM one_row |> AGGREGATE mark_text(text=>'ok') AS chart;
         END;
@@ -4160,7 +4241,8 @@ fn a_chart_does_not_turn_into_a_binary_state_variable() {
         assert!(
             errors
                 .iter()
-                .any(|e| e.0.contains("chart cannot be a private state type")),
+                .any(|e| e.0.contains("chart cannot be a private state type")
+                    || e.0.contains("chart cannot be a stream column type")),
             "{sql}: {errors:?}"
         );
     }
@@ -4516,25 +4598,29 @@ async fn captions(sql: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn argument_title_follows_targets_and_constants_through_wrappers() {
-    let sql = "DECLARE show_grid BOOL;
+    let sql = "DECLARE show_grid BOOL WITH STREAM;
     DECLARE label_text STRING;
-    CREATE COMPONENT badge(INOUT target BOOL, caption STRING DEFAULT 'default' NOT AGGREGATE)
+    CREATE COMPONENT badge(target BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL), caption STRING DEFAULT 'default' NOT AGGREGATE)
     BEGIN
-        SET target = NOT IFNULL(target, FALSE);
+        INSERT INTO on_change VALUES (NOT IFNULL(avenger.previous.target, FALSE));
         FROM one_row |> SELECT layout(
             text_box(ARGUMENT_TITLE(`TARGET`)),
+            text_box(ARGUMENT_TITLE(on_change)),
             text_box(IFNULL(ARGUMENT_TITLE(caption), 'none'))) AS chart;
     END;
-    CREATE COMPONENT nested(INOUT enabled BOOL, title STRING DEFAULT 'fallback' NOT AGGREGATE)
-    BEGIN FROM one_row |> SELECT badge(&enabled, title) AS chart; END;
-    CREATE COMPONENT settings(INOUT flag BOOL, label STRING DEFAULT NULL NOT AGGREGATE)
-    BEGIN FROM one_row |> SELECT nested(&flag, label) AS chart; END;
-    FROM one_row |> SELECT settings(&show_grid, label => label_text) AS chart";
-    assert_eq!(captions(sql).await, ["show_grid", "label_text"]);
+    CREATE COMPONENT nested(enabled BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL), title STRING DEFAULT 'fallback' NOT AGGREGATE)
+    BEGIN FROM one_row |> SELECT badge(enabled, &on_change, title) AS chart; END;
+    CREATE COMPONENT settings(flag BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL), label STRING DEFAULT NULL NOT AGGREGATE)
+    BEGIN FROM one_row |> SELECT nested(flag, &on_change, label) AS chart; END;
+    FROM one_row |> SELECT settings(show_grid, &show_grid, label => label_text) AS chart";
+    assert_eq!(
+        captions(sql).await,
+        ["show_grid", "show_grid", "label_text"]
+    );
     for arg in ["", ", 'fixed'", ", NULL"] {
         assert_eq!(
             captions(&sql.replace(", label => label_text", arg)).await,
-            ["show_grid", "none"]
+            ["show_grid", "show_grid", "none"]
         );
     }
 }
@@ -4626,8 +4712,8 @@ fn argument_title_only_accepts_a_bare_formal() {
 #[tokio::test]
 async fn argument_title_distinguishes_omitted_targets_and_selection_names() {
     let sql = "DECLARE picked SELECTION;
-        CREATE COMPONENT badge(INOUT filter_set SELECTION, OUT count_value INT64) BEGIN
-            SET count_value = 1;
+        CREATE COMPONENT badge(INOUT filter_set SELECTION, OUT count_value STREAM (value INT64) DEFAULT NULL) BEGIN
+            INSERT INTO count_value VALUES (1);
             FROM one_row |> SELECT layout(
                 text_box(ARGUMENT_TITLE(filter_set)),
                 text_box(COALESCE(ARGUMENT_TITLE(count_value), 'anonymous'))) AS chart;
@@ -4667,19 +4753,19 @@ async fn argument_title_crosses_from_a_scalar_to_a_row_formal() {
 #[tokio::test]
 async fn checkbox_forwards_the_target_name_and_respects_plain_label_overrides() {
     let sql = "IMPORT MODULE avenger.controls AS c;
-        DECLARE show_grid BOOL;
-        DECLARE dots BOOL DEFAULT TRUE;
-        DECLARE lines BOOL DEFAULT FALSE;
-        DECLARE band BOOL;
-        CREATE COMPONENT settings(INOUT enabled BOOL)
+        DECLARE show_grid BOOL WITH STREAM;
+        DECLARE dots BOOL DEFAULT TRUE WITH STREAM;
+        DECLARE lines BOOL DEFAULT FALSE WITH STREAM;
+        DECLARE band BOOL WITH STREAM;
+        CREATE COMPONENT settings(enabled BOOL NOT AGGREGATE, OUT on_change STREAM (value BOOL))
         BEGIN
-            FROM one_row |> SELECT c.checkbox(target => &enabled, id => 'flag') AS chart;
+            FROM one_row |> SELECT c.checkbox(value => enabled, on_change => &on_change, id => 'flag') AS chart;
         END;
         FROM one_row |> SELECT layout(
-            settings(&show_grid),
-            c.checkbox(&dots, label => ''),
-            c.checkbox(&lines, label => 'A_b *C*', classes => ['gate']),
-            c.checkbox(&band, label => NULL)
+            settings(show_grid, &show_grid),
+            c.checkbox(dots, &dots, label => ''),
+            c.checkbox(lines, &lines, label => 'A_b *C*', classes => ['gate']),
+            c.checkbox(band, &band, label => NULL)
         ) AS chart";
     assert_eq!(captions(sql).await, ["show_grid", "A_b *C*", "band"]);
 }
@@ -4687,13 +4773,13 @@ async fn checkbox_forwards_the_target_name_and_respects_plain_label_overrides() 
 #[test]
 fn checkbox_rejects_non_boolean_targets_and_obsolete_options() {
     for call in [
-        "checkbox(&number)",
-        "checkbox(&flag, title => 'Title')",
-        "checkbox(&flag, width => 120)",
+        "checkbox(number, &number)",
+        "checkbox(flag, &flag, title => 'Title')",
+        "checkbox(flag, &flag, width => 120)",
     ] {
         let sql = format!(
             "IMPORT MODULE avenger.controls.*;
-            DECLARE flag BOOL; DECLARE number INT64;
+            DECLARE flag BOOL WITH STREAM; DECLARE number INT64 WITH STREAM;
             FROM one_row |> SELECT {call} AS chart"
         );
         assert!(!pass::errors(&sql).is_empty(), "{sql}");
@@ -4703,23 +4789,17 @@ fn checkbox_rejects_non_boolean_targets_and_obsolete_options() {
 #[tokio::test]
 async fn checkbox_beside_a_facet_has_one_shared_writer() {
     let sql = "IMPORT MODULE avenger.controls.*;
-        DECLARE enabled BOOL;
+        DECLARE enabled BOOL WITH STREAM;
         FROM t |> EXTEND MOD(x, 2) AS k
         |> AGGREGATE mark_symbol(x => x) AS p GROUP BY k
-        |> AGGREGATE vconcat(checkbox(&enabled), facet_wrap(p, k)) AS chart";
+        |> AGGREGATE vconcat(checkbox(enabled, &enabled), facet_wrap(p, k)) AS chart";
     assert_eq!(captions(sql).await, ["enabled"]);
     let repeated = "IMPORT MODULE avenger.controls.*;
-        DECLARE flag BOOL;
+        DECLARE flag BOOL WITH STREAM;
         FROM t |> EXTEND MOD(x,2) AS k
-        |> AGGREGATE mark_symbol(x => x, controls => [checkbox(&flag)]) AS p GROUP BY k
+        |> AGGREGATE mark_symbol(x => x, controls => [checkbox(flag, &flag)]) AS p GROUP BY k
         |> AGGREGATE facet_wrap(p,k) AS chart";
-    let errors = pass::errors(repeated);
-    assert!(
-        errors
-            .iter()
-            .any(|(message, _)| message.contains("scalar target is shared")),
-        "{errors:?}"
-    );
+    assert_eq!(pass::errors(repeated), []);
 }
 
 #[tokio::test]

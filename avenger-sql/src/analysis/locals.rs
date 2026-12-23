@@ -15,6 +15,7 @@ use avenger_sql_syntax::{
 };
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
+    common::ExprSchema,
     functions::core::expr_fn as core,
     functions_nested::expr_fn::make_array,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
@@ -659,6 +660,21 @@ impl Pass<'_> {
                     (element_id.clone(), f, value)
                 } else if i == 0 {
                     (element_id.clone(), field.clone(), element.clone())
+                } else if i == 1 && function == "WITH STREAM REDUCE" {
+                    let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
+                    let param = params[i].clone();
+                    ids.push(id.clone());
+                    let raw =
+                        Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
+                            id.clone(),
+                            Some(param.clone()),
+                        ));
+                    let inner_field = match param.data_type() {
+                        DataType::Struct(fields) => fields.first().cloned().unwrap_or(param),
+                        _ => param,
+                    };
+                    let value = core::get_field(raw, inner_field.name().as_str());
+                    (id, inner_field, value)
                 } else {
                     let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
                     let param = params[i].clone();
@@ -721,7 +737,7 @@ impl Pass<'_> {
                     if !fits_state(state, Some(&body), &target) {
                         if let Some(reason) = super::script::interval_mismatch(&target, &actual, "")
                         {
-                            self.error(at, format!("{reason} in ARRAY_REDUCE. For mixed units use an initial value with both families, such as INTERVAL 1 MONTH + INTERVAL 0 DAY"));
+                            self.error(at, format!("{reason} in {function}. For mixed units use an initial value with both families, such as INTERVAL 1 MONTH + INTERVAL 0 DAY"));
                             return None;
                         }
                         let source = if seeded {
@@ -731,7 +747,7 @@ impl Pass<'_> {
                         };
                         self.error(
                             at,
-                            format!("ARRAY_REDUCE reducer returns {actual}, but the {source} sets the state type to {target}. Use a compatible initial value or cast the result"),
+                            format!("{function} reducer returns {actual}, but the {source} sets the state type to {target}. Use a compatible initial value or cast the result"),
                         );
                         return None;
                     }
@@ -1002,6 +1018,289 @@ impl Pass<'_> {
             form: format!("ARRAY_REDUCE({}) -> {}", types.join(", "), ty(&out)).into(),
         });
         Some(value)
+    }
+
+    /// Lower `STREAM_REDUCE(source, initial, reducer [, finisher])` to
+    /// `ARRAY(FROM STREAM_NEW(source) |> ORDER BY seq |> SELECT STRUCT(c1, ...)).ARRAY_REDUCE(initial, reducer [, finisher])`.
+    pub(super) fn stream_reduce(
+        &mut self,
+        call: &ast::CallExpr,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        use crate::types::googlesql_name as ty;
+        use datafusion::logical_expr::{
+            expr::{AggregateFunction, Lambda},
+            lit, ExprSchemable, SortExpr,
+        };
+        use library::{array::fold, Ty};
+
+        let range = call.syntax().text_range();
+        let mut args = Vec::new();
+        for arg in call.arg_list()?.arguments() {
+            if let Some(label) = arg.label() {
+                self.error(
+                    label.range(),
+                    "STREAM_REDUCE takes positional arguments: STREAM_REDUCE(source, initial, (state, row) -> next [, state -> out])",
+                );
+                return None;
+            }
+            if let ast::Argument::Arg(a) = &arg {
+                if a.amp().is_some() || a.replacement_path().is_some() {
+                    self.error(a.range(), "Unexpected & or AS in STREAM_REDUCE argument");
+                    return None;
+                }
+            }
+            args.push(arg);
+        }
+        let [ast::Argument::Arg(src_arg), ast::Argument::Arg(init_arg), ast::Argument::LambdaArg(step), tail @ ..] =
+            args.as_slice()
+        else {
+            self.error(
+                range,
+                "STREAM_REDUCE expects (source, initial, (state, row) -> next [, state -> out])",
+            );
+            return None;
+        };
+        if step.names().count() != 2 {
+            self.error(
+                header(step),
+                "STREAM_REDUCE reducer expects two parameters: (state, row) -> ...",
+            );
+            return None;
+        }
+        if tail.len() > 1 {
+            self.error(tail[1].range(), "Too many arguments for STREAM_REDUCE");
+            return None;
+        }
+        let src_expr = src_arg.expr()?;
+        let resolved = self.resolve_stream_source_expr(&src_expr)?;
+        let rows = self.scan_unread_stream(resolved, src_arg.range(), None, "STREAM_NEW");
+        self.streams.used_reduce = true;
+        let (array, element_field) = self.stream_rows_struct_array(rows, src_arg.range())?;
+
+        // Initial value fixes the state type.
+        let init_expr = self.child(init_arg.expr(), scope)?;
+        let (_, init_field) = init_expr
+            .to_field(scope.schema?)
+            .map_err(|e| self.datafusion_error(init_arg.range(), e))
+            .ok()?;
+        let Some(state_ty) = library::observed_type(&init_expr, init_field.data_type())
+            .filter(|_| !library::array::contains_chart(&init_field))
+        else {
+            self.error(
+                init_arg.range(),
+                "Unsupported STREAM_REDUCE initial value type",
+            );
+            return None;
+        };
+        if state_ty == Ty::Null || matches!(&state_ty, Ty::Array(x) if **x == Ty::Null) {
+            self.error(
+                init_arg.range(),
+                "Cannot infer the STREAM_REDUCE state type. Use a typed initial value such as CAST(NULL AS INT64) or ARRAY<INT64>[]",
+            );
+            return None;
+        }
+        let seed = self.conform_to(init_expr, &state_ty, &state_ty.arrow(), scope)?;
+        let state_field = FieldRef::new(Field::new("state", state_ty.arrow(), true));
+        let params = [state_field.clone(), element_field.clone()];
+
+        let reducer = self.lambda_body(
+            step,
+            "STREAM_REDUCE",
+            &params,
+            LambdaResult::State { seeded: true },
+            safe,
+            scope,
+        );
+        let state_name = ty(state_field.data_type());
+        let row_name = ty(element_field.data_type());
+        let mut sig_parts = vec![
+            format!("STREAM<{row_name}>"),
+            state_name.clone(),
+            format!("FUNCTION<({state_name}, {row_name})->{state_name}>"),
+        ];
+        let finish = match tail {
+            [] => None,
+            [ast::Argument::LambdaArg(f)] => {
+                if f.names().count() != 1 {
+                    self.error(
+                        header(f),
+                        "STREAM_REDUCE expects a finisher with one parameter, such as state -> state.total",
+                    );
+                    return None;
+                }
+                let (ids, body, out, _) = self.lambda_body(
+                    f,
+                    "STREAM_REDUCE",
+                    &[state_field],
+                    LambdaResult::Finish,
+                    safe,
+                    scope,
+                )?;
+                sig_parts.push(format!("FUNCTION<{state_name}->{}>", ty(&out)));
+                Some(Expr::Lambda(Lambda::new(ids, body)))
+            }
+            [arg] => {
+                self.error(arg.range(), "Expected a finisher lambda state -> result");
+                return None;
+            }
+            _ => unreachable!(),
+        };
+        let (ids, body, _, _) = reducer?;
+        let reducer = Expr::Lambda(Lambda::new(ids, body));
+        let value = fold::call(array, Some(seed), reducer, finish, lit(false), safe);
+        let out = value
+            .get_type(scope.schema?)
+            .map_err(|e| self.datafusion_error(range, e))
+            .ok()?;
+        self.model.calls.push(model::CallForm {
+            range,
+            index: Some(0),
+            form: format!("STREAM_REDUCE({}) -> {}", sig_parts.join(", "), ty(&out)).into(),
+        });
+        let _ = (AggregateFunction::new_udf, SortExpr::new);
+        Some(value)
+    }
+
+    /// Lower the synthetic reducer for `DECLARE x T ... WITH STREAM [REDUCE (cur, next) -> expr]`.
+    pub(super) fn with_stream_reduce(
+        &mut self,
+        stream: std::sync::Arc<avenger_streaming::declaration::Stream>,
+        var_name: &str,
+        var_ty: &Field,
+        custom: Option<&ast::LambdaArg>,
+        at: TextRange,
+    ) -> Option<Expr> {
+        use datafusion::{
+            common::DFSchema,
+            logical_expr::{expr::Lambda, lit},
+        };
+        use library::{array::fold, Ty};
+
+        let resolved = super::streams::ResolvedStream::Stream(stream);
+        let rows = self.scan_unread_stream(resolved, at, None, "STREAM_NEW");
+        self.streams.used_reduce = true;
+        let (array, element_field) = self.stream_rows_struct_array(rows, at)?;
+
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "WITH STREAM REDUCE");
+        self.previous_reads
+            .push((var_name.to_owned(), at, self.instance));
+        let prev_id = format!("${}", super::script::previous_placeholder(var_name));
+        let seed_raw = Self::variable_read(prev_id, var_ty);
+        let state_ty = Ty::of_field(var_ty)?;
+        let seed = self.conform_to(seed_raw, &state_ty, &state_ty.arrow(), scope)?;
+        let state_field = FieldRef::new(Field::new("state", state_ty.arrow(), true));
+
+        let reducer = match custom {
+            Some(lambda) => {
+                if lambda.names().count() != 2 {
+                    self.error(
+                        header(lambda),
+                        "WITH STREAM REDUCE expects two parameters: (cur, next) -> expr",
+                    );
+                    return None;
+                }
+                let (ids, body, _, _) = self.lambda_body(
+                    lambda,
+                    "WITH STREAM REDUCE",
+                    &[state_field, element_field],
+                    LambdaResult::State { seeded: true },
+                    false,
+                    scope,
+                )?;
+                Expr::Lambda(Lambda::new(ids, body))
+            }
+            None => {
+                let state_id = format!("$ws_s_{}", usize::from(at.start()));
+                let elem_id = format!("$ws_e_{}", usize::from(at.start()));
+                let elem_var = variable(&elem_id, element_field.data_type().clone());
+                let next_val = core::get_field(elem_var, "value");
+                let next_val = if let DataType::Struct(fields) = element_field.data_type() {
+                    if fields.first().map(|f| f.data_type()) != Some(state_field.data_type()) {
+                        library::cast(next_val, state_field.data_type().clone())
+                    } else {
+                        next_val
+                    }
+                } else {
+                    next_val
+                };
+                Expr::Lambda(Lambda::new(vec![state_id, elem_id], next_val))
+            }
+        };
+        let value = fold::call(array, Some(seed), reducer, None, lit(false), false);
+        if crate::types::is_geometry(var_ty) {
+            Some(crate::library::form::as_geometry(value))
+        } else {
+            Some(value)
+        }
+    }
+
+    /// Build `COALESCE(ARRAY(FROM stream |> ORDER BY seq |> SELECT STRUCT(c1, c2, ...)), ARRAY<STRUCT<...>>[])`
+    /// excluding `seq`, returning the array expression and its decoded element field.
+    fn stream_rows_struct_array(
+        &mut self,
+        rows: super::rows::Rows,
+        at: TextRange,
+    ) -> Option<(Expr, FieldRef)> {
+        use datafusion::logical_expr::{expr::AggregateFunction, lit, SortExpr};
+        use library::Ty;
+
+        let plan = rows.plan?;
+        let seq_col = rows.columns.first()?.column.clone();
+        let data_cols = &rows.columns[1..];
+        if data_cols.is_empty() {
+            self.error(at, "Stream has no data columns to reduce");
+            return None;
+        }
+        let mut struct_args = Vec::with_capacity(data_cols.len() * 2);
+        let mut struct_fields = Vec::with_capacity(data_cols.len());
+        let mut ty_fields = Vec::with_capacity(data_cols.len());
+        for col in data_cols {
+            let field = plan.schema().field_from_column(&col.column).ok()?;
+            let ty = Ty::of_field(field)?;
+            struct_args.push(lit(col.name.clone()));
+            struct_args.push(Expr::Column(col.column.clone()));
+            struct_fields.push(FieldRef::new(
+                field
+                    .as_ref()
+                    .clone()
+                    .with_name(&col.name)
+                    .with_nullable(true),
+            ));
+            ty_fields.push((col.name.clone(), ty));
+        }
+        let struct_expr = core::named_struct(struct_args);
+        let order = vec![SortExpr::new(Expr::Column(seq_col), true, true)];
+        let agg = Expr::AggregateFunction(AggregateFunction::new_udf(
+            datafusion::functions_aggregate::array_agg::array_agg_udaf(),
+            vec![struct_expr],
+            false,
+            None,
+            order,
+            None,
+        ));
+        let agg_plan = LogicalPlanBuilder::from(plan)
+            .aggregate(Vec::<Expr>::new(), vec![agg.alias("$stream_rows")])
+            .and_then(|b| b.build())
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+
+        let elem_ty = Ty::Struct(ty_fields);
+        let list_ty = Ty::Array(Box::new(elem_ty)).arrow();
+        let empty = super::build::cast(make_array(Vec::new()), list_ty.clone());
+        let mut array = super::build::cast(
+            core::coalesce(vec![Expr::ScalarSubquery(subquery(agg_plan)), empty]),
+            list_ty.clone(),
+        );
+        let raw_elem = library::array::element_field(&list_ty)?;
+        let decoded = library::array::decoded_field(raw_elem);
+        let decoded_list = DataType::List(decoded.clone());
+        if list_ty != decoded_list {
+            array = library::cast(array, decoded_list);
+        }
+        Some((array, decoded))
     }
 
     pub(super) fn array_zip(

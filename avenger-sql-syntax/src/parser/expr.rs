@@ -991,6 +991,36 @@ impl Parser<'_> {
         self.nth(i) == R_PAREN && self.nth(i + 1) == THIN_ARROW
     }
 
+    /// A lambda `(a, b) -> expr` or `a -> expr`, outside an argument list (such as `WITH STREAM
+    /// REDUCE`).
+    pub(super) fn lambda_expr(&mut self) {
+        if !self.lambda_header() {
+            self.error_expected("a lambda such as `(cur, next) -> expr`");
+            return;
+        }
+        let marker = self.start();
+        self.parse_lambda_body();
+        marker.complete(self, LAMBDA_ARG);
+    }
+
+    fn parse_lambda_body(&mut self) {
+        if self.eat(L_PAREN) {
+            if self.current() != R_PAREN {
+                loop {
+                    self.name(NameRole::Parameter);
+                    if !self.eat(COMMA) {
+                        break;
+                    }
+                }
+            }
+            self.bump();
+        } else {
+            self.name(NameRole::Parameter);
+        }
+        self.bump();
+        self.expr();
+    }
+
     /// An argument of a function call: a value, or `name => value`. Beyond GoogleSQL, the name
     /// can be a reserved word, as `range => 1`, since no expression starts with a keyword that
     /// `=>` follows.
@@ -1005,21 +1035,7 @@ impl Parser<'_> {
             self.bump();
         }
         if self.lambda_header() {
-            if self.eat(L_PAREN) {
-                if self.current() != R_PAREN {
-                    loop {
-                        self.name(NameRole::Parameter);
-                        if !self.eat(COMMA) {
-                            break;
-                        }
-                    }
-                }
-                self.bump();
-            } else {
-                self.name(NameRole::Parameter);
-            }
-            self.bump();
-            self.expr();
+            self.parse_lambda_body();
             marker.complete(self, LAMBDA_ARG);
             return;
         }

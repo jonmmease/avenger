@@ -9,6 +9,7 @@ readme = "README.md"
 avenger-style = { path = "../avenger-style" }
 avenger-sql = { path = "../avenger-sql" }
 avenger-sql-syntax = { path = "../avenger-sql-syntax" }
+avenger-streaming = { path = "../avenger-streaming" }
 datafusion = { workspace = true }
 # The parser of the Typst markup in strings, at the version that renders it in avenger-typst-label.
 typst-syntax = "=0.15.1"

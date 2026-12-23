@@ -24,7 +24,7 @@ CREATE TABLE candidates AS (
 );
 SET n = (FROM candidates |> AGGREGATE count(*));
 SET action = (
-    FROM NEW_EVENTS(avenger.events)
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'click' AND mark_id IN ('refit', 'reset')
     |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id
 );

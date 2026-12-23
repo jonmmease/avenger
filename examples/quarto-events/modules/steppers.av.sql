@@ -2,7 +2,8 @@ MODULE steppers;
 
 -- Each knob handles its own buttons and receives arrow keys while focused.
 CREATE PRIVATE COMPONENT knob(
-    OUT v FLOAT64,
+    v FLOAT64 NOT AGGREGATE,
+    OUT on_change STREAM (value FLOAT64),
     start FLOAT64 NOT AGGREGATE,
     step FLOAT64 NOT AGGREGATE,
     low FLOAT64 NOT AGGREGATE,
@@ -11,8 +12,7 @@ CREATE PRIVATE COMPONENT knob(
 )
 OPTIONS (focusable = TRUE, activation_keys = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'])
 BEGIN
-    DECLARE amount FLOAT64;
-    CREATE EVENT STREAM actions AS (
+    CREATE STREAM actions AS (
         FROM avenger.events
         |> WHERE (type = 'click' AND mark_id IN ('up', 'down'))
           OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
@@ -22,15 +22,17 @@ BEGIN
             ELSE -1
         END AS delta
     );
-    SET amount = ARRAY(
-        FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT delta
-    ).ARRAY_REDUCE(
-        GREATEST(low, LEAST(high, IFNULL(amount, start))),
+    INSERT INTO on_change
+    FROM STREAM_NEW(actions)
+    |> AGGREGATE ARRAY_AGG(delta ORDER BY seq) AS batch
+    |> WHERE ARRAY_LENGTH(batch) > 0
+    |> SELECT (batch).ARRAY_REDUCE(
+        GREATEST(low, LEAST(high, IFNULL(avenger.previous.v, start))),
         (pos, delta) -> GREATEST(low, LEAST(high, pos + delta * step))
-    );
-    SET v = amount;
+    ) AS value;
+
     FROM one_row
-    |> SELECT FORMAT('%s %.0f', label, v) AS shown
+    |> SELECT FORMAT('%s %.0f', label, GREATEST(low, LEAST(high, IFNULL(v, start)))) AS shown
     |> AGGREGATE layer(
         mark_rect(
             x => value(0), x2 => value(1), y => value(0), y2 => value(1),
@@ -51,7 +53,8 @@ END;
 
 -- One value, as one knob.
 CREATE PUBLIC COMPONENT stepper(
-    OUT v FLOAT64,
+    v FLOAT64 NOT AGGREGATE,
+    OUT on_change STREAM (value FLOAT64),
     start FLOAT64 NOT AGGREGATE,
     step FLOAT64 NOT AGGREGATE,
     low FLOAT64 NOT AGGREGATE,
@@ -59,13 +62,15 @@ CREATE PUBLIC COMPONENT stepper(
     label STRING NOT AGGREGATE
 )
 BEGIN
-    FROM one_row |> SELECT knob(&v, start, step, low, high, label) AS chart;
+    FROM one_row |> SELECT knob(v, &on_change, start, step, low, high, label) AS chart;
 END;
 
 -- Tab visits each end of the range.
 CREATE PUBLIC COMPONENT range_stepper(
-    OUT lo FLOAT64,
-    OUT hi FLOAT64,
+    lo FLOAT64 NOT AGGREGATE,
+    OUT on_lo STREAM (value FLOAT64),
+    hi FLOAT64 NOT AGGREGATE,
+    OUT on_hi STREAM (value FLOAT64),
     step FLOAT64 NOT AGGREGATE,
     low FLOAT64 NOT AGGREGATE,
     high FLOAT64 NOT AGGREGATE,
@@ -75,8 +80,8 @@ CREATE PUBLIC COMPONENT range_stepper(
 BEGIN
     FROM one_row
     |> SELECT layout(
-        knob(&lo, low, step, low, high, lo_label, id => 'lo'),
-        knob(&hi, high, step, low, high, hi_label, id => 'hi'),
+        knob(lo, &on_lo, low, step, low, high, lo_label, id => 'lo'),
+        knob(hi, &on_hi, high, step, low, high, hi_label, id => 'hi'),
         flex_direction => 'column', align_items => 'start', gap => 10,
     ) AS chart;
 END;

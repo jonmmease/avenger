@@ -1,6 +1,6 @@
 -- Drag the slider to change the bar and its readout.
 IMPORT MODULE avenger.controls.slider;
-DECLARE frame INT64 DEFAULT 35;
+DECLARE frame INT64 DEFAULT 35 WITH STREAM;
 
 FROM one_row
 |> AGGREGATE mark_canvas_rect(
@@ -13,7 +13,7 @@ FROM one_row
            fill => '#176b63', interactive => FALSE,
            coord => canvas(view_box => [14, 14])
          ),
-         item(slider(&frame, domain => [0, 100], step => 1, title => '', readout => FALSE), flex_grow => 1),
+         item(slider(frame, &frame, domain => [0, 100], step => 1, title => '', readout => FALSE), flex_grow => 1),
          text_box(frame, measure_over => [100]),
          gap => 8, align_items => 'center', classes => ['toolbar']
        )

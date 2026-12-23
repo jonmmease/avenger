@@ -1,10 +1,10 @@
 MODULE avenger.tools OPTIONS (description = 'Interactive tools that draw over a plot through `tools => [...]`, such as crosshairs.');
 
 CREATE PUBLIC TOOL crosshair(
-  OUT x FLOAT64
-    OPTIONS (description = 'The active x coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
-  OUT y FLOAT64
-    OPTIONS (description = 'The active y coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
+  OUT x STREAM (value FLOAT64) DEFAULT NULL
+    OPTIONS (description = 'Stream receiving the active x coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
+  OUT y STREAM (value FLOAT64) DEFAULT NULL
+    OPTIONS (description = 'Stream receiving the active y coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
   axes STRING DEFAULT 'xy' NOT AGGREGATE
     OPTIONS (
       description = "Which hairlines to draw: `'xy'` for both, `'x'` for a vertical hairline only, or `'y'` for a horizontal hairline only.",
@@ -28,6 +28,8 @@ OPTIONS (
   description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
 )
 BEGIN
+  DECLARE cur_x FLOAT64;
+  DECLARE cur_y FLOAT64;
   DECLARE px FLOAT64;
   DECLARE py FLOAT64;
   DECLARE pinned BOOL DEFAULT FALSE;
@@ -42,7 +44,7 @@ BEGIN
 
   DECLARE hover_point STRUCT<hx FLOAT64, hy FLOAT64, lx FLOAT64, ux FLOAT64, ly FLOAT64, uy FLOAT64>;
 
-  CREATE EVENT STREAM taps AS (
+  CREATE STREAM taps AS (
     FROM avenger.events
     |> WHERE type = 'click' AND button = 'left'
       AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
@@ -50,15 +52,22 @@ BEGIN
       domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
       domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
   );
-  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = ARRAY(
-    FROM NEW_EVENTS(taps) |> WHERE pin |> ORDER BY seq |> SELECT STRUCT(cx, cy, lx, ux, ly, uy)
-  ).ARRAY_REDUCE(
-    STRUCT(px, py, pin AND pinned AS locked, px_lo, px_hi, py_lo, py_hi),
-    (s, e) -> STRUCT(e.cx, e.cy, NOT s.locked, e.lx, e.ux, e.ly, e.uy)
+  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = STREAM_REDUCE(
+    taps,
+    STRUCT(
+      avenger.previous.px,
+      avenger.previous.py,
+      pin AND avenger.previous.pinned AS locked,
+      avenger.previous.px_lo,
+      avenger.previous.px_hi,
+      avenger.previous.py_lo,
+      avenger.previous.py_hi
+    ),
+    (s, e) -> IF(pin, STRUCT(e.cx AS px, e.cy AS py, NOT s.locked AS locked, e.lx AS px_lo, e.ux AS px_hi, e.ly AS py_lo, e.uy AS py_hi), s)
   );
 
   -- Track hover while pinned, so unpinning reveals the current pointer.
-  CREATE EVENT STREAM moves AS (
+  CREATE STREAM moves AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
     |> EXTEND type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
@@ -66,17 +75,26 @@ BEGIN
       domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
       domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
   );
-  SET hover_point = IFNULL((
-    FROM NEW_EVENTS(moves) |> ORDER BY seq DESC |> LIMIT 1
-    |> SELECT AS STRUCT hx, hy, lx, ux, ly, uy
-  ), hover_point);
-  SET (x, y, x_lo, x_hi, y_lo, y_hi) = STRUCT(
+  SET hover_point = STREAM_REDUCE(
+    moves,
+    avenger.previous.hover_point,
+    (_, e) -> STRUCT(e.hx, e.hy, e.lx, e.ux, e.ly, e.uy)
+  );
+  SET (cur_x, cur_y, x_lo, x_hi, y_lo, y_hi) = STRUCT(
     IF(pinned, px, hover_point.hx), IF(pinned, py, hover_point.hy),
     IF(pinned, COALESCE(px_lo, hover_point.lx), hover_point.lx),
     IF(pinned, COALESCE(px_hi, hover_point.ux), hover_point.ux),
     IF(pinned, COALESCE(py_lo, hover_point.ly), hover_point.ly),
     IF(pinned, COALESCE(py_hi, hover_point.uy), hover_point.uy)
   );
+
+  INSERT INTO x
+  FROM STREAM_NEW(STREAM_CHANGES(cur_x))
+  |> SELECT value;
+
+  INSERT INTO y
+  FROM STREAM_NEW(STREAM_CHANGES(cur_y))
+  |> SELECT value;
 
   FROM (
     -- A hidden zero-row anchor layer that binds `inverted.probe` to the host plot's scales.
@@ -91,9 +109,9 @@ BEGIN
     ) AS probe
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE x IS NOT NULL AND axes IN ('xy', 'x')
+    |> WHERE cur_x IS NOT NULL AND axes IN ('xy', 'x')
     |> AGGREGATE mark_rule(
-      x => x,
+      x => cur_x,
       stroke => value(IF(pinned, pinned_stroke, stroke)),
       stroke_width => value(stroke_width),
       stroke_dasharray => value(IF(pinned, '', stroke_dasharray)),
@@ -102,9 +120,9 @@ BEGIN
     ) AS vline
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE y IS NOT NULL AND axes IN ('xy', 'y')
+    |> WHERE cur_y IS NOT NULL AND axes IN ('xy', 'y')
     |> AGGREGATE mark_rule(
-      y => y,
+      y => cur_y,
       stroke => value(IF(pinned, pinned_stroke, stroke)),
       stroke_width => value(stroke_width),
       stroke_dasharray => value(IF(pinned, '', stroke_dasharray)),
@@ -113,10 +131,10 @@ BEGIN
     ) AS hline
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy' AND NOT pinned
+    |> WHERE cur_x IS NOT NULL AND cur_y IS NOT NULL AND axes = 'xy' AND NOT pinned
     |> AGGREGATE mark_symbol(
-      x => x,
-      y => y,
+      x => cur_x,
+      y => cur_y,
       size => 36,
       fill_opacity => 1,
       stroke => value(stroke),
@@ -127,10 +145,10 @@ BEGIN
     ) AS dot
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy' AND pinned
+    |> WHERE cur_x IS NOT NULL AND cur_y IS NOT NULL AND axes = 'xy' AND pinned
     |> AGGREGATE mark_symbol(
-      x => x,
-      y => y,
+      x => cur_x,
+      y => cur_y,
       size => 36,
       fill => value(pinned_stroke),
       fill_opacity => 1,
@@ -141,11 +159,11 @@ BEGIN
     ) AS dot_pinned
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
-      AND NOT (CASE WHEN x_hi != x_lo THEN (x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
+    |> WHERE readout AND cur_x IS NOT NULL AND axes IN ('xy', 'x')
+      AND NOT (CASE WHEN x_hi != x_lo THEN (cur_x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
     |> SELECT
-      x + IF(IFNULL(x_hi != x_lo, FALSE), (x_hi - x_lo) * 0.012, 0.0) AS lx,
-      FORMAT(format, x) AS label
+      cur_x + IF(IFNULL(x_hi != x_lo, FALSE), (x_hi - x_lo) * 0.012, 0.0) AS lx,
+      FORMAT(format, cur_x) AS label
     |> AGGREGATE mark_text(
       x => lx,
       y => value(0.02),
@@ -159,11 +177,11 @@ BEGIN
     ) AS x_label
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
-      AND (CASE WHEN x_hi != x_lo THEN (x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
+    |> WHERE readout AND cur_x IS NOT NULL AND axes IN ('xy', 'x')
+      AND (CASE WHEN x_hi != x_lo THEN (cur_x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
     |> SELECT
-      x - (x_hi - x_lo) * 0.012 AS lx,
-      FORMAT(format, x) AS label
+      cur_x - (x_hi - x_lo) * 0.012 AS lx,
+      FORMAT(format, cur_x) AS label
     |> AGGREGATE mark_text(
       x => lx,
       y => value(0.02),
@@ -177,11 +195,11 @@ BEGIN
     ) AS x_label_flip
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
-      AND NOT (CASE WHEN y_hi != y_lo THEN (y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
+    |> WHERE readout AND cur_y IS NOT NULL AND axes IN ('xy', 'y')
+      AND NOT (CASE WHEN y_hi != y_lo THEN (cur_y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
     |> SELECT
-      y + IF(IFNULL(y_hi != y_lo, FALSE), (y_hi - y_lo) * 0.015, 0.0) AS ly,
-      FORMAT(format, y) AS label
+      cur_y + IF(IFNULL(y_hi != y_lo, FALSE), (y_hi - y_lo) * 0.015, 0.0) AS ly,
+      FORMAT(format, cur_y) AS label
     |> AGGREGATE mark_text(
       x => value(0.015),
       y => ly,
@@ -195,11 +213,11 @@ BEGIN
     ) AS y_label
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
-      AND (CASE WHEN y_hi != y_lo THEN (y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
+    |> WHERE readout AND cur_y IS NOT NULL AND axes IN ('xy', 'y')
+      AND (CASE WHEN y_hi != y_lo THEN (cur_y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
     |> SELECT
-      y - (y_hi - y_lo) * 0.015 AS ly,
-      FORMAT(format, y) AS label
+      cur_y - (y_hi - y_lo) * 0.015 AS ly,
+      FORMAT(format, cur_y) AS label
     |> AGGREGATE mark_text(
       x => value(0.015),
       y => ly,

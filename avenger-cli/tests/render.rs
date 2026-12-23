@@ -208,18 +208,18 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     };
     write(
         "controls",
-        "DECLARE f STRUCT<low INT64, high INT64>; DECLARE items ARRAY<STRING>;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
-         range_slider(&f, Horsepower, id => 'power'),\n    \
-         checkboxes(&items, Origin, id => 'origins'),\n   ) AS controls\n",
+        "DECLARE f STRUCT<low INT64, high INT64> WITH STREAM; DECLARE items ARRAY<STRING> WITH STREAM;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+         range_slider(f, &f, Horsepower, id => 'power'),\n    \
+         checkboxes(items, &items, Origin, id => 'origins'),\n   ) AS controls\n",
     );
     let plot = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
     write("plain", plot);
     write(
         "attached",
-        "DECLARE query STRING DEFAULT '';\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE query = '' OR Origin = query\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE query STRING DEFAULT '' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE query = '' OR Origin = query\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
-         controls => [text_input(&query, placeholder => 'Origin')],\n   ) AS chart\n",
+         controls => [text_input(query, &query, placeholder => 'Origin')],\n   ) AS chart\n",
     );
     let size = |name: &str| -> [f32; 2] {
         let chart = format!("charts/{name}.av.sql");
@@ -257,21 +257,21 @@ fn a_widget_of_a_variable_renders_at_the_default_of_its_variable() {
     let (_directory, root) = project();
     let script = |bins: i64, heavy: &str| {
         format!(
-            "DECLARE bins INT64 DEFAULT {bins};
-DECLARE power STRUCT<low INT64, high INT64> DEFAULT (80, 160);
-DECLARE origins ARRAY<STRING> DEFAULT ['Japan', 'USA'];
-DECLARE cyl INT64 DEFAULT 4;
-DECLARE heavy BOOL DEFAULT {heavy};
+            "DECLARE bins INT64 DEFAULT {bins} WITH STREAM;
+DECLARE power STRUCT<low INT64, high INT64> DEFAULT (80, 160) WITH STREAM;
+DECLARE origins ARRAY<STRING> DEFAULT ['Japan', 'USA'] WITH STREAM;
+DECLARE cyl INT64 DEFAULT 4 WITH STREAM;
+DECLARE heavy BOOL DEFAULT {heavy} WITH STREAM;
 IMPORT MODULE avenger.controls.*;
 
 IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
-        slider(&bins, domain => [5, 50], step => 5),
-        range_slider(&power, Horsepower),
-        checkboxes(&origins, Origin),
-        radio(&cyl, Cylinders, clear_label => 'All'),
-        checkbox(&heavy, label => 'Heavy cars'),
+        slider(bins, &bins, domain => [5, 50], step => 5),
+        range_slider(power, &power, Horsepower),
+        checkboxes(origins, &origins, Origin),
+        radio(cyl, &cyl, Cylinders, clear_label => 'All'),
+        checkbox(heavy, &heavy, label => 'Heavy cars'),
     ),
     mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
    ) AS chart

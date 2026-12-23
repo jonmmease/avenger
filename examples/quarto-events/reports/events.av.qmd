@@ -3,8 +3,9 @@ title: Events
 ---
 
 Charts in this document share an input stream, `avenger.events`. Each program chooses
-which actions to keep. A `SET` or typed table reads its own batch of unread actions with
-`NEW_EVENTS`. A drawing can keep its edit history while a slider keeps only its current state.
+which actions to keep. A `SET`, `INSERT INTO`, or typed table reads its own batch of unread
+actions with `STREAM_NEW`. A drawing can keep its edit history while a slider keeps only its
+current state.
 
 ## A drill-down with a breadcrumb
 
@@ -51,14 +52,12 @@ CREATE TABLE places AS (
 );
 
 -- The place of the latest click, on a bar or on a crumb.
-CREATE EVENT STREAM visits AS (
+CREATE STREAM visits AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id IN ('bars', 'crumbs')
     |> SELECT coalesce(keys.bars.target, keys.crumbs.path) AS destination
 );
-SET here = ifnull((
-    FROM NEW_EVENTS(visits) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT destination
-), here);
+SET here = STREAM_REDUCE(visits, avenger.previous.here, (_, e) -> e.destination);
 
 -- The crumbs: every place on the way to here.
 FROM places
@@ -106,14 +105,12 @@ FROM penguins
 
 ```{avenger-sql}
 DECLARE chosen_species STRING;
-CREATE EVENT STREAM species_clicks AS (
+CREATE STREAM species_clicks AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'species_bars'
     |> SELECT keys.species_bars.species AS choice
 );
-SET chosen_species = ifnull((
-    FROM NEW_EVENTS(species_clicks) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT choice
-), chosen_species);
+SET chosen_species = STREAM_REDUCE(species_clicks, avenger.previous.chosen_species, (_, e) -> e.choice);
 CREATE TABLE picked AS (
     FROM penguins AS p |> WHERE p.species = chosen_species
 );
@@ -143,7 +140,7 @@ FROM penguins
 ```{avenger-sql}
 DECLARE span STRUCT<lo FLOAT64, hi FLOAT64>;
 
-CREATE EVENT STREAM strokes AS (
+CREATE STREAM strokes AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.dots IS NOT NULL
     |> SELECT type, inverted.dots.x AS mass
@@ -153,10 +150,10 @@ CREATE EVENT STREAM strokes AS (
         DEFINE press AS type = 'mouse_down', move AS type = 'cursor_moved', release AS type = 'mouse_up'
     )
 );
-SET span = ARRAY(
-    FROM NEW_EVENTS(strokes) |> ORDER BY seq |> SELECT STRUCT(phase, mass)
-).ARRAY_REDUCE(
-    span, (s, e) -> IF(e.phase = 'press', STRUCT(e.mass AS lo, e.mass AS hi),
+SET span = STREAM_REDUCE(
+    strokes,
+    avenger.previous.span,
+    (s, e) -> IF(e.phase = 'press', STRUCT(e.mass AS lo, e.mass AS hi),
         STRUCT(least(s.lo, e.mass) AS lo, greatest(s.hi, e.mass) AS hi))
 );
 
@@ -172,7 +169,8 @@ FROM penguins
 
 Drag the slider to color the penguins at or above a weight, or press Tab to give it the focus
 and move it with the arrow keys, Page Up and Page Down, Home, and End. The slider is a component,
-`value_slider`, whose `INOUT` target holds the weight, so it moves as the built-in `slider`
+`value_slider`, whose `OUT` stream writes to the weight variable's backing stream, so it moves as
+the built-in `slider`
 does: a press sets the value at the pointer, Escape during a drag restores the value from before
 it, and each key press stays inside the domain.
 
@@ -186,7 +184,7 @@ which shade the thumb and draw its focus ring around the thumb, as the built-in 
 stands in the row of the plot's widgets above it.
 
 ```{avenger-sql}
-DECLARE least FLOAT64 DEFAULT 4000;
+DECLARE least FLOAT64 DEFAULT 4000 WITH STREAM;
 
 IMPORT MODULE sliders;
 
@@ -198,6 +196,7 @@ FROM penguins
     fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
     controls => [
         sliders.value_slider(
+            least,
             &least,
             body_mass_g,
             step => 100,
@@ -216,17 +215,17 @@ FROM penguins
 The `steppers` module builds `stepper` from one private knob and `range_stepper` from two. Press Tab to focus each end of the range in turn. Use the arrow keys to change the focused value, or click its minus or plus button. Each knob gets its own focus ring and handles its own keys. The stylesheet highlights a button under the pointer and shades the knob while you hold an arrow key or press the mouse.
 
 ```{avenger-sql}
-DECLARE lightest FLOAT64;
-DECLARE heaviest FLOAT64;
-DECLARE dot FLOAT64;
+DECLARE lightest FLOAT64 DEFAULT 2700 WITH STREAM;
+DECLARE heaviest FLOAT64 DEFAULT 6300 WITH STREAM;
+DECLARE dot FLOAT64 DEFAULT 60 WITH STREAM;
 
 IMPORT MODULE steppers;
 
 FROM penguins
 |> WHERE body_mass_g IS NOT NULL
 |> AGGREGATE layout(
-    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
-    steppers.stepper(&dot, 60, 20, 20, 200, 'Size', id => 'size'),
+    steppers.range_stepper(lightest, &lightest, heaviest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    steppers.stepper(dot, &dot, 60, 20, 20, 200, 'Size', id => 'size'),
     item(
         mark_symbol(
             x => x(bill_length_mm, scale => scale(zero => FALSE)),
@@ -246,7 +245,7 @@ FROM penguins
 
 Drag on the image to draw a rectangle. Click a rectangle to select it, drag its body to move
 it, drag a handle to resize it, and press the Delete or Backspace key to remove it. The
-rectangles are a tool, `box_annotator`, whose `INOUT` target holds them as an array of
+rectangles are a tool, `box_annotator`, whose `OUT` stream writes them as an array of
 structs, so the rest of the script reads them, as the count under the image does.
 
 The tool attaches to its plot through `tools => [...]`, so its marks stand on
@@ -261,11 +260,12 @@ The image is [PNG transparency demonstration](https://commons.wikimedia.org/wiki
 by Daniel G., Ed g2s, and CyberShadow, from Wikimedia Commons, under CC BY-SA 3.0.
 
 ```{avenger-sql}
-DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
+DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[] WITH STREAM;
 
 -- Rectangles drawn, moved, resized, and deleted on the plot of a mark or layer.
 CREATE TOOL box_annotator(
-    INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
+    boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> NOT AGGREGATE,
+    OUT on_change STREAM (value ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>) DEFAULT NULL,
     stroke STRING DEFAULT 'white' NOT AGGREGATE,
     accent STRING DEFAULT 'orange' NOT AGGREGATE,
 ) OPTIONS (
@@ -277,7 +277,7 @@ BEGIN
 
     -- Keep just the samples of actual drags and the selection and deletion
     -- commands. The edit history belongs to this drawing.
-    CREATE EVENT STREAM pen AS (
+    CREATE STREAM pen AS (
         FROM avenger.events
         |> WHERE type IN ('mouse_down', 'mouse_up', 'cursor_moved')
         |> SELECT ts, type, mark_id, keys.rects AS rect, keys.handles AS grip,
@@ -288,12 +288,12 @@ BEGIN
                 release AS type = 'mouse_up'
         )
     );
-    CREATE EVENT STREAM picks AS (
+    CREATE STREAM picks AS (
         FROM avenger.events
         |> WHERE type = 'click' OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
         |> SELECT type, mark_id, coalesce(keys.rects.id, keys.handles.id) AS picked_id
     );
-    CREATE EVENT STREAM edits_in AS (FROM MERGE_EVENTS(pen, picks));
+    CREATE STREAM edits_in AS (FROM STREAM_MERGE(pen, picks));
     CREATE TABLE edit_history (
         seq INT64, ts TIMESTAMP, type STRING, mark_id STRING, picked_id STRING,
         rect STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>,
@@ -301,7 +301,7 @@ BEGIN
         plot_x FLOAT64, plot_y FLOAT64
     ) AS (
         FROM avenger.previous.edit_history
-        |> UNION ALL (FROM NEW_EVENTS(edits_in) |> SELECT seq, ts, type, mark_id, picked_id, rect, grip, plot_x, plot_y)
+        |> UNION ALL (FROM STREAM_NEW(edits_in) |> SELECT seq, ts, type, mark_id, picked_id, rect, grip, plot_x, plot_y)
     );
 
     -- One row for each drag: what its press was on, and where the pointer went.
@@ -360,9 +360,9 @@ BEGIN
                 WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
                 ELSE my
             END AS y1,
-        -- Above the SET of `boxes`, `boxes` is the caller's value: the starting rectangles.
+        -- Seed from the previous tick's rectangles.
         |> UNION ALL (
-            FROM UNNEST(boxes) AS b
+            FROM UNNEST(avenger.previous.boxes) AS b
             |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
            )
     );
@@ -393,7 +393,9 @@ BEGIN
     );
 
     -- The rectangles: the latest edit of each one that no Delete or Backspace key removed.
-    SET boxes = ARRAY(
+    INSERT INTO on_change
+    FROM one_row
+    |> SELECT ARRAY(
         FROM edits
         |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
         |> WHERE recent = 1
@@ -407,7 +409,7 @@ BEGIN
             least(y0, y1) AS y0,
             greatest(x0, x1) AS x1,
             greatest(y0, y1) AS y1,
-    );
+    ) AS value;
 
     -- Below the SET, `boxes` is the new value.
     FROM (
@@ -451,7 +453,7 @@ FROM UNNEST(
         x2 => 800,
         y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
         y2 => 600,
-        tools => [box_annotator(&regions, id => 'notes')],
+        tools => [box_annotator(regions, &regions, id => 'notes')],
         width => 640,
         height => 480,
     ),
@@ -476,13 +478,13 @@ after a double click starts the next shape. A closed shape draws back to its fir
 
 ```{avenger-sql}
 -- One row for each shape: its corners in the order of their clicks, and whether it is closed.
-CREATE EVENT STREAM corners_in AS (
+CREATE STREAM corners_in AS (
     FROM avenger.events
     |> WHERE type IN ('click', 'double_click') AND inverted.sheet IS NOT NULL
     |> SELECT type, inverted.sheet.x AS cx, inverted.sheet.y AS cy
 );
 CREATE TABLE points (seq INT64, type STRING, cx FLOAT64, cy FLOAT64) AS (
-    FROM avenger.previous.points |> UNION ALL (FROM NEW_EVENTS(corners_in) |> SELECT seq, type, cx, cy)
+    FROM avenger.previous.points |> UNION ALL (FROM STREAM_NEW(corners_in) |> SELECT seq, type, cx, cy)
 );
 CREATE TABLE shapes AS (
     FROM points
@@ -557,13 +559,13 @@ CREATE TABLE deck AS (
 );
 
 -- The turns: a click on a card that is face down, then a click on another one.
-CREATE EVENT STREAM flips AS (
+CREATE STREAM flips AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'cards' AND NOT keys.cards.matched
     |> SELECT ts, keys.cards.card AS card
 );
 CREATE TABLE picks (seq INT64, ts TIMESTAMP, card INT64) AS (
-    FROM avenger.previous.picks |> UNION ALL (FROM NEW_EVENTS(flips) |> SELECT seq, ts, card)
+    FROM avenger.previous.picks |> UNION ALL (FROM STREAM_NEW(flips) |> SELECT seq, ts, card)
 );
 CREATE TABLE turns AS (
     FROM picks
@@ -689,24 +691,26 @@ times between its flaps, with no state between frames.
 
 ```{avenger-sql}
 DECLARE moment TIMESTAMP;
-DECLARE gap FLOAT64;
 DECLARE crashed BOOL DEFAULT FALSE;
 DECLARE phase STRING;
 DECLARE since TIMESTAMP;
 
 -- Keep just the current round. The fold consumes every flap in order.
 DECLARE round_state STRUCT<began TIMESTAMP, ended TIMESTAMP, flaps ARRAY<TIMESTAMP>, dismissed BOOL>;
-CREATE EVENT STREAM flight_actions AS (
-    FROM avenger.events
-    |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
-        OR (type = 'key_press' AND key = 'Space')
-        OR (variable = 'crashed' AND value.crashed)
-    |> SELECT ts, type = 'set' AS hit
+CREATE STREAM crash_events (ts TIMESTAMP, hit BOOL);
+CREATE STREAM flight_actions AS (
+    FROM STREAM_MERGE(
+        (FROM avenger.events
+         |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
+             OR (type = 'key_press' AND key = 'Space')
+         |> SELECT ts, FALSE AS hit),
+        crash_events
+    )
 );
-SET round_state = ARRAY(
-    FROM NEW_EVENTS(flight_actions) |> ORDER BY seq |> SELECT STRUCT(ts, hit)
-).ARRAY_REDUCE(
-    round_state, (s, e) -> CASE
+SET round_state = STREAM_REDUCE(
+    flight_actions,
+    avenger.previous.round_state,
+    (s, e) -> CASE
         WHEN e.hit THEN replace_fields(s, e.ts AS ended)
         WHEN s IS NULL OR s.dismissed THEN STRUCT(e.ts AS began,
             CAST(NULL AS TIMESTAMP) AS ended, ARRAY<TIMESTAMP>[] AS flaps, FALSE AS dismissed)
@@ -734,11 +738,13 @@ SET phase = CASE
     ELSE 'over'
 END;
 
--- The time of each frame of a game in progress, and a new chance at the start of a game and
--- every second and a half after, whose rows are the pipes. Outside a game, neither runs.
+-- The time of each frame of a game in progress, and a new pipe at the start of a game and
+-- every second and a half after. Outside a game, neither runs.
 SET moment = current_timestamp() OPTIONS (every = 'frame', enabled = phase = 'playing');
-SET gap = rand()
-OPTIONS (every = 1500, enabled = phase = 'playing', immediate = TRUE, events = TRUE);
+CREATE STREAM openings (made TIMESTAMP, middle FLOAT64);
+INSERT INTO openings OPTIONS (every = 1500, enabled = phase = 'playing', immediate = TRUE)
+FROM one_row
+|> SELECT current_timestamp() AS made, 30 + 40 * rand() AS middle;
 
 -- The game in progress or over, with its clock, which stops at the crash, and no row at the
 -- start.
@@ -764,16 +770,11 @@ CREATE VIEW bird AS (
     |> SELECT height - 2.7 AS foot, height + 2.7 AS head
 );
 
--- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
+-- The pipes: each new opening since the game began is a pipe, made at the right edge
 -- with its opening there. The table discards old pipes when the game resets.
-CREATE EVENT STREAM openings AS (
-    FROM avenger.events
-    |> WHERE variable = 'gap'
-    |> SELECT ts AS made, 30 + 40 * value.gap AS middle
-);
 CREATE TABLE current_pipes (made TIMESTAMP, middle FLOAT64) AS (
     FROM avenger.previous.current_pipes
-    |> UNION ALL (FROM NEW_EVENTS(openings) |> SELECT made, middle)
+    |> UNION ALL (FROM STREAM_NEW(openings) |> SELECT made, middle)
     |> WHERE made >= since
 );
 CREATE VIEW pipes AS (
@@ -793,7 +794,13 @@ SET crashed = phase = 'playing'
         |> AGGREGATE logical_or(
             foot < 0 OR head > 100 OR ifnull(foot < middle - 15.6 OR head > middle + 15.6, FALSE),
            )
-    ) OPTIONS (every = 'frame', events = TRUE);
+    ) OPTIONS (every = 'frame');
+
+INSERT INTO crash_events
+FROM one_row
+|> WHERE avenger.previous.crashed AND NOT avenger.previous.round_state.dismissed
+   AND avenger.previous.round_state.ended IS NULL
+|> SELECT current_timestamp() AS ts, TRUE AS hit;
 
 CREATE TABLE words AS (
     FROM UNNEST(

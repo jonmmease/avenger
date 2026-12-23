@@ -236,12 +236,6 @@ pub(super) fn written_ids(
         {
             let names = call.path().and_then(|path| path.names());
             let part = match names.as_deref() {
-                Some([.., name])
-                    if name.eq_ignore_ascii_case("text_input")
-                        && named(call.arg_list().as_ref(), "value").is_some() =>
-                {
-                    Some(Part::Mark)
-                }
                 Some([name]) => match library.get(name).map(|function| function.family) {
                     Some(Family::Mark) => Some(Part::Mark),
                     Some(Family::Composition)

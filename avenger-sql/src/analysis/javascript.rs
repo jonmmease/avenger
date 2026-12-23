@@ -136,6 +136,18 @@ impl Analysis {
                         prepared.replace(p)?
                     }
                 }
+                StatementPlan::Insert {
+                    plan,
+                    every,
+                    enabled,
+                    ..
+                } => {
+                    prepared.replace(plan)?;
+                    schedule(&mut prepared, every.as_mut(), enabled)?
+                }
+                StatementPlan::Changes { plan, .. } => {
+                    prepared.replace(plan)?;
+                }
                 StatementPlan::Definition => {}
             }
         }

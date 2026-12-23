@@ -72,9 +72,9 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
     let text = table("FROM ONE_ROW AS r |> SELECT 1 + 1 AS two").await;
     assert_eq!(values(&text), ["2"]);
     // A widget with a domain reads no row of it, and builds its chart.
-    let control = "DECLARE bins INT64 DEFAULT 10;\n\
+    let control = "DECLARE bins INT64 DEFAULT 10 WITH STREAM;\n\
                    IMPORT MODULE avenger.controls.slider;\n\
-                   FROM one_row |> AGGREGATE slider(&bins, domain => [2, 40]) AS controls";
+                   FROM one_row |> AGGREGATE slider(bins, &bins, domain => [2, 40]) AS controls";
     let batches = pass::run_in(&pass::session(), &catalog(), control)
         .await
         .unwrap_or_else(|errors| panic!("{control}: {errors:?}"));
@@ -129,13 +129,12 @@ async fn temporary_functions_inline_their_bodies() {
     assert_eq!(values(&text), ["6"]);
     let text = table("CREATE TABLE FUNCTION tf2(src ANY TABLE, x COLUMN OF src, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, x, 2) |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["2"]);
-    // A function is visible to the statements after its CREATE.
-    assert_eq!(
-        error(
-            "FROM t |> SELECT f(1); CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(1)"
-        ),
-        "Function not found: f"
-    );
+    // Functions are order-independent within their scope (forward references are supported).
+    let text = table(
+        "FROM t |> SELECT f(1) AS a; CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x) AS b |> ORDER BY b",
+    )
+    .await;
+    assert_eq!(values(&text), ["2", "3", "4"]);
     // The body of an ANY TYPE parameter is planned at each call, and its errors go to the call.
     assert_eq!(
         error("CREATE FUNCTION g(v ANY TYPE) AS (v + 1); FROM t |> SELECT g(TRUE)"),
@@ -483,7 +482,7 @@ fn a_module_states_the_path_that_finds_it() {
 
 #[test]
 fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
-    let text = "DECLARE k INT64 DEFAULT 2; SET k = k + 1; FROM t |> WHERE x >= k";
+    let text = "DECLARE k INT64 DEFAULT 2; SET k = avenger.previous.k + 1; FROM t |> WHERE x >= k";
     let analysis = pass::analysis_in(&catalog(), text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -496,6 +495,8 @@ fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
             StatementPlan::Variable { .. } => "variable",
             StatementPlan::Table { .. } => "table",
             StatementPlan::Clause(_) => "clause",
+            StatementPlan::Insert { .. } => "insert",
+            StatementPlan::Changes { .. } => "changes",
             StatementPlan::Definition => "definition",
         })
         .collect();
@@ -2005,7 +2006,7 @@ FROM one_row |> SELECT a, b, c";
 
 #[tokio::test]
 async fn held_tables_capture_statement_inputs_and_share_volatile_rows() {
-    let text=table("DECLARE n INT64 DEFAULT 1; SET n = 3; CREATE TABLE a AS (FROM one_row |> SELECT n AS x, RAND() AS r); SET n = 8; CREATE TABLE b AS (FROM a |> SELECT x, r); FROM a JOIN b ON a.r = b.r |> SELECT a.x+n AS answer").await;
+    let text=table("DECLARE n INT64 DEFAULT 1; DECLARE m INT64 DEFAULT 8; SET n = 3; CREATE TABLE a AS (FROM one_row |> SELECT n AS x, RAND() AS r); CREATE TABLE b AS (FROM a |> SELECT x, r); FROM a JOIN b ON a.r = b.r |> SELECT a.x+m AS answer").await;
     assert_eq!(values(&text), ["11"]);
 }
 

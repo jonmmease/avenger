@@ -1,7 +1,7 @@
 -- Resize across 600 pixels. The filter moves above the plot and keeps its selection.
 IMPORT MODULE avenger.controls.*;
-DECLARE origins ARRAY<STRING>;
-DECLARE enabled BOOL DEFAULT TRUE;
+DECLARE origins ARRAY<STRING> WITH STREAM;
+DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;
 
 -- A small sample of the Vega cars dataset, with weight in pounds.
 FROM UNNEST([
@@ -21,8 +21,8 @@ FROM UNNEST([
 ])
 |> AGGREGATE layout(
      layout(
-       checkbox(&enabled, label => 'Filter by origin'),
-       checkboxes(&origins, origin, title => 'Origin'),
+       checkbox(enabled, &enabled, label => 'Filter by origin'),
+       checkboxes(origins, &origins, origin, title => 'Origin'),
        flex_direction => 'column', gap => 10
      ),
      mark_symbol(

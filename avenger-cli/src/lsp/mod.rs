@@ -1071,6 +1071,6 @@ mod tests {
         );
         assert_eq!(lsp.range.start.character, 5);
         assert_eq!(lsp.range.end.character, 19);
-        assert!(lsp.message.contains("NEW_EVENTS(avenger.events)"));
+        assert!(lsp.message.contains("STREAM_NEW(avenger.events)"));
     }
 }

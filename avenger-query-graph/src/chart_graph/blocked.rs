@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct Blocked {
     pub statements: BTreeSet<usize>,
     pub writers: BTreeSet<usize>,
+    pub streams: BTreeSet<usize>,
 }
 
 impl ChartGraph {
@@ -16,12 +17,23 @@ impl ChartGraph {
         let mut tables = BTreeSet::new();
         let mut selections = BTreeSet::new();
         let mut values = BTreeSet::new();
-        let failed = |r: &Option<NewEvents>| r.as_ref().is_some_and(NewEvents::blocked);
+        let failed = |r: &Option<NewEvents>, blocked_streams: &BTreeSet<usize>| {
+            r.as_ref().is_some_and(|reader| {
+                reader.blocked()
+                    || reader.source.as_ref().is_some_and(|src| {
+                        self.streams
+                            .iter()
+                            .position(|s| Arc::ptr_eq(s, src))
+                            .is_some_and(|idx| blocked_streams.contains(&idx))
+                    })
+            })
+        };
         let mut last = None;
         loop {
             let count = (
                 blocked.statements.len(),
                 blocked.writers.len(),
+                blocked.streams.len(),
                 values.len(),
                 tables.len(),
             );
@@ -50,9 +62,36 @@ impl ChartGraph {
                 s.enabled.is_some_and(|i| values.contains(&i))
                     || matches!(s.every, Every::Value(i) if values.contains(&i))
             };
+            for (idx, stream) in self.streams.iter().enumerate() {
+                if stream.blocked()
+                    || stream.inputs().iter().any(|p| {
+                        self.streams
+                            .iter()
+                            .position(|s| Arc::ptr_eq(s, p))
+                            .is_some_and(|pi| blocked.streams.contains(&pi))
+                    })
+                {
+                    blocked.streams.insert(idx);
+                }
+            }
+            for ins in &self.inserts {
+                if failed(&ins.new_events, &blocked.streams)
+                    || option(ins.schedule)
+                    || depends(&ins.graph)
+                {
+                    blocked.statements.insert(ins.schedule.statement);
+                    blocked.streams.insert(ins.target_stream);
+                }
+            }
+            for ch in &self.changes {
+                if depends(&ch.graph) {
+                    blocked.statements.insert(ch.statement);
+                    blocked.streams.insert(ch.target_stream);
+                }
+            }
             let mut more = vec![];
             for (i, v) in self.values.iter().enumerate() {
-                if failed(&v.new_events)
+                if failed(&v.new_events, &blocked.streams)
                     || v.schedule
                         .is_some_and(|s| blocked.statements.contains(&s.statement) || option(s))
                     || depends(&v.graph)
@@ -65,7 +104,10 @@ impl ChartGraph {
             }
             let mut affected = vec![];
             for t in &self.tables {
-                if failed(&t.new_events) || option(t.schedule) || depends(&t.graph) {
+                if failed(&t.new_events, &blocked.streams)
+                    || option(t.schedule)
+                    || depends(&t.graph)
+                {
                     blocked.statements.insert(t.schedule.statement);
                     affected.push(t);
                 }

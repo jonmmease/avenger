@@ -1,23 +1,14 @@
-DECLARE draft STRING DEFAULT 'Orders';
+IMPORT MODULE avenger.controls.text_input;
+DECLARE draft STRING DEFAULT 'Orders' WITH STREAM;
 
-CREATE EVENT STREAM edits AS (
-  FROM avenger.events
-  |> WHERE (type = 'input' AND mark_id = 'caption')
-         OR (type = 'activate' AND mark_id = 'reset')
-  |> SELECT IF(mark_id = 'reset', 'Orders', keys.caption.text) AS caption
-);
-
-SET draft = COALESCE((
-  FROM NEW_EVENTS(edits) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT caption
-), draft);
+INSERT INTO draft
+FROM STREAM_NEW(avenger.events)
+|> WHERE type = 'activate' AND mark_id = 'reset'
+|> SELECT 'Orders';
 
 FROM one_row
 |> SELECT layout(
-     layout(
-       text_box('Chart title', syntax => 'plain'),
-       text_field(draft, id => 'caption'),
-       flex_direction => 'column', gap => 4
-     ),
+     text_input(draft, &draft, title => 'Chart title', id => 'caption'),
      button(text_box('Reset'), id => 'reset'),
      text_box(draft, syntax => 'plain'),
      flex_direction => 'column', align_items => 'start', gap => 8

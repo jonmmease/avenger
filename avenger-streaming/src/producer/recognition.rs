@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     declaration::Recognition,
+    provenance::origin_array_from_bytes,
     reuse::{BatchSlot, BatchSlotTable, Reusable},
 };
 use avenger_datafusion_transforms::match_recognize::{
@@ -17,8 +18,8 @@ use avenger_datafusion_transforms::match_recognize::{
 use datafusion::{
     arrow::{
         array::{
-            Array, ArrayRef, AsArray, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
-            UInt32Array, new_null_array,
+            Array, ArrayRef, AsArray, FixedSizeBinaryArray, Int64Array, RecordBatch,
+            RecordBatchOptions, StringArray, UInt32Array, new_null_array,
         },
         compute::{SortOptions, concat, concat_batches, sort_to_indices, take, take_record_batch},
         datatypes::{DataType, Int64Type, Schema, SchemaRef},
@@ -593,7 +594,7 @@ impl SingleMachine {
         }
         let input = Rows {
             batch: RecordBatch::try_new(self.schema.clone(), columns)?,
-            host: rows.host.clone(),
+            origins: rows.origins.clone(),
         };
         match self.flags.apply(input)? {
             Some(flags) if flags.batch.num_rows() == n => Ok(flags.batch),
@@ -723,7 +724,7 @@ impl PartitionedMachine {
             }
             let def_input = Rows {
                 batch: RecordBatch::try_new(self.defined_schema.clone(), def_cols)?,
-                host: rows.host.clone(),
+                origins: rows.origins.clone(),
             };
             let flags = match self.flags.apply(def_input)? {
                 Some(flags) if flags.batch.num_rows() == n => flags.batch,
@@ -776,13 +777,13 @@ impl PartitionedMachine {
         // Row-by-row fallback when eviction may happen mid-batch while PREV is active,
         // preserving exact chunking invariance with single-row deliveries.
         let mut out_batches: Vec<RecordBatch> = Vec::new();
-        let mut out_hosts: Vec<Int64Array> = Vec::new();
+        let mut out_origins: Vec<FixedSizeBinaryArray> = Vec::new();
         for i in 0..n {
             let key = key_rows.row(i);
             let key_bytes = key.as_ref();
             let row_i = Rows {
                 batch: rows.batch.slice(i, 1),
-                host: rows.host.slice(i, 1),
+                origins: rows.origins.slice(i, 1),
             };
             let mut def_cols = row_i.batch.columns().to_vec();
             let existing_hist = self.output.prev_history_by_key(key_bytes);
@@ -796,7 +797,7 @@ impl PartitionedMachine {
             }
             let def_input = Rows {
                 batch: RecordBatch::try_new(self.defined_schema.clone(), def_cols)?,
-                host: row_i.host.clone(),
+                origins: row_i.origins.clone(),
             };
             let flags = match self.flags.apply(def_input)? {
                 Some(flags) if flags.batch.num_rows() == 1 => flags.batch,
@@ -831,7 +832,7 @@ impl PartitionedMachine {
             }
             if let Some(emitted) = emitted {
                 out_batches.push(emitted.batch);
-                out_hosts.push(emitted.host);
+                out_origins.push(emitted.origins);
             }
         }
         if out_batches.is_empty() {
@@ -840,13 +841,13 @@ impl PartitionedMachine {
         if out_batches.len() == 1 {
             return Ok(Some(Rows {
                 batch: out_batches.pop().unwrap(),
-                host: out_hosts.pop().unwrap(),
+                origins: out_origins.pop().unwrap(),
             }));
         }
         let batch = concat_batches(&out_batches[0].schema(), &out_batches)?;
-        let host_refs: Vec<&dyn Array> = out_hosts.iter().map(|h| h as &dyn Array).collect();
-        let host = concat(&host_refs)?.as_primitive::<Int64Type>().clone();
-        Ok(Some(Rows { batch, host }))
+        let origin_refs: Vec<&dyn Array> = out_origins.iter().map(|h| h as &dyn Array).collect();
+        let origins = concat(&origin_refs)?.as_fixed_size_binary().clone();
+        Ok(Some(Rows { batch, origins }))
     }
 }
 
@@ -880,12 +881,12 @@ impl LiveOutput {
             return Ok(None);
         }
         let indices = UInt32Array::from(kept);
-        let host = take(&rows.host, &indices, None)?
-            .as_primitive::<Int64Type>()
+        let origins = take(&rows.origins, &indices, None)?
+            .as_fixed_size_binary()
             .clone();
         let mut batch = take_record_batch(&rows.batch, &indices)?;
         if let Some(measures) = &self.measures {
-            let mut prepared = measures.prepare(&batch, &host, positions, numbers, labels)?;
+            let mut prepared = measures.prepare(&batch, &origins, positions, numbers, labels)?;
             if measures.has_aggregates() {
                 let mut out_scalars: Vec<Vec<ScalarValue>> = (0..measures.aggregates.len())
                     .map(|_| Vec::with_capacity(prepared.num_rows))
@@ -905,9 +906,9 @@ impl LiveOutput {
                         .push(ScalarValue::iter_to_array(scalars)?);
                 }
             }
-            batch = measures.finish(&batch, &host, prepared.num_rows, prepared.group_cols)?;
+            batch = measures.finish(&batch, &origins, prepared.num_rows, prepared.group_cols)?;
         }
-        Ok(Some(Rows { batch, host }))
+        Ok(Some(Rows { batch, origins }))
     }
 }
 
@@ -977,12 +978,12 @@ impl PartitionedLive {
         }
 
         let indices = UInt32Array::from(kept);
-        let host = take(&rows.host, &indices, None)?
-            .as_primitive::<Int64Type>()
+        let origins = take(&rows.origins, &indices, None)?
+            .as_fixed_size_binary()
             .clone();
         let mut batch = take_record_batch(&rows.batch, &indices)?;
         if let Some(measures) = &self.measures {
-            let mut prepared = measures.prepare(&batch, &host, positions, numbers, labels)?;
+            let mut prepared = measures.prepare(&batch, &origins, positions, numbers, labels)?;
             if measures.has_aggregates() {
                 let mut out_scalars: Vec<Vec<ScalarValue>> = (0..measures.aggregates.len())
                     .map(|_| Vec::with_capacity(prepared.num_rows))
@@ -1004,14 +1005,14 @@ impl PartitionedLive {
                         .push(ScalarValue::iter_to_array(scalars)?);
                 }
             }
-            batch = measures.finish(&batch, &host, prepared.num_rows, prepared.group_cols)?;
+            batch = measures.finish(&batch, &origins, prepared.num_rows, prepared.group_cols)?;
         }
         for s in touched_slots {
             if self.table.slot(s).is_idle() {
                 self.table.slot_mut(s).accumulators = None;
             }
         }
-        Ok(Some(Rows { batch, host }))
+        Ok(Some(Rows { batch, origins }))
     }
 }
 
@@ -1176,7 +1177,7 @@ impl LiveMeasures {
     fn prepare(
         &self,
         kept_payload: &RecordBatch,
-        host: &Int64Array,
+        origins: &FixedSizeBinaryArray,
         positions: Vec<i64>,
         numbers: Vec<i64>,
         labels: Vec<&str>,
@@ -1187,7 +1188,7 @@ impl LiveMeasures {
         pre_cols.push(Arc::new(StringArray::from(labels)));
         let pre_rows = Rows {
             batch: RecordBatch::try_new(self.input_schema.clone(), pre_cols)?,
-            host: host.clone(),
+            origins: origins.clone(),
         };
         let Some(pre_rows) = self.pre.apply(pre_rows)? else {
             return exec_err!("Live stream measures must preserve all kept rows");
@@ -1259,7 +1260,7 @@ impl LiveMeasures {
     fn finish(
         &self,
         kept_payload: &RecordBatch,
-        host: &Int64Array,
+        origins: &FixedSizeBinaryArray,
         m: usize,
         agg_cols: Vec<ArrayRef>,
     ) -> Result<RecordBatch> {
@@ -1270,7 +1271,7 @@ impl LiveMeasures {
         )?;
         let Some(post_rows) = self.post.apply(Rows {
             batch: agg_batch,
-            host: host.clone(),
+            origins: origins.clone(),
         })?
         else {
             return exec_err!("Live stream measures must preserve all kept rows");
@@ -1295,7 +1296,7 @@ impl Completed {
         names: &[String],
     ) -> Result<Option<Rows>> {
         let mut matches = vec![];
-        let mut hosts = vec![];
+        let mut origins: Vec<[u8; 16]> = vec![];
         let base = self.matcher.start();
         let n = rows.batch.num_rows();
         for i in 0..n {
@@ -1307,7 +1308,12 @@ impl Completed {
             self.matcher
                 .feed(meets, &mut matches, BUDGET)
                 .map_err(|message| DataFusionError::Execution(message.into()))?;
-            hosts.resize(matches.len(), rows.host.value(i));
+            let origin: [u8; 16] = rows
+                .origins
+                .value(i)
+                .try_into()
+                .expect("16-byte provenance");
+            origins.resize(matches.len(), origin);
         }
         self.bytes += rows.batch.get_array_memory_size();
         self.retained.push_back(rows.batch);
@@ -1367,12 +1373,12 @@ impl Completed {
         columns.push(Arc::new(Int64Array::from(numbers)));
         columns.push(Arc::new(StringArray::from(classes)));
         let batch = self.measures.run(columns).await?;
-        if batch.num_rows() != hosts.len() {
+        if batch.num_rows() != origins.len() {
             return exec_err!("Expected one row per settled match");
         }
         Ok(Some(Rows {
             batch,
-            host: Int64Array::from(hosts),
+            origins: origin_array_from_bytes(origins),
         }))
     }
 }
@@ -1396,7 +1402,7 @@ impl PartitionedCompleted {
         struct SettledMatch {
             touch_id: usize,
             matched: Match,
-            host: i64,
+            origin: [u8; 16],
             settlement: i64,
         }
 
@@ -1472,14 +1478,18 @@ impl PartitionedCompleted {
                     .feed(meets, &mut part_matches, self.budget - other)
                     .map_err(|message| DataFusionError::Execution(message.into()))?;
                 self.total_bytes = other + slot.matcher.retained_bytes();
-                let host_seq = rows.host.value(i);
+                let origin: [u8; 16] = rows
+                    .origins
+                    .value(i)
+                    .try_into()
+                    .expect("16-byte provenance");
                 for m in part_matches.drain(..) {
                     let settlement = next_settlement;
                     next_settlement += 1;
                     settled_matches.push(SettledMatch {
                         touch_id: tid,
                         matched: m,
-                        host: host_seq,
+                        origin,
                         settlement,
                     });
                 }
@@ -1589,7 +1599,7 @@ impl PartitionedCompleted {
         let mut numbers = vec![];
         let mut classes = vec![];
         let mut settlements = vec![];
-        let mut hosts = Vec::with_capacity(settled_matches.len());
+        let mut origins: Vec<[u8; 16]> = Vec::with_capacity(settled_matches.len());
         for sm in settled_matches {
             let payload_base = tid_offsets[sm.touch_id];
             let t_base = tid_bases[sm.touch_id];
@@ -1601,7 +1611,7 @@ impl PartitionedCompleted {
                 classes.push(names[label].as_str());
                 settlements.push(sm.settlement);
             }
-            hosts.push(sm.host);
+            origins.push(sm.origin);
         }
         let mut columns = take_record_batch(&combined_payload, &UInt32Array::from(indices))?
             .columns()
@@ -1611,12 +1621,12 @@ impl PartitionedCompleted {
         columns.push(Arc::new(StringArray::from(classes)));
         columns.push(Arc::new(Int64Array::from(settlements)));
         let batch = self.measures.run(columns).await?;
-        if batch.num_rows() != hosts.len() {
+        if batch.num_rows() != origins.len() {
             return exec_err!("Expected one row per settled match");
         }
         Ok(Some(Rows {
             batch,
-            host: Int64Array::from(hosts),
+            origins: origin_array_from_bytes(origins),
         }))
     }
 }
@@ -1879,7 +1889,9 @@ mod tests {
             let flags = single
                 .conditions(&Rows {
                     batch,
-                    host: Int64Array::from(vec![i as i64]),
+                    origins: crate::provenance::origin_array([crate::provenance::Provenance::new(
+                        1, i as i64,
+                    )]),
                 })
                 .unwrap();
             let hit = flags.column(0).as_boolean();
@@ -1904,8 +1916,10 @@ mod tests {
             ))],
         )
         .unwrap();
-        let host = Int64Array::from_iter_values(100..600);
-        single.conditions(&Rows { batch, host }).unwrap();
+        let origins = crate::provenance::origin_array(
+            (100..600).map(|p| crate::provenance::Provenance::new(1, p)),
+        );
+        single.conditions(&Rows { batch, origins }).unwrap();
         let view = single.history[0].1.as_string_view();
         let retained: usize = view.data_buffers().iter().map(|b| b.len()).sum();
         assert!(
@@ -1964,7 +1978,9 @@ mod tests {
         )
         .unwrap();
         let batch = RecordBatch::try_new(payload_schema.clone(), vec![Arc::new(structs)]).unwrap();
-        let host = Int64Array::from_iter_values(0..500);
+        let origins = crate::provenance::origin_array(
+            (0..500).map(|p| crate::provenance::Provenance::new(1, p)),
+        );
         let positions: Vec<i64> = (1..=500).collect();
         let numbers = vec![1i64; 500];
         let labels = vec!["a"; 500];
@@ -1972,7 +1988,7 @@ mod tests {
         started[0] = true;
         let mut accs = None;
         let mut prepared = live
-            .prepare(&batch, &host, positions, numbers, labels)
+            .prepare(&batch, &origins, positions, numbers, labels)
             .unwrap();
         let mut out_scalars = vec![Vec::with_capacity(500)];
         for (r, &is_start) in started.iter().enumerate() {
@@ -1983,7 +1999,7 @@ mod tests {
             .group_cols
             .push(ScalarValue::iter_to_array(out_scalars.pop().unwrap()).unwrap());
         let out = live
-            .finish(&batch, &host, prepared.num_rows, prepared.group_cols)
+            .finish(&batch, &origins, prepared.num_rows, prepared.group_cols)
             .unwrap();
         assert_eq!(out.num_rows(), 500);
         let ScalarValue::Struct(held) = accs.unwrap()[0].evaluate().unwrap() else {
@@ -2190,8 +2206,11 @@ mod tests {
             ],
         )
         .unwrap();
-        let host = Int64Array::from_iter_values(start_host..start_host + rows.len() as i64);
-        Rows { batch, host }
+        let origins = crate::provenance::origin_array(
+            (start_host..start_host + rows.len() as i64)
+                .map(|p| crate::provenance::Provenance::new(1, p)),
+        );
+        Rows { batch, origins }
     }
 
     #[tokio::test]
@@ -2332,7 +2351,10 @@ mod tests {
                     ],
                 )
                 .unwrap(),
-                host: Int64Array::from_iter_values(start_host..start_host + rows.len() as i64),
+                origins: crate::provenance::origin_array(
+                    (start_host..start_host + rows.len() as i64)
+                        .map(|p| crate::provenance::Provenance::new(1, p)),
+                ),
             }
         };
 
@@ -2525,7 +2547,10 @@ mod tests {
                     ],
                 )
                 .unwrap(),
-                host: Int64Array::from_iter_values(start_host..start_host + slice.len() as i64),
+                origins: crate::provenance::origin_array(
+                    (start_host..start_host + slice.len() as i64)
+                        .map(|p| crate::provenance::Provenance::new(1, p)),
+                ),
             }
         };
 
@@ -2540,7 +2565,10 @@ mod tests {
             {
                 let ks = out.batch.column(0).as_string_view();
                 for r in 0..out.batch.num_rows() {
-                    got_single.push((out.host.value(r), ks.value(r).to_string()));
+                    got_single.push((
+                        crate::provenance::Provenance::decode(out.origins.value(r)).pos,
+                        ks.value(r).to_string(),
+                    ));
                 }
             }
         }
@@ -2553,7 +2581,12 @@ mod tests {
             .unwrap();
         let ks = out_batch.batch.column(0).as_string_view();
         let got_batch: Vec<(i64, String)> = (0..out_batch.batch.num_rows())
-            .map(|r| (out_batch.host.value(r), ks.value(r).to_string()))
+            .map(|r| {
+                (
+                    crate::provenance::Provenance::decode(out_batch.origins.value(r)).pos,
+                    ks.value(r).to_string(),
+                )
+            })
             .collect();
 
         assert_eq!(

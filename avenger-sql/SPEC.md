@@ -29,8 +29,8 @@ FROM penguins
 |> AGGREGATE avg(kg(body_mass_g)) AS kg GROUP BY species
 ```
 
-- `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its default or NULL and takes no `SET`. A `DEFAULT` is computed once, when the script opens, and a `SET` is computed again when a value that it reads changes, so a `DEFAULT` that reads the events, `avenger.previous`, a variable with a `SET` on a schedule, or a table on a schedule is an error, which `DECLARE picked STRING; SET picked = (...)` avoids. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs. A run of a query evaluates the `DECLARE` and each `SET` before the query of the variables that the query reads, and no other variable, so a `SET` after the query does not apply to it.
-- `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, first when the first period ends, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. "Statements on a schedule" below describes the options `enabled` and `immediate`, a period from an expression, and a run that happens once.
+- `DECLARE name [type] [DEFAULT value] [WITH STREAM [REDUCE (s, e) -> next]]` declares variables anywhere in its scope (order-independent). Each variable has at most one defining `SET` statement (or `WITH STREAM`). A `DEFAULT` is computed once when the script opens and cannot read streams, `avenger.previous`, selections, or reactive bindings. Adding `WITH STREAM` also declares a writable stream of the same name (`(value T)`) and an implicit `STREAM_REDUCE` that updates the variable from incoming writes (defaulting to last-value-wins).
+- `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, or at each frame with `every = 'frame'`. Use `avenger.previous.name` to read the start-of-tick value, so `SET n = avenger.previous.n + 1 OPTIONS (every = 1000)` counts seconds from the `DEFAULT` of `n`. "Statements on a schedule" below describes `enabled`, `immediate`, dynamic periods, and first-tick execution.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which tools and `SET` statements can write. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the SQL filters of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which the latest write replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or `SET` statement, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - Every definition in a chart script is local to that script. Give it one name without a schema prefix. Omit `TEMP` and `TEMPORARY`. Only modules declare `PUBLIC` and `PRIVATE` objects.
 - `CREATE TABLE t AS (query)` holds one result for all readers. A live chart refreshes the table when an input changes. Two readers of a random value see the same draw. `CREATE TABLE t (columns)` starts empty. A declared column list also lets the analyzer resolve a chart that its own data depends on through event fields.
@@ -96,7 +96,7 @@ read independent native selections. To update a clause on a schedule, schedule i
 ```sql
 DECLARE cutoff INT64 DEFAULT 1;
 DECLARE picked SELECTION;
-SET cutoff = MOD(cutoff, 5) + 1 OPTIONS (every = 1000);
+SET cutoff = MOD(avenger.previous.cutoff, 5) + 1 OPTIONS (every = 1000);
 SET picked = score >= cutoff;
 FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
 ```
@@ -188,7 +188,7 @@ FROM heavy
 
 ## Queries
 
-A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> AGGREGATE slider(&bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
+A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> AGGREGATE slider(bins, &bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -396,15 +396,15 @@ FROM penguins
 `avenger.tools` and `avenger.controls` hold standard plot tools and interactive controls, which a script reaches with an import:
 
 - `avenger.tools`: `tooltip`, `navigate`, `select`, and `crosshair`.
-  - `crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
+  - `crosshair(x => &cx, y => &cy, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` stream targets `x` and `y` (`STREAM (value FLOAT64) DEFAULT NULL`) are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work when `cx` and `cy` are writable streams or `WITH STREAM` variables. `avenger docs avenger.tools` lists the module's tools.
 - `avenger.controls`: `slider`, `range_slider`, `radio`, `dropdown`, `checkboxes`, `checkbox`, `text_input`, `fps` and `playback`.
-  - `playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback] > plot-area` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
+  - `playback(value, &on_change, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback] > plot-area` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE max_mass FLOAT64 DEFAULT 5000.0;
-DECLARE cx FLOAT64;
-DECLARE cy FLOAT64;
+DECLARE max_mass FLOAT64 DEFAULT 5000.0 WITH STREAM;
+DECLARE cx FLOAT64 WITH STREAM;
+DECLARE cy FLOAT64 WITH STREAM;
 IMPORT MODULE avenger.tools.crosshair;
 IMPORT MODULE avenger.controls.playback;
 
@@ -414,7 +414,9 @@ FROM penguins
     x => bill_length_mm,
     y => flipper_length_mm,
     tools => [crosshair(&cx, &cy)],
-    controls => [playback(&max_mass, body_mass_g, step => 250, title => 'Max body mass (g)')],
+    controls => [
+      playback(max_mass, &max_mass, body_mass_g, step => 250, title => 'Max body mass (g)'),
+    ],
    ) AS chart
 ```
 
@@ -534,8 +536,8 @@ in the panel instead. Nested popups, including dropdowns, are unsupported.
 
 ```sql
 DECLARE count INT64 DEFAULT 0;
-SET count = count + (
-  FROM NEW_EVENTS(avenger.events)
+SET count = avenger.previous.count + (
+  FROM STREAM_NEW(avenger.events)
   |> WHERE type = 'activate' AND mark_id = 'add'
   |> AGGREGATE COUNT(*)
 );
@@ -703,26 +705,26 @@ render shows the initial label. Importing the module alone starts no schedule.
 
 ## Widgets
 
-The controls in `avenger.controls` edit variables. Pass a declared variable with `&`. The Boolean checkbox is a scalar [SQL component](src/library/standard/avenger/controls.av.sql). Use `SELECT` for a checkbox on its own or a layout made entirely of scalar controls.
+The controls in `avenger.controls` use unidirectional `(value, &on_change)` bindings: pass the current value and a writable stream target with `&` (typically a `DECLARE ... WITH STREAM` variable). The Boolean checkbox is a scalar [SQL component](src/library/standard/avenger/controls.av.sql). Use `SELECT` for a checkbox on its own or a layout made entirely of scalar controls.
 
 ```sql
 IMPORT MODULE avenger.controls.checkbox;
-DECLARE show_grid BOOL;
-FROM one_row |> SELECT checkbox(&show_grid) AS control
+DECLARE show_grid BOOL WITH STREAM;
+FROM one_row |> SELECT checkbox(show_grid, &show_grid) AS control
 ```
 
 Click the box or label, or Tab to the control and release Space to toggle it. Escape cancels a press. A NULL value looks unchecked and stays NULL until the first toggle sets it to TRUE.
 
-The plain-text `label` defaults to `ARGUMENT_TITLE(target)`, so forwarding the variable through a wrapper preserves `show_grid`. Use `label => 'Show grid'` to change it or `label => ''` to hide it. When migrating a call, replace `title` with `label` and move sizing to the parent layout, for example `item(checkbox(&show_grid), align_self => 'stretch')` in a column. A hosted checkbox fits in `controls => [checkbox(&show_grid)]`. Use `component[module="avenger.controls"][type=checkbox]` in CSS. Its marks have the roles `checkbox-box`, `checkbox-checked` and `checkbox-checkmark`.
+The plain-text `label` defaults to `ARGUMENT_TITLE(value)`, so forwarding the variable through a wrapper preserves `show_grid`. Use `label => 'Show grid'` to change it or `label => ''` to hide it. When migrating a call, replace `title` with `label` and move sizing to the parent layout, for example `item(checkbox(show_grid, &show_grid), align_self => 'stretch')` in a column. A hosted checkbox fits in `controls => [checkbox(show_grid, &show_grid)]`. Use `component[module="avenger.controls"][type=checkbox]` in CSS. Its marks have the roles `checkbox-box`, `checkbox-checked` and `checkbox-checkmark`.
 
 The [species picker](../examples/quarto-events/charts/species_radio.av.sql) uses the SQL component `radio`. It reads the rows of an `AGGREGATE`. Pass a column for distinct non-null choices in ascending order, or set `sort => 'descending'` to reverse them. For a fixed list, use `domain` on `one_row`. An explicit list overrides the column, skips nulls and keeps the first occurrence of each value.
 
 ```sql
 IMPORT MODULE avenger.controls.radio;
-DECLARE species STRING;
+DECLARE species STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE radio(&species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
-                    clear_label => 'All', title => 'Species') AS control
+|> AGGREGATE radio(species, &species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
+                   clear_label => 'All', title => 'Species') AS control
 ```
 
 Click a circle or label, or Tab to the group and use the arrow keys. Right and Down move forward. Left and Up move back. Both directions wrap. Escape before releasing the pointer cancels the click. The optional first choice `clear_label` sets the variable to NULL. If the selected value disappears, the variable keeps its value and no choice appears selected. The next arrow starts at the first or last choice. Use a separate query for rows filtered by the variable so the control has an independent input.
@@ -733,9 +735,9 @@ Use `dropdown` to show a single choice in a compact field. Open it with a click,
 
 ```sql
 IMPORT MODULE avenger.controls.dropdown;
-DECLARE origin STRING;
+DECLARE origin STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE dropdown(&origin, domain => ['Europe', 'Japan', 'USA'],
+|> AGGREGATE dropdown(origin, &origin, domain => ['Europe', 'Japan', 'USA'],
                       title => 'Origin', clear_label => 'All origins') AS chart
 ```
 
@@ -744,7 +746,7 @@ Its `domain` parameter declares `OPTIONS (excludes = ['label', 'group_label', 'o
 Component and tool authors can use `excludes` to prevent callers from supplying
 two arguments together. An explicit NULL counts as a supplied argument.
 
-The first six arguments match `radio`. Supply a row expression to fit distinct non-null values or `domain` to keep an explicit order. Use a typed empty array for an empty list. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
+The first arguments match `radio`. Supply a row expression to fit distinct non-null values or `domain` to keep an explicit order. Use a typed empty array for an empty list. Use `label` for per-row text, `group_label` for section headings and `option_disabled` to skip a row. These three inputs require rows. For a fixed list with labels, use `FROM UNNEST` as in [Destinations](../examples/dropdown/destinations.av.sql). Sections sort by name, then values follow `sort`. Each value needs consistent metadata. Several values can share a label.
 
 `clear_label` adds a first row that writes `NULL`. Without that row a null value shows `placeholder` (default `Choose…`), or `empty_label` (default `No options`) if the list is empty. Set `disabled => TRUE` to skip the field during Tab traversal. A missing or unavailable choice stays in the variable until the user picks another. Set `title => ''` to hide the caption. The variable name still identifies the field.
 
@@ -752,10 +754,10 @@ For multiple choices, use `checkboxes` with an array variable. Supply a column o
 
 ```sql
 IMPORT MODULE avenger.controls.checkboxes;
-DECLARE origins ARRAY<STRING>;
+DECLARE origins ARRAY<STRING> WITH STREAM;
 FROM one_row
-|> AGGREGATE checkboxes(&origins, domain => ['Europe', 'Japan', 'USA'],
-                         title => 'Origin') AS control
+|> AGGREGATE checkboxes(origins, &origins, domain => ['Europe', 'Japan', 'USA'],
+                        title => 'Origin') AS control
 ```
 
 Click a box or label to toggle it. Tab visits the group once. Arrow keys move the indicator between items and wrap at either end. Release Space to toggle the indicated item. Pressing Escape or moving to another item cancels the press, even if Space repeats before you release it.
@@ -764,38 +766,38 @@ A `NULL` array stays `NULL` until the first toggle. Each toggle writes the check
 
 Use `component[module="avenger.controls"][type=checkboxes]` and `layout.checkbox-option` to style the list. The marks share the single checkbox roles and add `checkbox-cursor` for the keyboard indicator. Size the list in the parent layout and style its labels with `text-box`. To specify a custom order, pass the ordered values as `domain`.
 
-Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a column, as in `slider(&minimum, score)`, or set `domain` to two finite bounds in ascending order. Equal bounds give a single stop.
+Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a column, as in `slider(minimum, &minimum, score)`, or set `domain` to two finite bounds in ascending order. Equal bounds give a single stop.
 
 ```sql
 IMPORT MODULE avenger.controls.slider;
-DECLARE minimum INT64 DEFAULT 3;
+DECLARE minimum INT64 DEFAULT 3 WITH STREAM;
 FROM one_row
-|> AGGREGATE slider(&minimum, domain => [0, 6], title => 'Minimum score') AS control
+|> AGGREGATE slider(minimum, &minimum, domain => [0, 6], title => 'Minimum score') AS control
 ```
 
 Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.
 
 Drag or click the rail. Escape cancels a drag and restores the previous value, including `NULL`. Tab to the slider and use the arrow keys for one step, Page Up or Page Down for ten, or Home and End for the limits. A positive `step` starts at the lower bound. From a value between steps, each arrow moves to the next stop in its direction. The upper bound is reachable even when the last step is shorter. By default, integers step by one. Floating-point sliders drag continuously and the arrow keys move by one hundredth of the range.
 
-Use `range_slider(&mass, body_mass_g)` to edit a `STRUCT<low T, high T>` with `INT64` or `FLOAT64` endpoints. Supply a column or an explicit `domain`. For `NULL`, the thumbs span the rail and the readout shows `—`. An explicit full range shows both numbers. The readout follows the stored values even when the rail refits. Editing one end preserves the other wherever the pair stays ordered.
+Use `range_slider(mass, &mass, body_mass_g)` to edit a `STRUCT<low T, high T>` with `INT64` or `FLOAT64` endpoints. Supply a column or an explicit `domain`. For `NULL`, the thumbs span the rail and the readout shows `—`. An explicit full range shows both numbers. The readout follows the stored values even when the rail refits. Editing one end preserves the other wherever the pair stays ordered.
 
 A click or drag moves the nearer thumb. When the thumbs coincide, drag left to move the low end or right to move the high end. Neither thumb can pass the other. Tab focuses the whole control. The ring marks the end that the keys will move, initially the low end. Each press of Space switches ends once without writing the variable.
 
 Both components use the variable name as the title. Use `title => ''` to hide it and `readout => FALSE` to hide the values. Size the component in its parent layout. Style the `rail`, `fill` and `thumb` marks under `component[module="avenger.controls"][type=slider]` or `component[module="avenger.controls"][type=range_slider]`. The range slider also has an `active-end` mark for keyboard focus.
 
-Both sliders use `AGGREGATE`. To filter rows, put the selection `SET` **after** the query that calls the SQL control. A component writes its target at the call, so earlier statements still see the preceding value. The example below lets you switch the filter off, edit the range and turn it back on.
+Both sliders use `AGGREGATE`. Because reactive statements evaluate in dependency order, the selection `SET` and downstream chart read the updated `enabled` and `mass` values automatically. The example below lets you switch the filter off, edit the range and turn it back on.
 
 ```sql
 IMPORT MODULE fixture.*;
 IMPORT MODULE avenger.controls.*;
-DECLARE enabled BOOL DEFAULT TRUE;
-DECLARE mass STRUCT<low FLOAT64, high FLOAT64>;
+DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;
+DECLARE mass STRUCT<low FLOAT64, high FLOAT64> WITH STREAM;
 DECLARE picked SELECTION;
 
 FROM penguins
 |> AGGREGATE layout(
-     checkbox(&enabled, label => 'Filter by mass'),
-     range_slider(&mass, body_mass_g, title => 'Body mass (g)'),
+     checkbox(enabled, &enabled, label => 'Filter by mass'),
+     range_slider(mass, &mass, body_mass_g, title => 'Body mass (g)'),
      flex_direction => 'column', gap => 10
    ) AS controls;
 
@@ -824,18 +826,17 @@ An explicit `DEFAULT` can seed the variable. Omitting it on a typed declaration 
 - Give sliders, radio groups and checkbox lists either a column expression to summarize or a `domain`. Checkboxes for a single Boolean and text inputs take neither.
 - Without `domain`, each SQL slider fits the minimum and maximum finite values of its column. An explicit domain overrides the column. An empty input without bounds leaves the control inactive. A `checkbox` has no domain.
 - Fit controls over stable input rows. The SQL sliders and choice components reject input that depends on their own target. Specify a fixed domain or skip the writer with `selected(picked, exclude => 'mass_filter')`. Use the `SET` ID here. The control ID identifies the visual control.
-- `text_input` accepts `title`, `width`, `orient` and `classes`. A title takes the same forms as in a mark, as `title => title('Search', font_size => 12)`.
+- `text_input` accepts `title`, `orient`, `id`, and `classes`.
 - Use `id` to style a control, for example `#mass_control`. An omitted ID is generated in script order, as for a mark.
-- Declare each control ID once across the script, including its Quarto cells. To control two charts, put one slider in a sidebar or beside the plots in a `vconcat`. Both queries can read the variable it sets.
+- Declare each control ID once across the script, including its Quarto cells. Multiple controls or `INSERT INTO` statements can write to the same `WITH STREAM` variable or writable stream.
 - Use `IF(enabled AND origins IS NOT NULL, origin IN UNNEST(origins), NULL)` for a checkbox list. After a user unchecks the last item, the empty array matches no rows. Selecting every known item still excludes unknown items. A radio clear item sets its variable to `NULL`.
 - Choose the predicate in SQL. For a threshold use `score >= minimum`, for equality use `score = wanted`, and for a half-open bin use `score >= start AND score < start + 5` with a slider step of 5. A slider's step controls its motion.
 - For a global selection the last writer wins. A brush can replace the SQL clause while the checkbox stays checked and the slider retains its value. Moving the slider again writes a new clause. Use the default intersect resolution to keep both filters active.
-- One control sets a variable. `SET` can't assign the variable, before the control or after it, and two controls cannot set the same variable. A `SET` of another variable can read the variable, and is computed again when the control moves, as is each query that reads either. A `DEFAULT` that reads it keeps the value from the control's first value. A window of `avenger view` runs the graph of its chart again with the control's value, and so does a Quarto page, for the charts of every cell of its document.
-- A control alone, or a control of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of controls is a panel. Passing controls in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each control's `orient`. Controls are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with `text_input` in `controls => [...]` draws one widget for its plots. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
+- Each variable has at most one defining `SET` (or `WITH STREAM` reducer). Multiple controls and `INSERT INTO` statements can emit to the same writable stream, and the reducer folds all events in provenance order.
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE query STRING DEFAULT '';
+DECLARE query STRING DEFAULT '' WITH STREAM;
 IMPORT MODULE avenger.controls.text_input;
 
 FROM penguins
@@ -843,20 +844,20 @@ FROM penguins
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
     y => bill_depth_mm,
-    controls => [text_input(&query, placeholder => 'Species')],
+    controls => [text_input(query, &query, placeholder => 'Species')],
    ) AS chart
 ```
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE bins INT64 DEFAULT 20;
-DECLARE least FLOAT64 DEFAULT 3000;
+DECLARE bins INT64 DEFAULT 20 WITH STREAM;
+DECLARE least FLOAT64 DEFAULT 3000 WITH STREAM;
 IMPORT MODULE avenger.controls.slider;
 
 FROM penguins
 |> AGGREGATE vconcat(
-    slider(&bins, domain => [5, 50], step => 5),
-    slider(&least, body_mass_g),
+    slider(bins, &bins, domain => [5, 50], step => 5),
+    slider(least, &least, body_mass_g),
    ) AS controls;
 
 FROM penguins
@@ -866,8 +867,8 @@ FROM penguins
 
 ### Color picker
 
-Import `avenger.controls.color_picker` and call `color_picker(&ink)` with a
-`STRING` variable. The picker reads CSS colors with `COLOR_HEX`. A changed
+Import `avenger.controls.color_picker` and call `color_picker(ink, &ink)` with a
+`STRING` variable declared `WITH STREAM` (or a separate writable stream). The picker reads CSS colors with `COLOR_HEX`. A changed
 color writes lowercase `#rrggbb` or `#rrggbbaa` with alpha last. Selecting
 the same color keeps the original spelling, so choosing `#f00` when `ink`
 contains `'red'` leaves it as `'red'`.
@@ -906,78 +907,64 @@ See [Orders](../examples/color-picker/orders.av.sql) for a hosted picker and
 
 ### Text input
 
-`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to the variable name. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. The component ID identifies the field in focus events. Style the whole control with `component[type=text_input]` and use `layout#editor` inside it for the field background, border and padding. See the [CSS example](../avenger-style/README.md#text-input).
+`text_input(search, &search)` edits one line of text using the native `text_field` primitive. Pass a non-null `STRING` expression for `value` and optional `OUT` stream targets `on_input` and `on_submit` (both `STREAM (value STRING) DEFAULT NULL`). The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. This scalar component takes a literal `id`, `classes` and a guide `orient` in `controls`. Its plain `title` defaults to `ARGUMENT_TITLE(value)`. Use `title => ''` to omit the caption. Set width in CSS or with `item()`. Tab focuses the field and selects its contents. Clicking its caption also focuses the field. Style the whole control with `component[type=text_input]` and use `layout#editor` inside it for the field background, border and padding. See the [CSS example](../avenger-style/README.md#text-input).
 
 Use `FROM one_row |> SELECT` for a single field independent of the rows being filtered. A scalar call follows the query's row count. A field in the `controls` of a mark stays available when a filter removes every row from the aggregate.
 
-`update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. By default Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
+`update => 'input'` is the default: each edit emits to `on_input`, and Enter emits to `on_submit`. Use `update => 'submit'` to keep edits in the field until Enter (which emits to `on_submit`). Tab and loss of focus preserve the draft. By default Escape restores `value`. In submit mode, `clear_on_submit => TRUE` clears the field after Enter. Clearing defaults to `FALSE`.
 
-In submit mode, `initial_text => edit_title` loads a private draft when the field appears. Supply a non-null, single-line `STRING`, including `''` for an empty draft. The expression may read a variable and must be independent of the input rows. Opening a field leaves its variable and counter alone. Recomputing the initial text, moving the field or switching focus preserves the draft. Escape restores the initial text until an accepted submission or an external change to the bound variable replaces it. Removing and reopening the field starts a fresh draft.
-
-`autofocus => TRUE` asks to focus a newly mounted field and select its contents. When a chart update adds the field, the chart must have keyboard focus in its host and no component, tool or widget may still hold focus. The first eligible field in Tab order wins. Any chart update can add a field, including a scheduled query or a variable change. The initial load, a redraw of an existing field, and returning focus to the chart do not trigger autofocus. Wait for the field to appear before typing. Input received while a query is still preparing goes to the current view.
-
-`submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The editor supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
+`autofocus => TRUE` asks to focus a newly mounted field and select its contents.
 
 ```sql
 IMPORT MODULE avenger.controls.*;
-DECLARE search STRING DEFAULT '';
+DECLARE search STRING DEFAULT '' WITH STREAM;
+CREATE STREAM guesses (value STRING);
 DECLARE guess STRING DEFAULT '';
-DECLARE attempts INT64;
+DECLARE attempts INT64 DEFAULT 0;
+SET guess = STREAM_REDUCE(guesses, avenger.previous.guess, (s, e) -> e.value);
+SET attempts = STREAM_REDUCE(guesses, avenger.previous.attempts, (s, e) -> s + 1);
 
 FROM one_row
 |> SELECT vconcat(
-    text_input(&search, placeholder => 'Search movies…'),
-    text_input(&guess, submissions => &attempts, update => 'submit',
+    text_input(search, &search, placeholder => 'Search movies…'),
+    text_input(guess, on_submit => &guesses, update => 'submit',
                clear_on_submit => TRUE, title => 'Guess')
 ) AS controls;
 
 FROM one_row |> SELECT search, guess, attempts
 ```
 
-The submitted text and count change together. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. A query that runs after several submissions sees the latest string and the total count. It cannot recover intermediate strings. The editor keeps a private draft. In a browser, copy and cut use the selection from the last completed update. If an earlier input is still pending, cut copies the selection and skips deletion. A canvas does not provide a full input method editor.
+The submitted text and count update together in the same tick. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. Because `guesses` is a stream, every submission is delivered as its own row to `STREAM_REDUCE`.
 
-The [todo example](../examples/todo/README.md) uses a single editor for different tasks. A change to the submission count commits the latest text to the previously active task. If several submissions arrive before the next evaluation, the count includes each one and only the last text is available.
-
-Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`. Type `z` in the filter to clear the results, then delete it to bring them back. In the second field, submit the same title twice to see the count advance.
+Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`.
 
 #### SQL-owned drafts
 
-Use `text_input(value => draft, id => 'field')` when several actions can
-change one string. Supply a non-null single-line `STRING` expression that
-does not read the input rows. This form has no default caption. Omit
-`&target`, `submissions`, `initial_text` and `clear_on_submit`. The field
-always delivers edits immediately.
+Bind `on_input => &field_edits` and `on_submit => &field_submits` when several actions can change one string. Merge those streams with button or popup events using `STREAM_MERGE` and fold them with `STREAM_REDUCE`.
 
-Each edit emits `input` with the full string in `keys.field.text`.
-Enter emits `submit` with the current text once outside composition.
-Both events carry `mark_id = 'field'` and reach the declaring scope.
-Keep partial input in the draft, even if it fails validation. Returning
-the same text preserves the caret and selection. A different value replaces
-the text.
-
-The [Reset example](../examples/popups/reset.av.sql) uses one `SET`
-statement to apply typing and restore the original title. The field and
-button each supply events to that statement.
+The [Reset example](../examples/popups/reset.av.sql) merges edits and a Reset button into one `STREAM_REDUCE` reducer. The [title editor](../examples/popups/title.av.sql) validates the draft before closing its popup with `close_session`.
 
 ## Components
 
 A component is a view with the state that it keeps, behind one call. `CREATE COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
 
 ```sql
-DECLARE apples INT64;
-DECLARE pears INT64;
+DECLARE apples INT64 DEFAULT 0 WITH STREAM;
+DECLARE pears INT64 DEFAULT 0 WITH STREAM;
 
 CREATE COMPONENT counter(
-    OUT n_clicks INT64,
+    n_clicks INT64 NOT AGGREGATE,
+    OUT on_change STREAM (value INT64),
     label STRING NOT AGGREGATE,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 ) OPTIONS (description = 'A button that counts its clicks')
 BEGIN
-    SET n_clicks = IFNULL(n_clicks, 0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'button'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_change
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'button'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT avenger.previous.n_clicks + delta AS value;
     FROM one_row
     |> AGGREGATE layer(
         mark_rect(
@@ -1000,21 +987,20 @@ BEGIN
        ) AS chart;
 END;
 
-FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL(pears, 0))])
+FROM UNNEST([STRUCT('Apples' AS fruit, apples AS n), ('Pears', pears)])
 |> AGGREGATE vconcat(
     hconcat(
-        counter(&apples, 'Apples', id => 'apples'),
-        counter(&pears, 'Pears', color => 'seagreen', id => 'pears'),
+        counter(apples, &apples, 'Apples', id => 'apples'),
+        counter(pears, &pears, 'Pears', color => 'seagreen', id => 'pears'),
     ),
     mark_bar(x => fruit, y => n, height => 200),
    ) AS chart
 ```
 
-- A component or tool can require alternatives with `OPTIONS (at_least_one_of = ['col', 'domain'])`. List at least two distinct optional input parameters. A call must supply one or more of them. Analysis checks which arguments are present, so a supplied expression can evaluate to NULL or have no input rows. For example, `radio(&chosen)` is an error, while `radio(&chosen, species)` remains valid when a filter removes every row.
-- A parameter without a mode, or with `IN`, is a value. With `NOT AGGREGATE` it is a constant of the call, which every statement of the body reads, and its `DEFAULT` lets a call leave it out. Without `NOT AGGREGATE` it is a row parameter. The body and view read one column per row parameter through `FROM GROUP ROWS`, using the parameter names. An ordinary row parameter may specify `DEFAULT NULL`. Omitting that argument supplies a null on every input row and preserves the row count. A `COLUMN` parameter always requires a column reference. A component with row parameters is called in the items of a pipe `AGGREGATE`, and its view can read all of the rows. With `GROUP BY`, each panel has its own instance and the view reads the rows of that group. A component without row parameters is a scalar, so its call goes in `|> SELECT` or in the argument of a composition. A table parameter is an error.
-- `OUT` and `INOUT` parameters are targets: variables of the script that the instance writes. The call passes a declared variable of the target's type with `&`. The body reads and sets the target by the parameter's name, and a query of the script that reads the variable follows the instance. An `OUT` target starts as `NULL`, so the `DECLARE` of its variable takes no `DEFAULT`, and a call can leave it out, which gives the instance a variable of its own. An `INOUT` target starts from the `DEFAULT` of the caller's variable, so the script gives the starting state, and a call gives it always. A variable has one writer: an instance, a widget, or a `SET`.
-- A parameter of `ANY TYPE` takes the type of each instance: a `NOT AGGREGATE` parameter takes the type of its argument, or of its `DEFAULT` when the call leaves it out, and a row parameter the type of its argument's column. A target of `ANY TYPE` takes the type of the caller's variable, so a call gives it always, and a `SET` of the body coerces its value to that type, as a `SET` of the script does: `SET v = 2` writes an `INT64` or a `FLOAT64` variable, and `SET v = 2.5` is an error for an `INT64` variable, which takes `CAST`. The body and the view are checked with the types of each instance, so an error that a type causes appears at the call that gives the type.
-- `INOUT name SELECTION` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a `WHERE`, a restyle, and `selected`. The body can also assign a predicate to the target with `SET`. Several instances can write one selection. A select tool over a row parameter tests the caller's column, so `brush_histogram(&picked, body_mass_g)` writes clauses on `body_mass_g`, and `FROM penguins |> WHERE picked` holds. A selection target without `INOUT`, and a body that declares a selection, are errors.
+- A component or tool can require alternatives with `OPTIONS (at_least_one_of = ['col', 'domain'])`. List at least two distinct optional input parameters. A call must supply one or more of them. Analysis checks which arguments are present, so a supplied expression can evaluate to NULL or have no input rows.
+- A parameter without a mode, or with `IN`, is an input. With `NOT AGGREGATE` it accepts any scalar expression (with `avenger.previous.<param>` giving its start-of-tick value). With `STREAM (col TYPE, ...)` it accepts a stream (named stream, `avenger.events`, `STREAM_CHANGES(...)`, `STREAM_MERGE(...)`, or an inline stream query; `DEFAULT NULL` binds an empty stream when omitted). Without `NOT AGGREGATE` or `STREAM`, it is a row parameter read through `FROM GROUP ROWS`.
+- `OUT name STREAM (col TYPE, ...) [DEFAULT NULL]` is a writable stream output parameter. The call passes a writable stream or `WITH STREAM` variable with `&`. The body emits rows with `INSERT INTO name ...` or forwards `&name` to child components. Multiple writers can target the same writable stream, ordered by event provenance. Non-stream scalar `OUT` and variable `INOUT` parameters are not supported.
+- `INOUT name SELECTION` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a `WHERE`, a restyle, and `selected`. The body can also assign a predicate to the target with `SET`. Several instances can write one selection.
 - `id` names the instance, as a nonempty string literal without whitespace or dots. Ids ignore case, so two ids that differ only in case are an error. A call without an `id` takes one that names the component and its number, such as `counter_1`, and skips the ids that the script writes. The marks and the widgets of the view have ids qualified by the instance, as `apples.button`, and so do its plots, axes, legends, and compositions. Each component or tool ID has one defining call per scope, even across Quarto cells. Several charts can read its outputs. Separate parent instances can each name a child `button`. A call above its definition is an error. So is a facet of charts that show one instance in two panels, as the charts of the rows of an `EXTEND` that calls a component, when the query runs.
 - A component takes no name of a function, and a function no name of a component. The body reads its parameters, its own variables and tables by their names, and the script's temporary tables and functions, so it declares no name of a parameter. It reads none of the script's variables, and none of the pipe `WITH` names of the query that calls it. The variables and the tables that it creates are private to the instance. An error of the body appears at the instance's call, after the name of the component.
 - In `avenger.events`, a body reads `mark_id` as the id of its own mark, as `'button'`, and as `NULL` on a mark outside the instance, so `counter` counts only the clicks on its own button. `keys.button` and `inverted.button` take the local id too. A component reads pointer moves anywhere on the charts. A visible SQL tool reads pointer input across the plots of its own chart, including empty space. Both read keyboard input while their instance has focus, as `OPTIONS (focusable = TRUE)` below describes. The script reads the instance's id in `mark_id`, as `'apples'`, for an event on any mark of the instance. A body takes a `SET` on a schedule and `avenger.previous`.
@@ -1148,16 +1134,21 @@ An ordinary row parameter requires `FROM GROUP ROWS` somewhere in the state stat
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE clicks INT64;
+DECLARE clicks INT64 DEFAULT 0 WITH STREAM;
 DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
 
-CREATE TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+CREATE TOOL mean_rule(
+    n_clicks INT64 NOT AGGREGATE,
+    OUT on_click STREAM (value INT64),
+    spot FLOAT64 NOT AGGREGATE,
+)
 BEGIN
-    SET n_clicks = IFNULL(n_clicks, 0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type = 'click' AND mark_id = 'rule'
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_click
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'rule'
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT avenger.previous.n_clicks + delta AS value;
     FROM one_row
     |> AGGREGATE layer(
         mark_rule(x => spot, stroke => 'firebrick', stroke_width => 2, id => 'rule'),
@@ -1174,7 +1165,7 @@ FROM penguins
 |> AGGREGATE mark_bar(
     x => bin(body_mass_g),
     y => COUNT(*),
-    tools => [mean_rule(&clicks, mean_mass, id => 'mean')],
+    tools => [mean_rule(clicks, &clicks, mean_mass, id => 'mean')],
    ) AS chart
 ```
 
@@ -1219,7 +1210,7 @@ For a one-off group, pass a scalar `layout(...)` directly in `controls`. You can
 
 ```sql
 IMPORT MODULE avenger.controls.slider;
-DECLARE frame INT64 DEFAULT 35;
+DECLARE frame INT64 DEFAULT 35 WITH STREAM;
 
 FROM one_row
 |> AGGREGATE mark_canvas_rect(
@@ -1228,7 +1219,7 @@ FROM one_row
      controls => [
        layout(
          item(
-           slider(&frame, domain => [0, 100], step => 1, title => '', readout => FALSE),
+           slider(frame, &frame, domain => [0, 100], step => 1, title => '', readout => FALSE),
            flex_grow => 1
          ),
          text_box(frame, measure_over => [100]),
@@ -1248,18 +1239,21 @@ This slider takes the full width of the plot and sets its height to 40 pixels.
 
 ```sql
 IMPORT MODULE fixture.*;
-DECLARE least FLOAT64 DEFAULT 4000;
+DECLARE least FLOAT64 DEFAULT 4000 WITH STREAM;
 
-CREATE COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
+CREATE COMPONENT mass_slider(
+    v FLOAT64 NOT AGGREGATE,
+    OUT on_change STREAM (value FLOAT64),
+    col FLOAT64,
+)
 OPTIONS (orient = 'bottom')
 BEGIN
-    SET v = IFNULL((
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT ROUND(inverted.track.x / 50) * 50
-    ), v);
+    INSERT INTO on_change
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT ROUND(inverted.track.x / 50) * 50 AS value;
     FROM GROUP ROWS
     |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
     |> AGGREGATE layer(
@@ -1280,7 +1274,7 @@ FROM penguins
     x => bill_length_mm,
     y => bill_depth_mm,
     fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
-    controls => [mass_slider(&least, body_mass_g, id => 'mass')],
+    controls => [mass_slider(least, &least, body_mass_g, id => 'mass')],
    ) AS chart
 ```
 
@@ -1321,29 +1315,38 @@ A module holds `CREATE PUBLIC COMPONENT`, `CREATE PRIVATE COMPONENT`, `CREATE PU
 The view of a component can call other components. Each private part has its own state and can receive focus independently. Here Tab visits the two knobs inside a passive wrapper.
 
 ```sql
-DECLARE low FLOAT64;
-DECLARE high FLOAT64;
+DECLARE low FLOAT64 DEFAULT 0 WITH STREAM;
+DECLARE high FLOAT64 DEFAULT 0 WITH STREAM;
 
-CREATE COMPONENT knob(OUT v FLOAT64)
+CREATE COMPONENT knob(
+    v FLOAT64 NOT AGGREGATE,
+    OUT on_change STREAM (value FLOAT64) DEFAULT NULL,
+)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET v = IFNULL(v, 0) + (
-        FROM NEW_EVENTS(avenger.events)
-        |> WHERE (type = 'click' AND mark_id = 'thumb') OR (type = 'key_release' AND key = 'Space')
-        |> AGGREGATE COUNT(*)
-    );
+    INSERT INTO on_change
+    FROM STREAM_NEW(avenger.events)
+    |> WHERE (type = 'click' AND mark_id = 'thumb') OR (type = 'key_release' AND key = 'Space')
+    |> AGGREGATE COUNT(*) AS delta
+    |> WHERE delta > 0
+    |> SELECT avenger.previous.v + delta AS value;
     FROM one_row
     |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5), size => 300, id => 'thumb') AS chart;
 END;
 
-CREATE COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
+CREATE COMPONENT span(
+    lo FLOAT64 NOT AGGREGATE,
+    OUT on_lo STREAM (value FLOAT64),
+    hi FLOAT64 NOT AGGREGATE,
+    OUT on_hi STREAM (value FLOAT64),
+)
 BEGIN
     FROM one_row
-    |> SELECT hconcat(knob(&lo, id => 'lo'), knob(&hi, id => 'hi')) AS chart;
+    |> SELECT hconcat(knob(lo, &on_lo, id => 'lo'), knob(hi, &on_hi, id => 'hi')) AS chart;
 END;
 
 FROM one_row
-|> SELECT span(&low, &high, id => 'r') AS chart
+|> SELECT span(low, &low, high, &high, id => 'r') AS chart
 ```
 
 - Only the view calls components. A call in another statement of a body is an error.
@@ -1736,28 +1739,30 @@ IMPORT MODULE fixture.*;
 - In a [component or tool](#reading-the-rows-of-a-component-or-tool), the source reads the projected row arguments of its call.
 - `GROUP ROWS` in another place is an error: in `WHERE`, `SELECT`, `EXTEND`, `ORDER BY`, or `GROUP BY`, in an aggregate's argument or a mark's channel, in a subquery of the subquery, or in a `JOIN`'s query. `IN` over `GROUP ROWS` is an error, which `EXISTS(FROM GROUP ROWS |> WHERE column = value)` replaces. So is `GROUP ROWS` in an `AGGREGATE` with `GROUPING SETS`, `ROLLUP`, `CUBE`, or `()`, or whose input reads a column of a query around it, and a subquery over `GROUP ROWS` that reads a column of a query around the `AGGREGATE`.
 
-## Events
+## Events and streams
 
 Use [`avenger interact`](../avenger-cli/README.md#scripted-interaction) to replay input offscreen, inspect event rows and selections, and record a chart. The command advances the clock of scheduled statements with the script.
 
-The built-in stream `avenger.events` supplies pointer, keyboard, focus, reload and scheduled variable events.
+The built-in stream `avenger.events` supplies pointer, keyboard, focus, popup, text input, and reload events.
 
-Inside a component or tool, keep the event stream independent of the caller's data. Capture mark keys in the stream. Resolve them against the current domain in the consuming `SET`. A filter change can refresh that domain without replaying consumed events.
-A stream consumes new rows in order. An ordinary query reads a finite input. Use
-`NEW_EVENTS(source)` in a variable `SET` or a typed table to connect the two.
+Avenger supports three kinds of streams, all living in the relation namespace (disjoint from tables and views, and independent of variables):
+
+- **Derived streams**: `CREATE STREAM name AS (query)` transforms `avenger.events` or earlier streams with streaming `WHERE`, `EXTEND`, `SELECT`, `STREAM_MERGE`, and `MATCH_RECOGNIZE`.
+- **Writable streams**: `CREATE STREAM name (col TYPE, ...)` accepts bounded per-tick appends from any number of `INSERT INTO name ...` statements and component `OUT` stream bindings, ordered deterministically by event provenance `(tick_id, pos)`.
+- **Change streams**: `STREAM_CHANGES(expr)` emits `(seq INT64, value T)` whenever `expr` changes (`IS DISTINCT FROM` its previous-tick value).
+
+Consume new rows in `SET`, typed `CREATE TABLE`, or `INSERT INTO` using `STREAM_NEW(source)` (a table function) or `STREAM_REDUCE(source, initial, (state, row) -> next [, state -> out])` (a scalar fold over unread rows in `seq` order).
 
 ```sql
 IMPORT MODULE fixture.*;
 DECLARE picked STRING;
 
-CREATE EVENT STREAM taps AS (
+CREATE STREAM taps AS (
   FROM avenger.events
   |> WHERE type = 'click' AND mark_id = 'bars'
   |> SELECT keys.bars.species AS choice
 );
-SET picked = IFNULL((
-  FROM NEW_EVENTS(taps) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT choice
-), picked);
+SET picked = STREAM_REDUCE(taps, avenger.previous.picked, (s, e) -> e.choice);
 
 FROM penguins
 |> WHERE picked IS NULL OR species = picked
@@ -1772,7 +1777,7 @@ FROM penguins
 - A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
 ### From input to chart state
 
-Start a stream with `FROM avenger.events`, an earlier stream or `MERGE_EVENTS`. Use
+Start a stream with `FROM avenger.events`, an earlier stream, `STREAM_CHANGES`, or `STREAM_MERGE`. Use
 `WHERE`, `EXTEND` and `SELECT` for deterministic work on each row. Use
 `MATCH_RECOGNIZE` to recognize a gesture. Stream patterns already run in sequence order
 and do not take `ORDER BY`, `AFTER MATCH SKIP`, or `OPTIONS`. An optional
@@ -1818,7 +1823,7 @@ offset of 16 rows (`NULL` when fewer than `n` prior rows exist); `NEXT` is not a
 
 ```sql
 DECLARE span FLOAT64 DEFAULT 0.0;
-CREATE EVENT STREAM drags AS (
+CREATE STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel')
     |> SELECT type, px AS x, py AS y
@@ -1838,9 +1843,7 @@ CREATE EVENT STREAM drags AS (
             cancel AS type = 'mouse_cancel'
     )
 );
-SET span = IFNULL((
-    FROM NEW_EVENTS(drags) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT to_x - from_x
-), span);
+SET span = STREAM_REDUCE(drags, avenger.previous.span, (s, e) -> e.to_x - e.from_x);
 FROM one_row |> SELECT span
 ```
 
@@ -1848,31 +1851,33 @@ See [playback](src/library/standard/avenger/controls.av.sql)
 for a drag with a cancel action. Put variable reads, joins, sorting and general aggregation
 in the consuming statement. Those operations may depend on changing state or future rows.
 
-Each stream numbers its output from 1 in `seq`. A merge follows the input position that
+Each stream numbers its output from 1 in `seq`. A merge follows the input provenance `(tick_id, pos)` that
 made each output available. For ties, the arguments' order breaks the tie. A silent input
 never holds up the others. Columns match by name, missing fields get `NULL`, and shared
 fields need a common type as for `FULL OUTER UNION ALL BY NAME`. Each reader advances
-independently. Combine sources before reading them in one statement.
+independently. Combine sources with `STREAM_MERGE` before reading them in one statement.
 
 ```sql
 DECLARE total INT64 DEFAULT 0;
-CREATE EVENT STREAM steps AS (
+CREATE STREAM steps AS (
     FROM avenger.events |> WHERE type = 'click' |> SELECT 1 AS delta
 );
-CREATE EVENT STREAM resets AS (
+CREATE STREAM resets AS (
     FROM avenger.events |> WHERE type = 'key_press' AND key = 'Escape'
     |> SELECT TRUE AS reset_total
 );
-CREATE EVENT STREAM actions AS (FROM MERGE_EVENTS(steps, resets));
-SET total = ARRAY(
-    FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT STRUCT(delta, reset_total)
-).ARRAY_REDUCE(total, (n, action) -> IF(action.reset_total, 0, n + action.delta));
+CREATE STREAM actions AS (FROM STREAM_MERGE(steps, resets));
+SET total = STREAM_REDUCE(
+    actions,
+    avenger.previous.total,
+    (n, a) -> IF(a.reset_total, 0, n + a.delta)
+);
 FROM one_row |> SELECT total
 ```
 
-To migrate a counter, add the count of the current batch to the previous total. For a
-latest value, keep the old value on an empty batch. Use `NEW_EVENTS(avenger.events)`
-for raw input and `NEW_EVENTS(name)` for a derived stream. A chart or view reads the
+To migrate a counter, add the count of the current batch to `avenger.previous`. For a
+latest value, use `STREAM_REDUCE(source, avenger.previous.x, (s, e) -> e.value)` (or declare `DECLARE x T WITH STREAM`). Use `STREAM_NEW(avenger.events)`
+for raw input and `STREAM_NEW(name)` for a derived, writable, or change stream. A chart or view reads the
 resulting variable or table.
 To keep a history, append the fields you need to `avenger.previous.table_name` in a
 typed table and choose when to discard them. That storage grows with the rows you keep.
@@ -1903,37 +1908,32 @@ drag at its current value. A reload while playing leaves the timer running.
 Opening a document for the first time, changing only its styles or rejecting a
 failed edit sends no `reload` to the live graph.
 
-### Scheduled events
+### Observing value changes with `STREAM_CHANGES`
 
-A `SET` on a schedule with `events = TRUE` adds a row to the events for each new value of its variable. So a query reads the values that the variable had, and a pattern reads its changes among the clicks:
+`STREAM_CHANGES(expr)` produces a stream with columns `(seq INT64, value T)` emitting one row whenever `expr` changes from its previous-tick value (`IS DISTINCT FROM`). It works on any scalar expression or variable and replaces the removed `OPTIONS (events = TRUE)` option.
 
 ```sql
-DECLARE gap FLOAT64;
+DECLARE gap FLOAT64 DEFAULT 0.5;
 
-SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+SET gap = RAND() OPTIONS (every = 1500);
 
 CREATE TABLE samples (seq INT64, chance FLOAT64) AS (
     FROM avenger.previous.samples
-    |> UNION ALL (FROM NEW_EVENTS(avenger.events)
-                  |> WHERE variable = 'gap' |> SELECT seq, value.gap)
+    |> UNION ALL (FROM STREAM_NEW(STREAM_CHANGES(gap)) |> SELECT seq, value AS chance)
     |> ORDER BY seq DESC |> LIMIT 3
 );
 FROM samples |> AGGREGATE COUNT(*) AS chances, AVG(chance) AS mean
 ```
 
-- The row has the `type` `set`, the name of the variable in `variable`, and the time of the run in `ts`. `value.gap` is the new value, with the type of the `DECLARE` of `gap`: the struct column `value` has a field of each variable that the statement names in it, and the field is `NULL` in the rows of the other variables and of the pointer.
-- The variable has a number, a string, a boolean, a date, or a timestamp. A run that leaves the value as it is adds no row, and a variable without `events = TRUE` makes none, so a path in `value` that names it is an error.
-- The rows of a tick are one frame of events after its statements. A `SET` with `events = TRUE` that reads the events, its own rows among them, runs at its periods only. So a `SET` of each frame keeps a condition among the events: the frame in which it comes true writes one row, which a pattern reads between the clicks.
-
 ## State that changes on input
 
-A variable `SET` or a typed temporary `CREATE TABLE` can remember a value or rows between interactions. Omit `every` to run it once when the script opens, then only when a current input changes. Use `avenger.previous.name` for the value or rows at the start of the update. Use `NEW_EVENTS(avenger.events)` for the events this statement has yet to consume.
+A variable `SET`, `INSERT INTO`, or a typed temporary `CREATE TABLE` can remember state between interactions. Omit `every` to run in dependency order when inputs or streams change. Use `avenger.previous.name` for the value or rows at the start of the tick. Use `STREAM_NEW(source)` or `STREAM_REDUCE(...)` for unread rows.
 
 ```sql
 DECLARE clicks INT64 DEFAULT 0;
 DECLARE delta INT64 DEFAULT 0;
 SET clicks = avenger.previous.clicks + (
-    FROM NEW_EVENTS(avenger.events)
+    FROM STREAM_NEW(avenger.events)
     |> WHERE type = 'click'
     |> AGGREGATE COUNT(*)
 );
@@ -1944,38 +1944,33 @@ FROM one_row |> SELECT clicks, delta
 Two clicks in one batch increase `clicks` by two. The current value of `clicks` changes, so `delta` becomes two. A pointer move gives the counter another event. Its value stays the same, so `delta` stays two. An idle chart needs no timer.
 
 - A previous read supplies state to a statement that is already running. It never requests an update. `SET old = avenger.previous.clicks` alone samples once when the script opens. To sample on changes to `clicks`, assign `SET (now_count, old_count) = (clicks, avenger.previous.clicks)` to two declared variables.
-- Statements run in script order. Current names give the results of earlier statements in the batch. Previous values start at the declared defaults or typed nulls. Previous tables start empty. Give the table a column list and give a variable one `SET`. A previous read can refer to a later writer.
-- A statement that supplies previous state, reads previous input state or consumes `NEW_EVENTS(source)` keeps its result. Its current inputs include variables, tables and the selection clauses it reads. A change to any member's inputs runs an entire tuple assignment once. A constant such as `SET started = TRUE` can provide a previous value for a one-time initialization guard.
-- Each statement that reads `NEW_EVENTS(source)` keeps its own place in that stream. New rows from the source wake the statement, even if its own filter discards them. A change to a different input can give it an empty delta. A successful statement consumes its rows once. A failed statement leaves its position unchanged and stops the batch. Earlier statements keep their results.
-- A host can deliver several reports and event frames together. Event rows retain their order. A variable reader sees the final value. For repeated submissions of the same text, read the submission count too. See the [todo example](../examples/todo/README.md).
-- Use `OPTIONS (every = 'frame')` for animation and `OPTIONS (every = 100)` to run every 100 milliseconds. Input alone does not tick these clocks. An ordinary query of a timer's previous value still follows its ticks. Use `avenger check --events` to see which statements run on input and which only initialize.
+- Reactive statements (`SET`, `INSERT INTO`, derived streams, `STREAM_CHANGES`, and reactive tables) evaluate in dependency (DAG) order. Plain `name` always reads the current-tick value; `avenger.previous.name` always reads the start-of-tick value. Current-tick cycles are static errors.
+- Each statement that reads `STREAM_NEW(source)` or `STREAM_REDUCE(source, ...)` keeps its own cursor in that stream.
 
 ## Statements on a schedule
 
-A `SET` and a `CREATE TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
+A `SET`, `INSERT INTO`, or `CREATE TABLE` with `OPTIONS (every = ...)` runs on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
 
 ```sql
 DECLARE fast BOOL DEFAULT FALSE;
 DECLARE slow_falls, fast_falls, moves INT64 DEFAULT 0;
 
-SET fast = NOT fast OPTIONS (every = 2500);
-SET slow_falls = slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);
-SET fast_falls = fast_falls + 1 OPTIONS (every = 10, enabled = fast);
-SET moves = moves + 1 OPTIONS (every = 100, immediate = TRUE, enabled = fast);
+SET fast = NOT avenger.previous.fast OPTIONS (every = 2500);
+SET slow_falls = avenger.previous.slow_falls + 1
+  OPTIONS (every = 1000, enabled = NOT fast);
+SET fast_falls = avenger.previous.fast_falls + 1
+  OPTIONS (every = 10, enabled = fast);
+SET moves = avenger.previous.moves + 1
+  OPTIONS (every = 100, immediate = TRUE, enabled = fast);
 
 FROM one_row
 |> SELECT slow_falls + fast_falls AS falls, moves
 ```
 
-- `every` is `'frame'`, or a whole number of milliseconds: a literal more than 0, or an expression of an `INT64`. A statement first runs one period after the tick that enabled it, which is the first tick of the script for a statement without `enabled`. A statement of `'frame'` runs at each frame from the first.
-- A period is computed when it starts, in the tick that enables the statement and after each run, and keeps its length until it ends. So `every = CAST(1000 + RAND() * 4000 AS INT64)` waits another length before each run, and a change of what `every` reads takes effect at the next run. A period that must change before it ends is two statements that a state enables in turn, as the two falls above: `every = IF(fast, 10, 1000)` on one statement makes the fast fall wait for the end of the slow period.
-- A period of zero or less is an error of the tick that computes it. A null period starts no period: each tick computes `every` again until it gives a number.
-- `enabled` is a condition, `TRUE` by default, that each tick computes, and a null counts as false. While it is not true, the statement does not run, and its variable or its table keeps what it holds. A period starts in the tick where the condition turns true, and starts again after the condition was false: the time that passed before is not kept.
-- `immediate = TRUE` also runs the statement in the tick that enables it, as `moves` above runs when `fast` turns true and then each 100 milliseconds. It takes `TRUE` or `FALSE`, and no other expression.
-- An option reads what the value of a `SET` on a schedule reads, at the place of its statement in the tick: the new values and rows of the statements above it, the value or the rows that its own statement holds, and `avenger.previous.name` of a statement below it. So a statement below the `SET` of a state runs in the tick where the state changes. An option cannot read `NEW_EVENTS`. If an option fails, the statement fails.
-- A statement that must know that a timer ran stands below the timer and compares its variable with the value of the tick before, as `moves != avenger.previous.moves`.
-- A variable that a `SET` keeps fresh takes its first value from its `DEFAULT`: `DECLARE now TIMESTAMP DEFAULT CURRENT_TIMESTAMP()` with `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 1000)`.
-- A run that happens once, as `avenger render` does, is the first tick of the script: it runs each enabled statement of `'frame'` or with `immediate = TRUE`, and no other. So an image shows what a page shows at its first frame.
+- `every` is `'frame'`, or a whole number of milliseconds: a literal more than 0, or an expression of an `INT64`.
+- `enabled` is a condition, `TRUE` by default, and a null counts as false. Use `avenger.previous.name` to read the statement's own prior value in `enabled` or `every`.
+- `immediate = TRUE` also runs the statement in the tick that enables it.
+- An option cannot read `STREAM_NEW` or `STREAM_REDUCE`.
 
 ## Tables on a schedule
 
@@ -1988,7 +1983,7 @@ CREATE TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
   |> SELECT x, y + 2 AS y
   |> WHERE y < 400
   |> UNION ALL (
-       FROM NEW_EVENTS(avenger.events)
+       FROM STREAM_NEW(avenger.events)
        |> WHERE type = 'click'
        |> SELECT px AS x, py AS y
      )
@@ -1998,12 +1993,8 @@ FROM balls
 |> AGGREGATE mark_symbol(x => x, y => y) AS chart
 ```
 
-- The statement takes the list of the table's columns, `AS`, and a query, and no `OR REPLACE` or `IF NOT EXISTS`. `every`, `enabled`, and `immediate` are those of a `SET`, and the table is the one table of its name. The table has no row before its first run, which comes when its first period ends without `immediate`, and `avenger.previous.balls` has none during it. In an option of the statement, the plain name of the table is the rows that the table holds. A branch of the query gives the first rows, beside the step: one that an event guards, as the clicks above, or one that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`.
-- The plain name of the table is its rows of now, in the statements below the table. `avenger.previous.name` in a `FROM` is the rows that the table `name` held when the latest tick began, in any statement, its own among them. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` on a schedule had then, which is its `DEFAULT` before the first tick.
-- A tick runs the statements on a schedule that are due, tables and `SET`s, in the order of the script. A statement reads the new rows and the new values of the statements above it by their plain names, and the rows and the values of before the tick through `avenger.previous`. So two tables that each read the other through `avenger.previous` step together.
-- `NEW_EVENTS(source)` returns the columns of the input stream and the rows since the last successful run of the statement that reads it. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events of that tick. A variable `SET` or a typed temporary table can also consume it on input changes.
-- What reads the table is computed again when a run changed its rows, and a run that gives the same rows runs nothing. A run that fails ends its tick: its table keeps its rows, the statements below it wait for the next tick, and the statements above it keep their new rows and values.
-- A run that happens once, as `avenger render` does, runs each statement once, in the order of the script, from no row and no event. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns stay the same.
+- The statement takes the list of the table's columns, `AS`, and a query, and no `OR REPLACE` or `IF NOT EXISTS`. `every`, `enabled`, and `immediate` are those of a `SET`, and the table is the one table of its name.
+- `STREAM_NEW(source)` returns the columns of the input stream and the rows since the last successful run of the statement that reads it. A variable `SET`, `INSERT INTO`, or typed temporary table can also consume it on input changes.
 
 ## Where to look
 
@@ -2042,7 +2033,7 @@ The call `FROM sales |> CALL for_keys(region, ['West'])` uses the type of `regio
 
 ### Component and tool types
 
-A component or tool can link a writable target and its inputs, as in `echo<T>(INOUT v T, step T NOT AGGREGATE)`. The target fixes `T` for its instance. An integer target rejects a fractional step. A type used only by row parameters is inferred when the view receives its rows. Supply an early input for any type needed by private state. A row parameter with `COLUMN` keeps the caller’s field type.
+A component or tool can link a stream target and its inputs, as in `echo<T>(v T NOT AGGREGATE, OUT on_change STREAM (value T), step T NOT AGGREGATE)`. The target fixes `T` for its instance. An integer target rejects a fractional step. A type used only by row parameters is inferred when the view receives its rows. Supply an early input for any type needed by private state. A row parameter with `COLUMN` keeps the caller’s field type.
 
 ### Structural type aliases
 

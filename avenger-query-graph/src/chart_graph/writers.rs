@@ -405,6 +405,7 @@ impl ChartGraph {
             }
             self.held().first = Some(first);
         }
+        self.rebuild_default_steps();
         Ok(self)
     }
 

@@ -7,9 +7,9 @@ Choose a straight-line distance and a combination of transit lines. Each square 
 ```{avenger-sql}
 #| echo: false
 IMPORT MODULE avenger.controls.*;
-DECLARE metres INT64 DEFAULT 350;
-DECLARE east_west BOOL DEFAULT TRUE;
-DECLARE north_south BOOL DEFAULT TRUE;
+DECLARE metres INT64 DEFAULT 350 WITH STREAM;
+DECLARE east_west BOOL DEFAULT TRUE WITH STREAM;
+DECLARE north_south BOOL DEFAULT TRUE WITH STREAM;
 DECLARE radius_cm INT64;
 
 CREATE AGGREGATE FUNCTION stop_coverage(x INT64, y INT64, radius INT64 NOT AGGREGATE)
@@ -26,9 +26,9 @@ AS FILE 'functions/geometry.wasm';
 
 FROM one_row
 |> AGGREGATE hconcat(
-    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)'),
-    checkbox(&east_west, label => 'East–west'),
-    checkbox(&north_south, label => 'North–south')
+    slider(metres, &metres, domain => [100, 800], step => 50, title => 'Distance (m)'),
+    checkbox(east_west, &east_west, label => 'East–west'),
+    checkbox(north_south, &north_south, label => 'North–south')
 ) AS controls;
 
 SET radius_cm = metres * 100;

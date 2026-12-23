@@ -22,6 +22,17 @@ async fn graphs(project: &LoadedProject, text: &str) -> [ChartGraph; 3] {
     [live, baked, decoded]
 }
 
+fn text_edit(id: &str, text: &str) -> avenger_chart::events::Event {
+    let mark = format!("{id}.editor");
+    avenger_chart::events::Event {
+        ty: avenger_chart::events::types::INPUT.into(),
+        mark_id: Some(mark.clone()),
+        plot_marks: vec![Some(mark)],
+        key_texts: vec![Some(text.into())],
+        ..Default::default()
+    }
+}
+
 fn result_ids(rows: &[RecordBatch]) -> Vec<i64> {
     rows.iter()
         .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
@@ -124,14 +135,14 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
     let (_root, project) = mounted(ctx).await;
     let text="IMPORT MODULE fixture.*;
         DECLARE picked SELECTION;
-        DECLARE n INT64 DEFAULT 1;
-        FROM UNNEST([6,7,8]) AS x |> WHERE picked |> SELECT x, n AS version;
-        SET n = 7;
-        CREATE TABLE saved AS (FROM host |> SELECT n AS was, RAND() AS sample, token);
-        SET picked = IF(n = 7, x >= (FROM saved |> SELECT was) AND x < 8, NULL) OPTIONS (id = 'mass');
+        DECLARE n_init INT64 DEFAULT 1;
+        DECLARE n_saved INT64 DEFAULT 7;
+        DECLARE n_final INT64 DEFAULT 13;
+        FROM UNNEST([6,7,8]) AS x |> WHERE picked |> SELECT x, n_init AS version;
+        CREATE TABLE saved AS (FROM host |> SELECT n_saved AS was, RAND() AS sample, token);
+        SET picked = IF(n_saved = 7, x >= (FROM saved |> SELECT was) AND x < 8, NULL) OPTIONS (id = 'mass');
         CREATE TABLE again AS (FROM saved);
-        SET n = 13;
-        FROM UNNEST([6,7,8]) AS x |> WHERE picked |> SELECT x, n AS version;
+        FROM UNNEST([6,7,8]) AS x |> WHERE picked |> SELECT x, n_final AS version;
         FROM saved;
         FROM again";
     let queries = outputs(&project, text).await.unwrap();
@@ -213,13 +224,13 @@ async fn scheduled_values_and_failed_operands_on_first_draw() {
     let (_root, project) = project().await;
     for (period, want) in [("'frame'", 2), ("1000", 1), ("1000, immediate = TRUE", 2)] {
         let text = format!(
-            "DECLARE n INT64 DEFAULT 1; SET n = n + 1 OPTIONS (every = {period});
+            "DECLARE n INT64 DEFAULT 1; SET n = avenger.previous.n + 1 OPTIONS (every = {period});
             DECLARE b SELECTION; SET b = x = n; FROM UNNEST([1,2]) AS x |> WHERE b"
         );
         assert_eq!(ids(&project, &text).await, [want]);
     }
     let swap = "DECLARE a INT64 DEFAULT 1; DECLARE b INT64 DEFAULT 2; DECLARE picked SELECTION;
-        SET (a,b) = (b,a) OPTIONS (every = 'frame');
+        SET (a,b) = (avenger.previous.b, avenger.previous.a) OPTIONS (every = 'frame');
         SET picked = IF(b = avenger.previous.a, x = a, NULL);
         FROM UNNEST([1,2]) AS x |> WHERE picked";
     assert_eq!(ids(&project, swap).await, [2]);
@@ -338,12 +349,12 @@ async fn native_refresh_uses_the_values_at_each_assignment() {
     let text = "DECLARE native SELECTION;
         DECLARE picked SELECTION;
         DECLARE offset_value INT64 DEFAULT 1;
+        DECLARE active_flag INT64 DEFAULT 100;
         DECLARE cutoff INT64 DEFAULT 0;
         FROM UNNEST([2,3,4]) AS x |> WHERE picked;
         CREATE TABLE held AS (FROM UNNEST([1,2,3]) AS v |> WHERE native);
         SET cutoff = (FROM held |> AGGREGATE MAX(v)) + offset_value;
-        SET offset_value = 100;
-        SET picked = IF(offset_value = 100, x = cutoff, NULL)";
+        SET picked = IF(active_flag = 100, x = cutoff, NULL)";
     let q = outputs(&project, text).await.unwrap().pop().unwrap();
     assert_eq!(values(&q).await, [4]);
     let edits =
@@ -355,11 +366,11 @@ async fn native_refresh_uses_the_values_at_each_assignment() {
 async fn a_widget_can_reach_an_earlier_output_only_through_a_guard() {
     let (_root, project) = project().await;
     let text = "DECLARE picked SELECTION;
-        DECLARE least_text STRING DEFAULT '1';
+        DECLARE least_text STRING DEFAULT '1' WITH STREAM;
         DECLARE least INT64;
         IMPORT MODULE avenger.controls.text_input;
         SET least = CAST(least_text AS INT64);
-        FROM one_row |> SELECT text_input(&least_text) AS controls;
+        FROM one_row |> SELECT text_input(least_text, &least_text) AS controls;
         CREATE VIEW v AS (FROM UNNEST([1,2]) AS x |> WHERE picked);
         FROM v;
         SET picked = IF(least > 0, x = 1, NULL)";
@@ -472,10 +483,10 @@ async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     let (_root, p) = project().await;
     let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION OPTIONS (resolution='global');
-        DECLARE least_text STRING DEFAULT '1';
+        DECLARE least_text STRING DEFAULT '1' WITH STREAM;
         DECLARE least INT64;
         SET least = CAST(least_text AS INT64);
-        FROM one_row |> SELECT text_input(&least_text) AS control;
+        FROM one_row |> SELECT text_input(least_text, &least_text, id => 'least') AS control;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x;
         SET b = x >= least OPTIONS (id='cutoff')";
     let graphs = graphs(&p, text).await;
@@ -488,25 +499,46 @@ async fn stale_candidates_and_native_takeover_across_writer_graphs() {
     )
     .unwrap();
     for graph in graphs {
-        assert!(graph.variable_reads().contains("least_text"));
         let empty = Map::new();
-        let vars = |n: i64| Map::from([("least_text".into(), ScalarValue::from(n.to_string()))]);
-        let r = graph.run_candidate(&empty, &vars(2), None).await.unwrap();
+        let vars = Map::new();
+        let set_least = |graph: &ChartGraph, n: i64| {
+            let graph = graph.clone();
+            async move {
+                graph
+                    .update(
+                        vec![avenger_chart::events::frame(&[text_edit(
+                            "least",
+                            &n.to_string(),
+                        )])],
+                        None,
+                        false,
+                        &Map::new(),
+                        &Map::new(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        set_least(&graph, 2).await;
+        let r = graph.run_candidate(&empty, &vars, None).await.unwrap();
         assert_eq!(result_ids(&r.batches[1]), [2, 3]);
         assert!(graph.accept(&r));
         let native = Map::from([("b".to_string(), vec![brush("native", "x", 1)])]);
-        let stale = graph.run_candidate(&native, &vars(3), None).await.unwrap();
+        set_least(&graph, 3).await;
+        let stale = graph.run_candidate(&native, &vars, None).await.unwrap();
         assert_eq!(result_ids(&stale.batches[1]), [3]);
         graph.invalidate();
         assert!(!graph.accept(&stale));
-        let current = graph.run_candidate(&native, &vars(2), None).await.unwrap();
+        set_least(&graph, 2).await;
+        let current = graph.run_candidate(&native, &vars, None).await.unwrap();
         assert_eq!(result_ids(&current.batches[1]), [1]);
         assert!(graph.accept(&current));
-        let clear = graph.run_candidate(&empty, &vars(2), None).await.unwrap();
+        let clear = graph.run_candidate(&empty, &vars, None).await.unwrap();
         assert_eq!(result_ids(&clear.batches[1]), [1, 2, 3]);
         assert!(graph.accept(&clear));
+        set_least(&graph, 4).await;
         assert_eq!(
-            result_ids(&graph.run(&empty, &vars(4), None).await.unwrap()[1]),
+            result_ids(&graph.run(&empty, &vars, None).await.unwrap()[1]),
             Vec::<i64>::new()
         );
     }
@@ -518,7 +550,7 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
     let text="DECLARE b SELECTION;
         DECLARE a INT64 DEFAULT 1;
         DECLARE n INT64 DEFAULT 2;
-        SET (a,n) = (n, a + 2) OPTIONS (every='frame');
+        SET (a,n) = (avenger.previous.n, avenger.previous.a + 2) OPTIONS (every='frame');
         SET b = x >= a AND x <= n OPTIONS (id='bounds');
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     for graph in graphs(&p, text).await {
@@ -595,29 +627,40 @@ async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
     let text="IMPORT MODULE avenger.controls.text_input;
         DECLARE picked SELECTION;
         DECLARE n INT64 DEFAULT 0;
-        DECLARE divisor STRING DEFAULT '1';
-        SET n = n + 1 OPTIONS (every='frame');
+        DECLARE divisor STRING DEFAULT '1' WITH STREAM;
+        SET n = avenger.previous.n + 1 OPTIONS (every='frame');
         SET picked = x = n;
-        FROM one_row |> SELECT text_input(&divisor) AS widget;
+        FROM one_row |> SELECT text_input(divisor, &divisor, id => 'div') AS widget;
         FROM UNNEST([1,2,3]) AS x |> WHERE picked |> SELECT x, CAST(IF(divisor='0','bad','1') AS INT64) AS checked";
     for graph in graphs(&p, text).await {
-        let vars = |n: i64| Map::from([("divisor".into(), ScalarValue::from(n.to_string()))]);
-        assert!(graph
-            .run_candidate(&Map::new(), &vars(0), None)
-            .await
-            .is_err());
-        let retry = graph
-            .run_candidate(&Map::new(), &vars(1), None)
+        let (empty, vars) = (Map::new(), Map::new());
+        graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_edit("div", "0")])],
+                None,
+                false,
+                &empty,
+                &vars,
+            )
             .await
             .unwrap();
+        assert!(graph.run_candidate(&empty, &vars, None).await.is_err());
+        graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_edit("div", "1")])],
+                None,
+                false,
+                &empty,
+                &vars,
+            )
+            .await
+            .unwrap();
+        let retry = graph.run_candidate(&empty, &vars, None).await.unwrap();
         assert_eq!(result_ids(&retry.batches[1]), [1]);
         assert!(graph.accept(&retry));
-        assert!(graph
-            .tick(Duration::ZERO, &Map::new(), &vars(1))
-            .await
-            .unwrap());
+        assert!(graph.tick(Duration::ZERO, &empty, &vars).await.unwrap());
         assert_eq!(
-            result_ids(&graph.run(&Map::new(), &vars(1), None).await.unwrap()[1]),
+            result_ids(&graph.run(&empty, &vars, None).await.unwrap()[1]),
             [2]
         );
     }
@@ -628,22 +671,30 @@ async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
     let (_root, p) = project().await;
     let text="IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION;
-        DECLARE n STRING DEFAULT '1';
-        FROM one_row |> SELECT text_input(&n) AS widget;
+        DECLARE n STRING DEFAULT '1' WITH STREAM;
+        FROM one_row |> SELECT text_input(n, &n, id => 'n') AS widget;
         SET b = x = CAST(n AS INT64);
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
     for graph in graphs(&p, text).await {
         let native = Map::new();
-        let first = graph.run(&native, &Map::new(), None).await.unwrap();
-        let vars = Map::from([("n".to_owned(), ScalarValue::from("2"))]);
-        for t in 0..2 {
-            assert!(graph
-                .tick(Duration::from_millis(t), &native, &vars)
-                .await
-                .unwrap());
-        }
+        let vars = Map::new();
+        let first = graph.run(&native, &vars, None).await.unwrap();
+        assert!(graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_edit("n", "2")])],
+                Some(Duration::from_millis(0)),
+                false,
+                &native,
+                &vars,
+            )
+            .await
+            .unwrap());
+        assert!(graph
+            .tick(Duration::from_millis(1), &native, &vars)
+            .await
+            .unwrap());
         let result = graph.run_candidate(&native, &vars, None).await.unwrap();
-        assert_eq!(result.batches, first);
+        assert_eq!(result.batches[1], first[1]);
         assert!(graph
             .tick(Duration::from_millis(2), &native, &vars)
             .await
@@ -663,9 +714,9 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     let (_root, p) = project().await;
     let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION;
-        DECLARE delta STRING DEFAULT '1';
+        DECLARE delta STRING DEFAULT '1' WITH STREAM;
         DECLARE sample FLOAT64 DEFAULT 0.0;
-        FROM one_row |> SELECT text_input(&delta) AS widget;
+        FROM one_row |> SELECT text_input(delta, &delta, id => 'delta') AS widget;
         SET sample = RAND() + CAST(delta AS INT64);
         SET b = x = sample;
         FROM one_row |> SELECT sample AS x |> WHERE b";
@@ -676,8 +727,19 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
     assert_eq!(first[0].column(0), live[1][0].column(0));
     let (baked, decoded) = round_trip(&graph).await;
     for g in [graph, baked, decoded] {
-        let vars = Map::from([("delta".to_owned(), ScalarValue::from("2"))]);
-        let pass = g.run_candidate(&Map::new(), &vars, None).await.unwrap();
+        g.update(
+            vec![avenger_chart::events::frame(&[text_edit("delta", "2")])],
+            None,
+            false,
+            &Map::new(),
+            &Map::new(),
+        )
+        .await
+        .unwrap();
+        let pass = g
+            .run_candidate(&Map::new(), &Map::new(), None)
+            .await
+            .unwrap();
         let avenger_selection::Condition::Set { values, .. } =
             &pass.selections()["b"][0].conditions[0]
         else {
@@ -712,8 +774,8 @@ async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
     let (_root, p) = project().await;
     let text = "IMPORT MODULE avenger.controls.text_input;
         DECLARE b SELECTION OPTIONS (resolution='union');
-        DECLARE n STRING DEFAULT '1';
-        FROM one_row |> SELECT text_input(&n) AS control;
+        DECLARE n STRING DEFAULT '1' WITH STREAM;
+        FROM one_row |> SELECT text_input(n, &n, id => 'n') AS control;
         FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart;
         FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.2))) AS chart;
         SET b = x = CAST(n AS INT64) OPTIONS (id='pick')";
@@ -724,7 +786,7 @@ async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let baked = graph.bake(&session.state()).await.unwrap();
     let encoded = baked.encode().await.unwrap();
-    assert_eq!(encoded.plans, 0);
+    assert_eq!(encoded.plans, 1);
     assert!(encoded.has_writers);
     let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../avenger-query-graph/tests/output");
@@ -738,7 +800,7 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
     // A through D in row order. Inspect the input to each histogram.
     let head = "IMPORT MODULE avenger.controls.text_input;
         DECLARE picked SELECTION OPTIONS (resolution='intersect');
-        DECLARE step_text STRING DEFAULT '0';
+        DECLARE step_text STRING DEFAULT '0' WITH STREAM;
         DECLARE step_no INT64;
         DECLARE upper_mass INT64;
         DECLARE on_mass BOOL;
@@ -747,7 +809,7 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
         CREATE VIEW birds AS (
             FROM UNNEST([1,2,3,4]) AS i
             |> SELECT i, IF(i <= 2,4000,5000) AS grams, IF(i IN (1,3),200,215) AS mm);
-        FROM one_row |> SELECT text_input(&step_text) AS control;
+        FROM one_row |> SELECT text_input(step_text, &step_text, id => 'step') AS control;
 ";
     let script = "
         SET picked = IF(step_no IN (0,2), grams BETWEEN 3500 AND 4500 - step_no * 600, NULL) OPTIONS (id='mass');
@@ -786,8 +848,20 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
             .iter()
             .enumerate()
             {
-                let vars = Map::from([("step_text".into(), ScalarValue::from(step.to_string()))]);
-                let rows = graph.run(&Map::new(), &vars, None).await.unwrap();
+                graph
+                    .update(
+                        vec![avenger_chart::events::frame(&[text_edit(
+                            "step",
+                            &step.to_string(),
+                        )])],
+                        None,
+                        false,
+                        &Map::new(),
+                        &Map::new(),
+                    )
+                    .await
+                    .unwrap();
+                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
                 assert_eq!(
                     rows[rows.len() - 3..]
                         .iter()
@@ -806,8 +880,22 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
         .unwrap();
     let (graph, pages) = ChartQuery::window_graph(&queries, 3).unwrap();
     for (step, want) in [(0, &[1][..]), (4, &[1]), (1, &[1, 3])] {
-        let vars = Map::from([("step_text".into(), ScalarValue::from(step.to_string()))]);
-        let run = graph.run(&Map::new(), &vars, None).await;
+        let updated = graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_edit(
+                    "step",
+                    &step.to_string(),
+                )])],
+                None,
+                false,
+                &Map::new(),
+                &Map::new(),
+            )
+            .await;
+        let run = match updated {
+            Ok(_) => graph.run(&Map::new(), &Map::new(), None).await,
+            Err(err) => Err(err),
+        };
         assert_eq!(run.is_err(), step == 4);
         let detail = pages[2]
             .frame(&graph)
@@ -1650,25 +1738,35 @@ async fn widget_filters_keep_values_and_skip_only_the_disabled_writer() {
 async fn widget_filters_in_global_mode_leave_independent_controls_alone() {
     let (_root, p) = project().await;
     let text="IMPORT MODULE avenger.controls.text_input; IMPORT MODULE avenger.controls.checkbox;
-    DECLARE minimum STRING DEFAULT '500';
-    DECLARE enabled BOOL DEFAULT TRUE;
-    DECLARE unrelated STRING DEFAULT '1';
+    DECLARE minimum STRING DEFAULT '500' WITH STREAM;
+    DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;
+    DECLARE unrelated STRING DEFAULT '1' WITH STREAM;
     DECLARE picked SELECTION OPTIONS (resolution = 'global');
-    FROM one_row |> SELECT layout(text_input(&minimum),checkbox(&enabled),text_input(&unrelated)) AS controls;
+    FROM one_row |> SELECT layout(text_input(minimum, &minimum, id => 'min'),checkbox(enabled, &enabled, id => 'en'),text_input(unrelated, &unrelated, id => 'other')) AS controls;
     SET picked = IF(enabled, x >= CAST(minimum AS INT64), NULL) OPTIONS (id = 'cutoff');
     FROM UNNEST([400,500,600]) AS x |> WHERE picked |> SELECT x,unrelated |> ORDER BY x";
     for graph in graphs(&p, text).await {
         let native = Map::from([("picked".to_string(), vec![brush("native", "x", 400)])]);
+        let (empty, vars) = (Map::new(), Map::new());
         for (input, minimum, other, winner, expected) in [
-            (&Map::new(), 500, 1, "cutoff", vec![500, 600]),
+            (&empty, 500, 1, "cutoff", vec![500, 600]),
             (&native, 500, 1, "native", vec![400]),
             (&native, 500, 2, "native", vec![400]),
             (&native, 600, 2, "cutoff", vec![600]),
         ] {
-            let vars = Map::from([
-                ("minimum".into(), ScalarValue::from(minimum.to_string())),
-                ("unrelated".into(), ScalarValue::from(other.to_string())),
-            ]);
+            graph
+                .update(
+                    vec![avenger_chart::events::frame(&[
+                        text_edit("min", &minimum.to_string()),
+                        text_edit("other", &other.to_string()),
+                    ])],
+                    None,
+                    false,
+                    input,
+                    &vars,
+                )
+                .await
+                .unwrap();
             let run = graph.run_candidate(input, &vars, None).await.unwrap();
             assert_eq!(result_ids(&run.batches[1]), expected);
             assert_eq!(run.selections()["picked"][0].owner, winner);

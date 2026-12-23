@@ -145,10 +145,33 @@ impl Document {
             }
             Definition::Table { names } => self.table_read_hover(names, offset)?,
             Definition::Query { name, definition } => {
-                let columns = (definition.and_then(|range| self.query_columns(&root, range)))
-                    .map(|output| format!("\n\nA query of the columns:\n\n{}", columns(output)))
-                    .unwrap_or_default();
-                format!("```googlesql\n{name}\n```{columns}")
+                if let Some(stream) = self
+                    .analysis()
+                    .and_then(|a| a.streams.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
+                {
+                    let kind = match stream.source {
+                        avenger_streaming::declaration::StreamSource::Writable => "writable stream",
+                        avenger_streaming::declaration::StreamSource::Derived => "derived stream",
+                        avenger_streaming::declaration::StreamSource::Changes => "change stream",
+                    };
+                    let cols: Vec<String> = stream
+                        .schema
+                        .fields()
+                        .iter()
+                        .map(|f| format!("- `{}`: `{}`", f.name(), googlesql_name(f.data_type())))
+                        .collect();
+                    let body = if cols.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n\nColumns:\n\n{}", cols.join("\n"))
+                    };
+                    format!("```googlesql\nSTREAM {name}\n```\n\nA {kind}.{body}")
+                } else {
+                    let columns = (definition.and_then(|range| self.query_columns(&root, range)))
+                        .map(|output| format!("\n\nA query of the columns:\n\n{}", columns(output)))
+                        .unwrap_or_default();
+                    format!("```googlesql\n{name}\n```{columns}")
+                }
             }
             Definition::Variable {
                 name,

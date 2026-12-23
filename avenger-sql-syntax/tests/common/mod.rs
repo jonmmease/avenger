@@ -743,11 +743,6 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "scripts have no LOOP statement",
         "L1",
     ),
-    (
-        "INSERT INTO t VALUES (1)",
-        "scripts have no INSERT statement",
-        "INSERT",
-    ),
     ("CREATE TABLE u LIKE t", "tables take no LIKE", "LIKE"),
     ("TABLE t", "a query of a table is `FROM t`", "TABLE"),
     ("|> WHERE true", "no subpipelines on their own", "|>"),
@@ -1096,11 +1091,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "WITH CONNECTION",
     ),
     (
-        "INSERT INTO t VALUES (1)",
-        "scripts have no INSERT statement",
-        "INSERT",
-    ),
-    (
         "CREATE EXTERNAL TABLE t (a INT64, PRIMARY KEY (a)) OPTIONS ()",
         "take no constraints, such as PRIMARY KEY",
         "PRIMARY",
@@ -1119,11 +1109,6 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "CREATE TEMP COMPONENT c() BEGIN FROM t; END",
         "without TEMP",
         "TEMP",
-    ),
-    (
-        "CREATE COMPONENT c() BEGIN SET x = 1; DECLARE k INT64; FROM t; END",
-        "a DECLARE comes before the other statements of a component's body",
-        "DECLARE k INT64",
     ),
     (
         "CREATE COMPONENT c() BEGIN FROM t; FROM u; END",
@@ -1198,11 +1183,6 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     ("DECLARE x", "takes a type, a DEFAULT, or both", ""),
     (
-        "FROM t; DECLARE x INT64",
-        "comes before the other statements",
-        "DECLARE x INT64",
-    ),
-    (
         "CREATE FUNCTION f(x INT64 NOT AGGREGATE) AS (x)",
         "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
         "NOT AGGREGATE",
@@ -1262,11 +1242,6 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "FROM t |> FULL UNION ALL STRICT CORRESPONDING (FROM u)",
         "STRICT can't go with the mode",
         "STRICT",
-    ),
-    (
-        "FROM one_row; DECLARE x INT64",
-        "a DECLARE comes before",
-        "DECLARE x INT64",
     ),
     (
         "CREATE OR REPLACE FUNCTION IF NOT EXISTS f() AS (1)",

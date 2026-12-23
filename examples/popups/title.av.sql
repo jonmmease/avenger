@@ -1,49 +1,87 @@
-DECLARE caption STRING DEFAULT 'Orders';
+IMPORT MODULE avenger.controls.text_input;
+DECLARE caption STRING DEFAULT 'Orders' WITH STREAM;
 
-CREATE COMPONENT title_editor(INOUT title STRING)
+CREATE COMPONENT title_editor(
+  value STRING NOT AGGREGATE,
+  OUT on_commit STREAM (value STRING)
+)
 BEGIN
   DECLARE draft STRING DEFAULT '';
   DECLARE active STRING;
   DECLARE finished STRING;
 
-  CREATE EVENT STREAM actions AS (
-    FROM avenger.events
-    |> WHERE popup_session IS NOT NULL AND type IN
-         ('popup_open', 'popup_close', 'input', 'submit', 'activate')
-    |> SELECT popup_session AS ticket, keys.field.text AS edited,
-              IF(type = 'activate', mark_id, type) AS command
+  CREATE STREAM field_edits (value STRING);
+  CREATE STREAM field_submits (value STRING);
+
+  CREATE STREAM actions AS (
+    FROM STREAM_MERGE(
+      (FROM field_edits |> SELECT 'input' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+      (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+      (FROM avenger.events
+       |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close', 'activate')
+       |> SELECT IF(type = 'activate', mark_id, type) AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+    )
+  );
+
+  CREATE STREAM updates (
+    line STRING,
+    opened STRING,
+    receipt STRING,
+    saved STRING,
+    emit BOOL
   );
 
   -- A frame can include both an edit and its confirmation.
-  SET (title, draft, active, finished) = ARRAY(
-    FROM NEW_EVENTS(actions)
-    |> ORDER BY seq
-    |> SELECT STRUCT(ticket, command, edited)
-  ).ARRAY_REDUCE(
-    STRUCT(title AS saved, draft AS line, active AS opened, finished AS receipt),
-    (s, e) -> CASE
-      WHEN e.command = 'popup_open'
-        THEN STRUCT(s.saved, IFNULL(s.saved, ''), e.ticket, NULL)
-      WHEN s.opened IS NULL OR e.ticket != s.opened THEN s
-      WHEN e.command = 'input' THEN REPLACE_FIELDS(s, e.edited AS line)
-      WHEN e.command = 'reset' THEN REPLACE_FIELDS(s, 'Orders' AS line)
-      WHEN e.command = 'clear' THEN STRUCT(NULL, '', NULL, e.ticket)
-      WHEN e.command IN ('cancel', 'popup_close')
-        THEN STRUCT(s.saved, IFNULL(s.saved, ''), NULL, e.ticket)
-      WHEN e.command IN ('submit', 'apply') AND TRIM(s.line) != ''
-        THEN STRUCT(TRIM(s.line), TRIM(s.line), NULL, e.ticket)
-      ELSE s
-    END
+  INSERT INTO updates
+  FROM STREAM_NEW(actions)
+  |> AGGREGATE ARRAY_AGG(STRUCT(cmd, text, ticket) ORDER BY seq) AS batch
+  |> WHERE ARRAY_LENGTH(batch) > 0
+  |> EXTEND (batch).ARRAY_REDUCE(
+       STRUCT(
+         avenger.previous.draft AS line,
+         avenger.previous.active AS opened,
+         avenger.previous.finished AS receipt,
+         avenger.previous.value AS saved,
+         FALSE AS emit
+       ),
+       (s, e) -> CASE
+         WHEN e.cmd = 'popup_open'
+           THEN STRUCT(IFNULL(s.saved, ''), e.ticket, NULL, s.saved, s.emit)
+         WHEN s.opened IS NULL THEN s
+         WHEN e.ticket IS NOT NULL AND e.ticket != s.opened THEN s
+         WHEN e.cmd = 'input' THEN REPLACE_FIELDS(s, e.text AS line)
+         WHEN e.cmd = 'reset' THEN REPLACE_FIELDS(s, 'Orders' AS line)
+         WHEN e.cmd = 'clear' THEN STRUCT('', NULL, s.opened, CAST(NULL AS STRING), TRUE)
+         WHEN e.cmd IN ('cancel', 'popup_close')
+           THEN STRUCT(IFNULL(s.saved, ''), NULL, s.opened, s.saved, s.emit)
+         WHEN e.cmd IN ('submit', 'apply') AND TRIM(s.line) != ''
+           THEN STRUCT(TRIM(s.line), NULL, s.opened, TRIM(s.line), TRUE)
+         ELSE s
+       END
+     ) AS res
+  |> SELECT res.line, res.opened, res.receipt, res.saved, res.emit;
+
+  SET (draft, active, finished) = STREAM_REDUCE(
+    updates,
+    STRUCT(avenger.previous.draft, avenger.previous.active, avenger.previous.finished),
+    (_, u) -> STRUCT(u.line, u.opened, u.receipt)
   );
+
+  INSERT INTO on_commit
+  FROM STREAM_NEW(updates)
+  |> WHERE emit
+  |> SELECT saved AS value;
 
   FROM one_row
   |> SELECT popup(
        text_box('Edit title'),
        layout(
-         layout(
-           text_box('Chart title', syntax => 'plain'),
-           text_field(IF(active IS NULL, IFNULL(title, ''), draft), id => 'field'),
-           flex_direction => 'column', gap => 4
+         text_input(
+           value => IF(active IS NULL, IFNULL(value, ''), draft),
+           on_input => &field_edits,
+           on_submit => &field_submits,
+           id => 'field',
+           title => 'Chart title'
          ),
          text_box(IF(TRIM(draft) = '', 'Enter a title or choose Clear.', 'Press Enter to apply.')),
          layout(
@@ -61,7 +99,7 @@ END;
 
 FROM one_row
 |> SELECT layout(
-     title_editor(&caption, id => 'editor'),
+     title_editor(caption, &caption, id => 'editor'),
      text_box(IFNULL(caption, 'Untitled'), syntax => 'plain', font_size => 18),
      flex_direction => 'column', gap => 8, align_items => 'start'
    ) AS chart;

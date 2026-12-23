@@ -210,6 +210,27 @@ async fn runs() {
     assert_ne!(chart(&empty[0]), BRUSHED);
 }
 
+fn text_event(ty: &str, id: &str, text: &str) -> avenger_chart::events::Event {
+    let mark = format!("{id}.editor");
+    avenger_chart::events::Event {
+        ty: ty.into(),
+        mark_id: Some(mark.clone()),
+        plot_marks: vec![Some(mark)],
+        key_texts: vec![Some(text.into())],
+        ..Default::default()
+    }
+}
+
+fn encode_frame(events: &[avenger_chart::events::Event]) -> Vec<u8> {
+    let batch = avenger_chart::events::frame(events);
+    let mut bytes = Vec::new();
+    let mut writer =
+        arrow::ipc::writer::StreamWriter::try_new(&mut bytes, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
 /// The graph of a document whose widget sets `bins` follows the variable: its second chart
 /// reads `bins` in a filter and in the option of a transform, and its mark travels as its
 /// declaration, which the session binds once the run bound the variable.
@@ -220,12 +241,26 @@ async fn follows() {
         .run(&BTreeMap::new(), &BTreeMap::new(), None)
         .await
         .unwrap();
-    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
-    let moved = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
+    graph
+        .update(
+            vec![avenger_chart::events::frame(&[text_event(
+                avenger_chart::events::types::INPUT,
+                "bins",
+                "8",
+            )])],
+            None,
+            false,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let moved = graph
+        .run(&BTreeMap::new(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
     assert_eq!(chart(&moved[1]), BINS_8);
     assert_ne!(chart(&first[1]), BINS_8);
-    // The chart of the widget alone keeps its rows.
-    assert_eq!(chart(&moved[0]), chart(&first[0]));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,6 +315,59 @@ async fn a_graph_s_file_counts_its_ticks_in_a_browser() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_steps_its_table_in_a_browser() {
     steps().await;
+}
+
+/// The first output edits a string and counts submissions via its `on_submit` stream.
+/// The other two read `guess` and `attempts`. Repeated and batched submissions advance
+/// the counter while preserving the submitted string.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn text_input_reports_survive_batching_in_a_saved_page() {
+    use avenger_query_web::GraphSession;
+    let session = GraphSession::new(include_bytes!(
+        "../../avenger-query-graph/tests/baselines/chart_graph/text-input.graph"
+    ))
+    .unwrap();
+    let submit = |text: &str| {
+        encode_frame(&[text_event(
+            avenger_chart::events::types::SUBMIT,
+            "field",
+            text,
+        )])
+    };
+    let initial = session.inputs().run().await.unwrap().charts;
+    assert!(initial[0].is_some());
+    let f1 = submit("apple");
+    assert!(session
+        .update([f1.as_slice()], None, false)
+        .unwrap()
+        .run()
+        .await
+        .unwrap());
+    let first = session.inputs().run().await.unwrap().charts;
+    assert_ne!(initial[1], first[1]);
+    assert_ne!(initial[2], first[2]);
+    let f2 = submit("apple");
+    assert!(session
+        .update([f2.as_slice()], None, false)
+        .unwrap()
+        .run()
+        .await
+        .unwrap());
+    let repeat = session.inputs().run().await.unwrap().charts;
+    assert_eq!(first[1], repeat[1]);
+    assert_ne!(first[2], repeat[2]);
+    let f3 = submit("pear");
+    let f4 = submit("pear");
+    assert!(session
+        .update([f3.as_slice(), f4.as_slice()], None, false)
+        .unwrap()
+        .run()
+        .await
+        .unwrap());
+    let batched = session.inputs().run().await.unwrap().charts;
+    assert_ne!(repeat[1], batched[1]);
+    assert_ne!(repeat[2], batched[2]);
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
@@ -569,8 +657,24 @@ async fn a_page_recomputes_held_tables_in_order() {
     let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
     assert_eq!(graph.next_tick(), None);
     for bins in [4_i64, 8, 4] {
-        let variables = BTreeMap::from([("bins".to_string(), ScalarValue::from(bins))]);
-        let rows = graph.run(&BTreeMap::new(), &variables, None).await.unwrap();
+        graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_event(
+                    avenger_chart::events::types::INPUT,
+                    "bins",
+                    &bins.to_string(),
+                )])],
+                None,
+                false,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        let rows = graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap();
         assert_eq!(
             ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
             ScalarValue::from((10 + bins) * 2)
@@ -579,7 +683,7 @@ async fn a_page_recomputes_held_tables_in_order() {
     assert!(graph.fallbacks().is_empty());
 }
 
-/// The slider is read only by a writer. A session opens on its host's value
+/// The control is read only by a writer. A session opens on its host's value
 /// and applies exactly the same clauses and rows after a new input.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
@@ -589,9 +693,22 @@ async fn writer_only_widget_inputs_follow_the_host() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
     for n in [2_i64, 3, 1, 4] {
-        let variables = BTreeMap::from([("least".to_string(), ScalarValue::from(n))]);
+        graph
+            .update(
+                vec![avenger_chart::events::frame(&[text_event(
+                    avenger_chart::events::types::INPUT,
+                    "least",
+                    &n.to_string(),
+                )])],
+                None,
+                false,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap();
         let pass = graph
-            .run_candidate(&BTreeMap::new(), &variables, None)
+            .run_candidate(&BTreeMap::new(), &BTreeMap::new(), None)
             .await
             .unwrap();
         let ids: Vec<_> = pass.batches[1]
@@ -618,6 +735,13 @@ async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change()
         include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/restyle.graph");
     let mut page = GraphSession::new(bytes).unwrap();
     let message = |change: ChartChange| change.to_message().unwrap().to_bytes().unwrap().to_vec();
+    let set_n = |n: i64| {
+        encode_frame(&[text_event(
+            avenger_chart::events::types::INPUT,
+            "n",
+            &n.to_string(),
+        )])
+    };
     let read = |run: &PageRun| {
         let message = avenger_chart::ChangeMessage::from_bytes(run.state.clone().unwrap()).unwrap();
         ChartChange::from_message(&message)
@@ -633,6 +757,26 @@ async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change()
     assert!(first.charts.iter().all(Option::is_some));
     let original = read(&first);
     assert_eq!(original[0].owner, "pick");
+    let f2 = set_n(2);
+    assert!(page
+        .update([f2.as_slice()], None, false)
+        .unwrap()
+        .run()
+        .await
+        .unwrap());
+    let stale_run = page.inputs().run().await.unwrap();
+    let f3 = set_n(3);
+    assert!(page
+        .update([f3.as_slice()], None, false)
+        .unwrap()
+        .run()
+        .await
+        .unwrap());
+    assert!(!page.accept(&stale_run));
+    let current = page.inputs().run().await.unwrap();
+    assert!(page.accept(&current));
+    assert_eq!(current.charts[1..], first.charts[1..]);
+    assert_ne!(read(&current)[0].fingerprint(), original[0].fingerprint());
 
     let change = |clauses: Vec<Clause>| {
         message(ChartChange {
@@ -661,7 +805,7 @@ async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change()
     assert!(active.iter().any(|c| c.owner == "right"));
     assert!(active
         .iter()
-        .any(|c| c.fingerprint() == original[0].fingerprint()));
+        .any(|c| c.fingerprint() == read(&current)[0].fingerprint()));
     assert!(!page.change_from(2, change(active)).unwrap());
 }
 

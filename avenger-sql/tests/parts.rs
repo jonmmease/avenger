@@ -105,22 +105,18 @@ fn a_chain_of_failed_definitions_reports_the_first_cause() {
 
 #[tokio::test]
 async fn an_error_of_a_check_of_the_whole_script_fails_the_statements_that_read_its_statement() {
-    let input = "FROM penguins |> SELECT text_input(&query) AS chart";
+    let input = "FROM penguins |> SELECT text_input(query, &query) AS chart";
     let text = format!(
-        "DECLARE query STRING DEFAULT 'a';\nIMPORT MODULE avenger.controls.text_input;\n{input};\nSET query = 'b';\n\
+        "DECLARE query STRING DEFAULT 'a' WITH STREAM;\nIMPORT MODULE avenger.controls.text_input;\n{input};\nSET query = 'b';\n\
          FROM t |> WHERE s = query;\nFROM u"
     );
-    // The error stands at the `SET`, which has a plan.
+    // The error stands at the duplicate `SET` of a `WITH STREAM` variable.
     let all = script(&text).diagnostics();
     assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(&text[all[0].range], "query");
-    // The query that reads the variable after the `SET` fails.
+    assert!(all[0].message.contains("WITH STREAM"), "{all:?}");
+    // The query that reads the variable fails, while an independent query runs.
     let errors = errors(&text, "FROM t");
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("SET can't assign it"), "{errors:?}");
-    // The query of the widget, before the `SET`, and a query that does not read the variable
-    // have no error.
-    assert!(self::errors(&text, "FROM penguins").is_empty());
     assert_eq!(rows(&text, "FROM u").await, Ok(3));
 }
 
@@ -148,7 +144,10 @@ async fn text_that_is_no_statement_fails_every_statement_after_it() {
 
 #[tokio::test]
 async fn a_set_after_a_statement_does_not_apply_to_it() {
-    let text = "DECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT n;\nSET n = 2;\nFROM u |> LIMIT n";
+    // Under order-independent single-definition semantics, `SET n = 2` is the
+    // single defining assignment for `n` in the script; `avenger.previous.n`
+    // reads the start-of-tick value.
+    let text = "DECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT avenger.previous.n;\nSET n = 2;\nFROM u |> LIMIT n";
     assert_eq!(rows(text, "FROM t").await, Ok(1));
     assert_eq!(rows(text, "FROM u").await, Ok(2));
 }
@@ -260,11 +259,12 @@ fn a_failed_import_of_one_item_fails_the_statements_that_read_its_name() {
 #[tokio::test]
 async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads() {
     let text = "DECLARE brush SELECTION;\n\
-                DECLARE picks SELECTION; DECLARE mass_query STRING DEFAULT '';\n\
-                DECLARE top_text STRING DEFAULT '3000';\n\
+                DECLARE picks SELECTION;\n\
+                DECLARE mass_query STRING DEFAULT '' WITH STREAM;\n\
+                DECLARE top_text STRING DEFAULT '3000' WITH STREAM;\n\
                 IMPORT MODULE avenger.tools.*;\n\
                 IMPORT MODULE avenger.controls.text_input;\n\
-                FROM penguins |> SELECT text_input(&top_text) AS controls |> LIMIT 1;\n\
+                FROM penguins |> SELECT text_input(top_text, &top_text) AS controls |> LIMIT 1;\n\
                 FROM penguins |> WHERE body_mass_g > CAST(top_text AS INT64)\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
                      tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
@@ -275,7 +275,7 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
                      opacity => IF(brush, value(0.9), value(0.2))) AS restyled;\n\
                 SET picks = IF(mass_query != '', species = mass_query, NULL) OPTIONS (id = 'mass_filter');\n\
                 FROM penguins |> WHERE selected(picks, exclude => 'mass_filter')\n\
-                |> SELECT text_input(&mass_query, id => 'mass') AS filter |> LIMIT 1;\n\
+                |> SELECT text_input(mass_query, &mass_query, id => 'mass') AS filter |> LIMIT 1;\n\
                 FROM penguins |> AGGREGATE COUNT(*) AS n";
     let (ctx, script) = (pass::session(), script(text));
     assert_eq!(script.diagnostics(), Vec::new());
@@ -332,10 +332,11 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
 #[tokio::test]
 async fn a_table_ignores_assignments_between_its_definition_and_its_reader() {
     let text = "DECLARE n INT64 DEFAULT 1;
+DECLARE bad INT64 DEFAULT 1;
 CREATE TABLE saved AS (FROM t |> LIMIT n);
-SET n = (FROM t |> AGGREGATE MAX(CAST(s AS INT64)));
+SET bad = (FROM t |> AGGREGATE MAX(CAST(s AS INT64)));
 FROM saved;
-FROM u |> LIMIT n";
+FROM u |> LIMIT bad";
     assert_eq!(rows(text, "FROM saved").await, Ok(1));
     assert!(rows(text, "FROM u").await.is_err());
 }

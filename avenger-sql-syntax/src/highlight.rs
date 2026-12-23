@@ -275,7 +275,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
     };
     let role = match holder.kind() {
         TABLE_SOURCE | TABLE_ARG | NAMED_TABLE_ARG | WILDCARD | ALTER_TABLE_STMT
-        | ALTER_VIEW_STMT => NameRole::Table,
+        | ALTER_VIEW_STMT | INSERT_STMT => NameRole::Table,
         TVF_SOURCE | PIPE_CALL => NameRole::Function(FunctionRole::Table),
         CALL_EXPR => NameRole::Function(FunctionRole::Unresolved),
         IMPORT_STMT | MODULE_STMT => NameRole::Module,
@@ -287,7 +287,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
         UNPIVOT_CLAUSE => return (NameRole::Column, true),
         PATH_LIST => NameRole::Column,
         CREATE_TABLE_STMT
-        | CREATE_EVENT_STREAM_STMT
+        | CREATE_STREAM_STMT
         | CREATE_EXTERNAL_TABLE_STMT
         | CREATE_VIEW_STMT
         | LOAD_DATA_STMT => return (NameRole::Table, true),
