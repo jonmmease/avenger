@@ -1961,7 +1961,8 @@ impl Pass<'_> {
                 self.error(at, message);
                 return None;
             };
-            found = Some((value, 3, None));
+            let bound = self.param_bound(&names[2]);
+            found = Some((value, 3, bound));
         }
         // A component NOT AGGREGATE parameter, script variable, or selection, which a column hides,
         // then a constant of a module.
@@ -1969,7 +1970,7 @@ impl Pass<'_> {
             let at = refs[0].syntax().text_range();
             if self.bodies == 0 && self.instance.is_some() && !self.group_rows_param(&first) {
                 if let Some(arg) = self.param_arg(&first) {
-                    found = Some((arg, 1));
+                    found = Some((arg, 1, self.param_bound(&first)));
                 }
             }
             if found.is_none() {
