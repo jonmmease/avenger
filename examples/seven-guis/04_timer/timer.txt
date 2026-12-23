@@ -1,0 +1,26 @@
+# Verify 7GUIs Task 4: Timer ticking, live duration slider, stop at duration, resume, and reset.
+show variable model
+
+# 1. Let the timer tick for 1 second.
+wait 1000ms
+show variable model
+
+# 2. Lower duration to ~1.5s (near left of slider), wait 1s -> stops cleanly at duration.
+click 154 101
+wait 1000ms
+show variable model
+
+# 3. Wait 500ms more -> elapsed stays stopped at duration.
+wait 500ms
+show variable model
+
+# 4. Raise duration to ~15s and wait 500ms -> timer resumes ticking automatically!
+click 235 101
+wait 500ms
+show variable model
+
+# 5. Click Reset -> elapsed resets to 0 while keeping duration, then ticks again.
+click 180 137
+show variable model
+wait 400ms
+show variable model

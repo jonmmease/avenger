@@ -1,0 +1,130 @@
+facet { display: none; }
+plot-area { border-color: transparent; }
+mark, component[type=text_input], layout.text-input { font-size: 14px; }
+
+layout.window {
+  background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 4%, env(background, white));
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 20%, env(background, white));
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+text-box.window-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 65%, env(background, white));
+}
+
+layout.readout {
+  background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 6%, env(background, white));
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, env(background, white));
+  border-radius: 4px;
+  padding: 5px 9px;
+}
+
+layout.temp-field layout.text-input {
+  width: 96px;
+}
+
+layout.invalid layout.text-input {
+  border-color: #ef4444;
+  background: color-mix(in srgb, #ef4444 12%, env(background, white));
+}
+
+layout.flight-col {
+  width: 220px;
+}
+
+layout.flight-col layout.popup-select,
+layout.flight-col layout.text-input {
+  width: 220px;
+}
+
+layout.flight-col layout.text-input:disabled {
+  background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 10%, env(background, white));
+  color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 45%, env(background, white));
+  border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 20%, env(background, white));
+}
+
+layout.confirmation {
+  width: 220px;
+  background: color-mix(in srgb, #16a34a 12%, env(background, white));
+  border: 1px solid color-mix(in srgb, #16a34a 45%, env(background, white));
+  border-radius: 5px;
+  padding: 6px 9px;
+}
+
+layout.status-hint {
+  width: 220px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 6px 9px;
+}
+
+layout.status-error {
+  width: 220px;
+  background: color-mix(in srgb, #ef4444 10%, env(background, white));
+  border: 1px solid color-mix(in srgb, #ef4444 40%, env(background, white));
+  border-radius: 5px;
+  padding: 6px 9px;
+}
+
+layout.timer-col {
+  width: 316px;
+}
+
+text-box.field-label {
+  font-size: 13px;
+  color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 75%, env(background, white));
+}
+
+layout.crud-prefix layout.text-input {
+  width: 112px;
+}
+
+layout.crud-form layout.text-input {
+  width: 148px;
+}
+
+layout.crud-list layout.listbox {
+  width: 204px;
+  height: 152px;
+}
+
+layout.canvas-frame {
+  position: relative;
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 28%, env(background, white));
+  border-radius: 6px;
+  background: env(background, white);
+}
+
+layout.floating-card {
+  background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 6%, env(background, white));
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 30%, env(background, white));
+  border-radius: 7px;
+  padding: 10px 12px;
+}
+
+layout.cell-editor {
+  width: 88px;
+}
+
+layout.cell-editor layout.text-input,
+layout.cell-editor component[type=text_input] layout#editor {
+  width: 88px;
+  min-width: 88px;
+  max-width: 88px;
+  min-height: 26px;
+  padding: 2px 5px;
+  border-radius: 0px;
+  border-color: env(accent, #2563eb);
+  font-size: 13px;
+}
+
+layout.formula-bar {
+  background: env(background, white);
+  border: 1px solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 25%, env(background, white));
+  border-radius: 4px;
+  padding: 4px 8px;
+}

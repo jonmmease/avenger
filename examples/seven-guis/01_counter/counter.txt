@@ -1,0 +1,13 @@
+# Verify 7GUIs Task 1: Counter starts at 0 and increments on click, Space, and Enter.
+show variable model
+
+click 160 56
+show variable model
+
+click 160 56
+click 160 56
+show variable model
+
+key Space
+key Enter
+show variable model

@@ -1,0 +1,39 @@
+# Verify 7GUIs Task 6: Circle Drawer create, hover, right-click menu, live resize, Undo/Redo.
+show variable model
+
+# 1. Left-click canvas twice to create two circles.
+click 140 170
+click 320 200
+show variable model
+
+# 2. Hover circle 1 and right-click it to open "Adjust diameter..." menu.
+move 140 170
+click 140 170 right
+show variable model
+
+# 3. Click "Adjust diameter..." button centered over the canvas.
+click 243 230
+show variable model
+
+# 4. Drag/click slider right to enlarge circle 1 live (history cursor stays 2 until dialog closes).
+click 240 342
+show variable model
+
+# 5. Close dialog (Escape commits 1 resize step -> cursor becomes 3).
+key Escape
+show variable model
+
+# 6. Undo twice (reverts resize, then removes circle 2), then Redo twice.
+click 46 56
+show variable model
+click 46 56
+show variable model
+click 100 56
+show variable model
+click 100 56
+show variable model
+
+# 7. Undo once and create a new circle -> clears redo stack.
+click 46 56
+click 240 150
+show variable model

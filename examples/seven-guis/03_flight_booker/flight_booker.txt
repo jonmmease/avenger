@@ -1,0 +1,49 @@
+# Verify 7GUIs Task 3: Flight Booker constraints, validation, and booking confirmation.
+show variable model
+
+# 1. Book default one-way flight.
+click 130 172
+show variable model
+
+# 2. Make start_date invalid ("27.03.201") -> Book must be disabled and ignore clicks.
+click 180 94
+key Backspace
+show variable model
+click 130 172
+show variable model
+
+# 3. Fix start_date to "28.03.2014", switch to "return flight" (return 27.03.2014 < start 28.03.2014).
+click 180 94
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+type "28.03.2014"
+click 130 56
+key ArrowDown
+key Enter
+show variable model
+# Return < Start -> Book must be disabled and ignore clicks.
+click 130 172
+show variable model
+
+# 4. Update return_date to "30.03.2014" and book return flight.
+click 180 133
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+type "30.03.2014"
+click 130 172
+show variable model

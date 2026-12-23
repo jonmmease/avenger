@@ -1,0 +1,54 @@
+# Verify 7GUIs Task 7: Cells in-place edit, multi-hop change propagation,
+# division-by-zero, cycle detection, infix formulas, and viewport scrolling.
+
+# 1. Double-click B1 (4) -> change to 10 -> propagates to D1 (15), D4 (33.5), D5 (36.85).
+dblclick 190 138
+type "10"
+key Enter
+show query FROM evaluated |> WHERE col = 3 AND row IN (1, 4, 5) |> ORDER BY row
+
+# 1b. Double-click non-empty formula cell D1 (=mul(B1, C1)) -> edit existing text in place (+ 1 -> 16).
+dblclick 366 138
+key ArrowRight
+type " + 1"
+key Enter
+show query FROM evaluated |> WHERE col = 3 AND row = 1
+
+# 2. Double-click E1 -> enter "=div(D1, 0)" -> #DIV/0.
+dblclick 454 138
+type "=div(D1, 0)"
+key Enter
+
+# 3. Create a cycle between E2 (=F2) and F2 (=E2) -> both #CYCLE.
+dblclick 454 164
+type "=F2"
+key Enter
+dblclick 542 164
+type "=E2"
+key Enter
+
+# 4. Double-click E3 -> infix with parentheses "=(B1 + C1) * 2" -> 23.
+dblclick 454 190
+type "=(B1 + C1) * 2"
+key Enter
+
+# 5. Test unary minus, left-associative precedence, mixed range+scalar aggregate, and syntax errors.
+dblclick 454 216
+type "=-B1"
+key Enter
+dblclick 454 242
+type "=10 - 3 - 2 + 2 * 3"
+key Enter
+dblclick 454 268
+type "=sum(D1:D3, 10)"
+key Enter
+dblclick 454 294
+type "=1 + * 2"
+key Enter
+
+show query FROM evaluated |> WHERE col >= 4 |> ORDER BY row, col
+
+# 6. Scroll right and down across the A0..Z99 sheet.
+click 72 378
+click 150 378
+show variable model

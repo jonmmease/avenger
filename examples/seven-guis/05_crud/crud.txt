@@ -1,0 +1,33 @@
+# Verify 7GUIs Task 5: CRUD create, select, update, prefix filter, and delete.
+show query FROM people |> ORDER BY id
+
+# 1. Create a new entry ("Ada", "Lovelace").
+click 380 96
+type "Ada"
+click 380 134
+type "Lovelace"
+click 48 260
+show query FROM people |> ORDER BY id
+
+# 2. Select "Mustermann, Max" (row 2 in listbox) -> populates Name and Surname.
+click 100 124
+show variable model
+
+# 3. Edit Name from "Max" to "Maxi" and click Update.
+click 420 96
+type "i"
+click 112 260
+show query FROM people |> ORDER BY id
+
+# 4. Filter by surname prefix "l" -> only "Lovelace, Ada" is visible; Delete must ignore hidden selection (id 2).
+click 180 56
+type "l"
+click 174 260
+show query FROM people |> ORDER BY id
+
+# 5. Select visible "Lovelace, Ada" (now row 1 in listbox) and click Delete.
+click 100 96
+show variable model
+click 174 260
+show query FROM people |> ORDER BY id
+show variable model

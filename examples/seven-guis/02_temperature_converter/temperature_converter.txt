@@ -1,0 +1,38 @@
+# Verify 7GUIs Task 2: Temperature Converter bidirectional dataflow and invalid input handling.
+show variable model
+
+# Type 100 in Celsius -> Fahrenheit updates to 212.
+click 80 56
+type "100"
+show variable model
+
+# Replace with partial/invalid "-" then complete "-40" (checks focus survival across invalid state).
+key Backspace
+key Backspace
+key Backspace
+type "-"
+show variable model
+type "40"
+show variable model
+
+# Type non-numeric "abc" -> Fahrenheit must remain at its last valid value (24.8).
+key Backspace
+key Backspace
+key Backspace
+type "abc"
+show variable model
+
+# Switch to Fahrenheit, clear "24.8" and type "32" -> Celsius updates to "0".
+click 340 56
+key Backspace
+key Backspace
+key Backspace
+key Backspace
+type "32"
+show variable model
+
+# Replace "32" with "98.6" in Fahrenheit -> Celsius updates to "37".
+key Backspace
+key Backspace
+type "98.6"
+show variable model
