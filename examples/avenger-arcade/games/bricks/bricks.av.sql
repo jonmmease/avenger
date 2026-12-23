@@ -1,10 +1,31 @@
--- Bricks: Arcade Breakout in pure Avenger SQL (MVI + ECS).
+-- Bricks: Arcade Breakout in pure Avenger SQL (MVI + Bevy-ECS + Streams).
 -- Controls: Mouse or Left/Right (A/D) move paddle, Click or Space launch/serve,
 --           P/Esc pause, Enter/R restart.
+--
+-- Architecture (MVI + Bevy-ECS + Streams):
+--   1. Types, constants, and static world config (`level_bricks`, `static_bg`)
+--   2. Time & MVI intents (`tick`, `intents` -> frame-coalesced `STREAM_REDUCE` `controls`)
+--   3. Collisions & domain/FX event streams (`ball_steps`, `brick_hits`, `powerup_steps`,
+--      `brick_broken`, `powerup_caught`, `spawn_particles`, `spawn_callouts`)
+--   4. Game state reducer & transitions (`game`, `paddle`, `restarted`, `load_level`)
+--   5. Entity systems (`bricks`, `balls`, `powerups`, `particles`, `callouts`)
+--   6. Pure focusable view component (`stage`) using shared `fx` and `ui` plot helpers
+
+IMPORT MODULE types;
+IMPORT MODULE math;
+IMPORT MODULE physics;
+IMPORT MODULE fx;
+IMPORT MODULE ui;
 
 -- ============================================================================
--- 1. Declarations (Constants & Model State)
+-- 1. Types, Constants & Static World Config
 -- ============================================================================
+
+CREATE TYPE Controls AS STRUCT<left_held BOOL, right_held BOOL, pointer_x FLOAT64, has_pointer BOOL, launch_press BOOL, pause_press BOOL, start_press BOOL,>;
+
+CREATE TYPE PaddleState AS STRUCT<x FLOAT64, w FLOAT64, vx FLOAT64>;
+
+CREATE TYPE GameState AS STRUCT<types.GameBase.*, level INT64, lives INT64, combo INT64, expand_t FLOAT64, pierce_t FLOAT64, bricks_left INT64, hit_flash FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 520.0;
@@ -13,7 +34,6 @@ DECLARE wall_r FLOAT64 DEFAULT 460.0;
 DECLARE wall_t FLOAT64 DEFAULT 56.0;
 DECLARE drain_y FLOAT64 DEFAULT 534.0;
 
-DECLARE grid_cols INT64 DEFAULT 10;
 DECLARE brick_w FLOAT64 DEFAULT 40.0;
 DECLARE brick_h FLOAT64 DEFAULT 16.0;
 DECLARE brick_gap FLOAT64 DEFAULT 3.0;
@@ -29,59 +49,6 @@ DECLARE paddle_speed FLOAT64 DEFAULT 380.0;
 DECLARE ball_r FLOAT64 DEFAULT 5.5;
 DECLARE base_speed FLOAT64 DEFAULT 265.0;
 DECLARE max_speed FLOAT64 DEFAULT 440.0;
-
-DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE dt FLOAT64 DEFAULT 0.0;
-DECLARE clock FLOAT64 DEFAULT 0.0;
-
-DECLARE controls STRUCT<left_held BOOL, right_held BOOL, pointer_x FLOAT64, has_pointer BOOL, launch_press BOOL, pause_press BOOL, start_press BOOL> DEFAULT STRUCT(
-    FALSE,
-    FALSE,
-    240.0,
-    FALSE,
-    FALSE,
-    FALSE,
-    FALSE,
-);
-
-DECLARE paddle STRUCT<x FLOAT64, w FLOAT64, vx FLOAT64> DEFAULT STRUCT(240.0, 74.0, 0.0);
-
-DECLARE game STRUCT<phase STRING, score INT64, best INT64, level INT64, lives INT64, combo INT64, expand_t FLOAT64, pierce_t FLOAT64, bricks_left INT64, hit_flash FLOAT64> DEFAULT STRUCT(
-    'ready',
-    0,
-    0,
-    1,
-    3,
-    0,
-    0.0,
-    0.0,
-    50,
-    0.0,
-);
-
-DECLARE restart_game BOOL DEFAULT FALSE;
-DECLARE load_level BOOL DEFAULT FALSE;
-DECLARE next_level INT64 DEFAULT 1;
-DECLARE in_play BOOL DEFAULT FALSE;
-DECLARE do_serve BOOL DEFAULT FALSE;
-DECLARE caught_expand BOOL DEFAULT FALSE;
-DECLARE caught_pierce BOOL DEFAULT FALSE;
-DECLARE caught_multi BOOL DEFAULT FALSE;
-DECLARE ball_drained BOOL DEFAULT FALSE;
-DECLARE level_cleared BOOL DEFAULT FALSE;
-DECLARE frame_pts INT64 DEFAULT 0;
-DECLARE frame_hits INT64 DEFAULT 0;
-DECLARE frame_breaks INT64 DEFAULT 0;
-DECLARE hit_paddle BOOL DEFAULT FALSE;
-
--- ============================================================================
--- 2. Static Tables (Levels, Colors, Prebuilt Background) & ECS Table Functions
--- ============================================================================
-
-CREATE TABLE one_row (id INT64) AS (
-    FROM UNNEST([1]) AS id
-    |> SELECT id
-);
 
 -- Three handcrafted looping level layouts (hp: 1=standard, 2=armored, -1=indestructible bumper).
 CREATE TABLE level_bricks (
@@ -183,7 +150,6 @@ CREATE TABLE level_bricks (
 );
 
 -- Prebuilt static background layers (arena frame, header rail, grid, HUD labels).
--- Computed ONCE at startup for consistent 120 fps performance.
 CREATE TABLE static_bg AS (
     FROM (
         FROM one_row
@@ -277,49 +243,26 @@ CREATE TABLE static_bg AS (
     |> SELECT frame_marks, grid_marks, label_marks
 );
 
--- Reusable ECS table functions using COLUMN selectors (#991).
-CREATE TABLE FUNCTION apply_gravity(
-    src ANY TABLE,
-    vy COLUMN<FLOAT64> OF src,
-    g FLOAT64,
-    step_dt FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(vy) = vy + g * step_dt
-);
-
-CREATE TABLE FUNCTION integrate_pos(
-    src ANY TABLE,
-    x COLUMN<FLOAT64> OF src,
-    y COLUMN<FLOAT64> OF src,
-    vx COLUMN<FLOAT64> OF src,
-    vy COLUMN<FLOAT64> OF src,
-    step_dt FLOAT64,
-) AS (
-    FROM src
-    |> SET
-        COLUMN(x) = x + vx * step_dt,
-        COLUMN(y) = y + vy * step_dt,
-);
-
-CREATE TABLE FUNCTION age_and_prune(
-    src ANY TABLE,
-    age COLUMN<FLOAT64> OF src,
-    max_age COLUMN<FLOAT64> OF src,
-    step_dt FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(age) = age + step_dt
-    |> WHERE age < max_age
-);
-
 -- ============================================================================
--- 3. Intents (MVI)
+-- 2. Time & MVI Intents
 -- ============================================================================
+
+DECLARE tick types.FrameTick DEFAULT NEW types.FrameTick { now: current_timestamp(), dt: 0.0 };
+SET tick = (
+    FROM one_row
+    |> EXTEND current_timestamp() AS now
+    |> SELECT NEW types.FrameTick {
+        now: now,
+        dt: least(timestamp_diff(now, avenger.previous.tick.now, MICROSECOND) / 1e6, 0.05),
+       }
+) OPTIONS (every = 'frame');
+
+DECLARE clock FLOAT64 DEFAULT 0.0;
+SET clock = avenger.previous.clock + tick.dt;
 
 -- Lift keyboard and pointer events into per-channel intents; PARTITION BY channel
 -- suppresses OS key-repeats and stray releases while keeping mouse input independent.
-CREATE STREAM inputs AS (
+CREATE STREAM intents AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'mouse_down', 'pointer_press', 'key_press', 'key_release')
     |> EXTEND
@@ -332,7 +275,7 @@ CREATE STREAM inputs AS (
             WHEN key IN ('p', 'P', 'Escape') THEN 'pause'
             WHEN key IN ('Enter', 'r', 'R') THEN 'start'
         END AS action,
-        inverted.backdrop.x AS ptr_x
+        inverted.backdrop.x AS ptr_x,
     |> WHERE action IS NOT NULL AND (action != 'pointer' OR ptr_x IS NOT NULL)
     |> EXTEND if(type IN ('mouse_down', 'pointer_press'), 'mouse_launch', action) AS channel
     |> MATCH_RECOGNIZE(
@@ -345,136 +288,124 @@ CREATE STREAM inputs AS (
             hold AS type = 'key_press',
             release AS type = 'key_release',
             tap AS type IN ('mouse_down', 'pointer_press'),
-            move AS type = 'cursor_moved'
-    )
+            move AS type = 'cursor_moved',
+       )
     |> WHERE phase IN ('press', 'tap', 'move')
         OR (phase = 'release' AND action IN ('left', 'right'))
     |> SELECT action, phase = 'press' AS down, ptr_x
 );
 
--- ============================================================================
--- 4. Model Reducer (Clock, Controls Fold & Paddle Motion)
--- ============================================================================
-
-SET now = current_timestamp() OPTIONS (every = 'frame');
-SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.05) OPTIONS (
-    every = 'frame',
-);
-SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
-
-SET controls = (
-    FROM stream_new(inputs)
-    |> AGGREGATE
-        any_value(down HAVING MAX if(action = 'left', seq, -1)) AS next_left,
-        any_value(down HAVING MAX if(action = 'right', seq, -1)) AS next_right,
-        any_value(ptr_x HAVING MAX if(action = 'pointer', seq, -1)) AS next_px,
-        countif(action = 'left') > 0 AS has_left,
-        countif(action = 'right') > 0 AS has_right,
-        countif(action = 'pointer') > 0 AS has_ptr,
-        countif(action = 'launch') > 0 AS launch_press,
-        countif(action = 'pause') > 0 AS pause_press,
-        countif(action = 'start') > 0 AS start_press,
-    |> EXTEND avenger.previous.controls AS old
-    |> SELECT AS STRUCT
-        if(has_left, next_left, old.left_held) AS left_held,
-        if(has_right, next_right, old.right_held) AS right_held,
-        if(has_ptr, next_px, old.pointer_x) AS pointer_x,
-        has_ptr AS has_pointer,
-        launch_press,
-        pause_press,
-        start_press,
+-- Frame-coalesced input fold: resets one-shot edge triggers on quiet ticks.
+DECLARE controls Controls DEFAULT NEW Controls {
+    left_held: FALSE,
+    right_held: FALSE,
+    pointer_x: 240.0,
+    has_pointer: FALSE,
+    launch_press: FALSE,
+    pause_press: FALSE,
+    start_press: FALSE,
+};
+SET controls = stream_reduce(
+    intents,
+    replace_fields(
+        avenger.previous.controls,
+        FALSE AS has_pointer,
+        FALSE AS launch_press,
+        FALSE AS pause_press,
+        FALSE AS start_press,
+    ),
+    (s, e) ->
+        CASE e.action
+            WHEN 'left' THEN replace_fields(s, e.down AS left_held)
+            WHEN 'right' THEN replace_fields(s, e.down AS right_held)
+            WHEN 'pointer' THEN replace_fields(s, e.ptr_x AS pointer_x, TRUE AS has_pointer)
+            WHEN 'launch' THEN replace_fields(s, TRUE AS launch_press)
+            WHEN 'pause' THEN replace_fields(s, TRUE AS pause_press)
+            WHEN 'start' THEN replace_fields(s, TRUE AS start_press)
+            ELSE s
+        END,
 ) OPTIONS (every = 'frame');
 
-SET restart_game = ((avenger.previous.game.phase = 'ready'
-    AND (controls.start_press OR controls.launch_press))
-    OR (avenger.previous.game.phase IN ('serving', 'over', 'paused')
-        AND controls.start_press)) OPTIONS (
-    every = 'frame',
-);
+-- ============================================================================
+-- 3. Collisions & Domain/FX Event Streams (Reactive DAG, No Timers)
+-- ============================================================================
 
-SET in_play = avenger.previous.game.phase IN ('serving', 'playing')
-    AND NOT restart_game
-    AND NOT controls.pause_press OPTIONS (every = 'frame');
+DECLARE restarted BOOL DEFAULT FALSE;
+SET restarted = tick.now IS NOT NULL
+    AND ((avenger.previous.game.phase = 'ready' AND (controls.start_press OR controls.launch_press))
+        OR (avenger.previous.game.phase IN ('serving', 'over', 'paused') AND controls.start_press));
 
-SET do_serve = avenger.previous.game.phase = 'serving'
+DECLARE in_play BOOL DEFAULT FALSE;
+SET in_play = tick.now IS NOT NULL
+    AND avenger.previous.game.phase IN ('serving', 'playing')
+    AND NOT restarted
+    AND NOT controls.pause_press;
+
+DECLARE do_serve BOOL DEFAULT FALSE;
+SET do_serve = tick.now IS NOT NULL
+    AND avenger.previous.game.phase = 'serving'
     AND NOT controls.pause_press
-    AND NOT restart_game
-    AND controls.launch_press OPTIONS (every = 'frame');
+    AND NOT restarted
+    AND controls.launch_press;
 
 -- Paddle moves smoothly via either held keyboard keys or direct pointer tracking.
+DECLARE paddle PaddleState DEFAULT NEW PaddleState { x: 240.0, w: 74.0, vx: 0.0 };
 SET paddle = (
     FROM one_row
     |> EXTEND avenger.previous.paddle AS old
     |> EXTEND
         if(
-            avenger.previous.game.expand_t > 0.0 AND NOT restart_game,
+            avenger.previous.game.expand_t > 0.0 AND NOT restarted,
             wide_paddle_w,
             base_paddle_w,
         ) AS w_next,
         (if(controls.right_held, 1.0, 0.0) - if(controls.left_held, 1.0, 0.0)) AS key_dir,
     |> EXTEND
         CASE
-            WHEN restart_game THEN 240.0
+            WHEN restarted THEN 240.0
             WHEN NOT in_play THEN old.x
-            WHEN key_dir != 0.0 THEN old.x + key_dir * paddle_speed * dt
+            WHEN key_dir != 0.0 THEN old.x + key_dir * paddle_speed * tick.dt
             WHEN controls.has_pointer THEN controls.pointer_x
             ELSE old.x
         END AS raw_x,
-    |> EXTEND
-        least(greatest(raw_x, wall_l + w_next / 2.0), wall_r - w_next / 2.0) AS x_next,
-    |> SELECT AS STRUCT
-        x_next AS x,
-        w_next AS w,
-        if(dt > 0.0, (x_next - old.x) / dt, 0.0) AS vx,
-) OPTIONS (every = 'frame');
+    |> EXTEND math.clamp(raw_x, wall_l + w_next / 2.0, wall_r - w_next / 2.0) AS x_next
+    |> SELECT NEW PaddleState {
+        x: x_next,
+        w: w_next,
+        vx: if(tick.dt > 0.0, (x_next - old.x) / tick.dt, 0.0),
+       }
+);
 
--- ============================================================================
--- 5. ECS Systems (Bricks, Ball Physics, Power-ups, Particles & Game Reducer)
--- ============================================================================
-
--- Step 5a: Compute per-ball collisions against walls, paddle, and active bricks.
--- Analytical closest-point-on-AABB handles corner hits and side vs top/bottom bounces cleanly.
-CREATE TABLE ball_steps (
-    id INT64,
-    x FLOAT64,
-    y FLOAT64,
-    vx FLOAT64,
-    vy FLOAT64,
-    hit_brick_id INT64,
-    hit_paddle BOOL,
-    hit_x FLOAT64,
-    hit_y FLOAT64,
-    alive BOOL,
-)
-OPTIONS (every = 'frame') AS (
+-- Unscheduled schema-inferred ball step & collision detection.
+CREATE TABLE ball_steps AS (
     FROM avenger.previous.balls AS bl
-    |> WHERE NOT restart_game
+    |> WHERE tick.now IS NOT NULL AND NOT restarted
     |> EXTEND
         (avenger.previous.game.phase = 'serving') AS is_serving,
         (avenger.previous.game.pierce_t > 0.0) AS is_piercing,
-        bl.x + bl.vx * dt AS nx0,
-        bl.y + bl.vy * dt AS ny0,
+        bl.pos.x + bl.vel.x * tick.dt AS nx0,
+        bl.pos.y + bl.vel.y * tick.dt AS ny0,
     |> EXTEND
-        -- Wall reflections
         if(
             nx0 - ball_r < wall_l,
             wall_l + ball_r,
             if(nx0 + ball_r > wall_r, wall_r - ball_r, nx0),
         ) AS wx,
         if(ny0 - ball_r < wall_t, wall_t + ball_r, ny0) AS wy,
-        if(nx0 - ball_r < wall_l, abs(bl.vx), if(nx0 + ball_r > wall_r, -abs(bl.vx), bl.vx)) AS wvx,
-        if(ny0 - ball_r < wall_t, abs(bl.vy), bl.vy) AS wvy,
+        if(
+            nx0 - ball_r < wall_l,
+            abs(bl.vel.x),
+            if(nx0 + ball_r > wall_r, -abs(bl.vel.x), bl.vel.x),
+        ) AS wvx,
+        if(ny0 - ball_r < wall_t, abs(bl.vel.y), bl.vel.y) AS wvy,
     |> EXTEND
-        -- Paddle collision (only when moving downward)
-        wvy
-            > 0.0
+        wvy > 0.0
             AND wy + ball_r >= paddle_y
             AND wy - ball_r <= paddle_y + paddle_h
             AND wx >= paddle.x - paddle.w / 2.0 - ball_r * 0.7
             AND wx <= paddle.x + paddle.w / 2.0 + ball_r * 0.7 AS p_hit,
         sqrt(wvx * wvx + wvy * wvy) AS spd,
-    |> EXTEND
-        least(greatest((wx - paddle.x) / (paddle.w / 2.0), -1.0), 1.0) AS offset_n,
+    |> EXTEND math.clamp((wx - paddle.x) / (paddle.w / 2.0), -1.0, 1.0) AS offset_n
     |> EXTEND
         if(p_hit, paddle_y - ball_r, wy) AS py,
         if(p_hit, spd * sin(offset_n * 1.08), wvx) AS pvx,
@@ -482,20 +413,18 @@ OPTIONS (every = 'frame') AS (
     |> LEFT JOIN avenger.previous.bricks AS br ON in_play
         AND NOT is_serving
         AND NOT p_hit
-        AND wx + ball_r >= br.x
-        AND wx - ball_r <= br.x + br.w
-        AND py + ball_r >= br.y
-        AND py - ball_r <= br.y + br.h
+        AND wx + ball_r >= br.box.x
+        AND wx - ball_r <= br.box.x + br.box.w
+        AND py + ball_r >= br.box.y
+        AND py - ball_r <= br.box.y + br.box.h
     |> EXTEND
-        -- Nearest point on brick AABB for accurate axis reflection
-        least(greatest(wx, br.x), br.x + br.w) AS cx,
-        least(greatest(py, br.y), br.y + br.h) AS cy,
-    |> EXTEND
-        pow(wx - cx, 2) + pow(py - cy, 2) AS d2,
+        math.clamp(wx, br.box.x, br.box.x + br.box.w) AS cx,
+        math.clamp(py, br.box.y, br.box.y + br.box.h) AS cy,
+    |> EXTEND pow(wx - cx, 2) + pow(py - cy, 2) AS d2
     |> EXTEND
         br.id IS NOT NULL AND d2 <= ball_r * ball_r AS hit_ok,
-        abs(wx - (br.x + br.w / 2.0)) / (br.w / 2.0) AS rel_x,
-        abs(py - (br.y + br.h / 2.0)) / (br.h / 2.0) AS rel_y,
+        abs(wx - (br.box.x + br.box.w / 2.0)) / (br.box.w / 2.0) AS rel_x,
+        abs(py - (br.box.y + br.box.h / 2.0)) / (br.box.h / 2.0) AS rel_y,
     |> AGGREGATE
         any_value(br.id HAVING MIN if(hit_ok, d2, 1e18)) AS b_id,
         any_value(br.hp HAVING MIN if(hit_ok, d2, 1e18)) AS b_hp,
@@ -506,10 +435,8 @@ OPTIONS (every = 'frame') AS (
         countif(hit_ok) > 0 AS b_hit,
        GROUP BY
         bl.id,
-        bl.x,
-        bl.y,
-        bl.vx,
-        bl.vy,
+        bl.pos,
+        bl.vel,
         is_serving,
         is_piercing,
         wx,
@@ -518,44 +445,24 @@ OPTIONS (every = 'frame') AS (
         pvy,
         p_hit,
         spd,
+    |> EXTEND b_hit AND (NOT is_piercing OR b_hp < 0) AS bounce_brick, (b_rx > b_ry) AS side_hit
     |> EXTEND
-        b_hit AND (NOT is_piercing OR b_hp < 0) AS bounce_brick,
-        (b_rx > b_ry) AS side_hit,
-    |> EXTEND
-        if(
-            NOT in_play,
-            x,
-            if(is_serving, paddle.x, wx),
-        ) AS fx,
-        if(
-            NOT in_play,
-            y,
-            if(is_serving, paddle_y - ball_r - 1.0, py),
-        ) AS fy,
+        if(NOT in_play, pos.x, if(is_serving, paddle.x, wx)) AS fx,
+        if(NOT in_play, pos.y, if(is_serving, paddle_y - ball_r - 1.0, py)) AS fy,
         if(
             do_serve,
             base_speed * 0.28 + paddle.vx * 0.12,
-            if(
-                NOT in_play OR is_serving,
-                vx,
-                if(bounce_brick AND side_hit, -pvx, pvx),
-            ),
+            if(NOT in_play OR is_serving, vel.x, if(bounce_brick AND side_hit, -pvx, pvx)),
         ) AS fvx,
         if(
             do_serve,
             -least(base_speed + (avenger.previous.game.level - 1) * 22.0, max_speed) * 0.96,
-            if(
-                NOT in_play OR is_serving,
-                vy,
-                if(bounce_brick AND NOT side_hit, -pvy, pvy),
-            ),
+            if(NOT in_play OR is_serving, vel.y, if(bounce_brick AND NOT side_hit, -pvy, pvy)),
         ) AS fvy,
     |> SELECT
         id,
-        fx AS x,
-        fy AS y,
-        fvx AS vx,
-        fvy AS vy,
+        NEW types.Vec2 { x: fx, y: fy } AS pos,
+        NEW types.Vec2 { x: fvx, y: fvy } AS vel,
         if(b_hit, b_id, -1) AS hit_brick_id,
         in_play AND NOT is_serving AND p_hit AS hit_paddle,
         coalesce(b_hx, wx) AS hit_x,
@@ -563,31 +470,45 @@ OPTIONS (every = 'frame') AS (
         fy < drain_y AS alive,
 );
 
--- Step 5b: Aggregate brick-hit events for this frame.
-CREATE TABLE brick_hits (id INT64, hits INT64)
-OPTIONS (every = 'frame') AS (
+-- Unscheduled brick-hit summary.
+CREATE TABLE brick_hits AS (
     FROM ball_steps
     |> WHERE hit_brick_id >= 0
     |> AGGREGATE count(*) AS hits GROUP BY hit_brick_id AS id
 );
 
+-- Unscheduled power-up capsule step & paddle catch detection.
+CREATE TABLE powerup_steps AS (
+    FROM avenger.previous.powerups
+    |> WHERE tick.now IS NOT NULL AND NOT restarted
+    |> CALL physics.integrate_y(if(in_play, tick.dt, 0.0))
+    |> EXTEND
+        in_play
+            AND pos.y + 7.0 >= paddle_y
+            AND pos.y - 7.0 <= paddle_y + paddle_h
+            AND abs(pos.x - paddle.x) <= paddle.w / 2.0 + 11.0 AS caught,
+    |> SELECT id, kind, pos, vel, caught, (NOT caught AND pos.y < drain_y) AS alive
+);
+
+DECLARE hit_paddle BOOL DEFAULT FALSE;
 SET hit_paddle = coalesce(
     (
         FROM ball_steps
         |> AGGREGATE countif(hit_paddle) > 0
     ),
     FALSE,
-) OPTIONS (every = 'frame');
+);
 
--- Count score, hits, and breaks from bricks struck this frame.
+DECLARE frame_hits INT64 DEFAULT 0;
 SET frame_hits = coalesce(
     (
         FROM brick_hits
         |> AGGREGATE count(*)
     ),
     0,
-) OPTIONS (every = 'frame');
+);
 
+DECLARE frame_breaks INT64 DEFAULT 0;
 SET frame_breaks = coalesce(
     (
         FROM avenger.previous.bricks AS br
@@ -596,8 +517,9 @@ SET frame_breaks = coalesce(
         |> AGGREGATE count(*)
     ),
     0,
-) OPTIONS (every = 'frame');
+);
 
+DECLARE frame_pts INT64 DEFAULT 0;
 SET frame_pts = coalesce(
     (
         FROM avenger.previous.bricks AS br
@@ -606,254 +528,131 @@ SET frame_pts = coalesce(
         |> AGGREGATE sum(br.pts)
     ),
     0,
-) OPTIONS (every = 'frame');
-
--- Step 5c: Power-up capsules (W=expand, M=multi-ball, F=pierce/fireball).
-CREATE TABLE powerup_steps (
-    id INT64,
-    kind STRING,
-    x FLOAT64,
-    y FLOAT64,
-    vy FLOAT64,
-    caught BOOL,
-    alive BOOL,
-)
-OPTIONS (every = 'frame') AS (
-    FROM avenger.previous.powerups
-    |> WHERE NOT restart_game
-    |> EXTEND if(in_play, y + vy * dt, y) AS ny
-    |> EXTEND
-        in_play
-            AND ny + 7.0 >= paddle_y
-            AND ny - 7.0 <= paddle_y + paddle_h
-            AND abs(x - paddle.x) <= paddle.w / 2.0 + 11.0 AS caught,
-    |> SELECT id, kind, x, ny AS y, vy, caught, (NOT caught AND ny < drain_y) AS alive
 );
 
+DECLARE caught_expand BOOL DEFAULT FALSE;
 SET caught_expand = coalesce(
     (
         FROM powerup_steps
         |> AGGREGATE countif(caught AND kind = 'W') > 0
     ),
     FALSE,
-) OPTIONS (every = 'frame');
+);
 
+DECLARE caught_pierce BOOL DEFAULT FALSE;
 SET caught_pierce = coalesce(
     (
         FROM powerup_steps
         |> AGGREGATE countif(caught AND kind = 'F') > 0
     ),
     FALSE,
-) OPTIONS (every = 'frame');
+);
 
+DECLARE caught_multi BOOL DEFAULT FALSE;
 SET caught_multi = coalesce(
     (
         FROM powerup_steps
         |> AGGREGATE countif(caught AND kind = 'M') > 0
     ),
     FALSE,
-) OPTIONS (every = 'frame');
-
--- Detect level clear before updating powerups, bricks, and balls.
-SET level_cleared = avenger.previous.game.phase = 'playing'
-    AND avenger.previous.game.bricks_left - frame_breaks <= 0 OPTIONS (every = 'frame');
-
-CREATE TABLE powerups (id INT64, kind STRING, x FLOAT64, y FLOAT64, vy FLOAT64)
-OPTIONS (every = 'frame') AS (
-    FROM powerup_steps
-    |> WHERE NOT level_cleared AND alive
-    |> SELECT id, kind, x, y, vy
-    |> UNION ALL (
-        FROM avenger.previous.bricks AS br
-        |> JOIN brick_hits AS h ON h.id = br.id
-        |> WHERE NOT restart_game
-            AND NOT level_cleared
-            AND br.hp > 0
-            AND br.hp - h.hits <= 0
-            AND rand() < 0.22
-        |> EXTEND rand() AS p
-        |> SELECT
-            CAST(floor(clock * 1000.0) AS INT64) * 100 + br.id AS id,
-            if(p < 0.38, 'W', if(p < 0.72, 'M', 'F')) AS kind,
-            br.x + br.w / 2.0 AS x,
-            br.y + br.h / 2.0 AS y,
-            125.0 AS vy,
-       )
 );
 
--- Detect ball drain transitions.
+DECLARE level_cleared BOOL DEFAULT FALSE;
+SET level_cleared = tick.now IS NOT NULL
+    AND avenger.previous.game.phase = 'playing'
+    AND avenger.previous.game.bricks_left - frame_breaks <= 0;
+
+DECLARE ball_drained BOOL DEFAULT FALSE;
 SET ball_drained = in_play
     AND avenger.previous.game.phase = 'playing'
     AND (
         FROM ball_steps
         |> AGGREGATE countif(alive) = 0
-    ) OPTIONS (every = 'frame');
+    );
 
-SET load_level = restart_game OR level_cleared OPTIONS (every = 'frame');
+DECLARE load_level BOOL DEFAULT FALSE;
+SET load_level = restarted OR level_cleared;
+
+DECLARE next_level INT64 DEFAULT 1;
 SET next_level = if(
-    restart_game,
+    restarted,
     1,
     if(level_cleared, avenger.previous.game.level + 1, avenger.previous.game.level),
-) OPTIONS (
-    every = 'frame',
 );
 
--- Step 5d: Active bricks table (spawns new level layout or decrements struck brick HP).
-CREATE TABLE bricks (
-    id INT64,
-    x FLOAT64,
-    y FLOAT64,
-    w FLOAT64,
-    h FLOAT64,
-    hp INT64,
-    pts INT64,
-    fill STRING,
-    hi STRING,
-    lo STRING,
-)
-OPTIONS (every = 'frame') AS (
-    FROM level_bricks AS lb
-    |> WHERE load_level AND lb.level = mod(next_level - 1, 3) + 1
-    |> SELECT
-        lb.id AS id,
-        bricks_x + lb.col * (brick_w + brick_gap) AS x,
-        bricks_y + lb.row * (brick_h + brick_gap) AS y,
-        brick_w AS w,
-        brick_h AS h,
-        lb.hp AS hp,
-        lb.pts AS pts,
-        lb.fill AS fill,
-        lb.hi AS hi,
-        lb.lo AS lo,
-    |> UNION ALL (
-        FROM avenger.previous.bricks AS br
-        |> LEFT JOIN brick_hits AS h ON h.id = br.id
-        |> WHERE NOT load_level AND (br.hp < 0 OR br.hp - coalesce(h.hits, 0) > 0)
-        |> EXTEND if(br.hp > 0 AND h.hits IS NOT NULL, br.hp - h.hits, br.hp) AS next_hp
-        |> SELECT
-            br.id AS id,
-            br.x AS x,
-            br.y AS y,
-            br.w AS w,
-            br.h AS h,
-            next_hp AS hp,
-            br.pts AS pts,
-            if(br.hp = 2 AND next_hp = 1, '#64748b', br.fill) AS fill,
-            br.hi AS hi,
-            br.lo AS lo,
-       )
-);
-
--- Step 5e: Active balls table (spawns serve ball, keeps alive balls, splits on Multi-ball).
-CREATE TABLE balls (id INT64, x FLOAT64, y FLOAT64, vx FLOAT64, vy FLOAT64)
-OPTIONS (every = 'frame') AS (
-    -- Respawn single serve ball on start, level clear, or life loss with remaining lives
-    FROM one_row
-    |> WHERE restart_game OR level_cleared OR (ball_drained AND avenger.previous.game.lives > 1)
-    |> SELECT 1 AS id, paddle.x AS x, paddle_y - ball_r - 1.0 AS y, 0.0 AS vx, 0.0 AS vy
-    |> UNION ALL (
-        FROM ball_steps
-        |> WHERE NOT restart_game AND NOT level_cleared AND alive
-        |> SELECT id, x, y, vx, vy
-       )
-    |> UNION ALL (
-        -- Multi-ball splits the lead live ball into 2 extra angled balls
-        FROM (
-            FROM ball_steps
-            |> WHERE caught_multi AND alive
-            |> ORDER BY id
-            |> LIMIT 1
-        ) AS src
-        |> CROSS JOIN UNNEST([-0.38, 0.38]) AS d_ang
-        |> EXTEND
-            cos(d_ang) AS c,
-            sin(d_ang) AS s,
-        |> SELECT
-            CAST(floor(clock * 1000.0) AS INT64) * 10 + if(d_ang < 0.0, 1, 2) AS id,
-            src.x AS x,
-            src.y AS y,
-            src.vx * c - src.vy * s AS vx,
-            src.vx * s + src.vy * c AS vy,
-       )
-);
-
--- Step 5f: Brick-burst particles & floating callouts via reusable COLUMN table functions.
-CREATE TABLE particles (
-    x FLOAT64,
-    y FLOAT64,
-    vx FLOAT64,
-    vy FLOAT64,
+-- Writable FX streams fed reactively by collision/gameplay producers.
+CREATE STREAM spawn_particles (
+    pos types.Vec2,
+    vel types.Vec2,
     size FLOAT64,
-    fill STRING,
-    age FLOAT64,
+    color STRING,
     max_age FLOAT64,
-)
-OPTIONS (every = 'frame') AS (
-    FROM avenger.previous.particles
-    |> WHERE NOT restart_game
-    |> CALL apply_gravity(vy, 420.0, dt)
-    |> CALL integrate_pos(x, y, vx, vy, dt)
-    |> CALL age_and_prune(age, max_age, dt)
-    |> SELECT x, y, vx, vy, size, fill, age, max_age
-    |> UNION ALL (
-        FROM avenger.previous.bricks AS br
-        |> JOIN brick_hits AS h ON h.id = br.id
-        |> WHERE br.hp > 0 AND br.hp - h.hits <= 0
-        |> CROSS JOIN UNNEST([0, 1, 2]) AS shard
-        |> SELECT
-            br.x + (0.2 + shard * 0.3) * br.w AS x,
-            br.y + br.h / 2.0 AS y,
-            (shard - 1.0) * 75.0 + (rand() - 0.5) * 70.0 AS vx,
-            -90.0 - rand() * 110.0 AS vy,
-            4.5 + rand() * 2.5 AS size,
-            br.fill AS fill,
-            0.0 AS age,
-            0.38 + rand() * 0.18 AS max_age,
-       )
 );
-
-CREATE TABLE callouts (
+CREATE STREAM spawn_callouts (
     label STRING,
-    fill STRING,
-    x FLOAT64,
-    y FLOAT64,
-    vx FLOAT64,
-    vy FLOAT64,
-    age FLOAT64,
+    color STRING,
+    pos types.Vec2,
+    vel types.Vec2,
     max_age FLOAT64,
-)
-OPTIONS (every = 'frame') AS (
-    FROM avenger.previous.callouts
-    |> WHERE NOT restart_game
-    |> CALL integrate_pos(x, y, vx, vy, dt)
-    |> CALL age_and_prune(age, max_age, dt)
-    |> SELECT label, fill, x, y, vx, vy, age, max_age
-    |> UNION ALL (
-        FROM one_row
-        |> WHERE caught_expand OR caught_pierce OR caught_multi OR level_cleared
-        |> SELECT
-            CASE
-                WHEN level_cleared THEN concat('LEVEL ', CAST(next_level AS STRING))
-                WHEN caught_multi THEN 'MULTI-BALL!'
-                WHEN caught_pierce THEN 'FIREBALL!'
-                ELSE 'WIDE PADDLE'
-            END AS label,
-            CASE
-                WHEN level_cleared THEN '#38bdf8'
-                WHEN caught_multi THEN '#facc15'
-                WHEN caught_pierce THEN '#fb923c'
-                ELSE '#4ade80'
-            END AS fill,
-            if(level_cleared, 240.0, paddle.x) AS x,
-            if(level_cleared, 260.0, paddle_y - 20.0) AS y,
-            0.0 AS vx,
-            -42.0 AS vy,
-            0.0 AS age,
-            0.85 AS max_age,
-       )
 );
 
--- Step 5g: Atomic game state reducer.
+INSERT INTO spawn_particles
+FROM avenger.previous.bricks AS br
+|> JOIN brick_hits AS h ON h.id = br.id
+|> WHERE NOT restarted AND br.hp > 0 AND br.hp - h.hits <= 0
+|> CROSS JOIN UNNEST([0, 1, 2]) AS shard
+|> SELECT
+    NEW types.Vec2 {
+        x: br.box.x + (0.2 + shard * 0.3) * br.box.w,
+        y: br.box.y + br.box.h / 2.0,
+    } AS pos,
+    NEW types.Vec2 {
+        x: (shard - 1.0) * 75.0 + (rand() - 0.5) * 70.0,
+        y: -90.0 - rand() * 110.0,
+    } AS vel,
+    4.5 + rand() * 2.5 AS size,
+    br.fill AS color,
+    0.38 + rand() * 0.18 AS max_age,;
+
+INSERT INTO spawn_callouts
+FROM one_row
+|> WHERE caught_expand OR caught_pierce OR caught_multi OR level_cleared
+|> SELECT
+    CASE
+        WHEN level_cleared THEN concat('LEVEL ', CAST(next_level AS STRING))
+        WHEN caught_multi THEN 'MULTI-BALL!'
+        WHEN caught_pierce THEN 'FIREBALL!'
+        ELSE 'WIDE PADDLE'
+    END AS label,
+    CASE
+        WHEN level_cleared THEN '#38bdf8'
+        WHEN caught_multi THEN '#facc15'
+        WHEN caught_pierce THEN '#fb923c'
+        ELSE '#4ade80'
+    END AS color,
+    NEW types.Vec2 {
+        x: if(level_cleared, 240.0, paddle.x),
+        y: if(level_cleared, 260.0, paddle_y - 20.0),
+    } AS pos,
+    NEW types.Vec2 { x: 0.0, y: -42.0 } AS vel,
+    0.85 AS max_age,;
+
+-- ============================================================================
+-- 4. Game State (AppState Reducer & Transitions)
+-- ============================================================================
+
+DECLARE game GameState DEFAULT NEW GameState {
+    phase: 'ready',
+    score: 0,
+    best: 0,
+    level: 1,
+    lives: 3,
+    combo: 0,
+    expand_t: 0.0,
+    pierce_t: 0.0,
+    bricks_left: 50,
+    hit_flash: 0.0,
+};
 SET game = (
     FROM one_row
     |> EXTEND avenger.previous.game AS old
@@ -866,7 +665,7 @@ SET game = (
             0,
         ) AS remaining,
         CASE
-            WHEN restart_game THEN 'serving'
+            WHEN restarted THEN 'serving'
             WHEN old.phase = 'serving' AND controls.pause_press THEN 'paused'
             WHEN old.phase = 'playing' AND controls.pause_press THEN 'paused'
             WHEN old.phase = 'paused' AND controls.pause_press THEN 'playing'
@@ -877,16 +676,16 @@ SET game = (
             ELSE old.phase
         END AS next_phase,
         if(
-            restart_game OR hit_paddle OR ball_drained OR level_cleared,
+            restarted OR hit_paddle OR ball_drained OR level_cleared,
             0,
             old.combo + frame_breaks,
         ) AS next_combo,
+    |> EXTEND frame_pts + frame_breaks * 10 * least(old.combo, 8) AS gained
     |> EXTEND
-        frame_pts + frame_breaks * 10 * least(old.combo, 8) AS gained,
-    |> EXTEND
-        if(restart_game, 0, old.score + gained) AS next_score,
-        if(restart_game, 3, if(ball_drained, old.lives - 1, old.lives)) AS next_lives,
-    |> SELECT AS STRUCT
+        if(restarted, 0, old.score + gained) AS next_score,
+        if(restarted, 3, if(ball_drained, old.lives - 1, old.lives)) AS next_lives,
+    |> SELECT replace_fields(
+        old,
         next_phase AS phase,
         next_score AS score,
         greatest(old.best, next_score) AS best,
@@ -894,25 +693,156 @@ SET game = (
         next_lives AS lives,
         next_combo AS combo,
         if(
-            restart_game OR level_cleared,
+            restarted OR level_cleared,
             0.0,
-            if(caught_expand, 10.0, greatest(old.expand_t - dt, 0.0)),
+            if(caught_expand, 10.0, greatest(old.expand_t - tick.dt, 0.0)),
         ) AS expand_t,
         if(
-            restart_game OR level_cleared,
+            restarted OR level_cleared,
             0.0,
-            if(caught_pierce, 5.0, greatest(old.pierce_t - dt, 0.0)),
+            if(caught_pierce, 5.0, greatest(old.pierce_t - tick.dt, 0.0)),
         ) AS pierce_t,
         remaining AS bricks_left,
         if(
-            restart_game,
+            restarted,
             0.0,
-            if(frame_hits > 0, 0.14, greatest(old.hit_flash - dt, 0.0)),
+            if(frame_hits > 0, 0.14, greatest(old.hit_flash - tick.dt, 0.0)),
         ) AS hit_flash,
-) OPTIONS (every = 'frame');
+       )
+);
 
 -- ============================================================================
--- 6. Pure Focusable View (MVI)
+-- 5. Entity Systems (Unscheduled Stateful Archetype Tables)
+-- ============================================================================
+
+CREATE TABLE powerups (id INT64, kind STRING, pos types.Vec2, vel types.Vec2) AS (
+    FROM powerup_steps
+    |> WHERE NOT level_cleared AND alive
+    |> SELECT id, kind, pos, vel
+    |> UNION ALL (
+        FROM avenger.previous.bricks AS br
+        |> JOIN brick_hits AS h ON h.id = br.id
+        |> WHERE NOT restarted
+            AND NOT level_cleared
+            AND br.hp > 0
+            AND br.hp - h.hits <= 0
+            AND rand() < 0.22
+        |> EXTEND rand() AS p
+        |> SELECT
+            CAST(floor(clock * 1000.0) AS INT64) * 100 + br.id AS id,
+            if(p < 0.38, 'W', if(p < 0.72, 'M', 'F')) AS kind,
+            NEW types.Vec2 { x: br.box.x + br.box.w / 2.0, y: br.box.y + br.box.h / 2.0 } AS pos,
+            NEW types.Vec2 { x: 0.0, y: 125.0 } AS vel,
+       )
+);
+
+CREATE TABLE bricks (
+    id INT64,
+    box types.Box2D,
+    hp INT64,
+    pts INT64,
+    fill STRING,
+    hi STRING,
+    lo STRING,
+) AS (
+    FROM level_bricks AS lb
+    |> WHERE load_level AND lb.level = mod(next_level - 1, 3) + 1
+    |> SELECT
+        lb.id AS id,
+        NEW types.Box2D {
+            x: bricks_x + lb.col * (brick_w + brick_gap),
+            y: bricks_y + lb.row * (brick_h + brick_gap),
+            w: brick_w,
+            h: brick_h,
+        } AS box,
+        lb.hp AS hp,
+        lb.pts AS pts,
+        lb.fill AS fill,
+        lb.hi AS hi,
+        lb.lo AS lo,
+    |> UNION ALL (
+        FROM avenger.previous.bricks AS br
+        |> LEFT JOIN brick_hits AS h ON h.id = br.id
+        |> WHERE NOT load_level AND (br.hp < 0 OR br.hp - coalesce(h.hits, 0) > 0)
+        |> EXTEND if(br.hp > 0 AND h.hits IS NOT NULL, br.hp - h.hits, br.hp) AS next_hp
+        |> SELECT
+            br.id AS id,
+            br.box AS box,
+            next_hp AS hp,
+            br.pts AS pts,
+            if(br.hp = 2 AND next_hp = 1, '#64748b', br.fill) AS fill,
+            br.hi AS hi,
+            br.lo AS lo,
+       )
+);
+
+CREATE TABLE balls (id INT64, pos types.Vec2, vel types.Vec2) AS (
+    FROM one_row
+    |> WHERE restarted OR level_cleared OR (ball_drained AND avenger.previous.game.lives > 1)
+    |> SELECT
+        1 AS id,
+        NEW types.Vec2 { x: paddle.x, y: paddle_y - ball_r - 1.0 } AS pos,
+        NEW types.Vec2 { x: 0.0, y: 0.0 } AS vel,
+    |> UNION ALL (
+        FROM ball_steps
+        |> WHERE NOT restarted AND NOT level_cleared AND alive
+        |> SELECT id, pos, vel
+       )
+    |> UNION ALL (
+        FROM (
+            FROM ball_steps
+            |> WHERE caught_multi AND alive
+            |> ORDER BY id
+            |> LIMIT 1
+        ) AS src
+        |> CROSS JOIN UNNEST([-0.38, 0.38]) AS d_ang
+        |> EXTEND cos(d_ang) AS c, sin(d_ang) AS s
+        |> SELECT
+            CAST(floor(clock * 1000.0) AS INT64) * 10 + if(d_ang < 0.0, 1, 2) AS id,
+            src.pos AS pos,
+            NEW types.Vec2 {
+                x: src.vel.x * c - src.vel.y * s,
+                y: src.vel.x * s + src.vel.y * c,
+            } AS vel,
+       )
+);
+
+CREATE TABLE particles (
+    pos types.Vec2,
+    vel types.Vec2,
+    size FLOAT64,
+    color STRING,
+    age FLOAT64,
+    max_age FLOAT64,
+) AS (
+    FROM avenger.previous.particles
+    |> WHERE NOT restarted
+    |> CALL fx.step_particles(420.0, tick.dt)
+    |> UNION ALL (
+        FROM stream_new(spawn_particles)
+        |> SELECT pos, vel, size, color, 0.0 AS age, max_age
+       )
+);
+
+CREATE TABLE callouts (
+    label STRING,
+    color STRING,
+    pos types.Vec2,
+    vel types.Vec2,
+    age FLOAT64,
+    max_age FLOAT64,
+) AS (
+    FROM avenger.previous.callouts
+    |> WHERE NOT restarted
+    |> CALL fx.step_callouts(tick.dt)
+    |> UNION ALL (
+        FROM stream_new(spawn_callouts)
+        |> SELECT label, color, pos, vel, 0.0 AS age, max_age
+       )
+);
+
+-- ============================================================================
+-- 6. Extract & Render (Pure View)
 -- ============================================================================
 
 CREATE COMPONENT stage(
@@ -921,20 +851,19 @@ CREATE COMPONENT stage(
     paddle_y FLOAT64 NOT AGGREGATE,
     paddle_h FLOAT64 NOT AGGREGATE,
     ball_r FLOAT64 NOT AGGREGATE,
-    paddle STRUCT<x FLOAT64, w FLOAT64, vx FLOAT64> NOT AGGREGATE,
-    game STRUCT<phase STRING, score INT64, best INT64, level INT64, lives INT64, combo INT64, expand_t FLOAT64, pierce_t FLOAT64, bricks_left INT64, hit_flash FLOAT64> NOT AGGREGATE,
+    paddle STRUCT<PaddleState.*, ...> NOT AGGREGATE,
+    game STRUCT<GameState.*, ...> NOT AGGREGATE,
 ) OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     FROM static_bg AS bg CROSS JOIN (
-        -- Combined beveled rect layer: bricks + paddle + power-ups + burst shards.
+        -- Combined beveled rect layer: bricks + paddle + power-ups.
         FROM (
             FROM bricks AS br
             |> SELECT
-                br.x AS x,
-                br.y AS y,
-                br.w AS w,
-                br.h AS h,
-                2.5 AS r,
+                br.box.x AS x,
+                br.box.y AS y,
+                br.box.w AS w,
+                br.box.h AS h,
                 br.fill AS fill,
                 br.hi AS hi,
                 br.lo AS lo,
@@ -946,7 +875,6 @@ BEGIN
                     paddle_y AS y,
                     paddle.w AS w,
                     paddle_h AS h,
-                    5.0 AS r,
                     if(
                         game.pierce_t > 0.0,
                         '#fb923c',
@@ -959,11 +887,10 @@ BEGIN
             |> UNION ALL (
                 FROM powerups AS pw
                 |> SELECT
-                    pw.x - 11.0 AS x,
-                    pw.y - 7.0 AS y,
+                    pw.pos.x - 11.0 AS x,
+                    pw.pos.y - 7.0 AS y,
                     22.0 AS w,
                     14.0 AS h,
-                    5.0 AS r,
                     CASE pw.kind
                         WHEN 'W' THEN '#4ade80'
                         WHEN 'M' THEN '#facc15'
@@ -972,19 +899,6 @@ BEGIN
                     '#ffffff' AS hi,
                     '#0f172a' AS lo,
                     1.0 AS op,
-               )
-            |> UNION ALL (
-                FROM particles AS pt
-                |> SELECT
-                    pt.x - pt.size / 2.0 AS x,
-                    pt.y - pt.size / 2.0 AS y,
-                    pt.size AS w,
-                    pt.size AS h,
-                    1.2 AS r,
-                    pt.fill AS fill,
-                    pt.fill AS hi,
-                    pt.fill AS lo,
-                    greatest(1.0 - pt.age / pt.max_age, 0.0) AS op,
                )
         ) AS m
         |> AGGREGATE layer(
@@ -1013,11 +927,21 @@ BEGIN
             ),
            ) AS solid_marks
     ) CROSS JOIN (
-        -- Balls (glow orange during Fireball piercing buff).
+        FROM particles
+        |> AGGREGATE fx.render_particles(
+            pos,
+            size,
+            color,
+            age,
+            max_age,
+            field_width,
+            field_height,
+           ) AS spark_marks
+    ) CROSS JOIN (
         FROM balls AS bl
         |> AGGREGATE mark_canvas_rect(
-            x => bl.x - ball_r,
-            y => bl.y - ball_r,
+            x => bl.pos.x - ball_r,
+            y => bl.pos.y - ball_r,
             width => ball_r * 2.0,
             height => ball_r * 2.0,
             corner_radius => 5.5,
@@ -1028,24 +952,18 @@ BEGIN
             coord => canvas(view_box => [field_width, field_height]),
            ) AS ball_marks
     ) CROSS JOIN (
-        -- Frosted rounded overlay card for Ready / Paused / Game Over (0 rows while playing/serving).
-        FROM one_row
-        |> WHERE game.phase IN ('ready', 'paused', 'over')
-        |> AGGREGATE mark_canvas_rect(
-            x => 116.0,
-            y => 210.0,
-            width => 248.0,
-            height => 118.0,
-            corner_radius => 10,
-            fill => '#0f172a',
-            stroke => '#475569',
-            stroke_width => 1.5,
-            opacity => 0.94,
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
-           ) AS overlay_card
+        FROM callouts
+        |> AGGREGATE fx.render_callouts(
+            label,
+            color,
+            pos,
+            age,
+            max_age,
+            field_width,
+            field_height,
+           ) AS callout_marks
     ) CROSS JOIN (
-        -- Dynamic HUD readouts, power-up letters, floating callouts, and overlay copy.
+        -- Dynamic HUD readouts, power-up letters, and serving prompt.
         FROM (
             FROM UNNEST(
                 [
@@ -1056,10 +974,9 @@ BEGIN
                         38.0 AS y,
                         15.0 AS size,
                         '#f8fafc' AS fill,
-                        1.0 AS op,
                     ),
-                    STRUCT('left', CAST(game.best AS STRING), 112.0, 38.0, 15.0, '#cbd5e1', 1.0),
-                    STRUCT('right', CAST(game.level AS STRING), 354.0, 38.0, 15.0, '#38bdf8', 1.0),
+                    STRUCT('left', CAST(game.best AS STRING), 112.0, 38.0, 15.0, '#cbd5e1'),
+                    STRUCT('right', CAST(game.level AS STRING), 354.0, 38.0, 15.0, '#38bdf8'),
                     STRUCT(
                         'right',
                         repeat('●', greatest(game.lives, 0)),
@@ -1067,85 +984,28 @@ BEGIN
                         37.0,
                         12.5,
                         '#f87171',
-                        1.0,
                     ),
                     STRUCT(
                         'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN 'BRICKS'
-                            WHEN 'paused' THEN 'PAUSED'
-                            WHEN 'over' THEN 'GAME OVER'
-                            ELSE ''
-                        END,
+                        if(game.phase = 'serving', 'Click or Space to launch', ''),
                         240.0,
-                        246.0,
-                        22.0,
-                        CASE game.phase
-                            WHEN 'over' THEN '#f87171'
-                            WHEN 'paused' THEN '#facc15'
-                            ELSE '#38bdf8'
-                        END,
-                        1.0,
-                    ),
-                    STRUCT(
-                        'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN 'Click or Space to play'
-                            WHEN 'serving' THEN 'Click or Space to launch'
-                            WHEN 'paused' THEN 'Press P to resume'
-                            WHEN 'over' THEN concat(
-                                'Score ',
-                                CAST(game.score AS STRING),
-                                '  ·  Level ',
-                                CAST(game.level AS STRING),
-                            )
-                            ELSE ''
-                        END,
-                        240.0,
-                        if(game.phase = 'serving', 432.0, 276.0),
+                        432.0,
                         11.5,
-                        if(game.phase = 'serving', '#94a3b8', '#e2e8f0'),
-                        1.0,
-                    ),
-                    STRUCT(
-                        'center',
-                        CASE game.phase
-                            WHEN 'ready' THEN 'Mouse or ←/→ move · P pause'
-                            WHEN 'paused' THEN 'Press Enter or R to restart'
-                            WHEN 'over' THEN 'Press Enter or R to play again'
-                            ELSE ''
-                        END,
-                        240.0,
-                        300.0,
-                        10.5,
                         '#94a3b8',
-                        1.0,
                     ),
                 ],
             ) AS d
             |> WHERE d.label != ''
-            |> SELECT d.align, d.label, d.x, d.y, d.size, d.fill, d.op
+            |> SELECT d.align, d.label, d.x, d.y, d.size, d.fill
             |> UNION ALL (
                 FROM powerups AS pw
                 |> SELECT
                     'center' AS align,
                     pw.kind AS label,
-                    pw.x AS x,
-                    pw.y + 3.5 AS y,
+                    pw.pos.x AS x,
+                    pw.pos.y + 3.5 AS y,
                     9.5 AS size,
                     '#0f172a' AS fill,
-                    1.0 AS op,
-               )
-            |> UNION ALL (
-                FROM callouts AS c
-                |> SELECT
-                    'center' AS align,
-                    c.label AS label,
-                    c.x AS x,
-                    c.y AS y,
-                    13.0 AS size,
-                    c.fill AS fill,
-                    greatest(1.0 - c.age / c.max_age, 0.0) AS op,
                )
         ) AS t
         |> AGGREGATE layer(
@@ -1155,7 +1015,6 @@ BEGIN
                 text => if(t.align = 'left', t.label, NULL),
                 size => value(t.size),
                 fill => value(t.fill),
-                opacity => value(t.op),
                 align => 'left',
                 interactive => FALSE,
                 coord => canvas(view_box => [field_width, field_height]),
@@ -1166,7 +1025,6 @@ BEGIN
                 text => if(t.align = 'center', t.label, NULL),
                 size => value(t.size),
                 fill => value(t.fill),
-                opacity => value(t.op),
                 align => 'center',
                 interactive => FALSE,
             ),
@@ -1176,20 +1034,56 @@ BEGIN
                 text => if(t.align = 'right', t.label, NULL),
                 size => value(t.size),
                 fill => value(t.fill),
-                opacity => value(t.op),
                 align => 'right',
                 interactive => FALSE,
             ),
            ) AS hud_text
+    ) CROSS JOIN (
+        FROM one_row
+        |> SELECT ui.overlay_card(
+            game.phase IN ('ready', 'paused', 'over'),
+            CASE game.phase
+                WHEN 'ready' THEN 'BRICKS'
+                WHEN 'paused' THEN 'PAUSED'
+                ELSE 'GAME OVER'
+            END,
+            CASE game.phase
+                WHEN 'ready' THEN 'Click or Space to play'
+                WHEN 'paused' THEN 'Press P to resume'
+                ELSE concat(
+                    'Score ',
+                    CAST(game.score AS STRING),
+                    '  ·  Level ',
+                    CAST(game.level AS STRING),
+                )
+            END,
+            CASE game.phase
+                WHEN 'ready' THEN 'Mouse or ←/→ move · P pause'
+                WHEN 'paused' THEN 'Press Enter or R to restart'
+                ELSE 'Press Enter or R to play again'
+            END,
+            field_width,
+            field_height,
+            CASE game.phase
+                WHEN 'over' THEN '#f87171'
+                WHEN 'paused' THEN '#facc15'
+                ELSE '#38bdf8'
+            END,
+            248.0,
+            118.0,
+            0.35,
+           ) AS overlay
     )
     |> SELECT layer(
         bg.frame_marks,
         bg.grid_marks,
         bg.label_marks,
         solid_marks,
+        spark_marks,
         ball_marks,
-        overlay_card,
+        callout_marks,
         hud_text,
+        overlay,
         width => 624,
         height => 676,
        ) AS chart;

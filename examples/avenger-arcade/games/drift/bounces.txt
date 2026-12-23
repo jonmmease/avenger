@@ -3,7 +3,7 @@
 # stay the same, and the velocities and the spins of the rocks that bounced change. The rocks
 # start from RAND(), so runs differ.
 show query FROM rocks |> SELECT id, ROUND(vel.x, 1) AS vx, ROUND(vel.y, 1) AS vy, ROUND(spin, 2) AS spin |> ORDER BY id
-show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * pos.radius * pos.radius AS mass |> AGGREGATE ROUND(SUM(mass * vel.x)) AS momentum_x, ROUND(SUM(mass * vel.y)) AS momentum_y, ROUND(SUM(mass * (vel.x * vel.x + vel.y * vel.y) + rocks.inertia * spin * spin)) AS energy
+show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * radius * radius AS mass |> AGGREGATE ROUND(SUM(mass * vel.x)) AS momentum_x, ROUND(SUM(mass * vel.y)) AS momentum_y, ROUND(SUM(mass * (vel.x * vel.x + vel.y * vel.y) + rocks.inertia * spin * spin)) AS energy
 wait 30s
 show query FROM rocks |> SELECT id, ROUND(vel.x, 1) AS vx, ROUND(vel.y, 1) AS vy, ROUND(spin, 2) AS spin |> ORDER BY id
-show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * pos.radius * pos.radius AS mass |> AGGREGATE ROUND(SUM(mass * vel.x)) AS momentum_x, ROUND(SUM(mass * vel.y)) AS momentum_y, ROUND(SUM(mass * (vel.x * vel.x + vel.y * vel.y) + rocks.inertia * spin * spin)) AS energy
+show query FROM rocks |> JOIN outlines USING (kind) |> EXTEND outlines.unit_area * radius * radius AS mass |> AGGREGATE ROUND(SUM(mass * vel.x)) AS momentum_x, ROUND(SUM(mass * vel.y)) AS momentum_y, ROUND(SUM(mass * (vel.x * vel.x + vel.y * vel.y) + rocks.inertia * spin * spin)) AS energy

@@ -17,13 +17,13 @@ wait 150ms
 keyup ArrowRight
 wait 50ms
 show variable paddle
-show query FROM balls |> SELECT id, round(x, 1) AS x, round(y, 1) AS y
+show query FROM balls |> SELECT id, round(pos.x, 1) AS x, round(pos.y, 1) AS y
 
 # Launch ball with Space!
 key Space
 wait 1500ms
 show variable game
-show query FROM balls |> SELECT id, round(x, 1) AS x, round(y, 1) AS y, round(vx, 1) AS vx, round(vy, 1) AS vy
+show query FROM balls |> SELECT id, round(pos.x, 1) AS x, round(pos.y, 1) AS y, round(vel.x, 1) AS vx, round(vel.y, 1) AS vy
 shot bricks_playing.png
 
 # Verify pause and resume.

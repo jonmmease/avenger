@@ -1,26 +1,31 @@
--- Bird: a 120 fps Flappy Bird rewrite following Avenger SQL's MVI + ECS conventions.
+-- Bird: a 120 fps Flappy Bird rewrite following Avenger SQL's MVI + Bevy-ECS + Streams conventions.
 --
 -- Controls: Click the sky or press Space / Up / W to flap (also starts the round and retries
 -- after Game Over). Click the canvas once to give it keyboard focus.
 --
--- Architecture (MVI + ECS):
---   1. Declarations: constants, persistent model state, and ephemeral frame signals
---   2. Static world templates & reusable ECS table functions (`#991` `SET COLUMN`)
---   3. Intents (`actions` event stream unifying pointer press and keyboard flap)
---   4. Model reducer (clock, flap signal, collision check, & atomic `game` state)
---   5. ECS systems (`bird`, `pipes`, `clouds`)
---   6. Pure focusable view component (`stage`)
+-- Architecture (MVI + Bevy-ECS + Streams):
+--   1. Types, constants, and static world config (`bird_parts`, `scenery`)
+--   2. Time & MVI intents (`tick`, `intents` -> frame-coalesced `STREAM_REDUCE` `flapped`)
+--   3. Collision detection & derived signals (`crashed`, `scroll_speed`, `start_round`)
+--   4. Game state reducer (`game`)
+--   5. Entity systems (`bird`, `pipes`, `clouds`) using shared `physics.*`
+--   6. Pure focusable view component (`stage`) using `math.placed`, `math.placed_scaled`, and `ui.overlay_card`
+
+IMPORT MODULE types;
+IMPORT MODULE math;
+IMPORT MODULE physics;
+IMPORT MODULE ui;
 
 -- ============================================================================
--- 1. Declarations (Constants, Persistent Model State, Ephemeral Frame Signals)
+-- 1. Types, Constants & Static World Config
 -- ============================================================================
 
--- Arena dimensions and ground level.
+CREATE TYPE GameState AS STRUCT<types.GameBase.*, spawn_dist FLOAT64, crash_age FLOAT64, scroll_offset FLOAT64,>;
+
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
 DECLARE ground_y FLOAT64 DEFAULT 236.0;
 
--- Bird kinematics, pipe layout, and difficulty curve.
 DECLARE bird_x FLOAT64 DEFAULT 126.0;
 DECLARE bird_radius FLOAT64 DEFAULT 8.5;
 DECLARE gravity FLOAT64 DEFAULT 780.0;
@@ -34,82 +39,7 @@ DECLARE base_gap FLOAT64 DEFAULT 72.0;
 DECLARE min_gap FLOAT64 DEFAULT 56.0;
 DECLARE crash_lockout FLOAT64 DEFAULT 0.35;
 
--- Persistent model state (carried across frames).
-DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE clock FLOAT64 DEFAULT 0.0;
-DECLARE game STRUCT<phase STRING, score INT64, best INT64, spawn_dist FLOAT64, crash_age FLOAT64, scroll_offset FLOAT64> DEFAULT (
-    'ready',
-    0,
-    0,
-    0.0,
-    0.0,
-    0.0,
-);
-
--- Ephemeral per-frame signals derived from previous state and new intents.
-DECLARE dt FLOAT64 DEFAULT 0.0;
-DECLARE flapped BOOL DEFAULT FALSE;
-DECLARE start_round BOOL DEFAULT FALSE;
-DECLARE scroll_speed FLOAT64 DEFAULT 105.0;
-DECLARE crashed BOOL DEFAULT FALSE;
-
--- ============================================================================
--- 2. Static World Templates & Reusable ECS Table Functions (PR #991)
--- ============================================================================
-
--- Single-pass affine transform (scale + rotate + translate).
-CREATE FUNCTION placed(
-    shape GEOMETRY,
-    scale FLOAT64,
-    angle FLOAT64,
-    x FLOAT64,
-    y FLOAT64,
-) RETURNS GEOMETRY AS (st_affine(
-    shape,
-    scale * cos(angle),
-    -scale * sin(angle),
-    scale * sin(angle),
-    scale * cos(angle),
-    x,
-    y,
-));
-
--- Reusable ECS table-function systems (update selected component columns in place).
-CREATE TABLE FUNCTION apply_gravity(
-    src ANY TABLE,
-    vy COLUMN<FLOAT64> OF src,
-    g FLOAT64,
-    cap FLOAT64,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(vy) = least(vy + g * step, cap)
-);
-
-CREATE TABLE FUNCTION integrate_y(
-    src ANY TABLE,
-    y COLUMN<FLOAT64> OF src,
-    vy COLUMN<FLOAT64> OF src,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(y) = y + vy * step
-);
-
-CREATE TABLE FUNCTION scroll_left(
-    src ANY TABLE,
-    x COLUMN<FLOAT64> OF src,
-    speed FLOAT64,
-    min_x FLOAT64,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(x) = x - speed * step
-    |> WHERE x > min_x
-);
-
--- Origin-centered vector templates for bird parts and parallax clouds (zero per-frame ST_Buffer).
--- `wing_state`: 0 = always drawn, 1 = wing up, 2 = wing down (on flap).
+-- Origin-centered vector templates for bird parts (`wing_state`: 0 = always, 1 = up, 2 = down).
 CREATE TABLE bird_parts (
     ord INT64,
     wing_state INT64,
@@ -182,12 +112,25 @@ CREATE TABLE scenery (cloud GEOMETRY, hills GEOMETRY) AS (
 );
 
 -- ============================================================================
--- 3. Intents (MVI)
+-- 2. Time & MVI Intents
 -- ============================================================================
+
+DECLARE tick types.FrameTick DEFAULT NEW types.FrameTick { now: current_timestamp(), dt: 0.0 };
+SET tick = (
+    FROM one_row
+    |> EXTEND current_timestamp() AS now
+    |> SELECT NEW types.FrameTick {
+        now: now,
+        dt: least(timestamp_diff(now, avenger.previous.tick.now, MICROSECOND) / 1e6, 0.05),
+       }
+) OPTIONS (every = 'frame');
+
+DECLARE clock FLOAT64 DEFAULT 0.0;
+SET clock = avenger.previous.clock + tick.dt;
 
 -- Unify stage clicks and Space / Up / W into a single 'flap' intent; PARTITION BY source
 -- suppresses OS key-repeat while keeping clicks and distinct keys independent.
-CREATE STREAM actions AS (
+CREATE STREAM intents AS (
     FROM avenger.events
     |> WHERE (type = 'mouse_down' AND px IS NOT NULL)
         OR (type IN ('key_press', 'key_release') AND key IN ('Space', 'ArrowUp', 'w', 'W'))
@@ -201,162 +144,175 @@ CREATE STREAM actions AS (
             press AS type = 'key_press',
             hold AS type = 'key_press',
             release AS type = 'key_release',
-            tap AS type = 'mouse_down'
-    )
+            tap AS type = 'mouse_down',
+       )
     |> WHERE phase IN ('press', 'tap')
     |> SELECT 'flap' AS action
 );
 
--- ============================================================================
--- 4. Model Reducer (Clock, Signals, Collision Detection, & Game Transitions)
--- ============================================================================
+DECLARE flapped BOOL DEFAULT FALSE;
+SET flapped = stream_reduce(intents, FALSE, (s, e) -> TRUE) OPTIONS (every = 'frame');
 
-SET now = current_timestamp() OPTIONS (every = 'frame');
-SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.05) OPTIONS (
-    every = 'frame',
-);
-SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
-
-SET flapped = 0
-    < (
-        FROM stream_new(actions)
-        |> AGGREGATE count(*)
-    ) OPTIONS (every = 'frame');
+-- ============================================================================
+-- 3. Collisions & Transition Signals (Reactive DAG, No Timers)
+-- ============================================================================
 
 -- Start a fresh round from 'ready' on first flap, or from 'over' once `crash_lockout` passes.
-SET start_round = flapped
+DECLARE start_round BOOL DEFAULT FALSE;
+SET start_round = tick.now IS NOT NULL
+    AND flapped
     AND (avenger.previous.game.phase = 'ready'
         OR (avenger.previous.game.phase = 'over'
-            AND avenger.previous.game.crash_age >= crash_lockout)) OPTIONS (every = 'frame');
+            AND avenger.previous.game.crash_age >= crash_lockout));
 
+DECLARE scroll_speed FLOAT64 DEFAULT 105.0;
 SET scroll_speed = least(
     base_scroll + if(start_round, 0, avenger.previous.game.score) * 2.2,
     max_scroll,
-) OPTIONS (every = 'frame');
+);
 
 -- ============================================================================
--- 5. ECS Systems (Bird, Pipes, Clouds, & Atomic Game State)
+-- 4. Entity Systems (Unscheduled Archetype Tables)
 -- ============================================================================
 
 -- System 1: Bird kinematics — sinusoidal bob when ready, gravity + flap during play, tumble
 -- to ground after crash.
-CREATE TABLE bird (y FLOAT64, vy FLOAT64, flap_age FLOAT64)
-OPTIONS (every = 'frame', immediate = TRUE) AS (
+CREATE TABLE bird (pos types.Pose, vel types.Vec2, flap_age FLOAT64) AS (
     FROM avenger.previous.bird
     |> WHERE NOT start_round AND avenger.previous.game.phase = 'playing'
-    |> SET vy = if(flapped, -flap_speed, vy), flap_age = if(flapped, 0.0, flap_age + dt)
-    |> CALL apply_gravity(vy, gravity, max_fall, dt)
-    |> CALL integrate_y(y, vy, dt)
-    |> SET y = greatest(y, bird_radius), vy = if(y < bird_radius, 0.0, vy)
+    |> SET
+        vel.y = if(flapped, -flap_speed, vel.y),
+        flap_age = if(flapped, 0.0, flap_age + tick.dt),
+    |> CALL physics.apply_gravity(gravity, tick.dt)
+    |> SET vel.y = least(vel.y, max_fall)
+    |> CALL physics.integrate_y(tick.dt)
+    |> SET
+        pos.x = bird_x,
+        pos.y = greatest(pos.y, bird_radius),
+        vel.y = if(pos.y < bird_radius, 0.0, vel.y),
+        pos.angle = math.clamp(atan2(vel.y, 175.0), -0.55, 1.25),
     |> UNION ALL (
         FROM avenger.previous.bird
         |> WHERE NOT start_round AND avenger.previous.game.phase = 'over'
-        |> CALL apply_gravity(vy, gravity, max_fall, dt)
-        |> CALL integrate_y(y, vy, dt)
+        |> CALL physics.apply_gravity(gravity, tick.dt)
+        |> SET vel.y = least(vel.y, max_fall)
+        |> CALL physics.integrate_y(tick.dt)
         |> SET
-            y = least(y, ground_y - bird_radius),
-            vy = if(y >= ground_y - bird_radius, 0.0, vy),
-            flap_age = flap_age + dt,
+            pos.x = bird_x,
+            pos.y = least(pos.y, ground_y - bird_radius),
+            vel.y = if(pos.y >= ground_y - bird_radius, 0.0, vel.y),
+            pos.angle = math.clamp(atan2(vel.y, 175.0), -0.55, 1.25),
+            flap_age = flap_age + tick.dt,
        )
     |> UNION ALL (
         FROM one_row
         |> WHERE start_round
             OR avenger.previous.game.phase = 'ready'
-            OR 0
-                = (
-                    FROM avenger.previous.bird
-                    |> AGGREGATE count(*)
-                )
+            OR NOT EXISTS (FROM avenger.previous.bird)
+        |> EXTEND if(start_round, -flap_speed, 0.0) AS init_vy
         |> SELECT
-            if(start_round, 128.0, 166.0 + 6.0 * sin(clock * 4.5)) AS y,
-            if(start_round, -flap_speed, 0.0) AS vy,
+            NEW types.Pose {
+                x: bird_x,
+                y: if(start_round, 128.0, 166.0 + 6.0 * sin(clock * 4.5)),
+                angle: math.clamp(atan2(init_vy, 175.0), -0.55, 1.25),
+            } AS pos,
+            NEW types.Vec2 { x: 0.0, y: init_vy } AS vel,
             if(start_round, 0.0, 1.0) AS flap_age,
        )
 );
 
--- System 2: Scrolling pipe pairs via `scroll_left`, with distance-based spawning and clean
--- one-shot scoring per pipe.
-CREATE TABLE pipes (id INT64, x FLOAT64, gap_y FLOAT64, gap_h FLOAT64, scored BOOL)
-OPTIONS (every = 'frame', immediate = TRUE) AS (
+-- System 2: Scrolling pipe pairs via `physics.scroll_left`, with distance-based spawning.
+CREATE TABLE pipes (id INT64, pos types.Vec2, gap_h FLOAT64, scored BOOL) AS (
     FROM avenger.previous.pipes
     |> WHERE NOT start_round
-    |> CALL scroll_left(
-        x,
+    |> CALL physics.scroll_left(
         if(avenger.previous.game.phase = 'playing', scroll_speed, 0.0),
-        -pipe_width - 8.0,
-        dt,
+        tick.dt,
        )
-    |> SET scored = scored OR x + pipe_width < bird_x
+    |> WHERE pos.x > -pipe_width - 8.0
+    |> SET scored = scored OR pos.x + pipe_width < bird_x
     |> UNION ALL (
         FROM one_row
         |> WHERE NOT start_round
             AND avenger.previous.game.phase = 'playing'
-            AND avenger.previous.game.spawn_dist + scroll_speed * dt >= pipe_spacing
+            AND avenger.previous.game.spawn_dist + scroll_speed * tick.dt >= pipe_spacing
         |> EXTEND greatest(base_gap - avenger.previous.game.score * 0.7, min_gap) AS gh
         |> SELECT
-            unix_micros(now) AS id,
-            field_width + 12.0 AS x,
-            26.0 + gh / 2.0 + rand() * (ground_y - 52.0 - gh) AS gap_y,
+            unix_micros(tick.now) AS id,
+            NEW types.Vec2 {
+                x: field_width + 12.0,
+                y: 26.0 + gh / 2.0 + rand() * (ground_y - 52.0 - gh),
+            } AS pos,
             gh AS gap_h,
             FALSE AS scored,
        )
 );
 
 -- Check exact circle-to-box collision against ground and pipe walls (1 px hitbox forgiveness).
-SET crashed = NOT start_round
+DECLARE crashed BOOL DEFAULT FALSE;
+SET crashed = tick.now IS NOT NULL
+    AND NOT start_round
     AND avenger.previous.game.phase = 'playing'
     AND 0
         < (
             FROM bird AS b
-            |> LEFT JOIN pipes AS p ON p.x < bird_x + bird_radius
-                AND p.x + pipe_width > bird_x - bird_radius
+            |> LEFT JOIN pipes AS p ON p.pos.x < bird_x + bird_radius
+                AND p.pos.x + pipe_width > bird_x - bird_radius
             |> EXTEND
-                least(greatest(bird_x, p.x), p.x + pipe_width) AS cx,
-                p.gap_y - p.gap_h / 2.0 AS top_edge,
-                p.gap_y + p.gap_h / 2.0 AS bot_edge,
-            |> EXTEND b.y + bird_radius >= ground_y
+                math.clamp(bird_x, p.pos.x, p.pos.x + pipe_width) AS cx,
+                p.pos.y - p.gap_h / 2.0 AS top_edge,
+                p.pos.y + p.gap_h / 2.0 AS bot_edge,
+            |> EXTEND b.pos.y + bird_radius >= ground_y
                 OR (p.id IS NOT NULL
-                    AND (pow(bird_x - cx, 2) + pow(b.y - least(b.y, top_edge), 2)
+                    AND (pow(bird_x - cx, 2) + pow(b.pos.y - least(b.pos.y, top_edge), 2)
                         < pow(bird_radius - 1.0, 2)
-                        OR pow(bird_x - cx, 2) + pow(b.y - greatest(b.y, bot_edge), 2)
+                        OR pow(bird_x - cx, 2) + pow(b.pos.y - greatest(b.pos.y, bot_edge), 2)
                             < pow(bird_radius - 1.0, 2))) AS hit
             |> WHERE hit
             |> AGGREGATE count(*)
-        ) OPTIONS (every = 'frame');
+        );
 
--- System 3: Slow parallax clouds wrapping smoothly across the sky via `scroll_left`.
-CREATE TABLE clouds (id INT64, x FLOAT64, y FLOAT64, scale FLOAT64)
-OPTIONS (every = 'frame', immediate = TRUE) AS (
+-- System 3: Slow parallax clouds wrapping smoothly across the sky.
+CREATE TABLE clouds (id INT64, pos types.Vec2, scale FLOAT64) AS (
     FROM avenger.previous.clouds
-    |> CALL scroll_left(
-        x,
+    |> CALL physics.scroll_left(
         if(avenger.previous.game.phase = 'over', 6.0, 18.0),
-        -40.0,
-        dt,
+        tick.dt,
        )
+    |> WHERE pos.x > -40.0
     |> UNION ALL (
         FROM avenger.previous.clouds
-        |> WHERE x - if(avenger.previous.game.phase = 'over', 6.0, 18.0) * dt <= -40.0
-        |> SELECT id, field_width + 38.0 AS x, 38.0 + rand() * 72.0 AS y, scale
+        |> WHERE pos.x - if(avenger.previous.game.phase = 'over', 6.0, 18.0) * tick.dt <= -40.0
+        |> SELECT
+            id,
+            NEW types.Vec2 { x: field_width + 38.0, y: 38.0 + rand() * 72.0 } AS pos,
+            scale,
        )
     |> UNION ALL (
         FROM UNNEST(
             [
-                STRUCT(1 AS id, 85.0 AS x, 54.0 AS y, 1.05 AS scale),
-                STRUCT(2, 240.0, 82.0, 0.85),
-                STRUCT(3, 395.0, 46.0, 1.15),
+                STRUCT(1 AS id, NEW types.Vec2 { x: 85.0, y: 54.0 } AS pos, 1.05 AS scale),
+                STRUCT(2, NEW types.Vec2 { x: 240.0, y: 82.0 }, 0.85),
+                STRUCT(3, NEW types.Vec2 { x: 395.0, y: 46.0 }, 1.15),
             ],
         ) AS c
-        |> WHERE 0
-            = (
-                FROM avenger.previous.clouds
-                |> AGGREGATE count(*)
-            )
-        |> SELECT c.id, c.x, c.y, c.scale
+        |> WHERE NOT EXISTS (FROM avenger.previous.clouds)
+        |> SELECT c.id, c.pos, c.scale
        )
 );
 
--- Update persistent game state atomically.
+-- ============================================================================
+-- 5. Game State (AppState Reducer)
+-- ============================================================================
+
+DECLARE game GameState DEFAULT NEW GameState {
+    phase: 'ready',
+    score: 0,
+    best: 0,
+    spawn_dist: 0.0,
+    crash_age: 0.0,
+    scroll_offset: 0.0,
+};
 SET game = (
     FROM one_row
     |> EXTEND avenger.previous.game AS old
@@ -370,9 +326,10 @@ SET game = (
             ),
             0,
         ) AS gained,
-        old.spawn_dist + if(old.phase = 'playing', scroll_speed * dt, 0.0) AS next_dist,
+        old.spawn_dist + if(old.phase = 'playing', scroll_speed * tick.dt, 0.0) AS next_dist,
     |> EXTEND if(start_round, 0, old.score + gained) AS next_score
-    |> SELECT AS STRUCT
+    |> SELECT replace_fields(
+        old,
         CASE WHEN start_round THEN 'playing' WHEN crashed THEN 'over' ELSE old.phase END AS phase,
         next_score AS score,
         greatest(old.best, next_score) AS best,
@@ -383,29 +340,27 @@ SET game = (
         END AS spawn_dist,
         CASE
             WHEN start_round THEN 0.0
-            WHEN old.phase = 'over' OR crashed THEN old.crash_age + dt
+            WHEN old.phase = 'over' OR crashed THEN old.crash_age + tick.dt
             ELSE 0.0
         END AS crash_age,
         if(
             old.phase = 'over',
             old.scroll_offset,
-            old.scroll_offset
-                + scroll_speed * dt
-                - 24.0 * floor((old.scroll_offset + scroll_speed * dt) / 24.0),
+            math.wrap(old.scroll_offset + scroll_speed * tick.dt, 24.0),
         ) AS scroll_offset,
-) OPTIONS (every = 'frame');
+       )
+);
 
 -- ============================================================================
--- 6. Pure Focusable View (MVI)
+-- 6. Extract & Render (Pure View)
 -- ============================================================================
 
 CREATE COMPONENT stage(
     field_width FLOAT64 NOT AGGREGATE,
     field_height FLOAT64 NOT AGGREGATE,
     ground_y FLOAT64 NOT AGGREGATE,
-    bird_x FLOAT64 NOT AGGREGATE,
     pipe_width FLOAT64 NOT AGGREGATE,
-    game STRUCT<phase STRING, score INT64, best INT64, spawn_dist FLOAT64, crash_age FLOAT64, scroll_offset FLOAT64> NOT AGGREGATE,
+    game STRUCT<GameState.*, ...> NOT AGGREGATE,
 ) OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     FROM (
@@ -450,7 +405,6 @@ BEGIN
             ),
            ) AS backdrop
     ) CROSS JOIN (
-        -- Distant rolling hills silhouette (static 1-row geometry).
         FROM scenery
         |> AGGREGATE mark_canvas_shape(
             geometry => hills,
@@ -460,25 +414,27 @@ BEGIN
             coord => canvas(view_box => [field_width, field_height]),
            ) AS hill_marks
     ) CROSS JOIN (
-        -- Parallax clouds.
         FROM clouds
         |> CROSS JOIN scenery
         |> AGGREGATE mark_canvas_shape(
-            geometry => placed(scenery.cloud, clouds.scale, 0.0, clouds.x, clouds.y),
+            geometry => math.placed_scaled(
+                scenery.cloud,
+                NEW types.Pose { x: clouds.pos.x, y: clouds.pos.y, angle: 0.0 },
+                clouds.scale,
+            ),
             fill => '#f8fafc',
             opacity => 0.88,
             interactive => FALSE,
             coord => canvas(view_box => [field_width, field_height]),
            ) AS cloud_marks
     ) CROSS JOIN (
-        -- Capped green pipes (top & bottom shafts + overhanging lip caps).
         FROM pipes
         |> AGGREGATE layer(
             mark_canvas_rect(
-                x => x,
+                x => pos.x,
                 y => -2,
                 width => pipe_width,
-                height => greatest(gap_y - gap_h / 2.0 - 8.0, 0.0),
+                height => greatest(pos.y - gap_h / 2.0 - 8.0, 0.0),
                 fill => '#22c55e',
                 stroke => '#14532d',
                 stroke_width => 1.4,
@@ -486,8 +442,8 @@ BEGIN
                 coord => canvas(view_box => [field_width, field_height]),
             ),
             mark_canvas_rect(
-                x => x - 3.0,
-                y => gap_y - gap_h / 2.0 - 10.0,
+                x => pos.x - 3.0,
+                y => pos.y - gap_h / 2.0 - 10.0,
                 width => pipe_width + 6.0,
                 height => 10.0,
                 corner_radius => 2,
@@ -497,18 +453,18 @@ BEGIN
                 interactive => FALSE,
             ),
             mark_canvas_rect(
-                x => x,
-                y => gap_y + gap_h / 2.0 + 10.0,
+                x => pos.x,
+                y => pos.y + gap_h / 2.0 + 10.0,
                 width => pipe_width,
-                height => greatest(ground_y - (gap_y + gap_h / 2.0 + 10.0), 0.0),
+                height => greatest(ground_y - (pos.y + gap_h / 2.0 + 10.0), 0.0),
                 fill => '#22c55e',
                 stroke => '#14532d',
                 stroke_width => 1.4,
                 interactive => FALSE,
             ),
             mark_canvas_rect(
-                x => x - 3.0,
-                y => gap_y + gap_h / 2.0,
+                x => pos.x - 3.0,
+                y => pos.y + gap_h / 2.0,
                 width => pipe_width + 6.0,
                 height => 10.0,
                 corner_radius => 2,
@@ -519,7 +475,6 @@ BEGIN
             ),
            ) AS pipe_marks
     ) CROSS JOIN (
-        -- Scrolling ground strip with grass trim and moving chevron ticks.
         FROM UNNEST(generate_array(0, 21)) AS stripe
         |> EXTEND stripe * 24.0 - game.scroll_offset AS sx
         |> AGGREGATE layer(
@@ -552,14 +507,12 @@ BEGIN
             ),
            ) AS floor_marks
     ) CROSS JOIN (
-        -- Pitch-tilting bird with animated wing snap on flap (zero per-frame ST_Buffer).
         FROM bird AS b
         |> CROSS JOIN bird_parts AS p
         |> WHERE p.wing_state = 0 OR p.wing_state = if(b.flap_age < 0.14, 2, 1)
-        |> EXTEND least(greatest(atan2(b.vy, 175.0), -0.55), 1.25) AS pitch
         |> ORDER BY p.ord
         |> AGGREGATE mark_canvas_shape(
-            geometry => placed(p.geom, 1.0, pitch, bird_x, b.y),
+            geometry => math.placed(p.geom, b.pos),
             fill => value(p.fill),
             stroke => value(p.stroke),
             stroke_width => 1.0,
@@ -567,24 +520,7 @@ BEGIN
             coord => canvas(view_box => [field_width, field_height]),
            ) AS bird_marks
     ) CROSS JOIN (
-        -- Translucent rounded card behind Ready / Game Over overlays (0 rows while playing!).
-        FROM one_row
-        |> WHERE game.phase != 'playing'
-        |> AGGREGATE mark_canvas_rect(
-            x => 118.0,
-            y => 72.0,
-            width => 244.0,
-            height => 70.0,
-            corner_radius => 10,
-            fill => '#f8fafc',
-            stroke => '#94a3b8',
-            stroke_width => 1.2,
-            opacity => 0.92,
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
-           ) AS card_mark
-    ) CROSS JOIN (
-        -- Score with drop shadow, best readout, and Ready / Game Over text.
+        -- Score with drop shadow and best readout.
         FROM UNNEST(
             [
                 STRUCT(
@@ -614,38 +550,6 @@ BEGIN
                     '#0f172a',
                     0.85,
                 ),
-                STRUCT(
-                    'center',
-                    CASE game.phase
-                        WHEN 'ready' THEN 'Bird'
-                        WHEN 'over' THEN 'Game Over'
-                        ELSE ''
-                    END,
-                    field_width / 2.0,
-                    102.0,
-                    24.0,
-                    '#0f172a',
-                    1.0,
-                ),
-                STRUCT(
-                    'center',
-                    CASE game.phase
-                        WHEN 'ready' THEN 'Click or press Space to fly'
-                        WHEN 'over' THEN concat(
-                            'Score ',
-                            CAST(game.score AS STRING),
-                            '  ·  Best ',
-                            CAST(game.best AS STRING),
-                            '  ·  Click or Space to retry',
-                        )
-                        ELSE ''
-                    END,
-                    field_width / 2.0,
-                    126.0,
-                    11.5,
-                    '#334155',
-                    1.0,
-                ),
             ],
         ) AS line
         |> AGGREGATE layer(
@@ -671,6 +575,29 @@ BEGIN
                 interactive => FALSE,
             ),
            ) AS words
+    ) CROSS JOIN (
+        FROM one_row
+        |> SELECT ui.overlay_card(
+            game.phase != 'playing',
+            if(game.phase = 'ready', 'Bird', 'Game Over'),
+            if(
+                game.phase = 'ready',
+                'Click or press Space to fly',
+                concat(
+                    'Score ',
+                    CAST(game.score AS STRING),
+                    '  ·  Best ',
+                    CAST(game.best AS STRING),
+                ),
+            ),
+            if(game.phase = 'ready', 'Avoid the pipes', 'Click or Space to retry'),
+            field_width,
+            field_height,
+            if(game.phase = 'over', '#f87171', '#facc15'),
+            252.0,
+            106.0,
+            0.22,
+           ) AS overlay
     )
     |> SELECT layer(
         backdrop,
@@ -679,12 +606,12 @@ BEGIN
         pipe_marks,
         floor_marks,
         bird_marks,
-        card_mark,
         words,
+        overlay,
         width => 960,
         height => 540,
        ) AS chart;
 END;
 
 FROM one_row
-|> SELECT stage(field_width, field_height, ground_y, bird_x, pipe_width, game) AS chart;
+|> SELECT stage(field_width, field_height, ground_y, pipe_width, game) AS chart;
