@@ -378,30 +378,18 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
         .await
         .unwrap();
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    let ran = |values: Overrides| {
+    let ran = || {
         let graph = &graph;
         async move {
-            let ran = graph
-                .run(&Default::default(), &graph_values(&values), None)
-                .await;
+            let ran = graph.run(&Default::default(), None).await;
             pretty_format_batches(&ran.unwrap()[1]).unwrap().to_string()
         }
     };
-    assert_eq!(ran(Overrides::new()).await, all);
-    // No widget sets `other`, so a value of it is no value of the run.
-    let same = ran(Overrides::from([(
-        "other".to_string(),
-        ScalarValue::Int64(Some(100)),
-    )]))
-    .await;
-    assert_eq!(same, all);
-    // A value of another type than the variable is no value of the run, and not a cast of it.
-    let wrong = Overrides::from([("least_text".to_string(), ScalarValue::Float64(Some(2.5)))]);
-    assert_eq!(ran(wrong).await, all);
+    assert_eq!(ran().await, all);
     deliver_input(&graph, text_edit("least", "2"))
         .await
         .unwrap();
-    assert_eq!(ran(Overrides::new()).await, some);
+    assert_eq!(ran().await, some);
 }
 
 /// A `DEFAULT` is computed once, when the script opens, so a `DEFAULT` that reads the initial
@@ -429,10 +417,7 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     deliver_input(&graph, text_edit("least", "2"))
         .await
         .unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(pretty_format_batches(&ran[1]).unwrap().to_string(), all);
 }
 
@@ -458,10 +443,7 @@ async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
     deliver_input(&graph, text_edit("least", "2"))
         .await
         .unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(pretty_format_batches(&ran[1]).unwrap().to_string(), direct);
     assert_ne!(direct, collected(&project, text, &Overrides::new()).await);
 }
@@ -526,9 +508,7 @@ async fn a_live_graph_gives_the_new_rows_of_a_changed_file() {
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let rows = || async {
-        let ran = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await;
+        let ran = graph.run(&Default::default(), None).await;
         pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
     };
     let before = rows().await;
@@ -646,17 +626,11 @@ async fn a_chart_graph_builds_the_charts_of_the_native_run() {
             .collect()
             .await
             .unwrap();
-        let ran = graph
-            .run(&selections, &Default::default(), None)
-            .await
-            .unwrap();
+        let ran = graph.run(&selections, None).await.unwrap();
         assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[0]));
         for other in [&live, &baked] {
-            let ran = other
-                .run(&selections, &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = other.run(&selections, None).await.unwrap();
             assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         }
     }
@@ -693,10 +667,7 @@ async fn the_charts_of_a_document_share_the_tables_of_their_graph() {
     assert_eq!(plans, [true, true, false]);
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    let outputs = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let outputs = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(outputs.len(), 3);
 }
 
@@ -715,10 +686,7 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
     let encoded = encode(std::slice::from_ref(&query)).await;
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    let first = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let first = graph.run(&Default::default(), None).await.unwrap();
     let every = vec![Clause::new("scatter").condition(Condition::Range {
         column: "v".into(),
         channel: None,
@@ -728,10 +696,7 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
         cells: None,
     })];
     let selections = std::collections::BTreeMap::from([("brush".to_string(), every)]);
-    let ran = graph
-        .run(&selections, &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&selections, None).await.unwrap();
     assert_eq!(chart_bytes(&ran[0]), chart_bytes(&first[0]));
 }
 
@@ -771,10 +736,7 @@ async fn file_charts(
             .collect()
             .await
             .unwrap();
-        let ran = graph
-            .run(&selections, &Default::default(), None)
-            .await
-            .unwrap();
+        let ran = graph.run(&selections, None).await.unwrap();
         assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[1]));
     }
@@ -933,10 +895,7 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
                     .await
                     .unwrap();
             }
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             let panel = avenger_chart::Chart::from_bytes(chart_bytes(&ran[0])).unwrap();
             snapshots.push((panel.tables()[0].clone(), chart_bytes(&ran[1])));
         }
@@ -1089,10 +1048,7 @@ async fn the_cells_of_a_document_that_read_different_declarations_get_one_graph(
         queries.push(project.run_chart(CHART, text).await.unwrap());
     }
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     let native = native_charts(&queries).await;
     assert_ne!(native[0], native[1]);
     for (index, native) in native.iter().enumerate() {
@@ -1109,10 +1065,7 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
                 FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
 }
 
@@ -1126,10 +1079,7 @@ async fn the_widget_of_a_variable_builds_a_graph() {
                 FROM one_row |> SELECT text_input(bins, &bins) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
 }
 
@@ -1222,7 +1172,6 @@ async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
                         None,
                         false,
                         &Default::default(),
-                        &Default::default(),
                     )
                     .await
                     .unwrap();
@@ -1237,14 +1186,10 @@ async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
                     None,
                     false,
                     &Default::default(),
-                    &Default::default(),
                 )
                 .await
                 .unwrap();
-            let run = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let run = graph.run(&Default::default(), None).await.unwrap();
             let charts = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto).unwrap();
             let chart = charts[0].as_ref().unwrap();
             let ball = chart
@@ -1293,7 +1238,6 @@ async fn layout_choices_toggle_across_deliveries() {
                     None,
                     false,
                     &Default::default(),
-                    &Default::default(),
                 )
                 .await
                 .unwrap();
@@ -1315,10 +1259,7 @@ async fn layout_keys_and_grouped_text_survive_baking() {
     let (_root, project) = one_partition().await;
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {
-        let run = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let run = graph.run(&Default::default(), None).await.unwrap();
         let c = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto)
             .unwrap()
             .remove(0)
@@ -1351,13 +1292,6 @@ async fn layout_keys_and_grouped_text_survive_baking() {
             assert!(matches!(p.children[1].node, Some(Node::Text(_))));
         }
     }
-}
-
-/// The values of variables by their names, as a run of a graph takes them.
-fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, ScalarValue> {
-    (values.iter())
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
 }
 
 /// An input event frame targeting the `text_input` component `id` with `text`.
@@ -1456,10 +1390,7 @@ async fn a_document_follows_the_variable_of_its_widget() {
                         .await
                         .unwrap();
                 }
-                let ran = graph
-                    .run(&Default::default(), &Default::default(), None)
-                    .await
-                    .unwrap();
+                let ran = graph.run(&Default::default(), None).await.unwrap();
                 // Ordinary live, baked and decoded graphs never retain inspection data.
                 assert!(graph.current_values().is_none());
                 let native_queries = project
@@ -1522,10 +1453,7 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
                     .await
                     .unwrap();
             }
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             let native_queries = project
                 .run_parts(CHART, script, &parts, &most(value))
                 .await
@@ -1571,10 +1499,7 @@ async fn the_file_of_a_graph_holds_its_variables_and_the_values_of_their_sets() 
         (avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &session.state()))
             .unwrap();
     deliver_input(&graph, text_edit("bins", "8")).await.unwrap();
-    let ran = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&Default::default(), None).await.unwrap();
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("bins.graph"), &encoded.bytes).unwrap();
@@ -1609,10 +1534,7 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
                         .await
                         .unwrap();
                 }
-                let ran = graph
-                    .run(&Default::default(), &Default::default(), None)
-                    .await
-                    .unwrap();
+                let ran = graph.run(&Default::default(), None).await.unwrap();
                 let native_queries = project
                     .run_parts(CHART, &script, &parts, &most(value))
                     .await
@@ -1671,50 +1593,20 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
             deliver_input(graph, text_edit("ctrl", other))
                 .await
                 .unwrap();
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             if chart_bytes(&ran[1]) != expected {
                 wrong.push(format!("{widget}: the {kind} graph for {other:?}"));
             }
             deliver_input(graph, text_edit("ctrl", first))
                 .await
                 .unwrap();
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             if chart_bytes(&ran[1]) != first_chart_bytes {
                 wrong.push(format!("{widget}: the {kind} graph for the first value"));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// A value that its variable rejects, of another type than the variable, is no value of a run
-/// of a graph: the charts are those of the variable's first value, and the run does not fail.
-#[tokio::test]
-async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
-    let (_root, project) = one_partition().await;
-    let script = format!(
-        "{FOLLOWING_DECLS}{};\n{}",
-        FOLLOWING_CELLS[0], FOLLOWING_CELLS[1]
-    );
-    let parts = query_parts(&script);
-    let queries = project
-        .run_parts(CHART, &script, &parts, &Overrides::new())
-        .await
-        .unwrap();
-    let first = native_charts(&queries).await;
-    for graph in three_graphs(&queries).await {
-        for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::Int64(Some(8))] {
-            let values = std::collections::BTreeMap::from([("bins".to_string(), wrong)]);
-            let ran = graph.run(&Default::default(), &values, None).await.unwrap();
-            assert_eq!(chart_bytes(&ran[1]), first[1]);
-        }
-    }
 }
 
 /// The cells of a document share the values that its `SET`s compute from the variable of a
@@ -1786,10 +1678,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
                     .await
                     .unwrap();
             }
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             let native_queries = project
                 .run_parts(CHART, &script, &parts, &value(bins))
                 .await
@@ -1858,7 +1747,7 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
                 .collect()
                 .await
                 .unwrap();
-            let ran = graph.run(&selections, &Default::default(), None).await;
+            let ran = graph.run(&selections, None).await;
             let ran = ran.unwrap_or_else(|error| panic!("bake {bake}: {error}"));
             assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native), "bake {bake}");
         }
@@ -1887,16 +1776,10 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     assert_ne!(first, expected);
     for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
         deliver_input(graph, text_edit("bins", "5")).await.unwrap();
-        let ran = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let ran = graph.run(&Default::default(), None).await.unwrap();
         assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
         deliver_input(graph, text_edit("bins", "2")).await.unwrap();
-        let ran = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let ran = graph.run(&Default::default(), None).await.unwrap();
         assert_eq!(
             chart_bytes(&ran[0]),
             first,
@@ -2237,10 +2120,7 @@ async fn place_differences(
                 wrong.push(format!("{label}: the {kind} graph update {value}: {error}"));
                 continue;
             }
-            match graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-            {
+            match graph.run(&Default::default(), None).await {
                 Ok(ran) if !charts_equivalent(&chart_bytes(&ran[position]), chart) => {
                     wrong.push(format!(
                         "{label}: the {kind} graph for {value}: another chart"
@@ -2588,10 +2468,7 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
                 continue;
             }
         };
-        let ran = match graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-        {
+        let ran = match graph.run(&Default::default(), None).await {
             Ok(mut ran) => ran.remove(0),
             Err(error) => {
                 wrong.push(format!("{name}: the graph does not run: {error}"));
@@ -2830,8 +2707,8 @@ fn clicks(keys: &[&str]) -> Vec<RecordBatch> {
 
 /// The chart of `graph` for no clause and the first values of its variables.
 async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Vec<u8> {
-    let (clauses, values) = (Default::default(), Default::default());
-    chart_bytes(&graph.run(&clauses, &values, None).await.unwrap()[0])
+    let clauses = Default::default();
+    chart_bytes(&graph.run(&clauses, None).await.unwrap()[0])
 }
 
 /// Frames of `count` clicks on the mark `mark`, each after a move, as a host captures them.
@@ -2896,13 +2773,7 @@ FROM host
     // The log holds the id of the instance's mark qualified by the instance.
     for frame in clicks_on("counter.button", 3) {
         let changed = graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
         let want = first_chart(&graph).await;
@@ -2951,13 +2822,7 @@ FROM one_row
     let before = first_chart(&graph).await;
     for frame in clicks_on("counter.button", 2) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3025,13 +2890,7 @@ FROM one_row
     );
     for frame in clicks_on("first.button", 2) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3041,13 +2900,7 @@ FROM one_row
     );
     for frame in clicks_on("second.button", 1) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3103,13 +2956,7 @@ FROM events
     );
     for frame in clicks_on("one.dots", 2) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3127,13 +2974,7 @@ async fn deliver_input(
     frame: RecordBatch,
 ) -> Result<bool> {
     graph
-        .update(
-            vec![frame],
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
+        .update(vec![frame], None, false, &Default::default())
         .await
 }
 
@@ -3348,8 +3189,8 @@ FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE m
             })
     };
     let run = || async {
-        let (clauses, values) = (Default::default(), Default::default());
-        let charts = graph.run(&clauses, &values, None).await.unwrap();
+        let clauses = Default::default();
+        let charts = graph.run(&clauses, None).await.unwrap();
         charts
             .iter()
             .map(|batches| counts(batches))
@@ -3359,13 +3200,7 @@ FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE m
     assert_eq!(run().await, [count("0"), count("0")]);
     for frame in clicks_on("counter.button", 2) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3387,13 +3222,7 @@ async fn a_document_does_not_inherit_another_documents_events() {
     let first = ChartQuery::chart_graph_of(&queries).unwrap();
     let second = ChartQuery::chart_graph_of(&queries).unwrap();
     first
-        .update(
-            clicks(&[]),
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
+        .update(clicks(&[]), None, false, &Default::default())
         .await
         .unwrap();
     assert_eq!(first_rows(&first).await, table("n", &["1"]));
@@ -3516,8 +3345,8 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
          |> AGGREGATE mark_bar(x => label, y => total) AS chart".to_string(),
     ];
     async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
-        let (clauses, values) = (Default::default(), Default::default());
-        let ran = graph.run(&clauses, &values, None).await.unwrap();
+        let clauses = Default::default();
+        let ran = graph.run(&clauses, None).await.unwrap();
         ran.iter().map(|batches| chart_bytes(batches)).collect()
     }
     let (_root, project) = one_partition().await;
@@ -3530,13 +3359,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let first = charts(&before).await;
     for frame in clicks(&["c"]) {
         before
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -3559,25 +3382,13 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let mut distinct = vec![first];
     for frame in clicks(&["a", "b", "b", "c", "a"]) {
         let changed = live
-            .update(
-                vec![frame.clone()],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame.clone()], None, false, &Default::default())
             .await
             .unwrap();
         assert_eq!(
-            file.update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default()
-            )
-            .await
-            .unwrap(),
+            file.update(vec![frame], None, false, &Default::default())
+                .await
+                .unwrap(),
             changed
         );
         let want = charts(&live).await;
@@ -3609,13 +3420,7 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
     let scanned = scans.load(Ordering::SeqCst);
     for frame in clicks(&["a", "b"]) {
         assert!(!graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default()
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap());
     }
@@ -3655,13 +3460,7 @@ async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     for graph in [&live, &decoded] {
         for frame in clicks(&["a", "b"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -3704,9 +3503,9 @@ fn scheduled(graph: &avenger_query_graph::chart_graph::ChartGraph, name: &str) -
 /// The tick of `graph` at the time of `at` milliseconds, with no clause and no value of a
 /// widget.
 async fn tick(graph: &avenger_query_graph::chart_graph::ChartGraph, at: u64) -> bool {
-    let (clauses, values) = (Default::default(), Default::default());
+    let clauses = Default::default();
     let at = Duration::from_millis(at);
-    graph.tick(at, &clauses, &values).await.unwrap()
+    graph.tick(at, &clauses).await.unwrap()
 }
 
 /// A counter, whose `SET` with a schedule reads its own previous value.
@@ -4017,25 +3816,13 @@ async fn a_scheduled_set_reads_the_events_of_its_tick() {
         let frames = clicks(&["a"]);
         for frame in &frames[..2] {
             graph
-                .update(
-                    vec![frame.clone()],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame.clone()], None, false, &Default::default())
                 .await
                 .unwrap();
             assert!(first_chart(graph).await == charts[0], "{kind}");
         }
         graph
-            .update(
-                vec![frames[2].clone()],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frames[2].clone()], None, false, &Default::default())
             .await
             .unwrap();
         assert_eq!(scheduled(graph, "seen"), ScalarValue::from(0_i64), "{kind}");
@@ -4049,7 +3836,6 @@ async fn a_scheduled_set_reads_the_events_of_its_tick() {
                 vec![clicks(&[]).remove(0)],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -4084,13 +3870,7 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
         // Two clicks, without a tick.
         for (frame, level) in clicks(&["a"]).into_iter().zip([2, 3, 4]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
             assert!(first_chart(graph).await == charts[level], "{kind}");
@@ -4128,13 +3908,7 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
             types.iter().any(|ty| ty == Some("click"))
         });
         graph
-            .update(
-                vec![click.unwrap()],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![click.unwrap()], None, false, &Default::default())
             .await
             .unwrap();
         assert!(first_chart(graph).await == charts[3], "{kind}");
@@ -4323,10 +4097,7 @@ async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         assert!(graph.reads_events(), "{kind}");
         async fn chart_at(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Vec<u8> {
-            let ran = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let ran = graph.run(&Default::default(), None).await.unwrap();
             chart_bytes(&ran[1])
         }
         // The statement waits at the start, which writes no row.
@@ -4372,13 +4143,7 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
         assert!(!tick(graph, 0).await, "{kind}");
         for frame in clicks(&["a"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
             assert!(first_chart(graph).await == charts[0], "{kind}");
@@ -4437,13 +4202,7 @@ async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
         // Three clicks, with no row of the variable.
         for frame in clicks(&["a", "b"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -4460,8 +4219,8 @@ async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
 /// The rows of the first query of `graph` for no clause and the first values of its variables,
 /// as a table.
 async fn first_rows(graph: &avenger_query_graph::chart_graph::ChartGraph) -> String {
-    let (clauses, values) = (Default::default(), Default::default());
-    let batches = graph.run(&clauses, &values, None).await.unwrap();
+    let clauses = Default::default();
+    let batches = graph.run(&clauses, None).await.unwrap();
     pretty_format_batches(&batches[0]).unwrap().to_string()
 }
 
@@ -4500,7 +4259,7 @@ async fn a_table_with_a_schedule_steps_at_each_tick_and_at_no_run_between() {
     let count = |batches: &[RecordBatch]| batches.iter().map(RecordBatch::num_rows).sum::<usize>();
     // A run that happens once is the first tick, where the statement waits.
     assert_eq!(count(&queries[0].collect().await.unwrap()), 0);
-    let (clauses, values) = (Default::default(), Default::default());
+    let clauses = Default::default();
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         assert_eq!(
             graph.next_tick(),
@@ -4514,7 +4273,7 @@ async fn a_table_with_a_schedule_steps_at_each_tick_and_at_no_run_between() {
             if let Some(early) = early {
                 assert!(!tick(graph, early).await, "{kind}");
             }
-            let ran = graph.run(&clauses, &values, None).await.unwrap();
+            let ran = graph.run(&clauses, None).await.unwrap();
             assert_eq!(count(&ran[0]), 0, "{kind}");
         }
         for (period, rows) in (1..).zip([&["0"][..], &["0", "1"], &["0", "1", "2"]]) {
@@ -4724,13 +4483,7 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
         // Two clicks: no statement runs for their frames.
         for frame in clicks(&["a"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -4750,7 +4503,6 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
                 vec![clicks(&[]).remove(0)],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -4779,13 +4531,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     for frame in clicks(&["a"]) {
         graph
-            .update(
-                vec![frame],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame], None, false, &Default::default())
             .await
             .unwrap();
     }
@@ -4812,13 +4558,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     graph.set_scheduled(&kept).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
     graph
-        .update(
-            clicks(&[]),
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
+        .update(clicks(&[]), None, false, &Default::default())
         .await
         .unwrap();
     tick(&graph, 0).await;
@@ -4843,13 +4583,7 @@ async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both(
         assert!(!tick(graph, 0).await, "{kind}");
         for frame in clicks(&["a"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -4861,7 +4595,6 @@ async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both(
                 vec![clicks(&[]).remove(0)],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -4895,12 +4628,12 @@ async fn a_statement_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
             "{kind}"
         );
         // The table divides by zero.
-        let (clauses, values) = (Default::default(), Default::default());
-        let failed = (graph.tick(Duration::from_millis(16), &clauses, &values)).await;
+        let clauses = Default::default();
+        let failed = (graph.tick(Duration::from_millis(16), &clauses)).await;
         assert!(failed.is_err(), "{kind}");
         assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
         assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
-        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
+        assert!(graph.run(&clauses, None).await.is_err(), "{kind}");
         assert!(tick(graph, 32).await, "{kind}");
         assert_eq!(
             first_rows(graph).await,
@@ -5055,8 +4788,8 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
-        let (clauses, values) = (Default::default(), Default::default());
-        let failed = |at: u64| graph.tick(Duration::from_millis(at), &clauses, &values);
+        let clauses = Default::default();
+        let failed = |at: u64| graph.tick(Duration::from_millis(at), &clauses);
         assert!(tick(graph, 0).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["1,0,1"]), "{kind}");
         assert!(tick(graph, 100).await, "{kind}");
@@ -5070,14 +4803,14 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
         assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
         assert_eq!(scheduled(graph, "n"), ScalarValue::from(1_i64));
         assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
-        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
+        assert!(graph.run(&clauses, None).await.is_err(), "{kind}");
         assert_eq!(next_at(graph), None, "{kind}");
         // The next tick computes `every` again, at the place of the statement.
         assert!(failed(250).await.is_err(), "{kind}");
         assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
         assert_eq!(scheduled(graph, "n"), ScalarValue::from(1_i64));
         assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
-        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
+        assert!(graph.run(&clauses, None).await.is_err(), "{kind}");
         // `a` is 4: the period of `n` starts here, and `b` runs, which was due.
         assert!(tick(graph, 300).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["4,1,3"]), "{kind}");
@@ -5159,9 +4892,9 @@ async fn a_statement_runs_while_its_condition_holds_and_its_period_starts_when_i
             (630, "6,5,4"),
         ];
         for (at, row) in steps {
-            let (clauses, values) = (Default::default(), Default::default());
+            let clauses = Default::default();
             let at = Duration::from_millis(*at);
-            graph.tick(at, &clauses, &values).await.unwrap();
+            graph.tick(at, &clauses).await.unwrap();
             assert_eq!(
                 first_rows(graph).await,
                 table(header, &[row]),
@@ -5307,13 +5040,7 @@ async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before(
         // Two clicks, before the statement is enabled.
         for frame in clicks(&["a"]) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -5327,7 +5054,6 @@ async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before(
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -5340,7 +5066,6 @@ async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before(
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -5351,7 +5076,6 @@ async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before(
                 vec![clicks(&[]).remove(0)],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -5394,8 +5118,8 @@ async fn a_condition_reads_a_variable_and_a_table_that_nothing_else_reads() {
     let once = pretty_format_batches(&once).unwrap().to_string();
     assert_eq!(once, table("n", &["0"]));
     let rows = |graph: avenger_query_graph::chart_graph::ChartGraph| async move {
-        let (clauses, values) = (Default::default(), Default::default());
-        let batches = graph.run(&clauses, &values, None).await.unwrap();
+        let clauses = Default::default();
+        let batches = graph.run(&clauses, None).await.unwrap();
         (batches.iter())
             .map(|batches| pretty_format_batches(batches).unwrap().to_string())
             .collect::<Vec<_>>()
@@ -5495,13 +5219,13 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
         tick(graph, 16).await;
         assert_eq!(first_rows(graph).await, table(header, &["2,2,2"]), "{kind}");
         // The condition divides by zero.
-        let (clauses, values) = (Default::default(), Default::default());
-        let failed = (graph.tick(Duration::from_millis(32), &clauses, &values)).await;
+        let clauses = Default::default();
+        let failed = (graph.tick(Duration::from_millis(32), &clauses)).await;
         assert!(failed.is_err(), "{kind}");
         assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
         assert_eq!(scheduled(graph, "n"), ScalarValue::from(2_i64));
         assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
-        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
+        assert!(graph.run(&clauses, None).await.is_err(), "{kind}");
         assert!(tick(graph, 48).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["4,3,3"]), "{kind}");
     }
@@ -5573,13 +5297,7 @@ FROM one_row
         assert_eq!(counts(first_chart(&graph).await), "0 0 none none 0");
         for frame in clicks_on("r.lo.thumb", 2) {
             graph
-                .update(
-                    vec![frame],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -5602,7 +5320,6 @@ FROM one_row
                 vec![frame(&[canceled, key])],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -6572,10 +6289,7 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
                     .await
                     .unwrap();
             }
-            let batches = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let batches = graph.run(&Default::default(), None).await.unwrap();
             let x = ScalarValue::try_from_array(batches[0][0].column(0), 0).unwrap();
             let ScalarValue::Int64(Some(x)) = x else {
                 panic!("{x:?}")
@@ -6602,10 +6316,7 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
                 .await
                 .unwrap();
         }
-        let rows = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let rows = graph.run(&Default::default(), None).await.unwrap();
         let get = |i| ScalarValue::try_from_array(rows[0][0].column(i), 0).unwrap();
         assert_eq!(get(2), ScalarValue::Int64(Some(other)));
         assert_eq!(get(3), ScalarValue::Int64(Some(bins)));
@@ -6721,10 +6432,7 @@ async fn check_selection_change(definition: &str) {
         );
         for graph in &graphs {
             assert!(graph.reads().contains("brush"));
-            let batches = graph
-                .run(&clauses, &Default::default(), None)
-                .await
-                .unwrap();
+            let batches = graph.run(&clauses, None).await.unwrap();
             assert_eq!(
                 pretty_format_batches(&batches[0]).unwrap().to_string(),
                 expected
@@ -6779,10 +6487,7 @@ async fn linked_outputs_share_one_volatile_result_at_its_statement() {
         let mut last = None;
         for at in [0, 1000] {
             tick(&graph, at).await;
-            let rows = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let rows = graph.run(&Default::default(), None).await.unwrap();
             let scalar = |output: usize, column: usize| {
                 ScalarValue::try_from_array(rows[output][0].column(column), 0).unwrap()
             };
@@ -6817,10 +6522,7 @@ async fn a_failed_table_run_does_not_install_the_failed_inputs() {
                 }
                 res.unwrap();
             }
-            let rows = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let rows = graph.run(&Default::default(), None).await.unwrap();
             assert_eq!(
                 ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
                 ScalarValue::Int64(Some(12 / bins))
@@ -6854,10 +6556,7 @@ async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
         "data/regions.csv",
         "region,name\neast,Eastern\nwest,West\nnorth,North\n",
     );
-    let rows = graph
-        .run(&Default::default(), &Default::default(), None)
-        .await
-        .unwrap();
+    let rows = graph.run(&Default::default(), None).await.unwrap();
     assert_eq!(
         ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
         ScalarValue::from(3_i64)
@@ -6897,7 +6596,6 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
                     None,
                     false,
                     &Default::default(),
-                    &Default::default(),
                 )
                 .await
                 .unwrap();
@@ -6921,10 +6619,7 @@ FROM one_row |> SELECT state.id AS id, state.fp AS fp";
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await.iter() {
         let read = || async {
-            let batches = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let batches = graph.run(&Default::default(), None).await.unwrap();
             let row = &batches[0][0];
             (
                 ScalarValue::try_from_array(row.column(0), 0)
@@ -7010,10 +6705,7 @@ async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
                 }]);
                 deliver_input(&graph, submit).await.unwrap();
                 assert_eq!(scheduled(&graph, "attempts"), ScalarValue::from(n));
-                let result = graph
-                    .run(&Default::default(), &Default::default(), None)
-                    .await
-                    .unwrap();
+                let result = graph.run(&Default::default(), None).await.unwrap();
                 let now: Vec<_> = result.iter().map(|b| chart_bytes(b)).collect();
                 assert_ne!(now.last(), previous.last());
                 if now.len() == 3 {
@@ -7078,7 +6770,7 @@ async fn input_driven_previous_reads_never_schedule_work() {
             (frames.clone(), [3, 2, 3, 0]),
         ] {
             graph
-                .update(batch, None, true, &Default::default(), &Default::default())
+                .update(batch, None, true, &Default::default())
                 .await
                 .unwrap();
             assert_eq!(state(), expected.map(ScalarValue::from));
@@ -7110,13 +6802,7 @@ async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
         assert_eq!(graph.next_tick(), None);
         for n in [2_i64, 3] {
             assert!(graph
-                .update(
-                    clicks(&[]),
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default()
-                )
+                .update(clicks(&[]), None, true, &Default::default())
                 .await
                 .unwrap());
             assert_eq!(scheduled(&graph, "n"), ScalarValue::from(n));
@@ -7159,13 +6845,7 @@ async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
         tick(&graph, 100).await;
         for i in [1_i64, 2] {
             graph
-                .update(
-                    clicks(&[]),
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(clicks(&[]), None, true, &Default::default())
                 .await
                 .unwrap();
             assert_eq!(scheduled(&graph, "total"), ScalarValue::from(1_i64));
@@ -7192,20 +6872,14 @@ async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix
         let state = || ["a", "b", "c"].map(|name| scheduled(&graph, name));
         for i in 1..=2 {
             let result = graph
-                .update(
-                    clicks(&[]),
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(clicks(&[]), None, true, &Default::default())
                 .await;
             if i == 1 {
                 assert!(result.is_err());
                 assert_eq!(state(), [1_i64, 4, 0].map(ScalarValue::from));
                 // A quiet poll retries the failed reader without replaying A.
                 assert!(graph
-                    .advance(None, false, &Default::default(), &Default::default())
+                    .advance(None, false, &Default::default())
                     .await
                     .is_err());
                 assert_eq!(state(), [1_i64, 4, 0].map(ScalarValue::from));
@@ -7243,13 +6917,7 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
                 vec![text_edit("least", &i.to_string())]
             };
             graph
-                .update(
-                    delivery,
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(delivery, None, true, &Default::default())
                 .await
                 .unwrap();
             assert_eq!(scheduled(&graph, "runs"), ScalarValue::from(runs));
@@ -7277,13 +6945,7 @@ async fn input_driven_component_instances_keep_independent_cursors() {
     for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
         graph
-            .update(
-                clicks(&[]),
-                None,
-                true,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(clicks(&[]), None, true, &Default::default())
             .await
             .unwrap();
         assert_eq!(scheduled(&graph, "one.k"), ScalarValue::from(1_i64));
@@ -7303,13 +6965,7 @@ async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
         graph
-            .update(
-                clicks(&[]),
-                None,
-                true,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(clicks(&[]), None, true, &Default::default())
             .await
             .unwrap();
         tick(&graph, 50).await;
@@ -7355,7 +7011,7 @@ async fn input_driven_snapshot_survives_unrelated_updates_and_reload() {
         graph.set_scheduled(&kept).await;
         assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
         assert!(!graph
-            .advance(None, true, &Default::default(), &Default::default())
+            .advance(None, true, &Default::default())
             .await
             .unwrap());
         assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
@@ -7400,7 +7056,7 @@ async fn input_driven_reload_detects_an_edited_csv() {
         graph.set_scheduled(&kept).await;
         first_rows(&graph).await;
         graph
-            .advance(None, true, &Default::default(), &Default::default())
+            .advance(None, true, &Default::default())
             .await
             .unwrap();
         assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
@@ -7418,13 +7074,7 @@ async fn reload_keeps_committed_values_after_an_input_error() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert!(graph
-        .update(
-            clicks(&[]),
-            None,
-            false,
-            &Default::default(),
-            &Default::default()
-        )
+        .update(clicks(&[]), None, false, &Default::default())
         .await
         .is_err());
     let kept = graph.scheduled().await;
@@ -7497,7 +7147,7 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
                 }
             }
             graph
-                .update(frames, None, true, &Default::default(), &Default::default())
+                .update(frames, None, true, &Default::default())
                 .await
                 .unwrap();
             let picture = first_chart(&graph).await;
@@ -7525,13 +7175,7 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
         tick(&graph, 0).await;
         for i in 1..=50 {
             graph
-                .update(
-                    clicks(&[]),
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(clicks(&[]), None, true, &Default::default())
                 .await
                 .unwrap();
             let usage = graph.unread_retention().unwrap();
@@ -7540,7 +7184,7 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
         let mut input = clicks(&[]);
         input.extend(clicks(&[]));
         graph
-            .update(input, None, false, &Default::default(), &Default::default())
+            .update(input, None, false, &Default::default())
             .await
             .unwrap();
         let usage = graph.unread_retention().unwrap();
@@ -7568,13 +7212,7 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
         first_rows(&graph).await;
         for i in 1..=2 {
             let result = graph
-                .update(
-                    clicks(&[]),
-                    None,
-                    true,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(clicks(&[]), None, true, &Default::default())
                 .await;
             assert_eq!(result.is_err(), i == 1);
             let usage = graph.unread_retention().unwrap();
@@ -7653,7 +7291,6 @@ async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
                 Some(Duration::from_millis(200)),
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -7682,18 +7319,11 @@ async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed(
         frames.push(frames[0].project(&[0]).unwrap());
         frames.extend(clicks(&[]));
         let none = Default::default();
-        let vars = Default::default();
-        assert!(graph
-            .update(frames, None, false, &none, &vars)
-            .await
-            .is_err());
+        assert!(graph.update(frames, None, false, &none).await.is_err());
         assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
-        assert!(!graph
-            .update(vec![], None, false, &none, &vars)
-            .await
-            .unwrap());
-        let a = graph.update(clicks(&[]), None, false, &none, &vars);
-        let b = graph.update(clicks(&[]), None, false, &none, &vars);
+        assert!(!graph.update(vec![], None, false, &none).await.unwrap());
+        let a = graph.update(clicks(&[]), None, false, &none);
+        let b = graph.update(clicks(&[]), None, false, &none);
         let (a, b) = tokio::join!(a, b);
         assert!(a.unwrap() && b.unwrap());
         assert_eq!(scheduled(&graph, "n"), ScalarValue::from(3_i64));
@@ -7719,15 +7349,7 @@ async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_
         let sibling = scheduled(&graph, "sibling");
         let mut frames = clicks(&[]);
         frames.push(frames[0].project(&[0]).unwrap());
-        let result = graph
-            .update(
-                frames,
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
-            .await;
+        let result = graph.update(frames, None, false, &Default::default()).await;
         assert!(result.is_err());
         assert_eq!(graph.stream_errors().len(), 1);
         assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
@@ -7756,7 +7378,6 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
         let clauses = Default::default();
-        let variables = Default::default();
         tick(&graph, 0).await;
         let delivery = graph
             .update(
@@ -7764,7 +7385,6 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
                 Some(Duration::from_millis(100)),
                 false,
                 &clauses,
-                &variables,
             )
             .await;
         assert!(delivery.is_err());
@@ -7777,9 +7397,9 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
                 .unwrap()
         };
         assert_eq!(all_s().end, 2);
-        assert!(graph.run(&clauses, &variables, None).await.is_err());
+        assert!(graph.run(&clauses, None).await.is_err());
         assert!(graph
-            .update(clicks(&[]), None, false, &clauses, &variables)
+            .update(clicks(&[]), None, false, &clauses)
             .await
             .unwrap());
         assert_eq!(
@@ -7787,10 +7407,7 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
             table("pulse,click_count,n,received", &["1,2,3,1"])
         );
         assert_eq!(all_s().bytes, 0);
-        assert!(!graph
-            .update(vec![], None, false, &clauses, &variables)
-            .await
-            .unwrap());
+        assert!(!graph.update(vec![], None, false, &clauses).await.unwrap());
         assert_eq!(all_s().end, 3);
     }
 }
@@ -7811,7 +7428,6 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
         let clauses = Default::default();
-        let variables = Default::default();
         let all_s = || {
             graph
                 .stream_stats()
@@ -7822,18 +7438,15 @@ async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
         };
         tick(&graph, 0).await;
         assert!(graph
-            .tick(Duration::from_millis(100), &clauses, &variables)
+            .tick(Duration::from_millis(100), &clauses)
             .await
             .is_err());
-        assert!(graph
-            .advance(None, false, &clauses, &variables)
-            .await
-            .is_err());
+        assert!(graph.advance(None, false, &clauses).await.is_err());
         assert_eq!(scheduled(&graph, "pulse"), ScalarValue::from(1_i64));
         assert_eq!(scheduled(&graph, "received"), ScalarValue::from(1_i64));
         assert_eq!(all_s().end, 1);
         graph
-            .update(clicks(&[]), None, false, &clauses, &variables)
+            .update(clicks(&[]), None, false, &clauses)
             .await
             .unwrap();
         assert_eq!(
@@ -7872,7 +7485,6 @@ async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock
                 clicks(&[]),
                 Some(Duration::from_millis(100)),
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -7918,13 +7530,7 @@ async fn event_stream_readers_share_production_and_consume_independently() {
         assert_eq!(first_rows(&graph).await, expected("0,0"));
         tick(&graph, 0).await;
         graph
-            .update(
-                clicks(&["a"]),
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(clicks(&["a"]), None, false, &Default::default())
             .await
             .unwrap();
         assert!(
@@ -7960,13 +7566,7 @@ async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
         tick(&graph, 0).await;
         for (time, expected) in [(100, "2,0"), (200, "4,0")] {
             graph
-                .update(
-                    clicks(&["a"]),
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(clicks(&["a"]), None, false, &Default::default())
                 .await
                 .unwrap();
             tick(&graph, time).await;
@@ -8013,13 +7613,7 @@ async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
         deliver_input(&graph, clicks(&[]).remove(0)).await.unwrap();
         assert_eq!(first_rows(&graph).await, table("n", &["1"]));
         graph
-            .update(
-                clicks(&["a"]),
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(clicks(&["a"]), None, false, &Default::default())
             .await
             .unwrap();
         assert!(graph.stream_errors().is_empty());
@@ -8041,13 +7635,7 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
         graph
-            .update(
-                clicks(&["x"]),
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(clicks(&["x"]), None, false, &Default::default())
             .await
             .unwrap();
         tick(&graph, 10).await;
@@ -8092,7 +7680,6 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -8102,7 +7689,6 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
                 vec![frames[1].slice(1, 2), frames[3].clone()],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -8118,13 +7704,7 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
             table("a,b,d", &["1,2,1", "4,5,1"])
         );
         graph
-            .update(
-                vec![frames[1].clone()],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frames[1].clone()], None, false, &Default::default())
             .await
             .unwrap();
         tick(&graph, 30).await;
@@ -8192,7 +7772,6 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -8208,7 +7787,6 @@ async fn event_stream_completed_matches_report_sum_avg_countif_and_match_functio
                 ])],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -8266,7 +7844,6 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
                     }])],
                     None,
                     false,
-                    &Default::default(),
                     &Default::default(),
                 )
                 .await
@@ -8355,13 +7932,7 @@ async fn event_stream_prev_offset_matches_across_single_row_and_batched_deliveri
         for (i, chunk) in chunks.into_iter().enumerate() {
             let events: Vec<_> = chunk.iter().copied().map(mk).collect();
             graph
-                .update(
-                    vec![frame(&events)],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame(&events)], None, false, &Default::default())
                 .await
                 .unwrap();
             tick(&graph, i as u64 + 1).await;
@@ -8433,7 +8004,6 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -8447,7 +8017,6 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
                 ])],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -8472,7 +8041,6 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
                 None,
                 false,
                 &Default::default(),
-                &Default::default(),
             )
             .await
             .unwrap();
@@ -8482,10 +8050,7 @@ async fn event_stream_live_running_measures_across_deliveries_and_restarts() {
             "{:?}",
             graph.stream_errors()
         );
-        let batches = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let batches = graph.run(&Default::default(), None).await.unwrap();
         let actual = arrow::util::pretty::pretty_format_batches(&batches[0])
             .unwrap()
             .to_string();
@@ -8628,13 +8193,7 @@ async fn event_stream_live_last_row_agrees_with_completed_match() {
     .enumerate()
     {
         graph
-            .update(
-                vec![frame(&batch)],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame(&batch)], None, false, &Default::default())
             .await
             .unwrap();
         tick(&graph, i as u64 + 1).await;
@@ -8870,13 +8429,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
         tick(&graph, 0).await;
         for (i, batch) in batches.iter().enumerate() {
             graph
-                .update(
-                    vec![frame(batch)],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame(batch)], None, false, &Default::default())
                 .await
                 .unwrap();
             tick(&graph, i as u64 + 1).await;
@@ -8989,13 +8542,7 @@ async fn event_stream_partition_by_matches_batch_for_live_completed_prev_and_com
     for graph in three_graphs(&queries2).await {
         tick(&graph, 0).await;
         graph
-            .update(
-                vec![frame(&evs)],
-                None,
-                false,
-                &Default::default(),
-                &Default::default(),
-            )
+            .update(vec![frame(&evs)], None, false, &Default::default())
             .await
             .unwrap();
         tick(&graph, 1).await;
@@ -9109,13 +8656,7 @@ async fn event_stream_partition_by_chronological_order_chunking_and_multi_settle
             tick(&graph, 0).await;
             for (i, chunk) in all_events.chunks(chunk_size).enumerate() {
                 graph
-                    .update(
-                        vec![frame(chunk)],
-                        None,
-                        false,
-                        &Default::default(),
-                        &Default::default(),
-                    )
+                    .update(vec![frame(chunk)], None, false, &Default::default())
                     .await
                     .unwrap();
                 tick(&graph, i as u64 + 1).await;
@@ -9298,13 +8839,7 @@ async fn event_stream_partition_by_keyboard_mvi_controls() {
         tick(&graph, 0).await;
         for (i, batch) in deliveries.iter().enumerate() {
             graph
-                .update(
-                    vec![frame(batch)],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![frame(batch)], None, false, &Default::default())
                 .await
                 .unwrap();
             tick(&graph, i as u64 + 1).await;
@@ -9463,7 +8998,6 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
         None,
         false,
         &Default::default(),
-        &Default::default(),
     )
     .await
     .unwrap();
@@ -9485,7 +9019,6 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
             ])],
             None,
             false,
-            &Default::default(),
             &Default::default(),
         )
         .await
@@ -9526,7 +9059,6 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
             None,
             false,
             &Default::default(),
-            &Default::default(),
         )
         .await
         .unwrap();
@@ -9539,7 +9071,6 @@ async fn event_stream_live_zero_agg_reload_and_measure_fault() {
             vec![frame(&[mk(types::MOUSE_DOWN, Some(2.0))])],
             None,
             false,
-            &Default::default(),
             &Default::default(),
         )
         .await
@@ -9610,13 +9141,7 @@ async fn event_stream_controls() {
             let outside = event(types::CURSOR_MOVED, None);
             let start = Instant::now();
             let changed = graph
-                .update(
-                    vec![outside],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![outside], None, false, &Default::default())
                 .await
                 .unwrap();
             elapsed.push(start.elapsed());
@@ -9639,13 +9164,7 @@ async fn event_stream_controls() {
         for _ in 0..100 {
             let start = Instant::now();
             let changed = graph
-                .update(
-                    vec![],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![], None, false, &Default::default())
                 .await
                 .unwrap();
             idle.push(start.elapsed());
@@ -9661,13 +9180,7 @@ async fn event_stream_controls() {
             (types::MOUSE_UP, None),
         ] {
             graph
-                .update(
-                    vec![event(ty, target)],
-                    None,
-                    false,
-                    &Default::default(),
-                    &Default::default(),
-                )
+                .update(vec![event(ty, target)], None, false, &Default::default())
                 .await
                 .unwrap();
         }
@@ -9947,10 +9460,7 @@ async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
             deliver_input(&graph, text_edit("cutoff", &cutoff.to_string()))
                 .await
                 .unwrap();
-            let data = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let data = graph.run(&Default::default(), None).await.unwrap();
             let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[1])).unwrap();
             let labels = chart
                 .tables()
@@ -10152,8 +9662,8 @@ async fn positioned_fps_samples_updates_by_elapsed_script_time() {
         check(first_chart(graph).await, "— FPS");
         clock.set_time(time(10000 + interval));
         tick(graph, interval).await;
-        let (clauses, values) = (Default::default(), Default::default());
-        let run = || graph.run(&clauses, &values, None);
+        let clauses = Default::default();
+        let run = || graph.run(&clauses, None);
         let sampled = run().await.unwrap();
         check(chart_bytes(&sampled[0]), "60 FPS");
         tick(graph, interval + 1).await;
@@ -10247,7 +9757,6 @@ async fn player_stands_alone_or_in_a_guide_and_keeps_its_input_after_baking() {
                             }])],
                             None,
                             false,
-                            &Default::default(),
                             &Default::default(),
                         )
                         .await
@@ -10468,21 +9977,13 @@ async fn argument_title_survives_forwarding_and_baking_without_reading_the_targe
         FROM one_row |> SELECT captions.settings(show_grid, &show_grid) AS chart";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     for graph in three_graphs(&queries).await {
-        assert!(
-            graph.variable_reads().is_empty(),
-            "{:?}",
-            graph.variable_reads()
-        );
         for (at, value) in [(0, false), (1000, true)] {
             tick(&graph, at).await;
             assert_eq!(
                 scheduled(&graph, "show_grid"),
                 ScalarValue::Boolean(Some(value))
             );
-            let output = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let output = graph.run(&Default::default(), None).await.unwrap();
             assert_eq!(first_caption(&output[0]), "show_grid");
         }
     }
@@ -10522,10 +10023,7 @@ async fn argument_title_keeps_the_title_expression_dependency() {
             deliver_input(&graph, text_edit("heading", title))
                 .await
                 .unwrap();
-            let output = graph
-                .run(&Default::default(), &Default::default(), None)
-                .await
-                .unwrap();
+            let output = graph.run(&Default::default(), None).await.unwrap();
             assert_eq!(first_caption(&output[0]), title.to_uppercase());
         }
     }
@@ -10588,10 +10086,7 @@ async fn checkbox_counts_completed_gestures_across_frames_and_graph_round_trips(
                 if !events.is_empty() {
                     deliver_input(&graph, frame(&events)).await.unwrap();
                 }
-                let out = graph
-                    .run(&Default::default(), &Default::default(), None)
-                    .await
-                    .unwrap();
+                let out = graph.run(&Default::default(), None).await.unwrap();
                 assert_eq!(
                     ScalarValue::try_from_array(out[0][0].column(1), 0).unwrap(),
                     ScalarValue::Boolean(expected),
@@ -10995,10 +10490,7 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
         .unwrap();
         assert_eq!(scheduled(&graph, "caption").to_string(), "Net");
         assert_eq!(scheduled(&graph, "editor.finished").to_string(), "A");
-        let mut output = graph
-            .run(&Default::default(), &Default::default(), None)
-            .await
-            .unwrap();
+        let mut output = graph.run(&Default::default(), None).await.unwrap();
         let batches = output.remove(0);
         let mut bytes = chart_bytes(&batches);
         avenger_chart::results::attach_edit_revision(&batches[0], &mut bytes);

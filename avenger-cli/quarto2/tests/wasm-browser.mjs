@@ -103,7 +103,7 @@ try {
   const source = [
     "```{avenger-sql}",
     "IMPORT MODULE avenger.controls.*;",
-    "DECLARE enabled BOOL DEFAULT TRUE;",
+    "DECLARE enabled BOOL DEFAULT TRUE WITH STREAM;",
     "CREATE FUNCTION square(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm",
     "OPTIONS(entry_point='avenger:demo/functions#square') AS FILE 'demo.wasm';",
     "CREATE AGGREGATE FUNCTION total(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'demo.wasm';",
@@ -114,7 +114,7 @@ try {
     "RETURNS TABLE<x FLOAT64> LANGUAGE js AS 'const offset=2; export default (src,a) => ({columns:{x:a.toArray().map(i=>Number(i)+offset)}})';",
     "FROM series(IF(enabled,2,1)) |> CALL lift_values(n)",
     "|> AGGREGATE total(square(IF(enabled, x, 1.0))) AS y",
-    "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y,y=>increment(y))) AS chart",
+    "|> AGGREGATE hconcat(checkbox(enabled, &enabled), mark_symbol(x=>y,y=>increment(y))) AS chart",
     "```",
     "",
   ].join("\n");

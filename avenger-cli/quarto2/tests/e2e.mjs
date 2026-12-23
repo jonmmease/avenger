@@ -125,9 +125,9 @@ writeFileSync(join(project, "dropdown.av.qmd"), [
   "---", "title: Dropdown", "---", "",
   "```{avenger-sql}", "#| echo: false", destinations, "```", "",
   "```{avenger-sql}", "#| echo: false",
-  "DECLARE n INT64 DEFAULT 1;",
+  "DECLARE n INT64 DEFAULT 1 WITH STREAM;",
   "FROM UNNEST(GENERATE_ARRAY(1, 100)) AS v",
-  "|> AGGREGATE layout(dropdown(&n,v,title => '', id => 'count'),text_box(CAST(airport AS STRING)),flex_direction => 'column', gap => 12) AS chart",
+  "|> AGGREGATE layout(dropdown(n, &n, v, title => '', id => 'count'),text_box(CAST(airport AS STRING)),flex_direction => 'column', gap => 12) AS chart",
   "```",
 ].join("\n"));
 run("q2", ["render", "dropdown.av.qmd"]);

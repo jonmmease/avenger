@@ -132,6 +132,61 @@ pub fn store() -> ResultStore {
     })
 }
 
+/// Build an `EventQueue` and `Period::Input` `ChartValue`s for driving scalar inputs in tests.
+pub async fn input_values(
+    ctx: &SessionContext,
+    defs: &[(&str, ScalarValue)],
+) -> (
+    avenger_streaming::EventQueue,
+    Vec<avenger_query_graph::chart_graph::ChartValue>,
+) {
+    use avenger_query_graph::chart_graph::{ChartSchedule, ChartValue, NewEvents, Period};
+    let schema = Arc::new(Schema::new(
+        defs.iter()
+            .map(|(name, value)| Field::new(*name, value.data_type(), true))
+            .collect::<Vec<_>>(),
+    ));
+    let log = avenger_streaming::EventQueue::new(schema).unwrap();
+    let mut values = Vec::with_capacity(defs.len());
+    for (i, (name, first)) in defs.iter().enumerate() {
+        let ev = NewEvents::new(&log).unwrap();
+        let table = format!("__in_{name}_{i}");
+        ctx.register_table(&table, ev.table()).unwrap();
+        let plan = plan(
+            ctx,
+            &format!("SELECT \"{name}\" FROM {table} ORDER BY seq DESC LIMIT 1"),
+        )
+        .await;
+        values.push(ChartValue {
+            name: (*name).to_string(),
+            placeholder: (*name).to_string(),
+            plan,
+            schedule: Some(ChartSchedule {
+                statement: i,
+                period: Period::Input,
+                enabled: None,
+                immediate: false,
+                first: first.clone(),
+                events: false,
+                previous: Some(format!("__prev_{name}")),
+                new_events: Some(ev),
+                skip_initial_if_empty: true,
+            }),
+        });
+    }
+    (log, values)
+}
+
+/// Build a 1-row `RecordBatch` matching `input_values` definitions.
+pub fn input_batch(vals: &[(&str, ScalarValue)]) -> RecordBatch {
+    let fields: Vec<Field> = vals
+        .iter()
+        .map(|(name, v)| Field::new(*name, v.data_type(), true))
+        .collect();
+    let cols: Vec<Arc<dyn Array>> = vals.iter().map(|(_, v)| v.to_array().unwrap()).collect();
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap()
+}
+
 pub async fn plan(ctx: &SessionContext, sql: &str) -> LogicalPlan {
     ctx.sql(sql).await.unwrap().into_unoptimized_plan()
 }

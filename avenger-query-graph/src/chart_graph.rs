@@ -3,8 +3,7 @@
 //! and returns the rows of each chart.
 //!
 //! [`ChartGraph::new`] compiles the plans over their sources, and its graph is live.
-//! [`ChartGraph::with_variables`] names the variables that the document's widgets set, each a
-//! [`ChartVariable`], and the values that the document computes from them, each a
+//! [`ChartGraph::with_values`] names the values that the document computes, each a
 //! [`ChartValue`], which a run computes in their order before the charts.
 //! A value with a [`ChartSchedule`] is that of a statement on a schedule: the graph holds it
 //! between the ticks of its period, a run computes it at no other time, and [`ChartGraph::tick`]
@@ -32,10 +31,7 @@ use std::{
 };
 
 use avenger_chart::events::{frame, types, Event};
-use avenger_chart_datafusion::{
-    codec::{Hosts, PlanCodec},
-    functions::variable_value,
-};
+use avenger_chart_datafusion::codec::{Hosts, PlanCodec};
 use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
@@ -85,7 +81,6 @@ use crate::{
     proto::{
         self, ChartFile, ChartGraphFile, DagStepFile, InsertFile, OrderFile, ResultFile,
         ScheduleFile, ScheduledTableFile, SelectionFile, StreamChangesFile, TableFile, ValueFile,
-        VariableFile,
     },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
@@ -266,17 +261,7 @@ pub struct ChartSelection {
     pub fields: Option<Vec<String>>,
 }
 
-/// A variable of a document that a widget sets: its name, the placeholder of its value without
-/// `$`, and its first value, which gives its type. A run takes the value of the variable by its
-/// name, as it takes the clauses of a selection.
-#[derive(Clone, Debug)]
-pub struct ChartVariable {
-    pub name: String,
-    pub placeholder: String,
-    pub value: ScalarValue,
-}
-
-/// A value that a document computes from its variables, as the `SET` of a script variable or
+/// A value that a document computes, as the `SET` of a script variable or
 /// the `DEFAULT` of a later one does: the name of the variable that takes it, the placeholder of
 /// the value without `$`, and its plan, of one row and one column, which reads the variables and
 /// the values before it by their placeholders. A run computes the values in their order, and
@@ -960,21 +945,13 @@ struct InputKey {
 struct Ticked {
     history: History,
     clauses: BTreeMap<String, Vec<u64>>,
-    variables: BTreeMap<String, ScalarValue>,
     changes: u64,
     inputs: Inputs,
 }
 
 impl Ticked {
-    fn matches(
-        &self,
-        changes: u64,
-        clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
-    ) -> bool {
-        self.changes == changes
-            && self.variables == *variables
-            && self.clauses == fingerprints(clauses)
+    fn matches(&self, changes: u64, clauses: &BTreeMap<String, Vec<Clause>>) -> bool {
+        self.changes == changes && self.clauses == fingerprints(clauses)
     }
 }
 
@@ -1091,7 +1068,6 @@ pub struct ChartGraph {
     graph: Option<QueryGraph>,
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
-    variables: Vec<ChartVariable>,
     /// One execution plan per eligible multi-target SET, keyed by its first value.
     tuples: Arc<BTreeMap<usize, tuples::Tuple>>,
     empty: Arc<BTreeMap<usize, empty::Empty>>,
@@ -1238,7 +1214,6 @@ impl ChartGraph {
             graph,
             charts,
             selections,
-            variables: Vec::new(),
             tuples: Arc::default(),
             empty: Arc::default(),
             values: Vec::new(),
@@ -1277,11 +1252,7 @@ impl ChartGraph {
     /// that are due. A run computes none of them at another
     /// time, so a value whose plan reads the time, a chance, or the events stays between its
     /// ticks.
-    pub fn with_variables(
-        mut self,
-        variables: Vec<ChartVariable>,
-        values: Vec<ChartValue>,
-    ) -> Result<Self> {
+    pub fn with_values(mut self, values: Vec<ChartValue>) -> Result<Self> {
         self.name_params()?;
         let Source::Live {
             store,
@@ -1290,7 +1261,7 @@ impl ChartGraph {
             ..
         } = &mut self.source
         else {
-            return plan_err!("a baked graph holds its variables, and takes no others");
+            return plan_err!("a baked graph holds its values, and takes no others");
         };
         // The plans of the options of the statements stand after the values, one for each
         // statement: its position among the statements, the name of its first variable, and
@@ -1379,7 +1350,6 @@ impl ChartGraph {
         }
         self.empty = Arc::new(empty::compile(&self.values));
         self.tuples = Arc::new(tuples::compile(&self.values, store, state)?);
-        self.variables = variables;
         self.bind_streams();
         Ok(self)
     }
@@ -1399,7 +1369,7 @@ impl ChartGraph {
         }
     }
 
-    /// Add the tables in statement order after [`Self::with_variables`].
+    /// Add the tables in statement order after [`Self::with_values`].
     /// A table without a timer runs on its first pass and when an input changes.
     /// A timed table starts empty and takes its first rows when its timer fires.
     pub fn with_tables(mut self, tables: Vec<ChartTable>) -> Result<Self> {
@@ -1878,8 +1848,7 @@ impl ChartGraph {
     /// The ids of the placeholders that a run binds: those of the variables, of the values,
     /// of the previous snapshots, and of any `INSERT INTO` tick-origin fallback placeholders.
     fn bound(&self) -> BTreeSet<String> {
-        (self.variables.iter().map(|variable| &variable.placeholder))
-            .chain(self.values.iter().map(|value| &value.placeholder))
+        (self.values.iter().map(|value| &value.placeholder))
             .chain(
                 self.values
                     .iter()
@@ -2087,8 +2056,8 @@ impl ChartGraph {
         if !fresh_streams.is_empty() {
             graph = graph.with_streams(fresh_streams);
         }
-        if !self.variables.is_empty() || !chart_values.is_empty() {
-            graph = graph.with_variables(self.variables.clone(), chart_values)?;
+        if !chart_values.is_empty() {
+            graph = graph.with_values(chart_values)?;
         }
         if !tables.is_empty() {
             graph = graph.with_tables(tables)?;
@@ -2197,15 +2166,15 @@ impl ChartGraph {
         // The first state: empty selections, the first value of each variable, the value of
         // each statement on a schedule before its first run, and the values that the document
         // computes from them.
-        let (none, first) = (BTreeMap::new(), BTreeMap::new());
+        let none = BTreeMap::new();
         let mut done = Walked::default();
         let initialize = self.immediate_writes();
         let inputs = if initialize {
-            self.start(&none, &first, Some(Duration::ZERO)).await?;
-            self.inputs(&none, &first).await?.0
+            self.start(&none, Some(Duration::ZERO)).await?;
+            self.inputs(&none).await?.0
         } else {
             let mut delivery = Delivery::default();
-            self.walk(&none, &first, Pass::First, &mut done, &mut delivery, 0)
+            self.walk(&none, Pass::First, &mut done, &mut delivery, 0)
                 .await?
         };
         for table in &mut live_tables {
@@ -2527,7 +2496,6 @@ impl ChartGraph {
             baked,
             charts,
             selections.clone(),
-            self.variables.clone(),
             values,
             baked_values,
             live_tables,
@@ -2555,7 +2523,6 @@ impl ChartGraph {
         plans: Vec<LogicalPlan>,
         charts: Vec<Chart>,
         selections: Vec<ChartSelection>,
-        variables: Vec<ChartVariable>,
         mut values: Vec<Value>,
         value_plans: Vec<Option<LogicalPlan>>,
         mut scheduled: Vec<Table>,
@@ -2601,7 +2568,6 @@ impl ChartGraph {
             graph,
             charts,
             selections,
-            variables,
             empty: Arc::new(empty::compile(&values)),
             tuples: Arc::new(tuples::compile(&values, &store, state)?),
             values,
@@ -3014,15 +2980,6 @@ impl ChartGraph {
                 })
                 .collect(),
             datafusion: datafusion::DATAFUSION_VERSION.to_string(),
-            variables: (self.variables.iter())
-                .map(|variable| {
-                    Ok(VariableFile {
-                        name: variable.name.clone(),
-                        placeholder: variable.placeholder.clone(),
-                        value: value_bytes(&variable.value)?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
             values,
             // The schema of the graph's log, for the plans that scan its table.
             events: match log {
@@ -3148,15 +3105,6 @@ impl ChartGraph {
                 fields: None,
             })
             .collect();
-        let variables = (file.variables.iter())
-            .map(|variable| {
-                Ok(ChartVariable {
-                    name: variable.name.clone(),
-                    placeholder: variable.placeholder.clone(),
-                    value: value_of(&variable.value)?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
         let mut values = Vec::with_capacity(file.values.len());
         let mut value_plans = Vec::with_capacity(file.values.len());
         let mut groups = BTreeMap::new();
@@ -3432,7 +3380,6 @@ impl ChartGraph {
             plans,
             charts,
             selections,
-            variables,
             values,
             value_plans,
             scheduled,
@@ -3516,54 +3463,19 @@ impl ChartGraph {
             .collect()
     }
 
-    /// The graph's parameters by name, with the value of each variable: its value of
-    /// `variables`, by its name, or its first value when `variables` does not name it, or names
-    /// it with a value of another type than the variable's, which no run casts.
-    fn named(
-        &self,
-        variables: &BTreeMap<String, ScalarValue>,
-    ) -> Result<HashMap<String, ScalarAndMetadata>> {
-        let mut params = match &self.params {
-            ParamValues::Map(map) => map.clone(),
-            ParamValues::List(_) => {
-                return internal_err!("a graph with variables names its parameters")
-            }
-        };
-        for variable in &self.variables {
-            let declared = variable.value.data_type();
-            let value = (variables.get(&variable.name))
-                .and_then(|value| variable_value(value, &declared))
-                .unwrap_or_else(|| variable.value.clone());
-            params.insert(variable.placeholder.clone(), value.into());
+    /// The graph's parameters by name.
+    fn named(&self) -> Result<HashMap<String, ScalarAndMetadata>> {
+        match &self.params {
+            ParamValues::Map(map) => Ok(map.clone()),
+            ParamValues::List(_) => internal_err!("a graph with values names its parameters"),
         }
-        Ok(params)
     }
 
-    /// The inputs of a run with `clauses`, by the names of their selections, and with the
-    /// values `variables` of the variables, by their names: the run computes each value of the
-    /// graph in order, with the variables and the values before it bound. A value with a
-    /// schedule is the value that the graph holds.
-    ///
-    /// The first run after a tick with the tick's clauses and values, when no source of the
-    /// store changed since, takes the inputs that the tick computed, so a value without a
-    /// schedule has the value of the tick, which a value that reads the time or a random number
-    /// keeps. A run with other clauses, as a focused run, leaves them to a later run. The count
-    /// of the changes is the store's, so a change of a source that another graph of the store
-    /// reads makes the run compute its inputs again, and so do the rows that a tick writes to
-    /// the log of a graph that reads the events.
-    async fn inputs(
-        &self,
-        clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
-    ) -> Result<(Inputs, History)> {
+    async fn inputs(&self, clauses: &BTreeMap<String, Vec<Clause>>) -> Result<(Inputs, History)> {
         let changes = self.store.changes();
         {
             let mut held = self.held();
-            if let Some(t) = held
-                .ticked
-                .as_ref()
-                .filter(|t| t.matches(changes, clauses, variables))
-            {
+            if let Some(t) = held.ticked.as_ref().filter(|t| t.matches(changes, clauses)) {
                 let pair = (t.inputs.clone(), t.history.clone());
                 if self.writers.is_empty() {
                     held.ticked = None;
@@ -3575,19 +3487,11 @@ impl ChartGraph {
         let mut delivery = Delivery::default();
         let tick_id = self.held().tick_id;
         let inputs = self
-            .walk(
-                clauses,
-                variables,
-                Pass::Hold,
-                &mut done,
-                &mut delivery,
-                tick_id,
-            )
+            .walk(clauses, Pass::Hold, &mut done, &mut delivery, tick_id)
             .await?;
         if self.has_writers() {
             self.held().ticked = Some(Ticked {
                 clauses: fingerprints(clauses),
-                variables: variables.clone(),
                 changes: self.store.changes(),
                 inputs: inputs.clone(),
                 history: done.history.clone(),
@@ -3660,15 +3564,13 @@ impl ChartGraph {
     async fn walk(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         pass: Pass,
         done: &mut Walked,
         delivery: &mut Delivery,
         tick_id: i64,
     ) -> Result<Inputs> {
         let mut selections = self.states(clauses);
-        if self.variables.is_empty()
-            && self.values.is_empty()
+        if self.values.is_empty()
             && self.tables.is_empty()
             && self.writers.is_empty()
             && self.streams.is_empty()
@@ -3686,7 +3588,7 @@ impl ChartGraph {
             true => HashMap::new(),
             false => self.held().values.clone(),
         };
-        let mut params = self.named(variables)?;
+        let mut params = self.named()?;
         for (placeholder, value) in self.previous_values(first)? {
             params.insert(placeholder, value.into());
         }
@@ -3695,10 +3597,6 @@ impl ChartGraph {
         } else {
             self.held().first.take().filter(|_| {
                 clauses.values().all(Vec::is_empty)
-                    && self
-                        .variables
-                        .iter()
-                        .all(|v| variables.get(&v.name).is_none_or(|x| *x == v.value))
                     && self.events.as_ref().is_none_or(|log| log.position() == 0)
             })
         };
@@ -4936,7 +4834,6 @@ impl ChartGraph {
     async fn ticked(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         pass: Pass,
         fresh: bool,
         mut delivery: Delivery,
@@ -4957,7 +4854,7 @@ impl ChartGraph {
             ..Default::default()
         };
         let walked = self
-            .walk(clauses, variables, pass, &mut done, &mut delivery, tick_id)
+            .walk(clauses, pass, &mut done, &mut delivery, tick_id)
             .await;
         // Successful writers before a failure already committed. Publish their
         // rows exactly once even though evaluation of the suffix has to wait.
@@ -4980,7 +4877,6 @@ impl ChartGraph {
             inputs = self
                 .walk(
                     clauses,
-                    variables,
                     Pass::Input,
                     &mut done,
                     &mut follow_delivery,
@@ -5000,7 +4896,6 @@ impl ChartGraph {
             self.held().ticked = Some(Ticked {
                 history: done.history,
                 clauses: fingerprints(clauses),
-                variables: variables.clone(),
                 changes: self.store.changes(),
                 inputs,
             });
@@ -5011,17 +4906,15 @@ impl ChartGraph {
     async fn start(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         at: Option<Duration>,
     ) -> Result<Option<bool>> {
-        self.start_with_delivery(clauses, variables, at, Delivery::default(), 0)
+        self.start_with_delivery(clauses, at, Delivery::default(), 0)
             .await
     }
 
     async fn start_with_delivery(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         at: Option<Duration>,
         delivery: Delivery,
         tick_id: i64,
@@ -5033,7 +4926,7 @@ impl ChartGraph {
             return Ok(None);
         }
         Ok(Some(
-            self.ticked(clauses, variables, Pass::Tick(at), true, delivery, tick_id)
+            self.ticked(clauses, Pass::Tick(at), true, delivery, tick_id)
                 .await?,
         ))
     }
@@ -5095,9 +4988,8 @@ impl ChartGraph {
         &self,
         at: Duration,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
-        self.advance(Some(at), false, clauses, variables).await
+        self.advance(Some(at), false, clauses).await
     }
 
     /// Deliver a complete host batch. A deadline and input can coincide.
@@ -5107,9 +4999,8 @@ impl ChartGraph {
         at: Option<Duration>,
         input: bool,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
-        self.update(Vec::new(), at, input, clauses, variables).await
+        self.update(Vec::new(), at, input, clauses).await
     }
 
     /// A complete host delivery. Acquire in submission order, then keep the
@@ -5120,12 +5011,10 @@ impl ChartGraph {
         at: Option<Duration>,
         input: bool,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
         let lane = self.serial.clone().lock_owned().await;
         let graph = self.clone();
         let clauses = clauses.clone();
-        let variables = variables.clone();
         task::detached(async move {
             let _lane = lane;
             let writes = graph.held().pending.as_ref().and_then(|p| p.writes.clone());
@@ -5175,27 +5064,13 @@ impl ChartGraph {
                 }
                 let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
                 let _ = graph
-                    .advance_locked(
-                        at,
-                        input || accepted,
-                        &clauses,
-                        &variables,
-                        delivery,
-                        tick_id,
-                    )
+                    .advance_locked(at, input || accepted, &clauses, delivery, tick_id)
                     .await?;
                 return Err(err);
             }
             let delivery = Delivery::from_host_frames(&accepted_frames, tick_id)?;
             graph
-                .advance_locked(
-                    at,
-                    input || accepted,
-                    &clauses,
-                    &variables,
-                    delivery,
-                    tick_id,
-                )
+                .advance_locked(at, input || accepted, &clauses, delivery, tick_id)
                 .await
         })
         .await?
@@ -5206,7 +5081,6 @@ impl ChartGraph {
         at: Option<Duration>,
         input: bool,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         mut delivery: Delivery,
         tick_id: i64,
     ) -> Result<bool> {
@@ -5245,11 +5119,7 @@ impl ChartGraph {
                 }
                 let changes = self.store.changes();
                 let held = self.held();
-                if let Some(t) = held
-                    .ticked
-                    .as_ref()
-                    .filter(|t| t.matches(changes, clauses, variables))
-                {
+                if let Some(t) = held.ticked.as_ref().filter(|t| t.matches(changes, clauses)) {
                     let changed = t.history.differs(&held.accepted) || faulted;
                     drop(held);
                     self.finish_delivery();
@@ -5261,7 +5131,7 @@ impl ChartGraph {
         let should_start = self.needs_start() && !std::mem::replace(&mut self.held().started, true);
         if should_start {
             return self
-                .ticked(clauses, variables, Pass::Tick(at), true, delivery, tick_id)
+                .ticked(clauses, Pass::Tick(at), true, delivery, tick_id)
                 .await;
         }
         if idle {
@@ -5279,7 +5149,7 @@ impl ChartGraph {
             }
             self.finish_delivery();
             if self.has_writers() {
-                let (_, pending) = self.inputs(clauses, variables).await?;
+                let (_, pending) = self.inputs(clauses).await?;
                 return Ok(pending.differs(&self.held().accepted) || faulted);
             }
             self.held().ticked = None;
@@ -5287,7 +5157,6 @@ impl ChartGraph {
         }
         self.ticked(
             clauses,
-            variables,
             if clock { Pass::Tick(at) } else { Pass::Input },
             clock || input,
             delivery,
@@ -5624,18 +5493,14 @@ impl ChartGraph {
     /// each variable, and the first value of each value, which the graph holds.
     fn first_inputs(&self) -> Result<Inputs> {
         let selections = self.states(&BTreeMap::new());
-        if self.variables.is_empty()
-            && self.values.is_empty()
-            && self.tables.is_empty()
-            && self.writers.is_empty()
-        {
+        if self.values.is_empty() && self.tables.is_empty() && self.writers.is_empty() {
             return Ok(Inputs {
                 params: self.params.clone(),
                 selections,
                 ..Inputs::default()
             });
         }
-        let mut params = self.named(&BTreeMap::new())?;
+        let mut params = self.named()?;
         for (placeholder, value) in self.previous_values(true)? {
             params.insert(placeholder, value.into());
         }
@@ -5668,11 +5533,6 @@ impl ChartGraph {
             .map(|selection| selection.name.as_str())
     }
 
-    /// The variables of the document that its widgets set, each with its first value.
-    pub fn variables(&self) -> &[ChartVariable] {
-        &self.variables
-    }
-
     /// The query graphs of charts, computed values, held tables, inserts, and change emitters.
     fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
         (self.graph.iter())
@@ -5702,63 +5562,6 @@ impl ChartGraph {
             .filter(|selection| placeholders.contains(selection.placeholder.as_str()))
             .map(|selection| selection.name.clone())
             .chain(self.written_selections().map(str::to_owned))
-            .collect()
-    }
-
-    /// The names of the variables that the rows of the charts depend on, directly or through the
-    /// values that the document computes from them, so a caller runs the graph when a widget
-    /// sets one of them.
-    pub fn variable_reads(&self) -> BTreeSet<String> {
-        let params = |graph: &QueryGraph| -> BTreeSet<String> {
-            (graph.inner.direct.nodes.iter())
-                .flat_map(|node| node.reads.params.iter())
-                .map(|id| id.trim_start_matches('$').to_string())
-                .collect()
-        };
-        let mut read = self.graph.as_ref().map(params).unwrap_or_default();
-        for writer in &self.writers {
-            for slot in writer.first_input..writer.end() {
-                if let Some(graph) = &self.values[slot].graph {
-                    read.extend(params(graph));
-                }
-            }
-        }
-        for table in &self.tables {
-            if matches!(table.schedule.every, Every::Input | Every::OnChange) {
-                if let Some(graph) = &table.graph {
-                    read.extend(params(graph));
-                }
-            }
-        }
-        for ins in &self.inserts {
-            if ins.schedule.every == Every::Input {
-                if let Some(graph) = &ins.graph {
-                    read.extend(params(graph));
-                }
-            }
-        }
-        for ch in &self.changes {
-            if let Some(graph) = &ch.graph {
-                read.extend(params(graph));
-            }
-        }
-        // A value reads the variables and the values before it.
-        for value in self.values.iter().rev() {
-            if value.schedule.is_some_and(|s| s.every != Every::Input) {
-                continue;
-            }
-            // Inspection also follows a widget that drives a computed value
-            // outside the charts. A widget target alone still needs no run.
-            let needed = value.schedule.is_some()
-                || read.contains(&value.placeholder)
-                || (self.inspection.is_some() && value.auxiliary.is_none());
-            if let (true, Some(graph)) = (needed, &value.graph) {
-                read.extend(params(graph));
-            }
-        }
-        (self.variables.iter())
-            .filter(|variable| read.contains(&variable.placeholder))
-            .map(|variable| variable.name.clone())
             .collect()
     }
 
@@ -5797,21 +5600,20 @@ impl ChartGraph {
     pub async fn run(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
         if self.has_writers() {
-            let result = self.run_candidate(clauses, variables, focus).await?;
+            let result = self.run_candidate(clauses, focus).await?;
             if !self.accept(&result) {
                 return plan_err!("chart run superseded by newer inputs");
             }
             return Ok(result.batches);
         }
-        let _lane = self.draw_lane(clauses, variables).await?;
+        let _lane = self.draw_lane(clauses).await?;
         if self.graph.is_none() {
             return self.render(Inputs::default(), None).await;
         }
-        let (inputs, _) = self.inputs(clauses, variables).await?;
+        let (inputs, _) = self.inputs(clauses).await?;
         self.render(inputs, focus).await
     }
 
@@ -5820,7 +5622,6 @@ impl ChartGraph {
     async fn draw_lane(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-        variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let lane = self.serial.clone().lock_owned().await;
         if self.held().pending.is_some() {
@@ -5831,9 +5632,8 @@ impl ChartGraph {
         }
         let graph = self.clone();
         let clauses = clauses.clone();
-        let variables = variables.clone();
         task::detached(async move {
-            graph.start(&clauses, &variables, None).await?;
+            graph.start(&clauses, None).await?;
             Ok(lane)
         })
         .await?

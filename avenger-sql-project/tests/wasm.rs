@@ -95,10 +95,10 @@ async fn counting() -> (LoadedProject, Arc<Counted>) {
     )
 }
 
-/// A chart of `y` over a slider of `factor`, after the functions `sq` and `inc`.
+/// A chart of `y` over a text input of `factor`, after the functions `sq` and `inc`.
 fn chart_of(y: &str) -> String {
     format!(
-        r#"DECLARE factor_text STRING DEFAULT '2';
+        r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
     DECLARE factor INT64;
     IMPORT MODULE avenger.controls.text_input;
     SET factor = CAST(factor_text AS INT64);
@@ -107,17 +107,29 @@ fn chart_of(y: &str) -> String {
     FROM UNNEST([1,2,3]) AS x
     |> EXTEND {y} AS y
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[text_input(&factor_text)]) AS chart"#
+        controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#
     )
 }
 
-fn factor(value: i64) -> std::collections::BTreeMap<String, datafusion::common::ScalarValue> {
-    [("factor_text".to_owned(), value.to_string().into())].into()
+async fn run_factor(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    value: i64,
+) -> datafusion::common::Result<Vec<Vec<datafusion::arrow::array::RecordBatch>>> {
+    use avenger_chart::events::{frame, types, Event};
+    let batch = frame(&[Event {
+        ty: types::INPUT.into(),
+        mark_id: Some("f.editor".into()),
+        key_texts: vec![Some(value.to_string())],
+        ..Default::default()
+    }]);
+    let selections = std::collections::BTreeMap::new();
+    graph.update(vec![batch], None, true, &selections).await?;
+    graph.run(&selections, None).await
 }
 
 #[tokio::test]
 async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
-    use std::{collections::BTreeMap, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
     for y in [
         "sq(CAST(x*factor AS FLOAT64))",
         "inc(CAST(x*factor AS FLOAT64))",
@@ -128,14 +140,14 @@ async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
         let live = (p.run_chart("live", &sql).await.unwrap())
             .chart_graph()
             .unwrap();
-        let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
-        let three = live.run(&BTreeMap::new(), &factor(3), None).await.unwrap();
+        let two = run_factor(&live, 2).await.unwrap();
+        let three = run_factor(&live, 3).await.unwrap();
         assert_ne!(two, three, "{y}");
         // Each value of the variable has its plan by now, and a later run with it plans nothing.
         let planned = counted.0.load(Ordering::SeqCst);
         assert!(planned > 0, "{y}");
         for (value, rows) in [(2, &two), (3, &three), (2, &two)] {
-            let again = live.run(&BTreeMap::new(), &factor(value), None).await;
+            let again = run_factor(&live, value).await;
             assert_eq!(&again.unwrap(), rows, "{y}");
         }
         assert_eq!(counted.0.load(Ordering::SeqCst), planned, "{y}");
@@ -145,8 +157,7 @@ async fn a_live_graph_plans_its_guest_calls_once_for_each_value() {
 
 #[tokio::test]
 async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_value() {
-    use std::collections::BTreeMap;
-    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
     DECLARE factor INT64;
     IMPORT MODULE avenger.controls.text_input;
     SET factor = CAST(factor_text AS INT64);
@@ -159,23 +170,23 @@ async fn a_variable_in_a_constant_argument_of_a_guest_call_has_a_plan_for_each_v
         |> EXTEND COALESCE(ahead(x, factor) OVER (ORDER BY x), 0) AS y);
     FROM shifted
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[text_input(&factor_text)]) AS chart"#;
+        controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#;
     let p = project(true, true).await;
     let live = (p.run_chart("live", sql).await.unwrap())
         .chart_graph()
         .unwrap();
-    let one = live.run(&BTreeMap::new(), &factor(1), None).await.unwrap();
-    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let one = run_factor(&live, 1).await.unwrap();
+    let two = run_factor(&live, 2).await.unwrap();
     assert_ne!(one, two);
-    let again = live.run(&BTreeMap::new(), &factor(1), None).await.unwrap();
+    let again = run_factor(&live, 1).await.unwrap();
     assert_eq!(again, one);
     assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
 }
 
 #[tokio::test]
 async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
-    use std::{collections::BTreeMap, sync::atomic::Ordering};
-    let sql = r#"DECLARE factor_text STRING DEFAULT '2';
+    use std::sync::atomic::Ordering;
+    let sql = r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
     DECLARE factor INT64;
     IMPORT MODULE avenger.controls.text_input;
     SET factor = CAST(factor_text AS INT64);
@@ -186,23 +197,23 @@ async fn a_guest_call_that_fails_is_not_planned_or_called_again() {
         |> EXTEND small(CAST(x*factor AS FLOAT64)) AS y);
     FROM scaled
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[text_input(&factor_text)]) AS chart"#;
+        controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#;
     let (p, counted) = counting().await;
     let live = (p.run_chart("live", sql).await.unwrap())
         .chart_graph()
         .unwrap();
-    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
-    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let two = run_factor(&live, 2).await.unwrap();
+    let error = run_factor(&live, 3).await;
     let error = error.unwrap_err().to_string();
     assert!(error.contains("function threw an exception"), "{error}");
     // The node of the call has its plan by now. A failure of the call is the error of its run,
     // which plans nothing to call it again, and the node goes on with its plan.
     let planned = counted.0.load(Ordering::SeqCst);
-    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let error = run_factor(&live, 3).await;
     let error = error.unwrap_err().to_string();
     assert!(error.contains("function threw an exception"), "{error}");
     assert_eq!(counted.0.load(Ordering::SeqCst), planned);
-    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let again = run_factor(&live, 2).await.unwrap();
     assert_eq!(again, two);
     assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
 }
@@ -285,9 +296,8 @@ async fn the_partitions_of_a_query_call_wasm_functions_at_once() {
 
 #[tokio::test]
 async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
-    use std::collections::BTreeMap;
     let sql = format!(
-        r#"DECLARE factor_text STRING DEFAULT '2';
+        r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
     DECLARE factor INT64;
     IMPORT MODULE avenger.controls.text_input;
     IMPORT MODULE host;
@@ -301,20 +311,20 @@ async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
         |> AGGREGATE SUM(y) AS total);
     FROM scaled
     |> AGGREGATE layer(mark_symbol(x=>total,y=>total),
-        controls=>[text_input(&factor_text)]) AS chart"#
+        controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#
     );
     // Only the last rows of the table, which one partition reads, pass the limit at factor 3.
     let (p, runtime) = partitioned(30_000).await;
     let live = (p.run_chart("live", &sql).await.unwrap())
         .chart_graph()
         .unwrap();
-    let two = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let two = run_factor(&live, 2).await.unwrap();
     for _ in 0..2 {
-        let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+        let error = run_factor(&live, 3).await;
         let error = error.unwrap_err().to_string();
         assert!(error.contains("function threw an exception"), "{error}");
     }
-    let again = live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    let again = run_factor(&live, 2).await.unwrap();
     assert_eq!(again, two);
     assert!(live.fallbacks().is_empty(), "{:?}", live.fallbacks());
     assert_eq!(runtime.stats().active, 0);
@@ -322,13 +332,12 @@ async fn a_call_that_fails_in_one_partition_is_the_error_of_its_run() {
 
 #[tokio::test]
 async fn a_session_without_the_grant_denies_a_call_that_no_row_reaches() {
-    use std::collections::BTreeMap;
     let sql = chart_of("inc(CAST(x*factor AS FLOAT64))")
         .replace("|> EXTEND", "|> WHERE x > 10 * factor\n    |> EXTEND");
     let p = project(true, false).await;
     let live = (p.run_chart("live", &sql).await.unwrap()).chart_graph();
     let error = match live {
-        Ok(live) => live.run(&BTreeMap::new(), &factor(2), None).await.map(drop),
+        Ok(live) => run_factor(&live, 2).await.map(drop),
         Err(error) => Err(error),
     };
     let error = error.unwrap_err().to_string();
@@ -340,7 +349,6 @@ async fn a_session_without_the_grant_denies_a_call_that_no_row_reaches() {
 
 #[tokio::test]
 async fn a_closed_registration_stops_a_planned_call() {
-    use std::collections::BTreeMap;
     let p = project(true, true).await;
     let sql = chart_of("sq(CAST(x*factor AS FLOAT64))");
     let live = p
@@ -349,9 +357,9 @@ async fn a_closed_registration_stops_a_planned_call() {
         .unwrap()
         .chart_graph()
         .unwrap();
-    live.run(&BTreeMap::new(), &factor(2), None).await.unwrap();
+    run_factor(&live, 2).await.unwrap();
     live.close_wasm();
-    let error = live.run(&BTreeMap::new(), &factor(3), None).await;
+    let error = run_factor(&live, 3).await;
     let error = error.unwrap_err().to_string();
     assert!(error.contains("Wasm registration expired"), "{error}");
 }
@@ -418,10 +426,9 @@ async fn analyze_and_execute() {
 #[tokio::test]
 async fn mixed_graph_requires_two_exact_grants() {
     use avenger_query_graph::{chart_graph::ChartGraph, javascript, proto::ChartGraphFile, wasm};
-    use std::collections::BTreeMap;
     let p = project(true, true).await;
     let sql = format!(
-        r#"DECLARE factor_text STRING DEFAULT '2';
+        r#"DECLARE factor_text STRING DEFAULT '2' WITH STREAM;
     DECLARE factor INT64;
     IMPORT MODULE avenger.controls.text_input;
     SET factor = CAST(factor_text AS INT64);
@@ -430,7 +437,7 @@ async fn mixed_graph_requires_two_exact_grants() {
     FROM UNNEST([1,2,3]) AS x
     |> EXTEND inc(sq(CAST(x*factor AS FLOAT64))) AS y
     |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
-        controls=>[text_input(&factor_text)]) AS chart"#
+        controls=>[text_input(factor_text, &factor_text, id => 'f')]) AS chart"#
     );
     let live = p
         .run_chart("mixed", &sql)
@@ -464,17 +471,13 @@ async fn mixed_graph_requires_two_exact_grants() {
     assert!(ChartGraph::decode(&file.bytes, &state).is_err());
     wasm::install(&mut state, modules, Some(digest), policy()).unwrap();
     let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
-    let params = BTreeMap::from([(
-        "factor_text".to_owned(),
-        datafusion::common::ScalarValue::from("4"),
-    )]);
     let clone = decoded.clone();
     drop(decoded);
-    let run = clone.run(&BTreeMap::new(), &params, None).await.unwrap();
+    let run = run_factor(&clone, 4).await.unwrap();
     assert_eq!(run.len(), 1);
     clone.close_wasm();
     let reopened = ChartGraph::decode(&file.bytes, &state).unwrap();
-    reopened.run(&BTreeMap::new(), &params, None).await.unwrap();
+    run_factor(&reopened, 4).await.unwrap();
     let mut stale = file.bytes;
     stale.extend([120, 1]);
     assert!(ChartGraph::decode(&stale, &state).is_err());

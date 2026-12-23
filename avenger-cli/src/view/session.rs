@@ -214,16 +214,14 @@ impl Interaction {
     ) -> datafusion::common::Result<Option<Vec<Vec<RecordBatch>>>> {
         let retry = std::mem::take(&mut self.deferred);
         if !graph.has_writers() {
-            let result = graph.run(&self.selections, &BTreeMap::new(), focus).await;
+            let result = graph.run(&self.selections, focus).await;
             if first {
                 self.report_stream_errors(graph);
             }
             return result.map(Some);
         }
         loop {
-            let result = graph
-                .run_candidate(&self.selections, &BTreeMap::new(), focus)
-                .await;
+            let result = graph.run_candidate(&self.selections, focus).await;
             if first {
                 self.report_stream_errors(graph);
             }
@@ -520,10 +518,7 @@ impl Session {
             if live.graph.has_writers() {
                 let _ = live.graph.warm_focus(focus).await;
             } else {
-                let _ = live
-                    .graph
-                    .run(&self.inputs.selections, &BTreeMap::new(), Some(focus))
-                    .await;
+                let _ = live.graph.run(&self.inputs.selections, Some(focus)).await;
             }
         }
     }
@@ -635,7 +630,7 @@ impl Session {
         if let Some(graph) = graph {
             let input = !selections.is_empty();
             let result = graph
-                .update(frames, at, input, &self.inputs.selections, &BTreeMap::new())
+                .update(frames, at, input, &self.inputs.selections)
                 .await;
             if !matches!(result, Ok(false)) {
                 self.inputs.report_stream_errors(&graph);
@@ -961,13 +956,7 @@ impl Session {
                 ..Event::default()
             };
             graph
-                .update(
-                    vec![frame(&[event])],
-                    None,
-                    false,
-                    &self.inputs.selections,
-                    &BTreeMap::new(),
-                )
+                .update(vec![frame(&[event])], None, false, &self.inputs.selections)
                 .await
                 .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
         }
@@ -975,7 +964,7 @@ impl Session {
         // can start the schedules without a time, so periods start at zero too.
         if self.replay {
             graph
-                .tick(Duration::ZERO, &self.inputs.selections, &BTreeMap::new())
+                .tick(Duration::ZERO, &self.inputs.selections)
                 .await
                 .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
         }

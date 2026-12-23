@@ -23,8 +23,7 @@ message ChartGraphFile {
   // The version of DataFusion whose messages the file holds, such as `55.2.0`: the plans of the
   // charts and of the values, and the schemas.
   string datafusion = 5;
-  // The variables of the document that its widgets set, whose values a run takes.
-  repeated VariableFile variables = 6;
+  reserved 6;
   // The values that the document computes from its variables, in the order in which a run
   // computes them: each can read the variables and the values before it.
   repeated ValueFile values = 7;
@@ -118,18 +117,7 @@ message SelectionFile {
   Resolution resolution = 3;
 }
 
-// A variable of the document that a widget sets.
-message VariableFile {
-  // The name of the variable.
-  string name = 1;
-  // The placeholder of the variable's value in the plans, without `$`.
-  string placeholder = 2;
-  // The first value of the variable, which gives its type: an Arrow IPC stream of one column and
-  // one row.
-  bytes value = 3;
-}
-
-// A value that the document computes from its variables, as the `SET` of a script variable does.
+// A value that the document computes from its selections, streams, or other values.
 message ValueFile {
   // The name of the variable that takes the value.
   string name = 1;

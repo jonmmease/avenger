@@ -203,7 +203,7 @@ mod tests {
             vec![],
             Some(&log),
         )?
-        .with_variables(vec![], vec![value])
+        .with_values(vec![value])
     }
 
     #[tokio::test]
@@ -232,14 +232,8 @@ mod tests {
                     }])
                 })
                 .collect();
-            let (result, work) = measure_work(graph.update(
-                rows,
-                None,
-                true,
-                &Default::default(),
-                &Default::default(),
-            ))
-            .await;
+            let (result, work) =
+                measure_work(graph.update(rows, None, true, &Default::default())).await;
             result?;
             assert_eq!(
                 graph.scheduled_values()["n"],

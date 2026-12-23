@@ -56,11 +56,11 @@ async fn steps() {
     let second = Duration::from_secs;
     // The period has no start before the first tick, so the graph wants a tick at once.
     assert_eq!(graph.next_tick(), Some(NextTick::At(second(0))));
-    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let clauses = BTreeMap::new();
     let rows = |graph: &ChartGraph| {
         let graph = graph.clone();
         async move {
-            let ran = graph.run(&BTreeMap::new(), &BTreeMap::new(), None).await;
+            let ran = graph.run(&BTreeMap::new(), None).await;
             let batches = ran.unwrap().remove(0);
             let cells = batches.iter().flat_map(|batch| {
                 let column = batch
@@ -76,16 +76,16 @@ async fn steps() {
         assert_eq!(rows(&graph).await, [0_i64; 0]);
     }
     // The period starts at the first tick, which runs nothing.
-    assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+    assert!(!graph.tick(second(0), &clauses).await.unwrap());
     assert_eq!(rows(&graph).await, [0_i64; 0]);
     assert_eq!(graph.next_tick(), Some(NextTick::At(second(1))));
-    assert!(graph.tick(second(1), &clauses, &values).await.unwrap());
+    assert!(graph.tick(second(1), &clauses).await.unwrap());
     assert_eq!(rows(&graph).await, [0]);
-    assert!(graph.tick(second(2), &clauses, &values).await.unwrap());
+    assert!(graph.tick(second(2), &clauses).await.unwrap());
     assert_eq!(rows(&graph).await, [0, 1]);
-    assert!(graph.tick(second(3), &clauses, &values).await.unwrap());
+    assert!(graph.tick(second(3), &clauses).await.unwrap());
     assert_eq!(rows(&graph).await, [0, 1, 2]);
-    assert!(!graph.tick(second(4), &clauses, &values).await.unwrap());
+    assert!(!graph.tick(second(4), &clauses).await.unwrap());
     assert!(graph.fallbacks().is_empty());
 }
 
@@ -100,16 +100,16 @@ async fn counts() {
     assert_eq!(value(&graph), ScalarValue::from(0_i64));
     assert_eq!(charts(&graph).await, first);
     assert_ne!(first[0], COUNTER_2);
-    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let clauses = BTreeMap::new();
     // The period starts at the first tick, and a tick before its end runs nothing.
     for early in [0, 999] {
         let early = Duration::from_millis(early);
-        assert!(!graph.tick(early, &clauses, &values).await.unwrap());
+        assert!(!graph.tick(early, &clauses).await.unwrap());
         assert_eq!(value(&graph), ScalarValue::from(0_i64));
     }
     for period in 1..=2 {
         let at = Duration::from_secs(period);
-        assert!(graph.tick(at, &clauses, &values).await.unwrap());
+        assert!(graph.tick(at, &clauses).await.unwrap());
     }
     for _ in 0..2 {
         assert_eq!(charts(&graph).await[0], COUNTER_2);
@@ -147,10 +147,7 @@ fn clicks(keys: &[&str]) -> Vec<Vec<avenger_chart::events::Event>> {
 
 /// The charts of the outputs of `graph`, for no clause and the first values of its variables.
 async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
-    let ran = graph
-        .run(&BTreeMap::new(), &BTreeMap::new(), None)
-        .await
-        .unwrap();
+    let ran = graph.run(&BTreeMap::new(), None).await.unwrap();
     ran.iter().map(|batches| chart(batches)).collect()
 }
 
@@ -167,7 +164,6 @@ async fn follows_events() {
                 vec![avenger_chart::events::frame(rows)],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await)
@@ -201,11 +197,8 @@ fn chart(batches: &[RecordBatch]) -> Vec<u8> {
 async fn runs() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(FILE, &session.state()).unwrap();
-    let empty = graph
-        .run(&BTreeMap::new(), &BTreeMap::new(), None)
-        .await
-        .unwrap();
-    let brushed = graph.run(&brushed(), &BTreeMap::new(), None).await.unwrap();
+    let empty = graph.run(&BTreeMap::new(), None).await.unwrap();
+    let brushed = graph.run(&brushed(), None).await.unwrap();
     assert_eq!(chart(&brushed[0]), BRUSHED);
     assert_ne!(chart(&empty[0]), BRUSHED);
 }
@@ -237,10 +230,7 @@ fn encode_frame(events: &[avenger_chart::events::Event]) -> Vec<u8> {
 async fn follows() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(BINS, &session.state()).unwrap();
-    let first = graph
-        .run(&BTreeMap::new(), &BTreeMap::new(), None)
-        .await
-        .unwrap();
+    let first = graph.run(&BTreeMap::new(), None).await.unwrap();
     graph
         .update(
             vec![avenger_chart::events::frame(&[text_event(
@@ -251,14 +241,10 @@ async fn follows() {
             None,
             false,
             &BTreeMap::new(),
-            &BTreeMap::new(),
         )
         .await
         .unwrap();
-    let moved = graph
-        .run(&BTreeMap::new(), &BTreeMap::new(), None)
-        .await
-        .unwrap();
+    let moved = graph.run(&BTreeMap::new(), None).await.unwrap();
     assert_eq!(chart(&moved[1]), BINS_8);
     assert_ne!(chart(&first[1]), BINS_8);
 }
@@ -475,7 +461,7 @@ mod session {
             let state = avenger_sql::bake::baked_session().unwrap().state();
             let graph = avenger_query_graph::chart_graph::ChartGraph::decode(FILE, &state).unwrap();
             let clauses = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
-            let ran = (graph.run(&clauses, &Default::default(), None).await).unwrap();
+            let ran = (graph.run(&clauses, None).await).unwrap();
             super::chart(&ran[0])
         };
         for (low, high) in [(2, 3), (1, 4), (0, 10)] {
@@ -554,13 +540,7 @@ mod session {
             let frame = avenger_chart::events::frame(&rows);
             assert_eq!(
                 direct
-                    .update(
-                        vec![frame],
-                        None,
-                        false,
-                        &Default::default(),
-                        &Default::default()
-                    )
+                    .update(vec![frame], None, false, &Default::default())
                     .await
                     .unwrap(),
                 changed
@@ -589,7 +569,6 @@ mod session {
                     vec![avenger_chart::events::frame(&rows)],
                     None,
                     false,
-                    &Default::default(),
                     &Default::default(),
                 )
                 .await
@@ -667,14 +646,10 @@ async fn a_page_recomputes_held_tables_in_order() {
                 None,
                 false,
                 &BTreeMap::new(),
-                &BTreeMap::new(),
             )
             .await
             .unwrap();
-        let rows = graph
-            .run(&BTreeMap::new(), &BTreeMap::new(), None)
-            .await
-            .unwrap();
+        let rows = graph.run(&BTreeMap::new(), None).await.unwrap();
         assert_eq!(
             ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
             ScalarValue::from((10 + bins) * 2)
@@ -703,14 +678,10 @@ async fn writer_only_widget_inputs_follow_the_host() {
                 None,
                 false,
                 &BTreeMap::new(),
-                &BTreeMap::new(),
             )
             .await
             .unwrap();
-        let pass = graph
-            .run_candidate(&BTreeMap::new(), &BTreeMap::new(), None)
-            .await
-            .unwrap();
+        let pass = graph.run_candidate(&BTreeMap::new(), None).await.unwrap();
         let ids: Vec<_> = pass.batches[1]
             .iter()
             .flat_map(|b| {
@@ -821,12 +792,7 @@ async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
         &session.state(),
     )
     .unwrap();
-    let run = || async {
-        graph
-            .run(&BTreeMap::new(), &BTreeMap::new(), None)
-            .await
-            .unwrap()
-    };
+    let run = || async { graph.run(&BTreeMap::new(), None).await.unwrap() };
     assert_eq!(run().await[0][0].num_rows(), 4);
     for (ty, x) in [("mouse_down", 4200), ("mouse_up", 3300)] {
         graph
@@ -842,7 +808,6 @@ async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
                 }])],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -868,12 +833,7 @@ async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
         &session.state(),
     )
     .unwrap();
-    let run = || async {
-        graph
-            .run(&BTreeMap::new(), &BTreeMap::new(), None)
-            .await
-            .unwrap()
-    };
+    let run = || async { graph.run(&BTreeMap::new(), None).await.unwrap() };
     assert_eq!(run().await[0][0].num_rows(), 4);
     for (i, (name, ty, x)) in [
         ("Biscoe", "mouse_down", 3300),
@@ -907,7 +867,6 @@ async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
                 }])],
                 None,
                 false,
-                &Default::default(),
                 &Default::default(),
             )
             .await
@@ -949,13 +908,10 @@ async fn interval_families_survive_ticks() {
     let bytes =
         include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/intervals.graph");
     let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
-    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let clauses = BTreeMap::new();
     for n in 0..=2 {
-        graph
-            .tick(Duration::from_secs(n), &clauses, &values)
-            .await
-            .unwrap();
-        graph.run(&clauses, &values, None).await.unwrap();
+        graph.tick(Duration::from_secs(n), &clauses).await.unwrap();
+        graph.run(&clauses, None).await.unwrap();
     }
     assert_eq!(
         graph.scheduled_values()["d"],

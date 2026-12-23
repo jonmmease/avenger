@@ -606,7 +606,7 @@ FROM flights
         clauses: &BTreeMap<String, Vec<Clause>>,
         focus: Option<&avenger_selection::Focus>,
     ) -> Vec<String> {
-        let ran = graph.run(clauses, &BTreeMap::new(), focus).await.unwrap();
+        let ran = graph.run(clauses, focus).await.unwrap();
         rows(&ran[0])
     }
 
@@ -801,7 +801,7 @@ FROM flights
                 async move {
                     let start = Instant::now();
                     let focus = focused.then_some(&focus);
-                    graph.run(&clauses, &BTreeMap::new(), focus).await.unwrap();
+                    graph.run(&clauses, focus).await.unwrap();
                     start.elapsed().as_secs_f64() * 1000.0
                 }
             };

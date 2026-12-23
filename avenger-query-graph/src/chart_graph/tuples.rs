@@ -188,14 +188,10 @@ mod tests {
             vec![],
             None,
         )?
-        .with_variables(vec![], values)?;
+        .with_values(values)?;
         for t in 0..3 {
-            let (result, counts) = measure_work(graph.tick(
-                Duration::from_secs(t),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-            ))
-            .await;
+            let (result, counts) =
+                measure_work(graph.tick(Duration::from_secs(t), &BTreeMap::new())).await;
             result?;
             assert_eq!(counts.execute, 1);
             let assigned = graph.scheduled_values();
