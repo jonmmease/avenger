@@ -661,7 +661,10 @@ SET step_hold = (
     |> EXTEND
         avenger.previous.active AS a,
         avenger.previous.game AS g,
-        in_play AND controls.hold_press AND avenger.previous.game.can_hold AS do_hold,
+        tick.now IS NOT NULL
+            AND in_play
+            AND controls.hold_press
+            AND avenger.previous.game.can_hold AS do_hold,
     |> EXTEND if(do_hold, if(g.hold_kind > 0, g.hold_kind, head_kind), a.kind) AS k
     |> SELECT NEW StepHold {
         kind: k,

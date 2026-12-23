@@ -166,9 +166,10 @@ SET start_round = tick.now IS NOT NULL
             AND avenger.previous.game.crash_age >= crash_lockout));
 
 DECLARE scroll_speed FLOAT64 DEFAULT 105.0;
-SET scroll_speed = least(
-    base_scroll + if(start_round, 0, avenger.previous.game.score) * 2.2,
-    max_scroll,
+SET scroll_speed = if(
+    tick.now IS NOT NULL,
+    least(base_scroll + if(start_round, 0, avenger.previous.game.score) * 2.2, max_scroll),
+    base_scroll,
 );
 
 -- ============================================================================
