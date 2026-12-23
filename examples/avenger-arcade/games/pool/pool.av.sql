@@ -216,7 +216,7 @@ SET cue_present = tick.now IS NOT NULL
         );
 
 DECLARE ended BOOL DEFAULT FALSE;
-SET ended = avenger.previous.turn.active AND still;
+SET ended = tick.now IS NOT NULL AND avenger.previous.turn.active AND still;
 
 DECLARE foul STRING DEFAULT '';
 SET foul = CASE

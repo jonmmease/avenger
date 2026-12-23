@@ -62,37 +62,41 @@ CREATE PUBLIC FUNCTION state_overlay(
 ) AS ((
     FROM one_row
     |> WHERE shown
-    |> AGGREGATE layer(
-        mark_canvas_rect(
-            x => 0,
-            y => 0,
-            width => if(backdrop, width, 0.0),
-            height => if(backdrop, height, 0.0),
-            fill => '#000000',
-            opacity => if(backdrop, 0.45, 0.0),
-            interactive => FALSE,
-            coord => canvas(view_box => [width, height]),
-        ),
-        mark_canvas_text(
-            x => width / 2,
-            y => height / 2 - 10,
-            text => title,
-            size => title_size,
-            fill => title_fill,
-            font_weight => 'bold',
-            align => 'center',
-            interactive => FALSE,
-        ),
-        mark_canvas_text(
-            x => width / 2,
-            y => height / 2 + 14,
-            text => subtitle,
-            size => sub_size,
-            fill => sub_fill,
-            align => 'center',
-            interactive => FALSE,
-        ),
-       )
+    |> AGGREGATE
+        layer(
+            mark_canvas_rect(
+                x => 0,
+                y => 0,
+                width => if(backdrop, width, 0.0),
+                height => if(backdrop, height, 0.0),
+                fill => '#000000',
+                opacity => if(backdrop, 0.45, 0.0),
+                interactive => FALSE,
+                coord => canvas(view_box => [width, height]),
+            ),
+            mark_canvas_text(
+                x => width / 2,
+                y => height / 2 - 10,
+                text => title,
+                size => title_size,
+                fill => title_fill,
+                font_weight => 'bold',
+                align => 'center',
+                interactive => FALSE,
+            ),
+            mark_canvas_text(
+                x => width / 2,
+                y => height / 2 + 14,
+                text => subtitle,
+                size => sub_size,
+                fill => sub_fill,
+                align => 'center',
+                interactive => FALSE,
+            ),
+        ) AS _plot,
+        count(*) AS _n,
+    |> WHERE _n > 0
+    |> SELECT _plot
 ));
 
 -- Shared centered modal overlay card (dimmed backdrop, dark rounded card, accent border).
@@ -110,55 +114,59 @@ CREATE PUBLIC FUNCTION overlay_card(
 ) AS ((
     FROM one_row
     |> WHERE shown
-    |> AGGREGATE layer(
-        mark_canvas_rect(
-            x => 0.0,
-            y => 0.0,
-            width => width,
-            height => height,
-            fill => '#050814',
-            opacity => backdrop_opacity,
-            interactive => FALSE,
-            coord => canvas(view_box => [width, height]),
-        ),
-        mark_canvas_rect(
-            x => (width - card_w) / 2.0,
-            y => (height - card_h) / 2.0,
-            width => card_w,
-            height => card_h,
-            corner_radius => 10.0,
-            fill => '#0f172a',
-            stroke => accent,
-            stroke_width => 2.0,
-            interactive => FALSE,
-        ),
-        mark_canvas_text(
-            x => width / 2.0,
-            y => height / 2.0 - 24.0,
-            text => title,
-            size => 22.0,
-            fill => accent,
-            font_weight => 'bold',
-            align => 'center',
-            interactive => FALSE,
-        ),
-        mark_canvas_text(
-            x => width / 2.0,
-            y => height / 2.0 + 4.0,
-            text => subtitle,
-            size => 12.0,
-            fill => '#e2e8f0',
-            align => 'center',
-            interactive => FALSE,
-        ),
-        mark_canvas_text(
-            x => width / 2.0,
-            y => height / 2.0 + 28.0,
-            text => hint,
-            size => 10.5,
-            fill => '#94a3b8',
-            align => 'center',
-            interactive => FALSE,
-        ),
-       )
+    |> AGGREGATE
+        layer(
+            mark_canvas_rect(
+                x => 0.0,
+                y => 0.0,
+                width => width,
+                height => height,
+                fill => '#050814',
+                opacity => backdrop_opacity,
+                interactive => FALSE,
+                coord => canvas(view_box => [width, height]),
+            ),
+            mark_canvas_rect(
+                x => (width - card_w) / 2.0,
+                y => (height - card_h) / 2.0,
+                width => card_w,
+                height => card_h,
+                corner_radius => 10.0,
+                fill => '#0f172a',
+                stroke => accent,
+                stroke_width => 2.0,
+                interactive => FALSE,
+            ),
+            mark_canvas_text(
+                x => width / 2.0,
+                y => height / 2.0 - 24.0,
+                text => title,
+                size => 22.0,
+                fill => accent,
+                font_weight => 'bold',
+                align => 'center',
+                interactive => FALSE,
+            ),
+            mark_canvas_text(
+                x => width / 2.0,
+                y => height / 2.0 + 4.0,
+                text => subtitle,
+                size => 12.0,
+                fill => '#e2e8f0',
+                align => 'center',
+                interactive => FALSE,
+            ),
+            mark_canvas_text(
+                x => width / 2.0,
+                y => height / 2.0 + 28.0,
+                text => hint,
+                size => 10.5,
+                fill => '#94a3b8',
+                align => 'center',
+                interactive => FALSE,
+            ),
+        ) AS _plot,
+        count(*) AS _n,
+    |> WHERE _n > 0
+    |> SELECT _plot
 ));
