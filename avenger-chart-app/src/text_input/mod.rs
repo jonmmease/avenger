@@ -58,6 +58,7 @@ struct LastClick {
 struct FieldState {
     edit: Edit,
     baseline: String,
+    pending_clear_value: Option<String>,
     scroll: f32,
     composition: Option<Composition>,
     draft_revision: Option<u64>,
@@ -74,6 +75,15 @@ pub(crate) struct TextInputs {
     size: [f32; 2],
 }
 
+impl TextInputs {
+    pub(crate) fn on_popup_dismiss(&mut self) {
+        self.drag = None;
+        for f in self.fields.values_mut() {
+            f.composition = None;
+        }
+    }
+}
+
 enum KeyAction<'a> {
     Move(Reach, bool),
     Delete(Reach, bool),
@@ -87,7 +97,10 @@ enum KeyAction<'a> {
 
 fn field(state: &ChartAppState, id: &Instance) -> Option<Arc<TextField>> {
     state.boxes.iter().find_map(|b| {
-        let f = b.text_input.as_ref().filter(|f| !f.disabled)?;
+        let f = b
+            .text_input
+            .as_ref()
+            .filter(|f| !f.disabled && (!f.in_panel || state.form.is_open()))?;
         (b.component.as_ref() == Some(id) || &f.owner == id).then(|| f.clone())
     })
 }
@@ -116,7 +129,12 @@ fn hit(state: &ChartAppState, p: [f32; 2]) -> Option<Arc<TextField>> {
         .iter()
         .rev()
         .filter(|b| b.contains(p) && !state.form.covers(p, b.order))
-        .find_map(|b| b.text_input.as_ref().filter(|f| !f.disabled).cloned())
+        .find_map(|b| {
+            b.text_input
+                .as_ref()
+                .filter(|f| !f.disabled && (!f.in_panel || state.form.is_open()))
+                .cloned()
+        })
 }
 
 fn key_action<'a>(press: &'a SceneKeyPressEvent, submit_mode: bool) -> Option<KeyAction<'a>> {
@@ -363,11 +381,13 @@ pub(crate) fn input(state: &mut ChartAppState, event: &E, time: i64, claimed: bo
                 }
                 KeyAction::Submit => {
                     if !e.repeat {
-                        submitted = Some(entry.edit.text.clone());
+                        let text = entry.edit.text.clone();
                         if f.spec.submit && f.spec.clear_on_submit {
+                            entry.pending_clear_value = Some(text.clone());
                             entry.edit.sync("");
                             entry.edit.place(0, false);
                         }
+                        submitted = Some(text);
                     }
                 }
                 KeyAction::Clipboard => {}
@@ -499,8 +519,17 @@ pub(crate) fn reconcile(state: &mut ChartAppState, size: [f32; 2], time: i64) {
             if !pending_local {
                 entry.draft_revision = None;
                 if entry.baseline != f.spec.value {
+                    let cleared_echo = entry
+                        .pending_clear_value
+                        .as_deref()
+                        .is_some_and(|v| v == f.spec.value);
                     entry.baseline = f.spec.value.clone();
-                    entry.edit.sync(&f.spec.value);
+                    entry.pending_clear_value = None;
+                    if !cleared_echo {
+                        entry.edit.sync(&f.spec.value);
+                    }
+                } else {
+                    entry.pending_clear_value = None;
                 }
             }
         } else {

@@ -133,6 +133,7 @@ fn claims(state: &ChartAppState, event: &E) -> bool {
 }
 fn dismiss(state: &mut ChartAppState, time: i64, restore: bool) {
     if let Some(o) = state.form.open.take() {
+        state.text_inputs.on_popup_dismiss();
         state
             .capture
             .action(&o.trigger, types::POPUP_CLOSE, Some(o.ticket), time);
