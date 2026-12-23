@@ -319,7 +319,7 @@ CREATE TABLE FUNCTION age_and_prune(
 
 -- Lift keyboard and pointer events into per-channel intents; PARTITION BY channel
 -- suppresses OS key-repeats and stray releases while keeping mouse input independent.
-CREATE EVENT STREAM inputs AS (
+CREATE STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'mouse_down', 'pointer_press', 'key_press', 'key_release')
     |> EXTEND
@@ -363,7 +363,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
 SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
 
 SET controls = (
-    FROM new_events(inputs)
+    FROM stream_new(inputs)
     |> AGGREGATE
         any_value(down HAVING MAX if(action = 'left', seq, -1)) AS next_left,
         any_value(down HAVING MAX if(action = 'right', seq, -1)) AS next_right,

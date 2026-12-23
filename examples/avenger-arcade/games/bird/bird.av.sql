@@ -187,7 +187,7 @@ CREATE TABLE scenery (cloud GEOMETRY, hills GEOMETRY) AS (
 
 -- Unify stage clicks and Space / Up / W into a single 'flap' intent; PARTITION BY source
 -- suppresses OS key-repeat while keeping clicks and distinct keys independent.
-CREATE EVENT STREAM actions AS (
+CREATE STREAM actions AS (
     FROM avenger.events
     |> WHERE (type = 'mouse_down' AND px IS NOT NULL)
         OR (type IN ('key_press', 'key_release') AND key IN ('Space', 'ArrowUp', 'w', 'W'))
@@ -219,7 +219,7 @@ SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
 
 SET flapped = 0
     < (
-        FROM new_events(actions)
+        FROM stream_new(actions)
         |> AGGREGATE count(*)
     ) OPTIONS (every = 'frame');
 

@@ -158,7 +158,7 @@ CREATE TABLE world (
 -- ============================================================================
 
 -- Lift raw pointer events into field-space coordinates + discrete click releases.
-CREATE EVENT STREAM pointer_events AS (
+CREATE STREAM pointer_events AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'mouse_down', 'mouse_up')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
@@ -177,7 +177,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
 SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
 
 SET pointer = (
-    FROM new_events(pointer_events)
+    FROM stream_new(pointer_events)
     |> AGGREGATE
         any_value(STRUCT(x, y) HAVING MAX seq) AS newest,
         countif(type = 'mouse_up') > 0 AS clicked,

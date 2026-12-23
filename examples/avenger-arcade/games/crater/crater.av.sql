@@ -219,7 +219,7 @@ CREATE TABLE perch (part STRING, shape GEOMETRY, color STRING, stroke_color STRI
 
 -- Lift raw pointer events into self-contained slingshot drag intents (press + current ends
 -- carried on every row via running MATCH_RECOGNIZE measures).
-CREATE EVENT STREAM drags AS (
+CREATE STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
@@ -254,7 +254,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
 
 -- Fold the newest slingshot intent into current pull state.
 SET drag = (
-    FROM new_events(drags)
+    FROM stream_new(drags)
     |> AGGREGATE
         any_value(STRUCT(action, from_x, from_y, to_x, to_y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,

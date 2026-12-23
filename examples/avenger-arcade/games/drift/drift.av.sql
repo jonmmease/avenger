@@ -121,7 +121,7 @@ CREATE TABLE outlines (
 
 -- Lift raw keyboard events (Arrows + WASD + Space + Enter) into per-action intents;
 -- PARTITION BY action suppresses OS key-repeats and stray unmatched releases.
-CREATE EVENT STREAM inputs AS (
+CREATE STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('key_press', 'key_release')
     |> EXTEND CASE
@@ -157,7 +157,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
 
 -- Fold new keyboard intents into held movement state plus discrete fire/restart counts.
 SET controls = (
-    FROM new_events(inputs)
+    FROM stream_new(inputs)
     |> AGGREGATE
         any_value(down HAVING MAX if(action = 'left', seq, -1)) AS next_left,
         any_value(down HAVING MAX if(action = 'right', seq, -1)) AS next_right,

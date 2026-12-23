@@ -334,7 +334,7 @@ CREATE TABLE level_saws (
 
 -- Lift raw keyboard events (Arrows + WASD + Space + R + Enter) into per-action intents;
 -- PARTITION BY action suppresses OS key-repeats (preventing mid-air jump re-triggers) and stray releases.
-CREATE EVENT STREAM inputs AS (
+CREATE STREAM inputs AS (
     FROM avenger.events
     |> WHERE type IN ('key_press', 'key_release')
     |> EXTEND
@@ -373,7 +373,7 @@ SET clock = avenger.previous.clock + dt OPTIONS (every = 'frame');
 
 -- Fold new keyboard intents into held movement/jump state + discrete presses.
 SET controls = (
-    FROM new_events(inputs)
+    FROM stream_new(inputs)
     |> AGGREGATE
         any_value(down HAVING MAX if(action = 'left', seq, -1)) AS next_left,
         any_value(down HAVING MAX if(action = 'right', seq, -1)) AS next_right,

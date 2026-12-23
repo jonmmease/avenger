@@ -41,7 +41,7 @@ DECLARE ball_bounce FLOAT64 DEFAULT 0.95;
 DECLARE rail_bounce FLOAT64 DEFAULT 0.75;
 
 -- Persistent model state & user preferences (carried across frames).
-DECLARE show_cut_guide BOOL DEFAULT FALSE;
+DECLARE show_cut_guide BOOL DEFAULT FALSE WITH STREAM;
 DECLARE now TIMESTAMP DEFAULT current_timestamp();
 DECLARE drag STRUCT<pressed BOOL, released BOOL, from_x FLOAT64, from_y FLOAT64, x FLOAT64, y FLOAT64> DEFAULT (
     FALSE,
@@ -198,7 +198,7 @@ CREATE TABLE rack (id INT64, x FLOAT64, y FLOAT64, color STRING, striped BOOL) A
 
 -- Lift raw pointer events into self-contained drag intents: each row carries the press anchor
 -- (`from_x`, `from_y`), the latest in-bounds pointer (`to_x`, `to_y`), and `drag_id`.
-CREATE EVENT STREAM drags AS (
+CREATE STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
@@ -233,7 +233,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 1.0
 
 -- Fold the newest drag intent into current gesture state (no press-anchor bookkeeping needed).
 SET drag = (
-    FROM new_events(drags)
+    FROM stream_new(drags)
     |> AGGREGATE
         any_value(STRUCT(action, from_x, from_y, to_x, to_y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,
@@ -921,5 +921,5 @@ FROM (
     words,
     width => 1440,
     height => 810,
-    controls => [checkbox(&show_cut_guide, label => 'Cut guide')],
+    controls => [checkbox(show_cut_guide, &show_cut_guide, label => 'Cut guide')],
    ) AS chart

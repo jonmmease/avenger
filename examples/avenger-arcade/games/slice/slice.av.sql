@@ -200,7 +200,7 @@ CREATE TABLE shapes (unit_circle GEOMETRY, bomb_core GEOMETRY) AS (
 
 -- Lift raw pointer events into swipe intents carrying `MATCH_NUMBER() AS stroke` and the
 -- latest valid coordinates (`LAST(x/y)` preserves position across `cancel`/`cursor_left`).
-CREATE EVENT STREAM drags AS (
+CREATE STREAM drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
@@ -229,7 +229,7 @@ SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.0
 
 -- Fold the newest swipe intent into current pointer state (stroke ID comes from MATCH_NUMBER()).
 SET pointer = (
-    FROM new_events(drags)
+    FROM stream_new(drags)
     |> AGGREGATE
         any_value(STRUCT(action, stroke, x, y) HAVING MAX seq) AS newest,
         countif(action = 'release') > 0 AS released,
@@ -262,7 +262,7 @@ OPTIONS (every = 'frame') AS (
         AND timestamp_diff(now, old.seen, MILLISECOND) < blade_life * 1000
     |> SELECT old.stroke, old.seq, old.x, old.y, old.seen
     |> UNION ALL (
-        FROM new_events(drags)
+        FROM stream_new(drags)
         |> WHERE NOT restart
             AND avenger.previous.game.phase = 'playing'
             AND action IN ('press', 'move')
