@@ -13,10 +13,11 @@ CREATE COMPONENT settings(
   OUT on_count STREAM (value INT64)
 )
 BEGIN
+  CREATE STREAM deltas (value INT64);
+
   INSERT INTO on_count
-  FROM STREAM_NEW(avenger.events)
-  |> WHERE type = 'activate' AND mark_id IN ('add', 'subtract')
-  |> AGGREGATE COUNTIF(mark_id = 'add') - COUNTIF(mark_id = 'subtract') AS delta
+  FROM STREAM_NEW(deltas)
+  |> AGGREGATE SUM(value) AS delta
   |> WHERE delta != 0
   |> SELECT avenger.previous.count + delta AS value;
 
@@ -26,8 +27,8 @@ BEGIN
        layout(
          checkbox(visible, &on_visible, label => 'Show labels'),
          text_input(caption, &on_caption, title => 'Label prefix'),
-         button(text_box('Add one per day'), id => 'add'),
-         button(text_box('Subtract one per day'), id => 'subtract'),
+         button('Add one per day', &deltas, value => 1, id => 'add'),
+         button('Subtract one per day', &deltas, value => -1, id => 'subtract'),
          flex_direction => 'column', gap => 8, padding => 12
        ),
        id => 'menu'

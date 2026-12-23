@@ -337,3 +337,23 @@ FROM penguins
         reanalyzed.diagnostics
     );
 }
+
+#[test]
+fn standard_controls_call_internal_widgets() {
+    let script = "DECLARE tint STRING DEFAULT '#356ad4' WITH STREAM;
+DECLARE name STRING DEFAULT 'Adelie' WITH STREAM;
+IMPORT MODULE avenger.controls.*;
+FROM penguins
+|> AGGREGATE layout(
+    color_picker(tint, &tint, clear_label => 'Clear'),
+    dropdown(name, &name, species),
+    text_input(name, &name),
+) AS chart";
+
+    let analysis = pass::analysis(script);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected standard controls using widgets.* to analyze cleanly: {:?}",
+        analysis.diagnostics
+    );
+}

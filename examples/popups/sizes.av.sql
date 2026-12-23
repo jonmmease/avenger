@@ -1,20 +1,22 @@
-DECLARE size STRING DEFAULT 'm';
-CREATE STREAM selected AS (
-  FROM avenger.events
-  |> WHERE type = 'activate' AND mark_id = 'sizes'
-  |> SELECT keys.sizes.token AS token
-);
-SET size = STREAM_REDUCE(selected, avenger.previous.size, (_, e) -> e.token);
+IMPORT MODULE avenger.controls.listbox;
+DECLARE size STRING DEFAULT 'm' WITH STREAM;
 
-FROM one_row
-|> SELECT layout(
-     text_box('Size'),
-     listbox([
-       STRUCT('s' AS token, 'Small' AS label, NULL AS group_label, FALSE AS disabled),
-       STRUCT('m' AS token, 'Medium' AS label, NULL AS group_label, FALSE AS disabled),
-       STRUCT('l' AS token, 'Large' AS label, NULL AS group_label, TRUE AS disabled),
-       STRUCT('xl' AS token, 'Extra large' AS label, NULL AS group_label, FALSE AS disabled)
-     ], selected => size, id => 'sizes'),
+FROM UNNEST([
+  STRUCT('s' AS token, 'Small' AS label, FALSE AS disabled),
+  STRUCT('m' AS token, 'Medium' AS label, FALSE AS disabled),
+  STRUCT('l' AS token, 'Large' AS label, TRUE AS disabled),
+  STRUCT('xl' AS token, 'Extra large' AS label, FALSE AS disabled)
+]) AS r
+|> AGGREGATE layout(
+     listbox(
+       size,
+       &size,
+       col => r.token,
+       label => r.label,
+       option_disabled => r.disabled,
+       title => 'Size',
+       id => 'sizes'
+     ),
      text_box(FORMAT('Selected code: %s', size)),
      flex_direction => 'column', align_items => 'start', gap => 6
    ) AS chart;

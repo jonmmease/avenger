@@ -283,6 +283,8 @@ pub struct Scheduled {
     pub inserts: BTreeMap<(String, usize), KeptStatement<()>>,
     /// Last observed value of each `STREAM_CHANGES` emitter, keyed by target stream name.
     pub changes: BTreeMap<String, ScalarValue>,
+    /// Active popup session tokens by `(panel, mark_id)` of each open popup trigger.
+    pub open_popups: BTreeMap<(Option<Vec<u8>>, Option<String>), String>,
 }
 
 /// Inputs used only to match a statement across a reload. Arrow batches
@@ -320,6 +322,7 @@ impl Scheduled {
         self.rows.extend(later.rows);
         self.inserts.extend(later.inserts);
         self.changes.extend(later.changes);
+        self.open_popups.extend(later.open_popups);
     }
 }
 

@@ -237,6 +237,13 @@ pub(super) fn written_ids(
                     Some(Family::Composition) if is_facet(name) => Some(Part::Facet),
                     _ => None,
                 },
+                // Standard modules (such as `avenger.controls`) call primitive widgets through an
+                // alias (`widgets.listbox`, `widgets.text_field`).
+                Some([_, name])
+                    if matches!(name.to_ascii_lowercase().as_str(), "listbox" | "text_field") =>
+                {
+                    Some(Part::Mark)
+                }
                 _ => None,
             };
             let id = named(call.arg_list().as_ref(), "id");

@@ -1665,7 +1665,7 @@ impl Document {
         };
         let mut seen = Vec::new();
         for module in avenger_sql::library::standard::MODULES {
-            if module.path == avenger_sql::library::standard::PRELUDE {
+            if module.path == avenger_sql::library::standard::PRELUDE || module.internal {
                 continue;
             }
             if module.path.len() <= prefix.len() {

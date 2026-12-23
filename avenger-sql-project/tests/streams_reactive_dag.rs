@@ -183,6 +183,7 @@ async fn section_10_2_shared_action_stream_out_params_and_bake_roundtrip() {
     // Section 10.2: multiple components writing to one shared multi-column stream
     // with contravariant subset-of-columns matching and chronological provenance ordering!
     let sql = r#"
+        IMPORT MODULE avenger.controls.button;
         DECLARE count INT64 DEFAULT 0;
         CREATE STREAM actions (delta INT64, reset BOOL);
 
@@ -191,26 +192,26 @@ async fn section_10_2_shared_action_stream_out_params_and_bake_roundtrip() {
           OUT clicks STREAM (delta INT64)
         )
         BEGIN
+          CREATE STREAM presses (value BOOL);
           INSERT INTO clicks
-          FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'activate' AND mark_id = 'btn'
+          FROM STREAM_NEW(presses)
           |> SELECT 1 AS delta;
 
           FROM one_row
-          |> SELECT button(text_box(FORMAT('Clicks: %d', count)), id => 'btn') AS chart;
+          |> SELECT button(FORMAT('Clicks: %d', count), &presses, id => 'btn') AS chart;
         END;
 
         CREATE COMPONENT reset_button(
           OUT resets STREAM (reset BOOL)
         )
         BEGIN
+          CREATE STREAM presses (value BOOL);
           INSERT INTO resets
-          FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'activate' AND mark_id = 'btn'
+          FROM STREAM_NEW(presses)
           |> SELECT TRUE AS reset;
 
           FROM one_row
-          |> SELECT button(text_box('Reset'), id => 'btn') AS chart;
+          |> SELECT button('Reset', &presses, id => 'btn') AS chart;
         END;
 
         SET count = STREAM_REDUCE(
@@ -246,13 +247,14 @@ async fn section_10_2_shared_action_stream_out_params_and_bake_roundtrip() {
         let c0 = ScalarValue::try_from_array(r0[0][0].column(1), 0).unwrap();
         assert_eq!(c0, ScalarValue::Int64(Some(0)));
 
+        // Frame 1: inc.btn.btn (+1), inc.btn.btn (+1), reset.btn.btn (=0), inc.btn.btn (+1) -> total MUST be 1!
         let r1 = step(
             graph,
             &[
-                activate_event("inc.btn"),
-                activate_event("inc.btn"),
-                activate_event("reset.btn"),
-                activate_event("inc.btn"),
+                activate_event("inc.btn.btn"),
+                activate_event("inc.btn.btn"),
+                activate_event("reset.btn.btn"),
+                activate_event("inc.btn.btn"),
             ],
             1,
         )
@@ -819,6 +821,7 @@ async fn standard_controls_and_tools_compile_plan_and_bake() {
 
     // Also verify Section 10.3 title_editor pattern with text_input OUT on_input + OUT on_submit!
     let title_sql = r#"
+        IMPORT MODULE avenger.controls.button;
         IMPORT MODULE avenger.controls.text_input;
         DECLARE caption STRING DEFAULT 'Orders' WITH STREAM;
 
@@ -835,14 +838,16 @@ async fn standard_controls_and_tools_compile_plan_and_bake() {
 
           CREATE STREAM field_edits (value STRING);
           CREATE STREAM field_submits (value STRING);
+          CREATE STREAM button_actions (value STRING);
 
           CREATE STREAM actions AS (
             FROM STREAM_MERGE(
               (FROM field_edits |> SELECT 'input' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
               (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+              (FROM button_actions |> SELECT value AS cmd, CAST(NULL AS STRING) AS text, CAST(NULL AS STRING) AS ticket),
               (FROM avenger.events
-               |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close', 'activate')
-               |> SELECT IF(type = 'activate', mark_id, type) AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+               |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close')
+               |> SELECT type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
             )
           );
 
@@ -913,10 +918,10 @@ async fn standard_controls_and_tools_compile_plan_and_bake() {
                  ),
                  text_box(IF(TRIM(draft) = '', 'Enter a title or choose Clear.', 'Press Enter to apply.')),
                  layout(
-                   button(text_box('Apply'), id => 'apply'),
-                   button(text_box('Reset'), id => 'reset'),
-                   button(text_box('Clear'), id => 'clear'),
-                   button(text_box('Cancel'), id => 'cancel'),
+                   button('Apply', &button_actions, value => 'apply', id => 'apply'),
+                   button('Reset', &button_actions, value => 'reset', id => 'reset'),
+                   button('Clear', &button_actions, value => 'clear', id => 'clear'),
+                   button('Cancel', &button_actions, value => 'cancel', id => 'cancel'),
                    gap => 6
                  ),
                  flex_direction => 'column', gap => 8, padding => 12
@@ -1114,5 +1119,106 @@ async fn insert_provenance_interleaves_across_all_sql_operators() {
         )
         .await,
         "cnt=0,B"
+    );
+}
+
+#[tokio::test]
+async fn previous_tick_controls_and_input_pruning_avoid_false_reactive_cycles() {
+    // 1. Timer pattern: slider in same AGGREGATE as dead EXTEND model.elapsed AS elapsed.
+    let timer_sql = r#"
+        IMPORT MODULE avenger.controls.slider;
+        CREATE STREAM duration_changes (value FLOAT64);
+        DECLARE model STRUCT<duration FLOAT64, elapsed FLOAT64> DEFAULT STRUCT(5.0, 0.0);
+        SET model = STREAM_REDUCE(
+          duration_changes,
+          avenger.previous.model,
+          (m, e) -> REPLACE_FIELDS(m, e.value AS duration)
+        );
+        FROM one_row
+        |> EXTEND model.elapsed AS elapsed
+        |> AGGREGATE layout(
+             text_box(FORMAT('%.1f', ANY_VALUE(elapsed))),
+             slider(model.duration, &duration_changes, domain => [1.0, 30.0])
+           ) AS chart;
+    "#;
+    let (_dir, g1) = run_graph(timer_sql).await;
+    let _ = step(&g1, &[], 0).await;
+
+    // 2. Filtered domain: slider's domain depends on the value it controls.
+    let filtered_sql = r#"
+        IMPORT MODULE avenger.controls.slider;
+        CREATE STREAM threshold_changes (value FLOAT64);
+        DECLARE model STRUCT<threshold FLOAT64> DEFAULT STRUCT(2.0);
+        SET model = STREAM_REDUCE(
+          threshold_changes,
+          avenger.previous.model,
+          (m, e) -> STRUCT(e.value AS threshold)
+        );
+        FROM UNNEST([1.0, 2.0, 3.0, 4.0, 5.0]) AS a
+        |> WHERE a > model.threshold
+        |> AGGREGATE slider(model.threshold, &threshold_changes, col => a) AS chart;
+    "#;
+    let (_dir, g2) = run_graph(filtered_sql).await;
+    let _ = step(&g2, &[], 0).await;
+
+    // 3. Disabled derived from model that on_change updates.
+    let disabled_sql = r#"
+        IMPORT MODULE avenger.controls.dropdown;
+        CREATE STREAM changes (value STRING);
+        DECLARE model STRUCT<kind STRING, locked BOOL> DEFAULT STRUCT('a', FALSE);
+        SET model = STREAM_REDUCE(
+          changes,
+          avenger.previous.model,
+          (m, e) -> REPLACE_FIELDS(m, e.value AS kind)
+        );
+        FROM one_row
+        |> AGGREGATE dropdown(
+             model.kind,
+             &changes,
+             domain => ['a', 'b'],
+             disabled => model.locked
+           ) AS chart;
+    "#;
+    let (_dir, g3) = run_graph(disabled_sql).await;
+    let _ = step(&g3, &[], 0).await;
+
+    // 4. User component reading current-tick bounds compiles when caller has dead sibling column.
+    let user_comp_sql = r#"
+        CREATE COMPONENT custom_slider(
+          val FLOAT64 NOT AGGREGATE,
+          OUT on_change STREAM (value FLOAT64),
+          lo FLOAT64 DEFAULT NULL,
+        )
+        BEGIN
+          DECLARE bounds FLOAT64;
+          SET bounds = (FROM GROUP ROWS |> AGGREGATE MIN(lo));
+          INSERT INTO on_change
+          FROM STREAM_NEW(avenger.events)
+          |> WHERE type = 'click'
+          |> SELECT bounds AS value;
+          FROM one_row |> SELECT text_box(FORMAT('%.1f', val)) AS chart;
+        END;
+        CREATE STREAM updates (value FLOAT64);
+        DECLARE model STRUCT<duration FLOAT64, elapsed FLOAT64> DEFAULT STRUCT(5.0, 0.0);
+        SET model = STREAM_REDUCE(
+          updates,
+          avenger.previous.model,
+          (m, e) -> REPLACE_FIELDS(m, e.value AS duration)
+        );
+        FROM one_row
+        |> EXTEND model.elapsed AS elapsed, 1.0 AS lo
+        |> AGGREGATE layout(
+             text_box(FORMAT('%.1f', ANY_VALUE(elapsed))),
+             custom_slider(model.duration, &updates, lo => lo)
+           ) AS chart;
+    "#;
+    let (_dir, g4) = run_graph(user_comp_sql).await;
+    let _ = step(&g4, &[], 0).await;
+
+    // 5. Genuine self-referencing cycle still reports a cycle.
+    let cycle_errors = analyze_diagnostics("DECLARE x INT64 DEFAULT 0; SET x = x + 1;");
+    assert!(
+        cycle_errors.iter().any(|e| e.to_lowercase().contains("cycle")),
+        "expected reactive cycle error, got: {cycle_errors:?}"
     );
 }

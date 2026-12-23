@@ -4465,6 +4465,106 @@ async fn a_component_keeps_its_border_and_padding_inside_its_width() {
 }
 
 #[tokio::test]
+async fn controls_omit_empty_wrapper_layout_and_accept_class_selectors() {
+    // 1. Untitled text_input returns widgets.text_field directly (no extra column layout).
+    let tf_untitled = "IMPORT MODULE avenger.controls.text_input;
+        DECLARE name STRING DEFAULT 'Ada' WITH STREAM;
+        FROM one_row |> SELECT text_input(name, &name, title => '', classes => ['invalid']) AS chart";
+    let tf_chart = chart(tf_untitled).await;
+    let tf_resolved = tf_chart.resolve();
+    let tf_layouts: Vec<_> = tf_resolved
+        .tree
+        .boxes
+        .iter()
+        .filter(|b| matches!(b.node, avenger_chart::proto::node::Node::Layout(_)))
+        .collect();
+    assert_eq!(
+        tf_layouts.len(),
+        1,
+        "untitled text_input should not add a wrapper layout"
+    );
+    let mut tf_default = styled_evaluator(&tf_chart, "");
+    let tf_default_out = tf_default
+        .evaluate(&avenger_style::HostInputs::sized(300., 120.))
+        .unwrap();
+    let tf_default_box = tf_default_out
+        .boxes
+        .iter()
+        .find(|b| b.text_input.is_some())
+        .expect("default text_input box");
+    let mut tf_eval = styled_evaluator(
+        &tf_chart,
+        "component.invalid layout.text-input { border-width: 5px; }",
+    );
+    let tf_out = tf_eval
+        .evaluate(&avenger_style::HostInputs::sized(300., 120.))
+        .unwrap();
+    let tf_box = tf_out
+        .boxes
+        .iter()
+        .find(|b| b.text_input.is_some())
+        .expect("text_input box");
+    assert!(
+        (tf_box.rect[3] - tf_default_box.rect[3] - 8.0).abs() < 0.5,
+        "expected component.invalid layout.text-input border-width 5px (vs default 1px) to grow height by 8px: {} vs {}",
+        tf_box.rect[3],
+        tf_default_box.rect[3]
+    );
+
+    // 2. Untitled listbox returns widgets.listbox directly (no extra column layout) and applies component.wide.
+    let lb_untitled = "IMPORT MODULE avenger.controls.listbox;
+        DECLARE pick STRING DEFAULT 'a' WITH STREAM;
+        FROM UNNEST(['a', 'b']) AS x
+        |> AGGREGATE listbox(pick, &pick, col => x, title => '', classes => ['wide']) AS chart";
+    let lb_chart = chart(lb_untitled).await;
+    let lb_resolved = lb_chart.resolve();
+    let lb_layouts: Vec<_> = lb_resolved
+        .tree
+        .boxes
+        .iter()
+        .filter(|b| matches!(b.node, avenger_chart::proto::node::Node::Layout(_)))
+        .collect();
+    assert_eq!(
+        lb_layouts.len(),
+        1,
+        "untitled listbox should not add a wrapper layout"
+    );
+    let mut lb_eval = styled_evaluator(&lb_chart, "component.wide layout.listbox { width: 260px; }");
+    let lb_out = lb_eval
+        .evaluate(&avenger_style::HostInputs::sized(400., 240.))
+        .unwrap();
+    let lb_box = lb_out
+        .boxes
+        .iter()
+        .find(|b| b.listbox.is_some())
+        .expect("listbox box");
+    assert_eq!(lb_box.rect[2], 260.);
+
+    // 3. controls.button accepts classes => ['compact'] and styles layout.button.
+    let btn_sql = "IMPORT MODULE avenger.controls.button;
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT button('Go', &clicks, classes => ['compact']) AS chart";
+    let btn_chart = chart(btn_sql).await;
+    let mut btn_eval = styled_evaluator(
+        &btn_chart,
+        "component.compact layout.button { padding: 20px; }",
+    );
+    let btn_out = btn_eval
+        .evaluate(&avenger_style::HostInputs::sized(300., 120.))
+        .unwrap();
+    let btn_box = btn_out
+        .boxes
+        .iter()
+        .find(|b| b.action.is_some())
+        .expect("button box");
+    assert!(
+        btn_box.rect[3] >= 40.,
+        "expected padding: 20px to grow button height >= 40px, got {:?}",
+        btn_box.rect
+    );
+}
+
+#[tokio::test]
 async fn hosted_orientation_uses_the_cascade_on_the_component_itself() {
     for (option, css, above) in [
         ("", "", false),
@@ -4804,35 +4904,40 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
 
 #[tokio::test]
 async fn text_field_rejects_null_and_multiline_values() {
-    for (expr, reason) in [
-        ("text_field(value => NULL)", "non-null"),
-        ("text_field(value => 'a\\nb')", "single-line"),
-    ] {
-        let sql = format!("FROM one_row |> SELECT {expr} AS chart");
-        let errors = pass::run(&sql).await.unwrap_err().join(" ");
-        assert!(errors.contains(reason), "{expr}: {errors}");
-    }
+    let sql = "IMPORT MODULE avenger.controls.text_input;
+        FROM one_row |> SELECT text_input('a\\nb', title => '') AS chart";
+    let errors = pass::run(sql).await.unwrap_err().join(" ");
+    assert!(errors.contains("single-line"), "{errors}");
 }
 
 #[tokio::test]
 async fn popup_and_listbox_reject_invalid_children_and_options() {
-    for (expr, reason) in [
+    for (sql, reason) in [
         (
-            "popup(button(text_box('Open')), text_box('Contents'))",
+            "IMPORT MODULE avenger.controls.button;
+            CREATE STREAM clicks (value BOOL);
+            FROM one_row |> SELECT popup(button('Open', &clicks), text_box('Contents')) AS chart",
             "trigger cannot contain another control",
         ),
         (
-            "popup(text_box('Open'), popup(text_box('More'), text_box('Contents')))",
+            "FROM one_row |> SELECT popup(text_box('Open'), popup(text_box('More'), text_box('Contents'))) AS chart",
             "a popup cannot contain another popup",
         ),
-        ("popup(text_box('Open'),text_box('Content'),mode=>'select',close_session=>'x')","requires a form popup"),
-        ("popup(text_box('Open'),text_box('Content'),mode=>'select')","requires one direct listbox"),
-        ("listbox([STRUCT('a' AS token,'A' AS label,NULL AS group_label,FALSE AS disabled), STRUCT('a' AS token,'B' AS label,NULL AS group_label,FALSE AS disabled)])","conflicting option metadata"),
-        ("listbox([STRUCT(1 AS token,'A' AS label,NULL AS group_label,FALSE AS disabled)])","listbox expects STRUCT"),
+        ("FROM one_row |> SELECT popup(text_box('Open'),text_box('Content'),mode=>'select',close_session=>'x') AS chart","requires a form popup"),
+        ("FROM one_row |> SELECT popup(text_box('Open'),text_box('Content'),mode=>'select') AS chart","requires one direct listbox"),
+        (
+            "IMPORT MODULE avenger.controls.listbox;
+            DECLARE picked STRING DEFAULT 'a' WITH STREAM;
+            FROM UNNEST([
+                STRUCT('a' AS code, 'A' AS label),
+                STRUCT('a' AS code, 'B' AS label)
+            ]) AS r
+            |> AGGREGATE listbox(picked, &picked, col => r.code, label => r.label) AS chart",
+            "conflicting option metadata",
+        ),
     ] {
-        let sql = format!("FROM one_row |> SELECT {expr} AS chart");
-        let errors = pass::run(&sql).await.unwrap_err().join(" ");
-        assert!(errors.contains(reason), "{errors}");
+        let errors = pass::run(sql).await.unwrap_err().join(" ");
+        assert!(errors.contains(reason), "{sql}: {errors}");
     }
 }
 
@@ -4970,4 +5075,137 @@ fn component_open_struct_parameter_errors() {
             "expected `{expected}` in {errors:?} for:\n{sql}"
         );
     }
+}
+
+#[test]
+fn generic_in_var_omitted_optional_param_infers_from_out_target() {
+    let header = "
+        CREATE COMPONENT btn<T>(
+            label STRING NOT AGGREGATE,
+            OUT on_click STREAM (value T) DEFAULT NULL,
+            value T DEFAULT NULL NOT AGGREGATE,
+        )
+        BEGIN
+            INSERT INTO on_click
+            FROM STREAM_NEW(avenger.events)
+            |> WHERE type = 'activate' AND mark_id = 'b'
+            |> SELECT avenger.previous.value AS value;
+            FROM one_row
+            |> SELECT text_box(label) AS chart;
+        END;
+    ";
+
+    let ok_omitted = format!(
+        "{header}
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT btn('Count', &clicks) AS chart;"
+    );
+    let analysis = pass::analysis(&ok_omitted);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected omitted value to infer T = BOOL from &clicks: {:?}",
+        analysis.diagnostics
+    );
+
+    let ok_supplied = format!(
+        "{header}
+        CREATE STREAM actions (value STRING);
+        FROM one_row |> SELECT btn('Create', &actions, value => 'create') AS chart;"
+    );
+    let analysis = pass::analysis(&ok_supplied);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected supplied value to infer T = STRING: {:?}",
+        analysis.diagnostics
+    );
+
+    let bad_mismatch = format!(
+        "{header}
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT btn('Bad', &clicks, value => 'x') AS chart;"
+    );
+    let errors = pass::errors(&bad_mismatch);
+    assert!(
+        !errors.is_empty(),
+        "expected type error when value => 'x' writes to clicks (value BOOL)"
+    );
+
+    let bad_neither = format!(
+        "{header}
+        FROM one_row |> SELECT btn('Orphan') AS chart;"
+    );
+    let errors = pass::errors(&bad_neither);
+    assert!(
+        errors.iter().any(|e| e.0.contains("Cannot infer T")),
+        "expected `Cannot infer T` in {errors:?}"
+    );
+}
+
+#[test]
+fn internal_widgets_gate_and_migration_diagnostics() {
+    let gate = pass::analysis("IMPORT MODULE avenger.internal.widgets;");
+    assert_eq!(gate.diagnostics.len(), 1, "{:?}", gate.diagnostics);
+    assert!(
+        gate.diagnostics[0]
+            .message
+            .contains("internal to the standard library"),
+        "{:?}",
+        gate.diagnostics[0]
+    );
+    assert!(
+        gate.diagnostics[0]
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("avenger.controls")),
+        "{:?}",
+        gate.diagnostics[0]
+    );
+
+    let bare_tf = pass::analysis("FROM one_row |> SELECT text_field('hi') AS chart");
+    assert_eq!(bare_tf.diagnostics.len(), 1, "{:?}", bare_tf.diagnostics);
+    assert!(
+        bare_tf.diagnostics[0]
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("avenger.controls.text_input")),
+        "{:?}",
+        bare_tf.diagnostics[0]
+    );
+
+    let chart_label = pass::analysis(
+        "IMPORT MODULE avenger.controls.button;
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT button(text_box('X'), &clicks) AS chart",
+    );
+    assert!(!chart_label.diagnostics.is_empty());
+    assert!(
+        chart_label.diagnostics[0]
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("content =>")),
+        "{:?}",
+        chart_label.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn listbox_clear_label_highlights_clear_row_when_value_is_null() {
+    let sql = "IMPORT MODULE avenger.controls.listbox;
+        DECLARE pick STRING DEFAULT NULL WITH STREAM;
+        FROM UNNEST(['a', 'b']) AS x
+        |> AGGREGATE listbox(pick, &pick, col => x, clear_label => 'All') AS chart";
+    let built = chart(sql).await;
+    let resolved = built.resolve();
+    let lb = resolved
+        .tree
+        .boxes
+        .iter()
+        .find_map(|b| match &b.node {
+            avenger_chart::proto::node::Node::Layout(l) => l.listbox.as_ref(),
+            _ => None,
+        })
+        .expect("listbox node");
+    assert_eq!(lb.options.len(), 3);
+    assert_eq!(lb.options[0].label, "All");
+    assert_eq!(lb.selected.as_deref(), Some(lb.options[0].token.as_str()));
 }

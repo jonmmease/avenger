@@ -2342,8 +2342,9 @@ impl super::Pass<'_> {
         let in_patterns: Vec<Ty> = component
             .params
             .iter()
-            .filter(|p| p.mode == Mode::In && !p.row)
-            .flat_map(|p| {
+            .zip(args.iter())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.row && arg.is_some())
+            .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
                         .iter()
@@ -3360,6 +3361,33 @@ impl super::Pass<'_> {
                             planned
                         }
                     } else {
+                        if let Some(ty) = &param.ty {
+                            if super::expr::is_chart_expr(&planned, scope.schema) {
+                                let expected = crate::library::Ty::of_field(ty)
+                                    .map_or_else(|| ty.data_type().to_string(), |t| t.to_string());
+                                let diag = self.report(
+                                    at,
+                                    format!(
+                                        "The parameter `{}` of {} {} expects {expected}, not a chart",
+                                        param.name,
+                                        component.noun(),
+                                        component.name,
+                                    ),
+                                );
+                                if let Some(alt) = component.params.iter().find(|p| {
+                                    p.mode == Mode::In
+                                        && !p.row
+                                        && p.stream.is_none()
+                                        && p.ty.is_none()
+                                        && p.pattern.is_none()
+                                        && p.open_bound.is_none()
+                                }) {
+                                    diag.help(format!("pass the chart as `{} => ...`", alt.name));
+                                }
+                                ok = false;
+                                continue;
+                            }
+                        }
                         match &param.ty {
                             Some(ty)
                                 if matches!(ty.data_type(), DataType::List(_))

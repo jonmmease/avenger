@@ -27,6 +27,8 @@ pub struct StandardModule {
     pub path: &'static [&'static str],
     /// The family of its public functions in the reference, for a module that has functions.
     pub family: Option<Family>,
+    /// Whether only standard-library modules can import this module.
+    pub internal: bool,
     /// The text of the module.
     pub text: &'static str,
 }
@@ -54,27 +56,38 @@ pub const MODULES: &[StandardModule] = &[
     StandardModule {
         path: PRELUDE,
         family: None,
+        internal: false,
         text: include_str!("avenger/prelude.av.sql"),
     },
     StandardModule {
         path: &["avenger", "stack"],
         family: Some(Family::Transform),
+        internal: false,
         text: include_str!("avenger/stack.av.sql"),
     },
     StandardModule {
         path: &["avenger", "distribution"],
         family: Some(Family::Mark),
+        internal: false,
         text: include_str!("avenger/distribution.av.sql"),
     },
     StandardModule {
         path: &["avenger", "tools"],
         family: Some(Family::Tool),
+        internal: false,
         text: include_str!("avenger/tools.av.sql"),
     },
     StandardModule {
         path: &["avenger", "controls"],
         family: Some(Family::Component),
+        internal: false,
         text: include_str!("avenger/controls.av.sql"),
+    },
+    StandardModule {
+        path: &["avenger", "internal", "widgets"],
+        family: None,
+        internal: true,
+        text: include_str!("avenger/internal/widgets.av.sql"),
     },
 ];
 
@@ -120,6 +133,21 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         key: "#avenger.tools",
         name: "select",
     },
+    StandardBuiltin {
+        module: &["avenger", "internal", "widgets"],
+        key: "#avenger.internal.widgets",
+        name: "button",
+    },
+    StandardBuiltin {
+        module: &["avenger", "internal", "widgets"],
+        key: "#avenger.internal.widgets",
+        name: "listbox",
+    },
+    StandardBuiltin {
+        module: &["avenger", "internal", "widgets"],
+        key: "#avenger.internal.widgets",
+        name: "text_field",
+    },
 ];
 
 /// The standard module that exports the Rust-implemented built-in `name`, if any.
@@ -155,6 +183,11 @@ pub fn is_standard(names: &[String]) -> bool {
     names
         .first()
         .is_some_and(|first| first.eq_ignore_ascii_case("avenger"))
+}
+
+/// Whether the path `names` is an internal standard module that only standard modules may import.
+pub fn is_internal(names: &[String]) -> bool {
+    module(names).is_some_and(|m| m.internal)
 }
 
 /// The standard module at the path `names`.
@@ -240,7 +273,10 @@ pub(super) fn module_references(
     let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
     let bound = module_exports(&prelude, &text);
     let mut references = Vec::new();
-    for module in MODULES.iter().filter(|module| module.path != PRELUDE) {
+    for module in MODULES
+        .iter()
+        .filter(|module| module.path != PRELUDE && !module.internal)
+    {
         let names = module.names();
         let Some(root) = avenger_sql_syntax::parse_module(module.text).module() else {
             continue;

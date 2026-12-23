@@ -4,5 +4,7 @@ key Enter
 dblclick 68 82
 type "Keep the original"
 key Escape
+dblclick 68 82
+key Enter
 click 18 50
 show query FROM tasks |> ORDER BY pos
