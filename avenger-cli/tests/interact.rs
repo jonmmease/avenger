@@ -3746,9 +3746,6 @@ show variables",
         .collect::<Vec<_>>();
     assert_eq!(states.len(), 2, "{trace:?}");
     let after = states[1]["picked"].as_array().expect("picked array");
-    // Pressing Space after 'gamma' disappeared must toggle a remaining visible item or stay valid (no 'gamma').
-    assert!(
-        !after.iter().any(|v| v == "gamma"),
-        "removed item should not be toggled: {after:?}"
-    );
+    // After 'gamma' is filtered out, cursor resets to index 0 ('alpha'), so Space toggles 'alpha'.
+    assert_eq!(after, &["alpha"], "{after:?}");
 }

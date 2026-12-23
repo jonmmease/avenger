@@ -38,32 +38,34 @@ fn prune_projections_above_selection(plan: LogicalPlan) -> LogicalPlan {
     let LogicalPlan::Projection(mut outer) = plan else {
         return plan;
     };
-    let Some(LogicalPlan::Projection(mut inner)) =
-        Some(outer.input.as_ref().clone()).filter(|p| matches!(p, LogicalPlan::Projection(_)))
-    else {
+    if outer.expr.iter().any(super::selection::reads_selection) {
+        return LogicalPlan::Projection(outer);
+    }
+    let rebuilt = if let LogicalPlan::Projection(inner) = outer.input.as_ref() {
+        let mut needed = std::collections::HashSet::new();
+        for expr in &outer.expr {
+            needed.extend(expr.column_refs().into_iter().cloned());
+        }
+        let inner_schema = &inner.schema;
+        let kept: Vec<Expr> = inner
+            .expr
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| needed.contains(&inner_schema.columns()[*i]))
+            .map(|(_, e)| e.clone())
+            .collect();
+        if !kept.is_empty() && kept.len() < inner.expr.len() {
+            datafusion::logical_expr::Projection::try_new(kept, inner.input.clone())
+                .ok()
+                .map(LogicalPlan::Projection)
+        } else {
+            None
+        }
+    } else {
         return LogicalPlan::Projection(outer);
     };
-    let mut needed = std::collections::HashSet::new();
-    for expr in &outer.expr {
-        needed.extend(expr.column_refs().into_iter().cloned());
-    }
-    let inner_schema = inner.schema.clone();
-    let kept: Vec<Expr> = inner
-        .expr
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| {
-            let col = inner_schema.columns()[*i].clone();
-            needed.contains(&col)
-        })
-        .map(|(_, e)| e.clone())
-        .collect();
-    if !kept.is_empty() && kept.len() < inner.expr.len() {
-        if let Ok(rebuilt) = datafusion::logical_expr::Projection::try_new(kept, inner.input.clone())
-        {
-            inner = rebuilt;
-            outer.input = std::sync::Arc::new(LogicalPlan::Projection(inner));
-        }
+    if let Some(rebuilt) = rebuilt {
+        outer.input = std::sync::Arc::new(rebuilt);
     }
     let pruned_inner = prune_projections_above_selection(outer.input.as_ref().clone());
     outer.input = std::sync::Arc::new(pruned_inner);

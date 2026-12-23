@@ -5882,8 +5882,8 @@ fn flush_staged(
 type PopupKey = (Option<Vec<u8>>, Option<String>);
 
 /// Drops events carrying a `popup_session` token that is not currently open,
-/// tracking active sessions per `(panel, mark_id)` trigger so a nested select
-/// popup can stay open inside a form popup.
+/// tracking active sessions per `(panel, mark_id)` trigger so separate triggers
+/// (such as a form popup and a select popup transitioning asynchronously) do not collide.
 fn filter_popup_sessions(
     frame: &RecordBatch,
     open_popups: &BTreeMap<PopupKey, String>,
@@ -5966,7 +5966,7 @@ mod popup_session_tests {
     }
 
     #[test]
-    fn nested_select_and_form_popups_stay_active_independently() {
+    fn separate_select_and_form_popups_stay_active_independently() {
         let open = BTreeMap::new();
         let batch = frame(&[
             event(types::POPUP_OPEN, "editor.menu", Some("B")),
@@ -6026,5 +6026,55 @@ mod popup_session_tests {
         let (filtered, next) = filter_popup_sessions(&plain, &open).unwrap().unwrap();
         assert_eq!(filtered.num_rows(), 1);
         assert!(next.is_none());
+    }
+
+    #[test]
+    fn same_trigger_reopen_replaces_unclosed_session_and_distinct_panels_are_isolated() {
+        let open = BTreeMap::new();
+        let reopen = frame(&[
+            event(types::POPUP_OPEN, "menu", Some("A")),
+            event(types::POPUP_OPEN, "menu", Some("B")),
+            event(types::ACTIVATE, "apply.btn", Some("A")),
+            event(types::ACTIVATE, "apply.btn", Some("B")),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&reopen, &open).unwrap().unwrap();
+        let sessions = filtered
+            .column(filtered.schema().index_of("popup_session").unwrap())
+            .as_string::<i32>();
+        let kept: Vec<&str> = (0..filtered.num_rows())
+            .map(|i| sessions.value(i))
+            .collect();
+        assert_eq!(kept, vec!["A", "B", "B"]);
+        let next = next.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next.values().next().map(String::as_str), Some("B"));
+
+        let panel_event = |ty: &str, panel: &[u8], session: &str| Event {
+            ty: ty.into(),
+            mark_id: Some("menu".into()),
+            panel: Some(panel.to_vec()),
+            popup_session: Some(session.into()),
+            ..Default::default()
+        };
+        let panels = frame(&[
+            panel_event(types::POPUP_OPEN, &[1], "P1"),
+            panel_event(types::POPUP_OPEN, &[2], "P2"),
+            panel_event(types::POPUP_CLOSE, &[1], "P1"),
+            panel_event(types::ACTIVATE, &[1], "P1"),
+            panel_event(types::ACTIVATE, &[2], "P2"),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&panels, &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        let sessions = filtered
+            .column(filtered.schema().index_of("popup_session").unwrap())
+            .as_string::<i32>();
+        let kept: Vec<&str> = (0..filtered.num_rows())
+            .map(|i| sessions.value(i))
+            .collect();
+        assert_eq!(kept, vec!["P1", "P2", "P1", "P2"]);
+        let next = next.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next.values().next().map(String::as_str), Some("P2"));
     }
 }

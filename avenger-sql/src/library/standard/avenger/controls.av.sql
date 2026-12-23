@@ -981,19 +981,19 @@ BEGIN
          WHEN e.action IN ('release', 'interrupted') THEN REPLACE_FIELDS(s, FALSE AS held)
          WHEN s.held THEN s
          WHEN e.action IN ('Space', 'play') THEN REPLACE_FIELDS(s,
-           IF(NOT s.active AND NOT loop AND s.pos >= e.hi, e.lo, s.pos) AS pos,
-           s.changed OR (NOT s.active AND NOT loop AND s.pos >= e.hi) AS changed,
+           IF(NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi, e.lo, s.pos) AS pos,
+           s.changed OR (NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi) AS changed,
            NOT s.active AS active)
          WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, e.lo AS pos, TRUE AS changed)
-         WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos, TRUE AS changed, loop AND s.active AS active)
+         WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos, TRUE AS changed, IFNULL(avenger.previous.loop, TRUE) AND s.active AS active)
          WHEN e.action = 'advance' AND NOT s.active THEN s
          ELSE REPLACE_FIELDS(s,
-           GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(loop,
+           GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(IFNULL(avenger.previous.loop, TRUE),
              (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)
              - FLOOR((IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta) / (e.last_index + 1)) * (e.last_index + 1),
              (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)))) AS pos,
            TRUE AS changed,
-           IF(e.action = 'advance' AND NOT loop AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9, FALSE, s.active) AS active)
+           IF(e.action = 'advance' AND NOT IFNULL(avenger.previous.loop, TRUE) AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9, FALSE, s.active) AS active)
        END
      ) AS reduced
   |> EXTEND batch[SAFE_OFFSET(ARRAY_LENGTH(batch) - 1)] AS recent

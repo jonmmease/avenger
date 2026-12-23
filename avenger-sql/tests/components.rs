@@ -4903,7 +4903,7 @@ async fn checkbox_beside_a_facet_has_one_shared_writer() {
 }
 
 #[tokio::test]
-async fn text_field_rejects_null_and_multiline_values() {
+async fn text_input_rejects_multiline_values() {
     let sql = "IMPORT MODULE avenger.controls.text_input;
         FROM one_row |> SELECT text_input('a\\nb', title => '') AS chart";
     let errors = pass::run(sql).await.unwrap_err().join(" ");
@@ -5161,6 +5161,20 @@ fn internal_widgets_gate_and_migration_diagnostics() {
         gate.diagnostics[0]
     );
 
+    for bad in [
+        "IMPORT MODULE avenger.internal.widgets.button;",
+        "IMPORT MODULE avenger.internal.widgets.*;",
+    ] {
+        let diag = pass::analysis(bad);
+        assert!(
+            diag.diagnostics
+                .iter()
+                .any(|d| d.message.contains("internal to the standard library")),
+            "{bad}: {:?}",
+            diag.diagnostics
+        );
+    }
+
     let bare_tf = pass::analysis("FROM one_row |> SELECT text_field('hi') AS chart");
     assert_eq!(bare_tf.diagnostics.len(), 1, "{:?}", bare_tf.diagnostics);
     assert!(
@@ -5185,6 +5199,70 @@ fn internal_widgets_gate_and_migration_diagnostics() {
             .is_some_and(|h| h.contains("content =>")),
         "{:?}",
         chart_label.diagnostics
+    );
+
+    // Without &clicks or value, the chart-in-label diagnostic fires before `Cannot infer T`.
+    let bare_chart_label = pass::analysis(
+        "IMPORT MODULE avenger.controls.button;
+        FROM one_row |> SELECT button(text_box('X'), id => 'x') AS chart",
+    );
+    assert!(
+        bare_chart_label.diagnostics.iter().any(|d| d
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("content =>"))),
+        "{:?}",
+        bare_chart_label.diagnostics
+    );
+
+    // Non-`content` ANY TYPE parameters must not be suggested as chart slots.
+    let custom_any = pass::analysis(
+        "CREATE COMPONENT custom_btn(label STRING NOT AGGREGATE, payload ANY TYPE DEFAULT NULL NOT AGGREGATE)
+        BEGIN
+            FROM one_row |> SELECT text_box(label) AS chart;
+        END;
+        FROM one_row |> SELECT custom_btn(text_box('X')) AS chart",
+    );
+    assert!(
+        custom_any
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("not a chart")),
+        "{:?}",
+        custom_any.diagnostics
+    );
+    assert!(
+        custom_any
+            .diagnostics
+            .iter()
+            .all(|d| !d.help.as_deref().is_some_and(|h| h.contains("payload =>"))),
+        "{:?}",
+        custom_any.diagnostics
+    );
+
+    // Public `controls.listbox` must not be misclassified as a primitive mark ID by `written_ids`.
+    let wrapped_listbox = pass::analysis(
+        "IMPORT MODULE avenger.controls;
+        CREATE COMPONENT panel(pick STRING NOT AGGREGATE, OUT on_pick STREAM (value STRING))
+        BEGIN
+            FROM UNNEST(['a', 'b']) AS x
+            |> AGGREGATE controls.listbox(pick, &on_pick, col => x, id => 'sizes') AS chart;
+        END;
+        DECLARE p STRING DEFAULT 'a' WITH STREAM;
+        FROM one_row |> SELECT layout(panel(p, &p, id => 'left'), text_box('ok')) AS chart",
+    );
+    assert!(
+        wrapped_listbox.diagnostics.is_empty(),
+        "{:?}",
+        wrapped_listbox.diagnostics
+    );
+    assert!(
+        wrapped_listbox
+            .event_marks
+            .iter()
+            .all(|m| !m.id.ends_with(".sizes")),
+        "{:?}",
+        wrapped_listbox.event_marks
     );
 }
 

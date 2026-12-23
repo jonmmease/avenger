@@ -599,7 +599,7 @@ impl Pass<'_> {
 }
 
 /// Whether `expr` reads a selection.
-fn reads_selection(expr: &Expr) -> bool {
+pub(super) fn reads_selection(expr: &Expr) -> bool {
     expr.exists(|expr| Ok(is_read(expr))).unwrap_or(false)
 }
 

@@ -600,14 +600,14 @@ FROM UNNEST([
 |> AGGREGATE dropdown(size, &size, col => r.code, label => r.label, title => 'Size') AS chart;
 ```
 
-With `mode => 'select'`, supply a single `listbox` as the second argument.
-The trigger keeps focus. An arrow or a typed prefix opens the list. Moving the
-cursor previews a choice and activating it closes the list. The trigger emits
-`popup_open` and `popup_close`. The list emits `activate` with the same
-`popup_session`. Set `name` for the accessible field name and `value_label`
-for the description when no option matches. Without `mode` the popup is a
-form, even with just one list. The list then takes focus and stays open after
-activation.
+`popup(..., mode => 'select')` is reserved for standard-library select popups
+such as `avenger.controls.dropdown`, which wrap the internal `listbox`
+primitive as the second argument. Outside the standard library, use
+`avenger.controls.dropdown` for select popups and `avenger.controls.listbox`
+for inline lists. In select mode the trigger keeps focus, an arrow or typed
+prefix opens the list, moving the cursor previews a choice, and activating it
+closes the list. Without `mode` a popup is a form, even with just one list;
+the list then takes focus and stays open after activation.
 
 ### Flex and Grid layout
 

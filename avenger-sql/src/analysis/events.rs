@@ -215,6 +215,7 @@ pub(super) fn written_ids(
     statements: &[ast::Stmt],
     library: &Library,
     active: &super::pipe_if::Active,
+    allow_internal_widgets: bool,
 ) -> Vec<(String, usize, Part)> {
     let mut found = Vec::new();
     for (index, statement) in statements.iter().enumerate() {
@@ -229,7 +230,7 @@ pub(super) fn written_ids(
                     Some(Family::Composition)
                         if matches!(
                             name.to_ascii_lowercase().as_str(),
-                            "layout" | "layout_agg" | "listbox" | "text_field"
+                            "layout" | "layout_agg"
                         ) =>
                     {
                         Some(Part::Mark)
@@ -240,7 +241,8 @@ pub(super) fn written_ids(
                 // Standard modules (such as `avenger.controls`) call primitive widgets through an
                 // alias (`widgets.listbox`, `widgets.text_field`).
                 Some([_, name])
-                    if matches!(name.to_ascii_lowercase().as_str(), "listbox" | "text_field") =>
+                    if allow_internal_widgets
+                        && matches!(name.to_ascii_lowercase().as_str(), "listbox" | "text_field") =>
                 {
                     Some(Part::Mark)
                 }
