@@ -2,11 +2,11 @@
 //! as placeholders, which each run binds.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
 };
 
-use avenger_chart_datafusion::functions::simple_filter;
+use avenger_chart_datafusion::functions::{early_aggregate_exprs, simple_filter};
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::bind_selections;
 use datafusion::{
@@ -56,11 +56,14 @@ fn clock_placeholder(name: &str) -> Option<&'static str> {
 /// How a run binds the parameters of a node, which the graph decides when it compiles the node.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Binding {
-    /// The parameters that a run binds before the optimizer: those in a call of an aggregate
-    /// or of a window function that rewrites its call in the optimizer, where it can need its
-    /// arguments as literals, and those in an argument that a Wasm or a JavaScript function
-    /// takes as a constant, which the planner reads.
+    /// Whole parameters whose full value a run binds before the optimizer.
     early: BTreeSet<String>,
+    /// Whole parameters (not in `early`) whose `IS [NOT] NULL` result a run binds before the
+    /// optimizer.
+    early_null: BTreeSet<String>,
+    /// Specific struct field paths of parameters (not in `early`) that a run binds before the
+    /// optimizer (either full value or only `IS [NOT] NULL`).
+    early_fields: BTreeMap<String, BTreeMap<Vec<String>, crate::reads::ReadMode>>,
     /// Whether the node prepares its plan. A node that calls a stable function other than a
     /// session-clock function does not, because the optimizer folds the call to its value for one
     /// run.
@@ -71,6 +74,9 @@ impl Binding {
     /// The binding of the parameters `params` of the node whose plan is `plan`.
     pub fn of(plan: &LogicalPlan, params: &[String]) -> Result<Self> {
         let mut early = BTreeSet::new();
+        let mut early_null = BTreeSet::new();
+        let mut early_fields: BTreeMap<String, BTreeMap<Vec<String>, crate::reads::ReadMode>> =
+            BTreeMap::new();
         let mut prepares = true;
         plan.apply_with_subqueries(|op| {
             let schema = std::cell::LazyCell::new(|| {
@@ -78,8 +84,23 @@ impl Binding {
             });
             op.apply_expressions(|expr| {
                 expr.apply(|expr| {
-                    if rewrites(expr) {
-                        placeholders(expr, &mut early);
+                    if let Expr::AggregateFunction(call) = expr {
+                        if call.func.simplify().is_some() {
+                            if let Some(sub_exprs) = early_aggregate_exprs(call, &schema) {
+                                for sub in sub_exprs {
+                                    collect_early(
+                                        sub,
+                                        &mut early,
+                                        &mut early_null,
+                                        &mut early_fields,
+                                    );
+                                }
+                            } else {
+                                collect_early(expr, &mut early, &mut early_null, &mut early_fields);
+                            }
+                        }
+                    } else if rewrites(expr) {
+                        collect_early(expr, &mut early, &mut early_null, &mut early_fields);
                     } else if let Expr::BinaryExpr(binary) = expr {
                         use datafusion::logical_expr::Operator;
                         if matches!(binary.op, Operator::And | Operator::Or)
@@ -90,7 +111,12 @@ impl Binding {
                             flatten_chain(expr, binary.op, &mut terms);
                             for term in terms {
                                 if term.column_refs().is_empty() {
-                                    placeholders(term, &mut early);
+                                    collect_early(
+                                        term,
+                                        &mut early,
+                                        &mut early_null,
+                                        &mut early_fields,
+                                    );
                                 }
                             }
                         }
@@ -98,7 +124,7 @@ impl Binding {
                     for constant in (avenger_sql_wasm_functions::constant_arguments(expr).iter())
                         .chain(&avenger_sql_js_functions::constant_arguments(expr))
                     {
-                        placeholders(constant, &mut early);
+                        collect_early(constant, &mut early, &mut early_null, &mut early_fields);
                     }
                     if let Expr::ScalarFunction(call) = expr {
                         let stable = call.func.signature().volatility == Volatility::Stable;
@@ -111,8 +137,75 @@ impl Binding {
             })
         })?;
         early.retain(|id| params.contains(id));
-        Ok(Self { early, prepares })
+        early_null.retain(|id| params.contains(id) && !early.contains(id));
+        early_fields.retain(|id, _| params.contains(id) && !early.contains(id));
+        // If an ancestor struct path is value-bound early, drop descendant paths since the
+        // optimizer folds them.
+        for paths in early_fields.values_mut() {
+            let value_prefixes: Vec<Vec<String>> = paths
+                .iter()
+                .filter(|(_, m)| **m == crate::reads::ReadMode::Value)
+                .map(|(p, _)| p.clone())
+                .collect();
+            paths.retain(|p, _| {
+                !value_prefixes
+                    .iter()
+                    .any(|other| other.len() < p.len() && p.starts_with(other.as_slice()))
+            });
+        }
+        Ok(Self {
+            early,
+            early_null,
+            early_fields,
+            prepares,
+        })
     }
+}
+
+/// Collect placeholders from `expr` that require early binding, recording literal struct field
+/// paths and `IS [NOT] NULL` checks unless the whole placeholder value is needed.
+fn collect_early(
+    expr: &Expr,
+    early: &mut BTreeSet<String>,
+    early_null: &mut BTreeSet<String>,
+    early_fields: &mut BTreeMap<String, BTreeMap<Vec<String>, crate::reads::ReadMode>>,
+) {
+    use crate::reads::ReadMode;
+    let _ = expr.apply(|expr| {
+        if let Expr::IsNull(inner) | Expr::IsNotNull(inner) = expr {
+            if let Some((id, path)) = crate::reads::struct_field_access(inner) {
+                if !early.contains(&id) {
+                    early_fields
+                        .entry(id)
+                        .or_default()
+                        .entry(path)
+                        .or_insert(ReadMode::Nullness);
+                }
+                return Ok(TreeNodeRecursion::Jump);
+            }
+            if let Expr::Placeholder(placeholder) = inner.as_ref() {
+                if !early.contains(&placeholder.id) {
+                    early_null.insert(placeholder.id.clone());
+                }
+                return Ok(TreeNodeRecursion::Jump);
+            }
+        }
+        if let Some((id, path)) = crate::reads::struct_field_access(expr) {
+            if !early.contains(&id) {
+                early_fields
+                    .entry(id)
+                    .or_default()
+                    .insert(path, ReadMode::Value);
+            }
+            return Ok(TreeNodeRecursion::Jump);
+        }
+        if let Expr::Placeholder(placeholder) = expr {
+            early.insert(placeholder.id.clone());
+            early_null.remove(&placeholder.id);
+            early_fields.remove(&placeholder.id);
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
 }
 
 /// Flattens a nested chain of `op` (`And` or `Or`) into its operands.
@@ -287,6 +380,9 @@ pub(crate) fn prepared(
     state: &SessionState,
 ) -> Result<Prepared> {
     let mut early = HashMap::new();
+    let mut early_null_values: HashMap<String, bool> = HashMap::new();
+    let mut early_field_values: HashMap<(String, Vec<String>), ScalarAndMetadata> = HashMap::new();
+    let mut early_field_nulls: HashMap<(String, Vec<String>), bool> = HashMap::new();
     let mut late = HashMap::new();
     let mut key = Key {
         columns: columns.iter().copied().collect(),
@@ -299,6 +395,49 @@ pub(crate) fn prepared(
         if node.binding.early.contains(id) {
             key.early.push(value.value.clone());
             early.insert(id.clone(), value);
+        } else if node.binding.early_null.contains(id) || node.binding.early_fields.contains_key(id)
+        {
+            let mut ok = true;
+            let mut pending_vals = Vec::new();
+            let mut pending_nulls = Vec::new();
+            if let Some(paths) = node.binding.early_fields.get(id) {
+                for (path, mode) in paths {
+                    match crate::reads::extract_struct_field(&value.value, path) {
+                        Some((fv, meta)) => match mode {
+                            crate::reads::ReadMode::Nullness => {
+                                pending_nulls.push((path.clone(), fv.is_null()));
+                            }
+                            crate::reads::ReadMode::Value => {
+                                pending_vals.push((path.clone(), ScalarAndMetadata::new(fv, meta)));
+                            }
+                        },
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if ok {
+                if node.binding.early_null.contains(id) {
+                    let is_null = value.value.is_null();
+                    key.early.push(ScalarValue::Boolean(Some(is_null)));
+                    early_null_values.insert(id.clone(), is_null);
+                }
+                for (path, is_null) in pending_nulls {
+                    key.early.push(ScalarValue::Boolean(Some(is_null)));
+                    early_field_nulls.insert((id.clone(), path), is_null);
+                }
+                for (path, fv) in pending_vals {
+                    key.early.push(fv.value.clone());
+                    early_field_values.insert((id.clone(), path), fv);
+                }
+                key.late.push(value.value.data_type());
+                late.insert(id.clone(), value);
+            } else {
+                key.early.push(value.value.clone());
+                early.insert(id.clone(), value);
+            }
         } else {
             key.late.push(value.value.data_type());
             late.insert(id.clone(), value);
@@ -315,7 +454,18 @@ pub(crate) fn prepared(
         Some(entry) => entry,
         None => {
             count_work!(prepare);
-            let entry = prepare(node, columns, inputs, state, &early, &late, key)?;
+            let entry = prepare(
+                node,
+                columns,
+                inputs,
+                state,
+                &early,
+                &early_null_values,
+                &early_field_values,
+                &early_field_nulls,
+                &late,
+                key,
+            )?;
             node.plans.keep(entry)
         }
     };
@@ -372,12 +522,16 @@ pub(crate) fn literal_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
 /// The prepared plan of `key`: the node's plan with its selections bound, the values `early`
 /// bound, each placeholder of `late` of the type of its value, and each call of `now()` as the
 /// placeholder of the clock, after the analyzer and the optimizer.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     node: &QueryNode,
     columns: &BTreeSet<usize>,
     inputs: &Inputs,
     state: &SessionState,
     early: &HashMap<String, ScalarAndMetadata>,
+    early_nulls: &HashMap<String, bool>,
+    early_fields: &HashMap<(String, Vec<String>), ScalarAndMetadata>,
+    early_field_nulls: &HashMap<(String, Vec<String>), bool>,
     late: &HashMap<String, ScalarAndMetadata>,
     key: Key,
 ) -> Result<Entry> {
@@ -391,42 +545,81 @@ fn prepare(
             let names = NamePreserver::new(&plan);
             let plan = plan.map_expressions(|expr| {
                 let name = names.save(&expr);
-                let bound = expr.transform_up(|expr| match expr {
-                    Expr::Placeholder(Placeholder { id, field }) => {
-                        if let Some(value) = early.get(&id) {
-                            let (value, metadata) = value.clone().into_inner();
-                            return Ok(Transformed::yes(Expr::Literal(value, metadata)));
+                let bound = expr.transform_down(|expr| {
+                    if !early_nulls.is_empty() || !early_field_nulls.is_empty() {
+                        if let Expr::IsNull(inner) | Expr::IsNotNull(inner) = &expr {
+                            let want_null = matches!(&expr, Expr::IsNull(_));
+                            if let Expr::Placeholder(p) = inner.as_ref() {
+                                if let Some(&is_null) = early_nulls.get(&p.id) {
+                                    let val = if want_null { is_null } else { !is_null };
+                                    return Ok(Transformed::new(
+                                        Expr::Literal(ScalarValue::Boolean(Some(val)), None),
+                                        true,
+                                        TreeNodeRecursion::Jump,
+                                    ));
+                                }
+                            }
+                            if let Some(key_pair) = crate::reads::struct_field_access(inner) {
+                                if let Some(&is_null) = early_field_nulls.get(&key_pair) {
+                                    let val = if want_null { is_null } else { !is_null };
+                                    return Ok(Transformed::new(
+                                        Expr::Literal(ScalarValue::Boolean(Some(val)), None),
+                                        true,
+                                        TreeNodeRecursion::Jump,
+                                    ));
+                                }
+                            }
                         }
-                        let Some(value) = late.get(&id) else {
-                            return Ok(Transformed::no(Expr::Placeholder(Placeholder {
+                    }
+                    if !early_fields.is_empty() {
+                        if let Some(key_pair) = crate::reads::struct_field_access(&expr) {
+                            if let Some(value) = early_fields.get(&key_pair) {
+                                let (value, metadata) = value.clone().into_inner();
+                                return Ok(Transformed::new(
+                                    Expr::Literal(value, metadata),
+                                    true,
+                                    TreeNodeRecursion::Jump,
+                                ));
+                            }
+                        }
+                    }
+                    match expr {
+                        Expr::Placeholder(Placeholder { id, field }) => {
+                            if let Some(value) = early.get(&id) {
+                                let (value, metadata) = value.clone().into_inner();
+                                return Ok(Transformed::yes(Expr::Literal(value, metadata)));
+                            }
+                            let Some(value) = late.get(&id) else {
+                                return Ok(Transformed::no(Expr::Placeholder(Placeholder {
+                                    id,
+                                    field,
+                                })));
+                            };
+                            let typed = Field::new(&id, value.value.data_type(), true);
+                            Ok(Transformed::yes(Expr::Placeholder(Placeholder {
                                 id,
-                                field,
-                            })));
-                        };
-                        let typed = Field::new(&id, value.value.data_type(), true);
-                        Ok(Transformed::yes(Expr::Placeholder(Placeholder {
-                            id,
-                            field: Some(Arc::new(typed)),
-                        })))
-                    }
-                    Expr::ScalarFunction(call)
-                        if call.args.is_empty()
-                            && clock_placeholder(call.func.name()).is_some() =>
-                    {
-                        let placeholder_id =
-                            clock_placeholder(call.func.name()).expect("clock placeholder");
-                        let func = call.func.clone();
-                        let kind = Expr::ScalarFunction(call).get_type(&DFSchema::empty())?;
-                        let field = Field::new(placeholder_id, kind, false);
-                        if !clocks.iter().any(|(known, _)| known == placeholder_id) {
-                            clocks.push((placeholder_id.to_string(), func));
+                                field: Some(Arc::new(typed)),
+                            })))
                         }
-                        Ok(Transformed::yes(Expr::Placeholder(Placeholder {
-                            id: placeholder_id.to_string(),
-                            field: Some(Arc::new(field)),
-                        })))
+                        Expr::ScalarFunction(call)
+                            if call.args.is_empty()
+                                && clock_placeholder(call.func.name()).is_some() =>
+                        {
+                            let placeholder_id =
+                                clock_placeholder(call.func.name()).expect("clock placeholder");
+                            let func = call.func.clone();
+                            let kind = Expr::ScalarFunction(call).get_type(&DFSchema::empty())?;
+                            let field = Field::new(placeholder_id, kind, false);
+                            if !clocks.iter().any(|(known, _)| known == placeholder_id) {
+                                clocks.push((placeholder_id.to_string(), func));
+                            }
+                            Ok(Transformed::yes(Expr::Placeholder(Placeholder {
+                                id: placeholder_id.to_string(),
+                                field: Some(Arc::new(field)),
+                            })))
+                        }
+                        expr => Ok(Transformed::no(expr)),
                     }
-                    expr => Ok(Transformed::no(expr)),
                 })?;
                 Ok(bound.update_data(|expr| name.restore(expr)))
             })?;

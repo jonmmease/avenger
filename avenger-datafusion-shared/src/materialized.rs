@@ -1,7 +1,7 @@
 //! Materialized module table. Expose its plan for dependency analysis without
 //! exposing it to DataFusion's view inliner.
 use datafusion::{
-    arrow::datatypes::SchemaRef,
+    arrow::{array::RecordBatch, datatypes::SchemaRef},
     catalog::{Session, TableProvider},
     common::Result,
     datasource::MemTable,
@@ -52,5 +52,21 @@ impl Materialized {
             plan,
             rows: Default::default(),
         }
+    }
+
+    /// Number of rows currently cached in memory, if already materialized.
+    pub async fn cached_rows(&self) -> Option<usize> {
+        let guard = self.rows.lock().await;
+        let table = guard.as_ref()?;
+        let mut rows = 0;
+        for partition in &table.batches {
+            rows += partition
+                .read()
+                .await
+                .iter()
+                .map(RecordBatch::num_rows)
+                .sum::<usize>();
+        }
+        Some(rows)
     }
 }

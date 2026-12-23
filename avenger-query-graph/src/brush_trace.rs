@@ -527,3 +527,95 @@ async fn a_mark_reuses_its_plan_across_filter_values() {
         }
     }
 }
+
+/// Canvas text channels bind late while bare color channels (`fill => if(game.phase = ...)`) only
+/// early-bind the accessed struct field (`game.phase`), so changing unrelated struct fields such
+/// as `game.scroll_offset` and `game.score` never replans the mark.
+#[tokio::test]
+async fn mark_late_binding_and_struct_field_early_substitution() {
+    let sql = "DECLARE game STRUCT<phase STRING, score INT64, scroll_offset FLOAT64> DEFAULT STRUCT('playing' AS phase, 0 AS score, 0.0 AS scroll_offset);
+         FROM one_row
+         |> AGGREGATE mark_canvas_text(
+                x => 10.0,
+                y => 20.0,
+                text => concat('Score ', CAST(game.score AS STRING)),
+                fill => if(game.phase = 'over', '#f87171', '#facc15'),
+                coord => canvas(view_box => [100.0, 100.0]),
+            ) AS chart;";
+    let game_type = DataType::Struct(
+        vec![
+            Arc::new(Field::new("phase", DataType::Utf8View, true)),
+            Arc::new(Field::new("score", DataType::Int64, true)),
+            Arc::new(Field::new("scroll_offset", DataType::Float64, true)),
+        ]
+        .into(),
+    );
+    let game_val = |phase: &str, score: i64, scroll: f64| {
+        ScalarValue::from(vec![
+            ("phase", ScalarValue::from(phase)),
+            ("score", ScalarValue::from(score)),
+            ("scroll_offset", ScalarValue::from(scroll)),
+        ])
+        .cast_to(&game_type)
+        .unwrap()
+    };
+    let (_, graph) = mark_graph(sql).await;
+    let empty = BTreeMap::new();
+    // Warm up on `playing`.
+    graph
+        .update(
+            vec![scalar_batch("game", &game_val("playing", 1, 1.0))],
+            None,
+            true,
+            &empty,
+        )
+        .await
+        .unwrap();
+    graph.run(&empty, None).await.unwrap();
+
+    // Changing `score` (late channel) and `scroll_offset` (unused) must not replan.
+    let mut total = Counts::default();
+    for (score, scroll) in [(2, 2.5), (3, 5.0), (10, 99.5)] {
+        graph
+            .update(
+                vec![scalar_batch("game", &game_val("playing", score, scroll))],
+                None,
+                true,
+                &empty,
+            )
+            .await
+            .unwrap();
+        let (rows, work) = measure_work(graph.run(&empty, None)).await;
+        rows.unwrap();
+        total.prepare += work.prepare;
+        total.physical += work.physical;
+    }
+    assert!(graph.fallbacks().is_empty(), "{:?}", graph.fallbacks());
+    assert_eq!(total.prepare, 0, "unexpected replan: {total:?}");
+    assert_eq!(total.physical, 0, "unexpected physical rebuild: {total:?}");
+
+    // Switching `phase` to `'over'` prepares once for the new fill color, then reuses cleanly.
+    graph
+        .update(
+            vec![scalar_batch("game", &game_val("over", 10, 100.0))],
+            None,
+            true,
+            &empty,
+        )
+        .await
+        .unwrap();
+    graph.run(&empty, None).await.unwrap();
+    graph
+        .update(
+            vec![scalar_batch("game", &game_val("over", 11, 101.0))],
+            None,
+            true,
+            &empty,
+        )
+        .await
+        .unwrap();
+    let (rows, work) = measure_work(graph.run(&empty, None)).await;
+    rows.unwrap();
+    assert_eq!(work.prepare, 0);
+    assert_eq!(work.physical, 0);
+}
