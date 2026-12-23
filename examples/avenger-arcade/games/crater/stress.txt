@@ -183,6 +183,6 @@ click 658 81
 wait 350ms
 wait 2s
 shot stress.png
-show variable score
+show variable game
 show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid, ROUND(ST_Area(shape)) AS area
-show query FROM boxes |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, ROUND(vy, 1) AS vy
+show query FROM targets |> SELECT id, ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y, ROUND(vel.y, 1) AS vy

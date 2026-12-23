@@ -68,5 +68,5 @@ move 660 80 over 250ms
 click 660 80
 wait 300ms
 wait 2500ms
-show variable score
+show variable game
 show query FROM ground |> SELECT ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid

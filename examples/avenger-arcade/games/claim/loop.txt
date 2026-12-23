@@ -11,4 +11,4 @@ wait 1300ms
 shot loop.png
 show variable game
 show query FROM unclaimed |> SELECT ST_GeometryType(shape) AS type, ROUND(ST_Area(shape)) AS area, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
-show query FROM qix |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y
+show query FROM qix |> SELECT id, ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y

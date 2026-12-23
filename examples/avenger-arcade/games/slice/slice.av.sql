@@ -1,126 +1,43 @@
 -- Slice: a Fruit Ninja-style polygon-slicing game.
--- Hold the mouse button and swipe across flying fruit to slice polygons in real time (`ST_Split`
--- + `ST_Dump` + `ST_ClosestPoint`). Slice 3 or more whole fruits in one swipe for a Combo bonus!
+-- Hold the mouse button and swipe across flying fruit to slice polygons in real time.
 --
--- Avoid the spiked iron bombs — slicing a bomb ends the game immediately. Letting a whole fruit
--- fall unsliced costs 1 of your 3 lives (bombs falling untouched are safe). Volleys and bomb
--- frequency ramp up as your score grows. Click after game over to play again.
---
--- Architecture (MVI + ECS):
---   1. Declarations: constants, persistent model state, and ephemeral frame signals
---   2. Static world components (`outlines`, `shapes`) & `ST_Affine` transform helper
---   3. Intents (`drags` event stream via MATCH_RECOGNIZE)
---   4. Model reducer (clock, pointer/drag fold, bomb/miss/combo/score/lives rules)
---   5. ECS systems (`trail`, `blades`, `sweeps`, `cuts`, `pieces`, `flashes`)
---   6. Pure view (board, fruit + bomb cores, flashes, blade trail, combo & HUD overlays)
+-- Architecture (MVI + Bevy-ECS + Streams):
+--   1. Types, constants, and static world config (`outlines`, `shapes`)
+--   2. Time & MVI intents (`tick`, `intents` -> frame-coalesced `STREAM_REDUCE` `pointer`)
+--   3. Collisions & domain events (`trail`, `blades`, `sweeps`, `bombed`, `cuts`, `slice_bursts`)
+--   4. Game state reducer (`game`, `restarted`)
+--   5. Entity systems (`pieces`, `flashes`) using shared `physics.*` and `fx.*`
+--   6. Pure view (board, fruit + bomb cores, rings, blade trail, HUD & overlay)
+
+IMPORT MODULE types;
+IMPORT MODULE math;
+IMPORT MODULE physics;
+IMPORT MODULE fx;
+IMPORT MODULE ui;
 
 -- ============================================================================
--- 1. Declarations (Constants, Persistent Model State, Ephemeral Frame Signals)
+-- 1. Types, Constants & Static World Config
 -- ============================================================================
 
--- Field dimensions and gravity.
+CREATE TYPE PointerState AS STRUCT<pressed BOOL, released BOOL, stroke INT64, pos types.Vec2, moved BOOL,>;
+
+CREATE TYPE GameState AS STRUCT<types.GameBase.*, lives INT64, reason STRING, combo_stroke INT64, combo_count INT64, combo_shown INT64, combo_age FLOAT64,>;
+
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
 DECLARE gravity FLOAT64 DEFAULT 245.0;
 
--- Fruit tossing, volley scaling, splitting speed, and minimum surviving slice area.
 DECLARE base_toss_rate FLOAT64 DEFAULT 0.72;
 DECLARE most_whole INT64 DEFAULT 5;
 DECLARE part_speed FLOAT64 DEFAULT 48.0;
 DECLARE least_area FLOAT64 DEFAULT 14.0;
 
--- Blade trail lifetime, bomb hitbox radius (generous vs visual 22), flash & combo popup life.
 DECLARE blade_life FLOAT64 DEFAULT 0.28;
 DECLARE bomb_hit_radius FLOAT64 DEFAULT 15.0;
 DECLARE flash_life FLOAT64 DEFAULT 0.32;
 DECLARE combo_life FLOAT64 DEFAULT 1.1;
 DECLARE starting_lives INT64 DEFAULT 3;
 
--- Persistent model state (carried across frames).
-DECLARE now TIMESTAMP DEFAULT current_timestamp();
-DECLARE pointer STRUCT<pressed BOOL, released BOOL, stroke INT64, x FLOAT64, y FLOAT64, moved BOOL> DEFAULT (
-    FALSE,
-    FALSE,
-    0,
-    NULL,
-    NULL,
-    FALSE,
-);
-DECLARE game STRUCT<phase STRING, score INT64, best INT64, lives INT64, reason STRING, combo_stroke INT64, combo_count INT64, combo_shown INT64, combo_age FLOAT64> DEFAULT (
-    'playing',
-    0,
-    0,
-    3,
-    '',
-    -1,
-    0,
-    0,
-    2.0,
-);
-
--- Ephemeral per-frame signals.
-DECLARE dt FLOAT64 DEFAULT 0.0;
-DECLARE restart BOOL DEFAULT FALSE;
-DECLARE bombed BOOL DEFAULT FALSE;
-
--- ============================================================================
--- 2. Static World Components (ECS) & Transform Helper
--- ============================================================================
-
--- Single-pass rotate + translate via ST_Affine.
-CREATE FUNCTION placed(
-    outline GEOMETRY,
-    angle FLOAT64,
-    x FLOAT64,
-    y FLOAT64,
-) RETURNS GEOMETRY AS (st_affine(outline, cos(angle), -sin(angle), sin(angle), cos(angle), x, y));
-
--- Reusable ECS table-function systems (update selected component columns in place).
-CREATE TABLE FUNCTION apply_gravity(
-    src ANY TABLE,
-    vy COLUMN<FLOAT64> OF src,
-    g FLOAT64,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(vy) = vy + g * step
-);
-
-CREATE TABLE FUNCTION integrate_pos(
-    src ANY TABLE,
-    x COLUMN<FLOAT64> OF src,
-    y COLUMN<FLOAT64> OF src,
-    vx COLUMN<FLOAT64> OF src,
-    vy COLUMN<FLOAT64> OF src,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(x) = x + vx * step, COLUMN(y) = y + vy * step
-);
-
-CREATE TABLE FUNCTION integrate_angle(
-    src ANY TABLE,
-    angle COLUMN<FLOAT64> OF src,
-    spin COLUMN<FLOAT64> OF src,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(angle) = angle + spin * step
-);
-
-CREATE TABLE FUNCTION age_and_prune(
-    src ANY TABLE,
-    age COLUMN<FLOAT64> OF src,
-    life FLOAT64,
-    step FLOAT64,
-) AS (
-    FROM src
-    |> SET COLUMN(age) = age + step
-    |> WHERE age < life
-);
-
--- Static fruit & bomb components: centered polygon outline, fill (`flesh`), stroke (`skin`),
--- and whether the piece is a bomb (`kind = 4`).
 CREATE TABLE outlines (
     kind INT64,
     outline GEOMETRY,
@@ -186,7 +103,6 @@ CREATE TABLE outlines (
         item.is_bomb,
 );
 
--- Reusable origin-centered circle template for bomb cores and slice/explosion flashes.
 CREATE TABLE shapes (unit_circle GEOMETRY, bomb_core GEOMETRY) AS (
     FROM one_row
     |> SELECT
@@ -195,12 +111,20 @@ CREATE TABLE shapes (unit_circle GEOMETRY, bomb_core GEOMETRY) AS (
 );
 
 -- ============================================================================
--- 3. Intents (MVI)
+-- 2. Time & MVI Intents
 -- ============================================================================
 
--- Lift raw pointer events into swipe intents carrying `MATCH_NUMBER() AS stroke` and the
--- latest valid coordinates (`LAST(x/y)` preserves position across `cancel`/`cursor_left`).
-CREATE STREAM drags AS (
+DECLARE tick types.FrameTick DEFAULT NEW types.FrameTick { now: current_timestamp(), dt: 0.0 };
+SET tick = (
+    FROM one_row
+    |> EXTEND current_timestamp() AS now
+    |> SELECT NEW types.FrameTick {
+        now: now,
+        dt: least(timestamp_diff(now, avenger.previous.tick.now, MICROSECOND) / 1e6, 0.05),
+       }
+) OPTIONS (every = 'frame');
+
+CREATE STREAM intents AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_left', 'cursor_moved')
     |> EXTEND inverted.field.x AS x, inverted.field.y AS y
@@ -218,100 +142,88 @@ CREATE STREAM drags AS (
     |> SELECT action, stroke, to_x AS x, to_y AS y
 );
 
--- ============================================================================
--- 4. Model Reducer (Clock, Drag Fold & Restart)
--- ============================================================================
-
-SET now = current_timestamp() OPTIONS (every = 'frame');
-SET dt = least(timestamp_diff(now, avenger.previous.now, MICROSECOND) / 1e6, 0.05) OPTIONS (
-    every = 'frame',
-);
-
--- Fold the newest swipe intent into current pointer state (stroke ID comes from MATCH_NUMBER()).
-SET pointer = (
-    FROM stream_new(drags)
-    |> AGGREGATE
-        any_value(STRUCT(action, stroke, x, y) HAVING MAX seq) AS newest,
-        countif(action = 'release') > 0 AS released,
-        countif(action IN ('press', 'move') AND x IS NOT NULL) > 0 AS moved,
-    |> EXTEND avenger.previous.pointer AS old
-    |> SELECT AS STRUCT
-        if(newest IS NULL, old.pressed, newest.action IN ('press', 'move')) AS pressed,
-        released,
-        ifnull(newest.stroke, old.stroke) AS stroke,
-        ifnull(newest.x, old.x) AS x,
-        ifnull(newest.y, old.y) AS y,
-        moved,
+DECLARE pointer PointerState DEFAULT NEW PointerState {
+    pressed: FALSE,
+    released: FALSE,
+    stroke: 0,
+    pos: NEW types.Vec2 { x: NULL, y: NULL },
+    moved: FALSE,
+};
+SET pointer = stream_reduce(
+    intents,
+    replace_fields(avenger.previous.pointer, FALSE AS released, FALSE AS moved),
+    (s, e) ->
+        replace_fields(
+            s,
+            e.action IN ('press', 'move') AS pressed,
+            s.released OR e.action = 'release' AS released,
+            ifnull(e.stroke, s.stroke) AS stroke,
+            if(e.x IS NOT NULL, NEW types.Vec2 { x: e.x, y: e.y }, s.pos) AS pos,
+            s.moved OR (e.action IN ('press', 'move') AND e.x IS NOT NULL) AS moved,
+        ),
 ) OPTIONS (every = 'frame');
 
--- Restart cleanly on click release after game over (avoids slicing on the restart click).
-SET restart = avenger.previous.game.phase = 'over' AND pointer.released OPTIONS (every = 'frame');
-
 -- ============================================================================
--- 5. ECS Systems (Trail, Blades, Sweeps, Cuts, Bomb Check, Pieces, Flashes)
+-- 3. Collisions & Domain Events (Reactive DAG, No Timers)
 -- ============================================================================
 
--- System 1: Active swipe points over `blade_life`, including stationary holds so a held blade
--- still cuts fruit falling across it (and can also be hit by a falling bomb!).
-CREATE TABLE trail (stroke INT64, seq INT64, x FLOAT64, y FLOAT64, seen TIMESTAMP)
-OPTIONS (every = 'frame') AS (
+DECLARE restarted BOOL DEFAULT FALSE;
+SET restarted = avenger.previous.game.phase = 'over' AND pointer.released;
+
+CREATE TABLE trail (stroke INT64, seq INT64, pos types.Vec2, seen TIMESTAMP) AS (
     FROM avenger.previous.trail AS old
-    |> WHERE NOT restart
+    |> WHERE tick.now IS NOT NULL
+        AND NOT restarted
         AND avenger.previous.game.phase = 'playing'
         AND old.stroke = pointer.stroke
-        AND timestamp_diff(now, old.seen, MILLISECOND) < blade_life * 1000
-    |> SELECT old.stroke, old.seq, old.x, old.y, old.seen
+        AND timestamp_diff(tick.now, old.seen, MILLISECOND) < blade_life * 1000
+    |> SELECT old.stroke, old.seq, old.pos, old.seen
     |> UNION ALL (
-        FROM stream_new(drags)
-        |> WHERE NOT restart
+        FROM stream_new(intents)
+        |> WHERE NOT restarted
             AND avenger.previous.game.phase = 'playing'
             AND action IN ('press', 'move')
             AND x IS NOT NULL
             AND pointer.pressed
             AND stroke = pointer.stroke
-        |> SELECT stroke, seq, x, y, now AS seen
+        |> SELECT stroke, seq, NEW types.Vec2 { x: x, y: y } AS pos, tick.now AS seen
        )
     |> UNION ALL (
         FROM one_row
-        |> WHERE NOT restart
+        |> WHERE NOT restarted
             AND avenger.previous.game.phase = 'playing'
             AND pointer.pressed
             AND NOT pointer.moved
-            AND pointer.x IS NOT NULL
+            AND pointer.pos.x IS NOT NULL
         |> SELECT
             pointer.stroke,
             9223372036854775807 AS seq,
-            pointer.x AS x,
-            pointer.y AS y,
-            now AS seen,
+            pointer.pos AS pos,
+            tick.now AS seen,
        )
 );
 
--- System 2: Drawn blade polyline built directly in WKB via ST_MakeLine_Agg (zero WKT strings).
-CREATE TABLE blades (stroke INT64, line GEOMETRY)
-OPTIONS (every = 'frame') AS (
+CREATE TABLE blades AS (
     FROM trail
     |> AGGREGATE
         count(*) AS points,
-        st_makeline_agg(st_point(x, y) ORDER BY seen, seq) AS line,
+        st_makeline_agg(st_point(pos.x, pos.y) ORDER BY seen, seq) AS line,
        GROUP BY stroke
     |> WHERE points >= 2 AND line IS NOT NULL
     |> SELECT stroke, line
 );
 
--- System 3: Per-piece relative swept blade built via ST_MakeLine_Agg and simplified with
--- ST_Simplify(..., 0.5) so ST_Split intersects ~3–5 segments instead of ~30.
-CREATE TABLE sweeps (piece STRING, line GEOMETRY)
-OPTIONS (every = 'frame') AS (
+CREATE TABLE sweeps AS (
     FROM avenger.previous.pieces AS piece
+    |> WHERE tick.now IS NOT NULL
     |> JOIN trail ON trail.seen > piece.born
-    |> EXTEND timestamp_diff(now, trail.seen, MICROSECOND) / 1e6 AS age
+    |> EXTEND timestamp_diff(tick.now, trail.seen, MICROSECOND) / 1e6 AS age
     |> AGGREGATE
         count(*) AS points,
         st_makeline_agg(
             st_point(
-                trail.x + piece.vx * age,
-                trail.y + piece.vy * age - gravity * age * age / 2.0,
+                trail.pos.x + piece.vel.x * age,
+                trail.pos.y + piece.vel.y * age - gravity * age * age / 2.0,
             ),
             ORDER BY trail.seen, trail.seq
         ) AS raw_line,
@@ -321,39 +233,30 @@ OPTIONS (every = 'frame') AS (
     |> SELECT piece, ifnull(simple_line, raw_line) AS line
 );
 
--- Check whether any swept blade hit a bomb's inner hitbox (generous vs visual spikes).
-SET bombed = avenger.previous.game.phase = 'playing'
-    AND NOT restart
+DECLARE bombed BOOL DEFAULT FALSE;
+SET bombed = tick.now IS NOT NULL
+    AND avenger.previous.game.phase = 'playing'
+    AND NOT restarted
     AND 0
         < (
             FROM avenger.previous.pieces AS piece
             |> JOIN outlines ON outlines.kind = piece.kind
             |> WHERE outlines.is_bomb
             |> JOIN sweeps AS blade ON blade.piece = piece.id
-            |> WHERE st_dwithin(st_point(piece.x, piece.y), blade.line, bomb_hit_radius)
+            |> WHERE st_dwithin(st_point(piece.pos.x, piece.pos.y), blade.line, bomb_hit_radius)
             |> AGGREGATE count(*)
-        ) OPTIONS (every = 'frame');
+        );
 
--- System 4: Polygon cuts on fruit (`ST_Split` + `ST_Dump` + `ST_ClosestPoint`).
-CREATE TABLE cuts (
-    parent STRING,
-    was_whole BOOL,
-    id STRING,
-    kind INT64,
-    outline GEOMETRY,
-    x FLOAT64,
-    y FLOAT64,
-    vx FLOAT64,
-    vy FLOAT64,
-    spin FLOAT64,
-)
-OPTIONS (every = 'frame') AS (
+CREATE TABLE cuts AS (
     FROM avenger.previous.pieces AS piece
-    |> WHERE NOT bombed AND NOT restart AND avenger.previous.game.phase = 'playing'
+    |> WHERE tick.now IS NOT NULL
+        AND NOT bombed
+        AND NOT restarted
+        AND avenger.previous.game.phase = 'playing'
     |> JOIN outlines ON outlines.kind = piece.kind
     |> WHERE NOT outlines.is_bomb
     |> JOIN sweeps AS blade ON blade.piece = piece.id
-    |> EXTEND placed(piece.outline, piece.angle, piece.x, piece.y) AS shape
+    |> EXTEND math.placed(piece.outline, piece.pos) AS shape
     |> WHERE st_intersects(shape, blade.line)
     |> EXTEND st_split(shape, blade.line) AS halves
     |> WHERE st_numgeometries(halves) > 1
@@ -369,14 +272,48 @@ OPTIONS (every = 'frame') AS (
         concat(piece.id, '.', CAST(part.path[offset(0)] AS STRING)) AS id,
         piece.kind,
         st_translate(part.geom, -cx, -cy) AS outline,
-        cx AS x,
-        cy AS y,
-        piece.vx - piece.spin * (cy - piece.y) + part_speed * away_x / away AS vx,
-        piece.vy + piece.spin * (cx - piece.x) + part_speed * away_y / away AS vy,
+        NEW types.Pose { x: cx, y: cy, angle: 0.0 } AS pos,
+        NEW types.Vec2 {
+            x: piece.vel.x - piece.spin * (cy - piece.pos.y) + part_speed * away_x / away,
+            y: piece.vel.y + piece.spin * (cx - piece.pos.x) + part_speed * away_y / away,
+        } AS vel,
         piece.spin + rand() * 3.0 - 1.5 AS spin,
 );
 
--- Update persistent game state (score, best, lives, combos, game-over reason) atomically.
+-- Domain event stream for slice splashes & bomb detonations (no CSS colors in stream).
+CREATE STREAM slice_bursts (pos types.Body, kind STRING);
+
+INSERT INTO slice_bursts
+FROM cuts
+|> WHERE was_whole
+|> AGGREGATE avg(pos.x) AS x, avg(pos.y) AS y, any_value(kind) AS kind GROUP BY parent
+|> SELECT
+    NEW types.Body { x: x, y: y, radius: 22.0 } AS pos,
+    concat('fruit_', CAST(kind AS STRING)) AS kind,;
+
+INSERT INTO slice_bursts
+FROM avenger.previous.pieces AS piece
+|> JOIN outlines ON outlines.kind = piece.kind
+|> WHERE bombed AND outlines.is_bomb
+|> JOIN sweeps AS blade ON blade.piece = piece.id
+|> WHERE st_dwithin(st_point(piece.pos.x, piece.pos.y), blade.line, bomb_hit_radius)
+|> SELECT NEW types.Body { x: piece.pos.x, y: piece.pos.y, radius: 48.0 } AS pos, 'bomb' AS kind;
+
+-- ============================================================================
+-- 4. Game State (AppState Reducer)
+-- ============================================================================
+
+DECLARE game GameState DEFAULT NEW GameState {
+    phase: 'playing',
+    score: 0,
+    best: 0,
+    lives: 3,
+    reason: '',
+    combo_stroke: -1,
+    combo_count: 0,
+    combo_shown: 0,
+    combo_age: 2.0,
+};
 SET game = (
     FROM one_row
     |> EXTEND avenger.previous.game AS old
@@ -397,16 +334,15 @@ SET game = (
                     |> JOIN outlines ON outlines.kind = p.kind
                     |> WHERE p.whole
                         AND NOT outlines.is_bomb
-                        AND p.y > field_height + 40
-                        AND p.vy > 0
+                        AND p.pos.y > field_height + 40
+                        AND p.vel.y > 0
                     |> AGGREGATE count(*)
                 ),
                 0,
             ),
             0,
         ) AS missed_whole,
-    |> EXTEND
-        if(old.combo_stroke = pointer.stroke, old.combo_count, 0) AS prev_stroke_cuts,
+    |> EXTEND if(old.combo_stroke = pointer.stroke, old.combo_count, 0) AS prev_stroke_cuts
     |> EXTEND prev_stroke_cuts + sliced_whole AS next_stroke_cuts
     |> EXTEND
         if(
@@ -415,78 +351,76 @@ SET game = (
             0,
         ) AS combo_bonus,
         greatest(old.lives - missed_whole, 0) AS next_lives,
-    |> EXTEND if(restart, 0, old.score + sliced_whole + combo_bonus) AS next_score
-    |> SELECT AS STRUCT
+    |> EXTEND if(restarted, 0, old.score + sliced_whole + combo_bonus) AS next_score
+    |> SELECT replace_fields(
+        old,
         CASE
-            WHEN restart THEN 'playing'
+            WHEN restarted THEN 'playing'
             WHEN old.phase = 'playing' AND (bombed OR next_lives <= 0) THEN 'over'
             ELSE old.phase
         END AS phase,
         next_score AS score,
         greatest(old.best, next_score) AS best,
-        if(restart, starting_lives, next_lives) AS lives,
+        if(restarted, starting_lives, next_lives) AS lives,
         CASE
-            WHEN restart THEN ''
+            WHEN restarted THEN ''
             WHEN old.phase = 'playing' AND bombed THEN 'Sliced a bomb!'
             WHEN old.phase = 'playing' AND next_lives <= 0 THEN 'Missed 3 fruits'
             ELSE old.reason
         END AS reason,
         CASE
-            WHEN restart THEN -1
+            WHEN restarted THEN -1
             WHEN sliced_whole > 0 THEN pointer.stroke
             ELSE old.combo_stroke
         END AS combo_stroke,
         CASE
-            WHEN restart THEN 0
+            WHEN restarted THEN 0
             WHEN sliced_whole > 0 THEN next_stroke_cuts
             ELSE old.combo_count
         END AS combo_count,
         CASE
-            WHEN restart THEN 0
+            WHEN restarted THEN 0
             WHEN next_stroke_cuts >= 3 AND sliced_whole > 0 THEN next_stroke_cuts
             ELSE old.combo_shown
         END AS combo_shown,
         CASE
-            WHEN restart THEN combo_life + 1.0
+            WHEN restarted THEN combo_life + 1.0
             WHEN next_stroke_cuts >= 3 AND sliced_whole > 0 THEN 0.0
-            ELSE old.combo_age + dt
+            ELSE old.combo_age + tick.dt
         END AS combo_age,
-) OPTIONS (every = 'frame');
+       )
+);
 
--- System 5: Fruit and bomb pieces in flight, with escalating multi-fruit volleys and bombs.
+-- ============================================================================
+-- 5. Entity Systems (Unscheduled Archetype Tables)
+-- ============================================================================
+
 CREATE TABLE pieces (
     id STRING,
     kind INT64,
     outline GEOMETRY,
-    x FLOAT64,
-    y FLOAT64,
-    vx FLOAT64,
-    vy FLOAT64,
-    angle FLOAT64,
+    pos types.Pose,
+    vel types.Vec2,
     spin FLOAT64,
     born TIMESTAMP,
     whole BOOL,
-)
-OPTIONS (every = 'frame', immediate = TRUE) AS (
+) AS (
     FROM avenger.previous.pieces AS old
-    |> WHERE NOT restart
+    |> WHERE NOT restarted
         AND NOT bombed
-        AND NOT (old.y > field_height + 40 AND old.vy > 0)
+        AND NOT (old.pos.y > field_height + 40 AND old.vel.y > 0)
         AND NOT EXISTS (
             FROM cuts
             |> WHERE cuts.parent = old.id
         )
-    |> CALL integrate_pos(x, y, vx, vy, dt)
-    |> CALL apply_gravity(vy, gravity, dt)
-    |> CALL integrate_angle(angle, spin, dt)
+    |> CALL physics.apply_gravity(gravity, tick.dt)
+    |> CALL physics.integrate_pos(tick.dt)
+    |> CALL physics.integrate_angle(tick.dt)
     |> UNION ALL (
         FROM cuts
-        |> SELECT id, kind, outline, x, y, vx, vy, 0.0 AS angle, spin, now AS born, FALSE AS whole
+        |> SELECT id, kind, outline, pos, vel, spin, tick.now AS born, FALSE AS whole
        )
     |> UNION ALL (
-        -- Toss 1–3 pieces per volley with a gentler difficulty ramp. Bombs never appear in
-        -- 3-fruit volleys or when >= 2 whole pieces are already airborne, and spawn separated
-        -- from any companion fruit.
         FROM one_row
         |> EXTEND
             (
@@ -496,7 +430,7 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
             ) AS in_air,
         |> WHERE game.phase = 'playing'
             AND in_air < most_whole
-            AND rand() < least(base_toss_rate + game.score * 0.006, 1.3) * dt
+            AND rand() < least(base_toss_rate + game.score * 0.006, 1.3) * tick.dt
         |> EXTEND
             in_air <= 1
                 AND game.score >= 5
@@ -522,49 +456,36 @@ OPTIONS (every = 'frame', immediate = TRUE) AS (
             ) AS pick,
         |> JOIN outlines ON outlines.kind = pick
         |> SELECT
-            concat(CAST(unix_micros(now) AS STRING), '_', CAST(slot AS STRING)) AS id,
+            concat(CAST(unix_micros(tick.now) AS STRING), '_', CAST(slot AS STRING)) AS id,
             outlines.kind,
             outlines.outline,
-            start_x AS x,
-            field_height + 30.0 AS y,
-            (field_width / 2.0 - start_x) * (0.15 + rand() * 0.45) AS vx,
-            -sqrt(2.0 * gravity * (rise + 30.0)) AS vy,
-            rand() * 2.0 * acos(-1) AS angle,
+            NEW types.Pose {
+                x: start_x,
+                y: field_height + 30.0,
+                angle: rand() * 2.0 * acos(-1),
+            } AS pos,
+            NEW types.Vec2 {
+                x: (field_width / 2.0 - start_x) * (0.15 + rand() * 0.45),
+                y: -sqrt(2.0 * gravity * (rise + 30.0)),
+            } AS vel,
             rand() * 4.0 - 2.0 AS spin,
-            now AS born,
+            tick.now AS born,
             TRUE AS whole,
        )
 );
 
--- System 6: Juice splashes on whole-fruit slices and red explosion flash on bomb hits.
-CREATE TABLE flashes (x FLOAT64, y FLOAT64, radius FLOAT64, age FLOAT64, color STRING)
-OPTIONS (every = 'frame') AS (
+CREATE TABLE flashes (pos types.Body, age FLOAT64, kind STRING) AS (
     FROM avenger.previous.flashes
-    |> WHERE NOT restart
-    |> CALL age_and_prune(age, flash_life, dt)
+    |> WHERE NOT restarted
+    |> CALL fx.age_and_prune(flash_life, tick.dt)
     |> UNION ALL (
-        FROM cuts
-        |> WHERE was_whole
-        |> JOIN outlines ON outlines.kind = cuts.kind
-        |> AGGREGATE
-            avg(cuts.x) AS x,
-            avg(cuts.y) AS y,
-            any_value(outlines.flesh) AS color,
-           GROUP BY cuts.parent
-        |> SELECT x, y, 22.0 AS radius, 0.0 AS age, color
-       )
-    |> UNION ALL (
-        FROM avenger.previous.pieces AS piece
-        |> JOIN outlines ON outlines.kind = piece.kind
-        |> WHERE bombed AND outlines.is_bomb
-        |> JOIN sweeps AS blade ON blade.piece = piece.id
-        |> WHERE st_dwithin(st_point(piece.x, piece.y), blade.line, bomb_hit_radius)
-        |> SELECT piece.x, piece.y, 48.0 AS radius, 0.0 AS age, '#ef4444' AS color
+        FROM stream_new(slice_bursts)
+        |> SELECT pos, 0.0 AS age, kind
        )
 );
 
 -- ============================================================================
--- 6. Pure View (MVI)
+-- 6. Extract & Render (Pure View)
 -- ============================================================================
 
 FROM (
@@ -579,24 +500,20 @@ FROM (
         coord => canvas(view_box => [field_width, field_height]),
        ) AS board
 ) CROSS JOIN (
-    -- Expanding slice splashes and bomb explosion flashes (scaled via ST_Affine).
     FROM flashes
-    |> CROSS JOIN shapes
-    |> EXTEND age / flash_life AS progress
-    |> EXTEND radius * (0.45 + 0.9 * progress) AS r
-    |> AGGREGATE mark_canvas_shape(
-        geometry => st_affine(shapes.unit_circle, r, 0.0, 0.0, r, x, y),
-        fill => value(color),
-        opacity => value(greatest(0.55 * (1.0 - progress), 0.0)),
-        interactive => FALSE,
-        coord => canvas(view_box => [field_width, field_height]),
-       ) AS splash
+    |> EXTEND CASE kind
+        WHEN 'bomb' THEN '#ef4444'
+        WHEN 'fruit_0' THEN '#f08a3c'
+        WHEN 'fruit_1' THEN '#7cc04b'
+        WHEN 'fruit_2' THEN '#f2d544'
+        ELSE '#d9486e'
+       END AS color
+    |> AGGREGATE fx.render_rings(pos, age, color, flash_life, field_width, field_height) AS splash
 ) CROSS JOIN (
-    -- Fruit and bomb bodies joined with static `outlines` visual components.
     FROM pieces
     |> JOIN outlines ON outlines.kind = pieces.kind
     |> AGGREGATE mark_canvas_shape(
-        geometry => placed(pieces.outline, pieces.angle, pieces.x, pieces.y),
+        geometry => math.placed(pieces.outline, pieces.pos),
         fill => value(outlines.flesh),
         stroke => value(outlines.skin),
         stroke_width => 1.6,
@@ -604,13 +521,12 @@ FROM (
         coord => canvas(view_box => [field_width, field_height]),
        ) AS fruit
 ) CROSS JOIN (
-    -- Glowing orange warning core inside bombs so players spot them instantly.
     FROM pieces
     |> JOIN outlines ON outlines.kind = pieces.kind
     |> WHERE outlines.is_bomb
     |> CROSS JOIN shapes
     |> AGGREGATE mark_canvas_shape(
-        geometry => st_translate(shapes.bomb_core, pieces.x, pieces.y),
+        geometry => st_translate(shapes.bomb_core, pieces.pos.x, pieces.pos.y),
         fill => '#f97316',
         stroke => '#fef08a',
         stroke_width => 1.0,
@@ -628,103 +544,57 @@ FROM (
        ) AS edge
 ) CROSS JOIN (
     FROM one_row
-    |> CROSS JOIN UNNEST(
-        [
-            STRUCT(
-                'left' AS align,
-                concat(
-                    'Score ',
-                    CAST(game.score AS STRING),
-                    if(game.best > 0, concat('   ·   Best ', CAST(game.best AS STRING)), ''),
-                ) AS label,
-                10.0 AS x,
-                14.0 AS y,
-                12.0 AS size,
-                '#f4f1ff' AS fill,
+    |> SELECT
+        ui.hud_strip(
+            concat(
+                'Score ',
+                CAST(game.score AS STRING),
+                if(game.best > 0, concat('   ·   Best ', CAST(game.best AS STRING)), ''),
             ),
-            STRUCT(
-                'right',
-                concat('Lives ', CAST(game.lives AS STRING), ' / ', CAST(starting_lives AS STRING)),
-                field_width - 10.0,
-                14.0,
-                12.0,
-                if(game.lives <= 1 AND game.phase = 'playing', '#fca5a5', '#f4f1ff'),
+            NULL,
+            concat('Lives ', CAST(game.lives AS STRING), ' / ', CAST(starting_lives AS STRING)),
+            field_width,
+            field_height,
+            14.0,
+            10.0,
+            12.0,
+            12.0,
+            '#f4f1ff',
+            '#f4f1ff',
+        ) AS hud,
+        ui.state_overlay(
+            game.phase = 'over',
+            'Game Over',
+            concat(
+                game.reason,
+                '  ·  Score ',
+                CAST(game.score AS STRING),
+                '  ·  Click to play again',
             ),
-            STRUCT(
-                'center',
-                if(
-                    game.phase = 'playing'
-                        AND game.combo_age < combo_life
-                        AND game.combo_shown >= 3,
-                    concat(
-                        CAST(game.combo_shown AS STRING),
-                        '× COMBO!  +',
-                        CAST(game.combo_shown AS STRING),
-                    ),
-                    '',
-                ),
-                field_width / 2.0,
-                34.0,
-                15.0,
-                '#fde047',
-            ),
-            STRUCT(
-                'center',
-                if(game.phase = 'over', 'Game Over', ''),
-                field_width / 2.0,
-                114.0,
-                22.0,
-                '#ffffff',
-            ),
-            STRUCT(
-                'center',
-                if(
-                    game.phase = 'over',
-                    concat(
-                        game.reason,
-                        '  ·  Score ',
-                        CAST(game.score AS STRING),
-                        '  ·  Click to play again',
-                    ),
-                    '',
-                ),
-                field_width / 2.0,
-                138.0,
-                10.5,
-                '#e2e8f0',
-            ),
-        ],
-       ) AS line
-    |> AGGREGATE layer(
-        mark_canvas_text(
-            x => line.x,
-            y => line.y,
-            text => if(line.align = 'left', line.label, NULL),
-            size => value(line.size),
-            fill => value(line.fill),
-            align => 'left',
-            interactive => FALSE,
-            coord => canvas(view_box => [field_width, field_height]),
+            field_width,
+            field_height,
+            22.0,
+            10.5,
+            '#ffffff',
+            '#e2e8f0',
+        ) AS overlay,
+) CROSS JOIN (
+    FROM one_row
+    |> WHERE game.phase = 'playing' AND game.combo_age < combo_life AND game.combo_shown >= 3
+    |> AGGREGATE mark_canvas_text(
+        x => field_width / 2.0,
+        y => 34.0,
+        text => concat(
+            CAST(game.combo_shown AS STRING),
+            '× COMBO!  +',
+            CAST(game.combo_shown AS STRING),
         ),
-        mark_canvas_text(
-            x => line.x,
-            y => line.y,
-            text => if(line.align = 'center', line.label, NULL),
-            size => value(line.size),
-            fill => value(line.fill),
-            align => 'center',
-            interactive => FALSE,
-        ),
-        mark_canvas_text(
-            x => line.x,
-            y => line.y,
-            text => if(line.align = 'right', line.label, NULL),
-            size => value(line.size),
-            fill => value(line.fill),
-            align => 'right',
-            interactive => FALSE,
-        ),
-       ) AS words
+        size => 15.0,
+        fill => '#fde047',
+        align => 'center',
+        interactive => FALSE,
+        coord => canvas(view_box => [field_width, field_height]),
+       ) AS combo_text
 )
 |> SELECT layer(
     board,
@@ -732,7 +602,9 @@ FROM (
     fruit,
     bomb_cores,
     edge,
-    words,
+    hud,
+    combo_text,
+    overlay,
     width => 960,
     height => 540,
-   ) AS chart
+   ) AS chart;

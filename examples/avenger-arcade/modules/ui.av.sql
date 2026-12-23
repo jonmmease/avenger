@@ -19,7 +19,7 @@ CREATE PUBLIC FUNCTION hud_strip(
         mark_canvas_text(
             x => pad,
             y => y,
-            text => left_text,
+            text => ifnull(left_text, ''),
             size => side_size,
             fill => side_fill,
             align => 'left',
@@ -29,7 +29,7 @@ CREATE PUBLIC FUNCTION hud_strip(
         mark_canvas_text(
             x => width / 2,
             y => y,
-            text => center_text,
+            text => ifnull(center_text, ''),
             size => center_size,
             fill => center_fill,
             align => 'center',
@@ -38,7 +38,7 @@ CREATE PUBLIC FUNCTION hud_strip(
         mark_canvas_text(
             x => width - pad,
             y => y,
-            text => right_text,
+            text => ifnull(right_text, ''),
             size => side_size,
             fill => side_fill,
             align => 'right',

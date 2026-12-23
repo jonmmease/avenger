@@ -2,7 +2,7 @@
 wait 300ms
 shot start.png
 show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
-show query FROM targets |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, buried
+show query FROM targets |> SELECT id, ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y, buried
 repeat 4
   move 160 270
   down
@@ -13,4 +13,4 @@ end
 shot shots.png
 show variable game
 show query FROM ground |> SELECT ST_GeometryType(shape) AS type, ST_NumGeometries(shape) AS parts, ST_NPoints(shape) AS points, ST_IsValid(shape) AS valid
-show query FROM targets |> SELECT id, ROUND(x, 1) AS x, ROUND(y, 1) AS y, buried
+show query FROM targets |> SELECT id, ROUND(pos.x, 1) AS x, ROUND(pos.y, 1) AS y, buried
