@@ -180,9 +180,36 @@ pub(crate) fn node_key(
     inputs: &Inputs,
     versions: &HashMap<usize, u64>,
 ) -> Result<NodeKey> {
-    let params = (node.reads.params.iter())
-        .map(|id| Ok(inputs.params.get_placeholders_with_values(id)?.value))
-        .collect::<Result<Vec<_>>>()?;
+    let mut params = Vec::with_capacity(node.reads.params.len());
+    for id in &node.reads.params {
+        let value = inputs.params.get_placeholders_with_values(id)?.value;
+        match node.reads.param_fields.get(id) {
+            Some(crate::reads::ParamRead::Whole(crate::reads::ReadMode::Nullness)) => {
+                params.push(datafusion::common::ScalarValue::Boolean(Some(
+                    value.is_null(),
+                )));
+            }
+            Some(crate::reads::ParamRead::Fields(paths)) => {
+                let extracted: Option<Vec<_>> = paths
+                    .iter()
+                    .map(|(path, mode)| {
+                        let (fv, _) = crate::reads::extract_struct_field(&value, path)?;
+                        Some(match mode {
+                            crate::reads::ReadMode::Nullness => {
+                                datafusion::common::ScalarValue::Boolean(Some(fv.is_null()))
+                            }
+                            crate::reads::ReadMode::Value => fv,
+                        })
+                    })
+                    .collect();
+                match extracted {
+                    Some(fields) => params.extend(fields),
+                    None => params.push(value),
+                }
+            }
+            _ => params.push(value),
+        }
+    }
     let selections = (node.reads.selections.iter())
         .map(|(parameter, owners)| selection_key(&inputs.selections, parameter, owners))
         .collect::<Result<Vec<_>>>()?;
@@ -535,6 +562,12 @@ async fn compute(
                 rows += slot.row_count();
                 continue;
             }
+            if let Some(mat) = (table.as_ref() as &dyn Any)
+                .downcast_ref::<avenger_datafusion_shared::materialized::Materialized>(
+            ) {
+                rows += mat.cached_rows().await.unwrap_or(0);
+                continue;
+            }
             let table = memory(&table).expect("a table in memory");
             // The lock of each partition is free again before the next `await`.
             for partition in &table.batches {
@@ -644,7 +677,9 @@ fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvid
         match source_as_provider(&scan.source) {
             Ok(table)
                 if memory(&table).is_some()
-                    || (table.as_ref() as &dyn Any).is::<BatchSlotTable>() =>
+                    || (table.as_ref() as &dyn Any).is::<BatchSlotTable>()
+                    || (table.as_ref() as &dyn Any)
+                        .is::<avenger_datafusion_shared::materialized::Materialized>() =>
             {
                 tables.as_mut().expect("tables until a stop").push(table);
                 Ok(TreeNodeRecursion::Continue)

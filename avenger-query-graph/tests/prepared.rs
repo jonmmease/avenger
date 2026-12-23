@@ -603,3 +603,51 @@ async fn a_node_that_cannot_prepare_its_plan_runs_without_one() {
         "{fallbacks:?}"
     );
 }
+
+/// A non-simple filter guarded by `get_field($tick, 'now') IS NOT NULL` early-folds only the
+/// nullness of `tick.now`, so changing `tick.now` across non-null values prepares once and never
+/// replans.
+#[tokio::test]
+async fn struct_field_nullness_guard_does_not_replan() {
+    use datafusion::arrow::datatypes::{DataType, Field};
+    use datafusion::common::scalar::ScalarStructBuilder;
+    let baseline = context();
+    let (ctx, counted) = counting(context());
+    let sql = "SELECT carrier, count(*) AS n FROM flights \
+               WHERE get_field($tick, 'now') IS NOT NULL AND 100 / (delay + 1000) >= get_field($tick, 'dt') \
+               GROUP BY carrier";
+    let plan = plan(&ctx, sql).await;
+    let graph = store().compile(&ctx.state(), vec![plan.clone()]).unwrap();
+    let make_tick = |now: Option<i64>, dt: i64| {
+        ScalarStructBuilder::new()
+            .with_scalar(
+                Field::new("now", DataType::Int64, true),
+                ScalarValue::Int64(now),
+            )
+            .with_scalar(
+                Field::new("dt", DataType::Int64, false),
+                ScalarValue::Int64(Some(dt)),
+            )
+            .build()
+            .unwrap()
+    };
+    let v1 = inputs(&[("tick", make_tick(Some(1), 0))], &[]);
+    let run1 = graph.run(&v1).await.unwrap();
+    assert_eq!(rows(&run1.batches[0]), uncut(&baseline, &plan, &v1).await);
+    let after_first = counted.0.load(Ordering::SeqCst);
+
+    for (now, dt) in [(Some(2), 1), (Some(3), 2), (Some(4), 0)] {
+        let vals = inputs(&[("tick", make_tick(now, dt))], &[]);
+        let run = graph.run(&vals).await.unwrap();
+        assert_eq!(rows(&run.batches[0]), uncut(&baseline, &plan, &vals).await);
+    }
+    assert_eq!(
+        counted.0.load(Ordering::SeqCst),
+        after_first,
+        "changing tick.now across non-null values should not trigger re-optimization"
+    );
+    let v_null = inputs(&[("tick", make_tick(None, 0))], &[]);
+    let run_null = graph.run(&v_null).await.unwrap();
+    assert!(rows(&run_null.batches[0]).is_empty());
+    assert!(graph.fallbacks().is_empty());
+}

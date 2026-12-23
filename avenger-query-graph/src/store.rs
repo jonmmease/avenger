@@ -1,7 +1,7 @@
 //! The store of kept results, sources, and computations that its graphs share.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -69,6 +69,8 @@ pub(crate) struct State {
     /// computed from them knows whether one changed since.
     pub changes: u64,
     pub entries: HashMap<NodeKey, Entry>,
+    /// Index of kept entries ordered by `entry.used` for O(log N) LRU eviction.
+    pub by_used: BTreeMap<u64, NodeKey>,
     pub bytes: usize,
     pub tick: u64,
     /// The computations in progress: those of a node that is kept by its key, which other runs
@@ -329,7 +331,9 @@ impl State {
         self.tick += 1;
         let tick = self.tick;
         let entry = self.entries.get_mut(key)?;
+        self.by_used.remove(&entry.used);
         entry.used = tick;
+        self.by_used.insert(tick, key.clone());
         entry.kept.holds(columns).then(|| entry.kept.clone())
     }
 
@@ -359,6 +363,7 @@ impl State {
                 .entries
                 .remove(&key)
                 .expect("an outdated entry is kept");
+            self.by_used.remove(&entry.used);
             self.bytes -= entry.kept.bytes;
         }
     }
@@ -377,6 +382,7 @@ impl State {
             if wider {
                 return false;
             }
+            self.by_used.remove(&entry.used);
             self.bytes -= entry.kept.bytes;
         }
         self.tick += 1;
@@ -388,14 +394,16 @@ impl State {
                 used: self.tick,
             },
         );
+        self.by_used.insert(self.tick, key.clone());
         while self.bytes > config.budget {
-            let Some(oldest) = (self.entries.iter())
-                .filter(|(candidate, _)| **candidate != key)
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(key, _)| key.clone())
-            else {
+            let Some((&oldest_tick, oldest_key)) = self.by_used.first_key_value() else {
                 break;
             };
+            if *oldest_key == key {
+                break;
+            }
+            let oldest = oldest_key.clone();
+            self.by_used.remove(&oldest_tick);
             let entry = self
                 .entries
                 .remove(&oldest)

@@ -557,3 +557,54 @@ async fn a_new_version_frees_the_results_of_the_old_one() {
         ["hit"]
     );
 }
+
+#[tokio::test]
+async fn struct_field_and_nullness_keying_hit_cache() {
+    use datafusion::arrow::datatypes::{DataType, Field};
+    use datafusion::common::scalar::ScalarStructBuilder;
+    let ctx = context();
+    let sql = "SELECT count(*) AS n FROM flights \
+               WHERE get_field($tick, 'now') IS NOT NULL AND delay > get_field($tick, 'dt')";
+    let (compiled, _) = graph(&ctx, &store(), &[sql]).await;
+    let make_tick = |now: Option<i64>, dt: i64, seq: i64| {
+        ScalarStructBuilder::new()
+            .with_scalar(
+                Field::new("now", DataType::Int64, true),
+                ScalarValue::Int64(now),
+            )
+            .with_scalar(
+                Field::new("dt", DataType::Int64, false),
+                ScalarValue::Int64(Some(dt)),
+            )
+            .with_scalar(
+                Field::new("seq", DataType::Int64, false),
+                ScalarValue::Int64(Some(seq)),
+            )
+            .build()
+            .unwrap()
+    };
+    let r1 = compiled
+        .run(&inputs(&[("tick", make_tick(Some(100), 10, 1))], &[]))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&r1), ["computed"]);
+    // Changing `tick.now` across non-null values and unread `tick.seq` hits the store.
+    let r2 = compiled
+        .run(&inputs(&[("tick", make_tick(Some(200), 10, 2))], &[]))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&r2), ["hit"]);
+    // Flipping `tick.now` to NULL misses and returns 0.
+    let r3 = compiled
+        .run(&inputs(&[("tick", make_tick(None, 10, 3))], &[]))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&r3), ["computed"]);
+    assert_eq!(rows(&r3.batches[0]), ["0"]);
+    // Changing `tick.dt` misses because its value is read.
+    let r4 = compiled
+        .run(&inputs(&[("tick", make_tick(Some(300), 50, 4))], &[]))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&r4), ["computed"]);
+}

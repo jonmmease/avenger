@@ -3814,6 +3814,9 @@ impl ChartGraph {
                         }
                         let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
                         if table.schedule.every == Every::OnChange {
+                            if done.deferred_input && self.samples_input(Of::Table(index)) {
+                                self.freeze_input(done, &mut params).await?;
+                            }
                             done.changed |= self.step(index, &params, &selections, seed).await?;
                         } else if table.schedule.every == Every::Input {
                             if matches!(pass, Pass::Tick(_) | Pass::Input) {
@@ -3863,6 +3866,9 @@ impl ChartGraph {
                             continue;
                         }
                         let Some(schedule) = value.schedule else {
+                            if done.deferred_input && self.samples_input(Of::Value(position)) {
+                                self.freeze_input(done, &mut params).await?;
+                            }
                             let computed = match handoff
                                 .as_ref()
                                 .and_then(|draw| draw.values.get(&value.placeholder))

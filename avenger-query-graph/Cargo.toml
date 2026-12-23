@@ -23,6 +23,7 @@ avenger-common = { path = "../avenger-common" }
 avenger-datafusion-group-rows = { path = "../avenger-datafusion-group-rows" }
 avenger-datafusion-if = { path = "../avenger-datafusion-if" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
 avenger-streaming = { path = "../avenger-streaming" }
@@ -44,7 +45,6 @@ tokio = { workspace = true, features = ["rt"] }
 wasm-bindgen-futures = "0.4.80"
 
 [dev-dependencies]
-avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 # The table functions, whose plans the tests of reused plans build by hand.
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.

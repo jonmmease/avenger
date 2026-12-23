@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use avenger_selection_datafusion::{selection_reads, Owners, SelectionRead};
 use datafusion::{
+    arrow::{array::Array, datatypes::DataType},
     common::{
+        metadata::FieldMetadata,
         tree_node::{TreeNode, TreeNodeRecursion},
-        DFSchema, Result,
+        DFSchema, Result, ScalarValue,
     },
     logical_expr::{
         expr::{AggregateFunction, ScalarFunction, WindowFunction},
@@ -16,11 +18,102 @@ use datafusion::{
     },
 };
 
+/// If `expr` is a nested `get_field(..., 'f')` chain rooted at a placeholder `$p`, returns
+/// `("$p", ["f1", "f2", ...])` from outermost struct down to the accessed leaf field.
+pub(crate) fn struct_field_access(expr: &Expr) -> Option<(String, Vec<String>)> {
+    let mut path = Vec::new();
+    let mut cur = expr;
+    while let Expr::ScalarFunction(ScalarFunction { func, args }) = cur {
+        if *func != datafusion::functions::core::get_field() || args.len() != 2 {
+            return None;
+        }
+        let Expr::Literal(key, _) = &args[1] else {
+            return None;
+        };
+        let field = key.try_as_str().flatten()?;
+        path.push(field.to_string());
+        cur = &args[0];
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let Expr::Placeholder(placeholder) = cur else {
+        return None;
+    };
+    path.reverse();
+    Some((placeholder.id.clone(), path))
+}
+
+/// Extracts the value (and optional Arrow field metadata) at `path` inside a `ScalarValue::Struct`.
+/// Returns `None` if `value` is not a struct or any path segment is missing.
+pub(crate) fn extract_struct_field(
+    value: &ScalarValue,
+    path: &[String],
+) -> Option<(ScalarValue, Option<FieldMetadata>)> {
+    let mut cur = value.clone();
+    let mut meta: Option<FieldMetadata> = None;
+    for (idx, segment) in path.iter().enumerate() {
+        let ScalarValue::Struct(arr) = &cur else {
+            return None;
+        };
+        let (pos, field) = arr.fields().find(segment)?;
+        meta = (!field.metadata().is_empty()).then(|| FieldMetadata::from(field.metadata()));
+        if arr.is_null(0) {
+            // A NULL struct yields NULL for any nested field; walk remaining schema for leaf type.
+            let mut dt = field.data_type();
+            let mut leaf_meta = meta;
+            for rest in &path[idx + 1..] {
+                let DataType::Struct(fields) = dt else {
+                    return None;
+                };
+                let (_, next_field) = fields.find(rest)?;
+                dt = next_field.data_type();
+                leaf_meta = (!next_field.metadata().is_empty())
+                    .then(|| FieldMetadata::from(next_field.metadata()));
+            }
+            return Some((ScalarValue::try_new_null(dt).ok()?, leaf_meta));
+        }
+        cur = ScalarValue::try_from_array(arr.column(pos), 0).ok()?;
+    }
+    Some((cur, meta))
+}
+
+/// Whether an expression observes a parameter's full value or only its nullness (`IS [NOT] NULL`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReadMode {
+    Nullness,
+    Value,
+}
+
+/// How a plan reads one parameter placeholder.
+#[derive(Clone, Debug, Eq)]
+pub(crate) enum ParamRead {
+    /// The whole parameter is read directly (either its full value or only `IS [NOT] NULL`).
+    Whole(ReadMode),
+    /// Every read accesses literal `get_field` paths of a struct parameter.
+    Fields(BTreeMap<Vec<String>, ReadMode>),
+}
+
+impl PartialEq for ParamRead {
+    /// Graph cut boundaries (`Reads::eq`) depend on *which* parameter/fields are read, not whether
+    /// one operator checks `IS [NOT] NULL` on the same field another operator compares by value.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Whole(_), Self::Whole(_)) => true,
+            (Self::Fields(a), Self::Fields(b)) => a.len() == b.len() && a.keys().eq(b.keys()),
+            _ => false,
+        }
+    }
+}
+
 /// The inputs of a run that a plan reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reads {
     /// The ids of the placeholders of parameters, such as `$year`.
     pub params: BTreeSet<String>,
+    /// Per-parameter precision: whether the whole value, whole nullness, or specific struct field
+    /// paths (value or nullness) are read.
+    pub param_fields: BTreeMap<String, ParamRead>,
     /// The owners whose clauses the plan reads, by the id of the selection's placeholder.
     pub selections: BTreeMap<String, Owners>,
     /// Whether the plan calls a volatile or a stable function.
@@ -33,9 +126,67 @@ impl Reads {
         self.params.len() + self.selections.len()
     }
 
+    fn record_whole_param(&mut self, id: String, mode: ReadMode) {
+        self.params.insert(id.clone());
+        match self.param_fields.entry(id) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(ParamRead::Whole(mode));
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) => match e.get_mut() {
+                ParamRead::Whole(cur) => *cur = (*cur).max(mode),
+                ParamRead::Fields(_) => *e.get_mut() = ParamRead::Whole(ReadMode::Value),
+            },
+        }
+    }
+
+    fn record_field_param(&mut self, id: String, path: Vec<String>, mode: ReadMode) {
+        self.params.insert(id.clone());
+        match self.param_fields.entry(id) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(ParamRead::Fields(BTreeMap::from([(path, mode)])));
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) => match e.get_mut() {
+                ParamRead::Whole(cur) => *cur = ReadMode::Value,
+                ParamRead::Fields(paths) => {
+                    paths
+                        .entry(path)
+                        .and_modify(|cur| *cur = (*cur).max(mode))
+                        .or_insert(mode);
+                }
+            },
+        }
+    }
+
     /// Add the inputs that `other` reads.
     pub fn add(&mut self, other: &Reads) {
         self.params.extend(other.params.iter().cloned());
+        for (id, other_read) in &other.param_fields {
+            match (self.param_fields.get_mut(id), other_read) {
+                (None, _) => {
+                    self.param_fields.insert(id.clone(), other_read.clone());
+                }
+                (Some(ParamRead::Whole(a)), ParamRead::Whole(b)) => {
+                    *a = (*a).max(*b);
+                }
+                (Some(ParamRead::Fields(a)), ParamRead::Fields(b)) => {
+                    for (path, mode) in b {
+                        a.entry(path.clone())
+                            .and_modify(|cur| *cur = (*cur).max(*mode))
+                            .or_insert(*mode);
+                    }
+                }
+                (Some(slot), _) => {
+                    *slot = ParamRead::Whole(ReadMode::Value);
+                }
+            }
+        }
+        // Any param in `other.params` without a `param_fields` entry is treated as whole value.
+        for id in &other.params {
+            if !other.param_fields.contains_key(id) {
+                self.param_fields
+                    .insert(id.clone(), ParamRead::Whole(ReadMode::Value));
+            }
+        }
         for (parameter, owners) in &other.selections {
             let merged = match self.selections.get(parameter) {
                 Some(mine) => union(mine, owners),
@@ -71,6 +222,26 @@ impl Reads {
             });
         }
         expr.apply(|expr| {
+            if let Expr::IsNull(inner) | Expr::IsNotNull(inner) = expr {
+                if let Some((id, path)) = struct_field_access(inner) {
+                    if calls.get(&id).copied().unwrap_or(0) == 0 {
+                        reads.record_field_param(id, path, ReadMode::Nullness);
+                        return Ok(TreeNodeRecursion::Jump);
+                    }
+                }
+                if let Expr::Placeholder(placeholder) = inner.as_ref() {
+                    if calls.get(&placeholder.id).copied().unwrap_or(0) == 0 {
+                        reads.record_whole_param(placeholder.id.clone(), ReadMode::Nullness);
+                        return Ok(TreeNodeRecursion::Jump);
+                    }
+                }
+            }
+            if let Some((id, path)) = struct_field_access(expr) {
+                if calls.get(&id).copied().unwrap_or(0) == 0 {
+                    reads.record_field_param(id, path, ReadMode::Value);
+                    return Ok(TreeNodeRecursion::Jump);
+                }
+            }
             match expr {
                 Expr::ScalarFunction(ScalarFunction { func, .. }) => {
                     reads.volatile |= func.signature().volatility != Volatility::Immutable;
@@ -86,7 +257,7 @@ impl Reads {
                     let calls = calls.entry(placeholder.id.clone()).or_default();
                     match *calls {
                         0 => {
-                            reads.params.insert(placeholder.id.clone());
+                            reads.record_whole_param(placeholder.id.clone(), ReadMode::Value);
                         }
                         _ => *calls -= 1,
                     }

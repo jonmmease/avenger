@@ -1144,3 +1144,27 @@ async fn switching_private_rows_and_scalars_matches_independent_execution() {
         }
     }
 }
+
+/// A module-style `Materialized` table provider caches its rows in an immutable `MemTable`, so
+/// queries scanning it reuse their physical plan after the first run.
+#[tokio::test]
+async fn materialized_table_reuses_its_physical_plan() {
+    let ctx = context();
+    let inner = plan(&ctx, "SELECT carrier, delay FROM flights").await;
+    let mat = Arc::new(avenger_datafusion_shared::materialized::Materialized::new(
+        inner,
+    ));
+    ctx.register_table("mat_flights", mat).unwrap();
+    let graph = Reusing::of(
+        ctx,
+        store(),
+        "SELECT carrier, count(*) AS n FROM mat_flights WHERE delay > $late GROUP BY carrier",
+    )
+    .await;
+    let p1 = graph.planned(&[("late", ScalarValue::from(10_i64))]).await;
+    let p2 = graph.planned(&[("late", ScalarValue::from(30_i64))]).await;
+    let p3 = graph.planned(&[("late", ScalarValue::from(50_i64))]).await;
+    assert!(p1 > 0, "first run should build physical plan");
+    assert_eq!((p2, p3), (0, 0), "subsequent runs should reuse");
+    assert!(graph.graph.fallbacks().is_empty());
+}
