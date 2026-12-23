@@ -1,6 +1,6 @@
 # Avenger Arcade
 
-Interactive 120 fps games written in pure Avenger SQL inside one shared project (`avenger-arcade`), sharing ECS types and systems from [modules/](modules/) alongside the **MVI + ECS** architecture, PostGIS geometry functions, composable `COLUMN(k)` table-function systems, and live `MATCH_RECOGNIZE` intent streams.
+Interactive 120 fps games written in pure Avenger SQL inside one shared project (`avenger-arcade`), combining **MVI** on the outer boundary with **Bevy-style ECS** inside the simulation world, powered by shared [modules/](modules/), reactive DAG scheduling, `STREAM_REDUCE` intent folding, writable domain streams, open-bound `COLUMN(k)` table-function systems, and PostGIS geometry.
 
 Run any game with:
 
@@ -8,28 +8,57 @@ Run any game with:
 avenger view examples/avenger-arcade/games/<name>/<name>.av.sql
 ```
 
+Replay any test script offscreen with:
+
+```sh
+avenger interact examples/avenger-arcade/games/<name>/<name>.av.sql --script examples/avenger-arcade/games/<name>/<script>.txt
+```
+
+## Shared Modules ([modules/](modules/))
+
+| Module | Purpose |
+| --- | --- |
+| [types.av.sql](modules/types.av.sql) | Pure spatial/lifecycle ECS structs composed via `Alias.*` (`Vec2<T>`, `Size2<T>`, `Box2D`, `Body`, `Pose`, `Particle`, `Callout`, `RingBurst`, `DragState`, `GameBase`, `FrameTick`). No CSS/rendering style fields in core types, and collider `radius` is decoupled from `Pose`. |
+| [math.av.sql](modules/math.av.sql) | Scalar bounds/wrapping (`clamp`, `wrap`) and open-bound vector/affine helpers (`wrap_pos`, `shift_pos`, `dist_sq`, `pull_length`, `placed`, `placed_scaled`, `placed_ring`). |
+| [physics.av.sql](modules/physics.av.sql) | Composable ECS `CREATE TABLE FUNCTION` systems using open struct bounds, default `COLUMN` selectors, and dotted `|> SET` (`integrate_pos`, `integrate_torus`, `integrate_y`, `apply_gravity`, `integrate_angle`, `apply_drag`, `apply_friction`, `scroll_left`). |
+| [fx.av.sql](modules/fx.av.sql) | Shared lifetime/FX systems (`age_and_prune`, `age_and_prune_each`, `step_particles`, `step_callouts`) and plot-returning `CREATE PUBLIC AGGREGATE FUNCTION` renderers (`render_particles`, `render_callouts`, `render_rings` using a private precomputed `unit_ring` table). |
+| [ui.av.sql](modules/ui.av.sql) | Lightweight plot-returning HUD & overlay helpers (`hud_strip`, `state_overlay`, `overlay_card`). No FPS badge by default; games with bespoke UI keep their custom chrome. |
+
 ## Games
 
 | Game | Controls | Highlights |
 | --- | --- | --- |
-| [bird](games/bird/bird.av.sql) | Click or `Space` / `↑` / `W` to flap & retry | Compact MVI + ECS Flappy Bird showcasing `apply_gravity`, `integrate_y`, and `scroll_left` (`SET COLUMN`), distance-based pipe spawning, parallax sky/hills/clouds, and pitch-tilting `ST_Affine` bird sprites. |
-| [blocks](games/blocks/blocks.av.sql) | `←`/`→` move (DAS/ARR), `↓` soft drop, `Space` hard drop, `↑`/`X`/`Z` rotate, `C`/`Tab` hold, `P` pause | Guideline Tetris modeled as pure relational algebra: `board` cell anti-join collision, 5-attempt SRS wall kicks via `any_value(... HAVING MIN attempt)`, single-query overhang-safe ghost drop, `GROUP BY` row compaction, 7-bag `queue` with Next preview, and prebuilt `static_bg` layers. |
-| [bricks](games/bricks/bricks.av.sql) | Mouse or `←`/`→` (`A`/`D`) move, click/`Space` launch, `P`/`Esc` pause, `R`/`Enter` restart | Arcade Breakout with hybrid pointer/keyboard paddle control, closest-point-on-AABB brick bounces, 3 looping layouts (standard, armored 2 HP, indestructible bumpers), falling power-ups (`W` expand, `M` multi-ball, `F` fireball), burst shards, and prebuilt `static_bg` layers. |
-| [turbo](games/turbo/turbo.av.sql) | `←`/`→` steer, `↑` gas, `↓` brake, `Space` start/nitro boost, `P`/`Esc` pause, `R`/`Enter` restart | 4-Stage *Out Run* rally racer (`Daylight → Sunset → Synthwave → Dawn → Finish`) with a seamless curved `ST_MakePolygon` highway, true `1 / z` gliding lane dashes & roadside silhouettes, visible Checkpoint & Finish arches, 2-lane traffic packs, near-miss streak multipliers (`×1`–`×4`), and precompiled render-prep tables for 120 fps play. |
-| [pool](games/pool/pool.av.sql) | Drag to aim & shoot, checkbox for cut-angle guide | 9-ball pool with continuous ball-ball collisions, swept cushion bounces (`ST_Intersection`), clear-spot respotting, and live `MATCH_RECOGNIZE` drag intents (`FIRST`, `LAST`, `MATCH_NUMBER()`). |
-| [drift](games/drift/drift.av.sql) | `←`/`→` or `A`/`D` turn, `↑`/`W` thrust, `Space` fire, `Enter` restart | Asteroids with momentum- and energy-conserving off-center rigid-body rock bounces (`ST_Boundary`, `ST_Centroid`, `ST_Affine`), shared `ecs` module types & open-bound torus-wrap systems (`SET COLUMN`), and escalating waves. |
-| [crater](games/crater/crater.av.sql) | Drag slingshot to aim & fire, click to advance/restart | Destructible-terrain slingshot game with 3 rock sizes, buried subterranean targets, `ST_Difference` craters, falling detached chunks (`ST_Dump`, `ST_Union_Agg`, `ST_Simplify`), and shared ballistic ECS table functions. |
-| [slice](games/slice/slice.av.sql) | Drag across the screen to slice fruit, avoid bombs | Fruit Ninja with `ST_Split` polygon cutting, `ST_MakeLine_Agg` swept blades, 3×+ single-swipe combos, 3 lives, and `MATCH_NUMBER() AS stroke` swipe identity. |
-| [hop](games/hop/hop.av.sql) | `←`/`→` run, `Space`/`↑` jump, `R` reset level, `Enter` new run | 3-level precision platformer with coyote time, jump buffering, variable jump height, spring pads, moving lifts, patrolling spinning saws (`ST_Affine`, `ST_DWithin`), and coin-unlocked flags. |
-| [claim](games/claim/claim.av.sql) | Move pointer along the rim; dip inside to slice territory | Qix-style territory slicer using `ST_LineLocatePoint` / `ST_LineInterpolatePoint` for rim gliding and perimeter Sparks, `ST_Difference` + `ST_Dump` + `ST_Contains` for polygon capture, and `ST_LineSubstring` for self-trail detection. |
+| [bird](games/bird/bird.av.sql) | Click or `Space` / `↑` / `W` to flap & retry | Flappy Bird using `physics.apply_gravity`, `physics.integrate_y`, `physics.scroll_left`, `math.placed`, `math.placed_scaled`, `ui.overlay_card`, distance-based pipe spawning, and parallax scenery. |
+| [blocks](games/blocks/blocks.av.sql) | `←`/`→` move (DAS/ARR), `↓` soft drop, `Space` hard drop, `↑`/`X`/`Z` rotate, `C`/`Tab` hold, `P` pause | Guideline Tetris with `ActivePiece.*` struct expansion across hold/move/rotate/drop steps, relational `board` anti-join collision, 5-attempt SRS kicks, overhang-safe ghost drop, 7-bag `queue`, writable FX streams, and `fx.render_*` / `ui.overlay_card`. |
+| [bricks](games/bricks/bricks.av.sql) | Mouse or `←`/`→` (`A`/`D`) move, click/`Space` launch, `P`/`Esc` pause, `R`/`Enter` restart | Arcade Breakout with hybrid pointer/keyboard control, closest-point-on-AABB bounces, 3 looping layouts, power-ups (`W`/`M`/`F`), writable `spawn_particles` / `spawn_callouts` streams, and `fx.render_*` / `ui.overlay_card`. |
+| [turbo](games/turbo/turbo.av.sql) | `←`/`→` steer, `↑` gas, `↓` brake, `Space` start/nitro boost, `P`/`Esc` pause, `R`/`Enter` restart | 4-Stage *Out Run* rally racer (`Daylight → Sunset → Synthwave → Dawn → Finish`) with curved `ST_MakePolygon` highway, `1 / z` perspective dashes & props, checkpoint/finish arches, 2-lane packs, near-miss streaks, writable FX streams, and flat unscheduled Extract tables for fast 120 fps rendering. |
+| [pool](games/pool/pool.av.sql) | Drag to aim & shoot, checkbox for cut-angle guide | 9-ball pool with continuous ball-ball collisions, swept cushion bounces (`ST_Intersection`), `types.DragState`, `physics.apply_friction`, `MATCH_RECOGNIZE` drag intents, and hoisted `show_cut_guide` control (`DECLARE ... WITH STREAM`). |
+| [drift](games/drift/drift.av.sql) | `←`/`→` or `A`/`D` turn, `↑`/`W` thrust, `Space` fire, `Enter` restart | Asteroids with momentum- and energy-conserving rigid-body bounces, decoupled `pos types.Pose` + `radius`, multi-consumer `rock_destroyed` / `ship_crashed` domain streams (`STREAM_MERGE`), local `steer_and_thrust` system, and `fx.render_rings` / `ui.*`. |
+| [crater](games/crater/crater.av.sql) | Drag slingshot to aim & fire, click to advance/restart | Destructible-terrain artillery with 3 rock sizes, buried subterranean targets, `ST_Difference` craters, falling detached chunks, writable `shell_exploded` stream, and `fx.render_rings` / `ui.*`. |
+| [slice](games/slice/slice.av.sql) | Drag across the screen to slice fruit, avoid bombs | Fruit Ninja with `ST_Split` polygon cutting, `ST_MakeLine_Agg` swept blades, 3×+ single-swipe combos, writable `slice_bursts` domain stream, `physics.*`, `fx.render_rings`, and `ui.*`. |
+| [hop](games/hop/hop.av.sql) | `←`/`→` run, `Space`/`↑` jump, `R` reset level, `Enter` new run | 3-level precision platformer with coyote time, jump buffering (`tick_runner_timers` dotted `SET`), variable jump height, springs, moving lifts, patrolling saws (`step_patrol`), and `ui.state_overlay`. |
+| [claim](games/claim/claim.av.sql) | Move pointer along the rim; dip inside to slice territory | Qix-style territory slicer using `ST_LineLocatePoint` / `ST_LineInterpolatePoint` rim gliding & Sparks, `ST_Difference` + `ST_Dump` + `ST_Contains` capture, `ST_LineSubstring` self-crossing check, `physics.integrate_angle`, and `ui.*`. |
 
-## Shared MVI + ECS Layout
+## MVI + Bevy-ECS + Streams Architecture
 
-Every game follows the same 6-section structure:
+Every game follows the same 6-section layout and uses **exactly 2 `OPTIONS (every = 'frame')` timers** (`tick` + frame-coalesced `STREAM_REDUCE` input fold — down from 172 timers across the 10 games):
 
-1. **Declarations:** Constants, persistent model state structs (`game`, `drag`/`pointer`/`controls`), and ephemeral per-frame signals.
-2. **Static World & ECS Table Functions:** Prebuilt static geometries/templates (zero per-frame `ST_Buffer` on sprites) and reusable `CREATE TABLE FUNCTION` systems using `SET COLUMN(...)` / `DROP COLUMN(...)`.
-3. **Intents (MVI):** `CREATE EVENT STREAM` lifting raw pointer/keyboard events into self-contained domain intents.
-4. **Model Reducer:** `dt` clock, thin intent fold, and atomic `SET game = (...)` state transitions.
-5. **ECS Systems:** Scheduled `CREATE TABLE ... OPTIONS (every = 'frame')` entity pipelines composing `|> CALL ...` systems.
-6. **Pure View:** Stateless canvas mark layers (with a focusable `CREATE COMPONENT` for keyboard games).
+| Concept | Bevy-ECS | MVI (Cycle.js / Compose) | Avenger Arcade |
+| --- | --- | --- | --- |
+| Frame Clock | `Res<Time>` | `animationFrame$` | `DECLARE tick types.FrameTick` (`{ now, dt }`, `OPTIONS (every = 'frame')`) |
+| Intent Stream | Input events | `intent(sources)` / `sealed Intent` | `CREATE STREAM intents` (`MATCH_RECOGNIZE`) |
+| Input State | `Res<ButtonInput>` (`PreUpdate`) | Frame-sampled `scan` / `ActionState` | `SET controls/drag/pointer = STREAM_REDUCE(intents, ...) OPTIONS (every = 'frame')` |
+| Contacts / Scratch | `Res<Collisions>` | Intermediate projection | Unscheduled schema-inferred `CREATE TABLE` (no column list, no timer) |
+| Domain / FX Events | `EventWriter<T>` / `EventReader<T>` | `SideEffect` channel | Writable `CREATE STREAM` + reactive `INSERT INTO` / `STREAM_NEW` / `STREAM_MERGE` |
+| App State | `ResMut<AppState>` + `OnEnter(S)` | `StateFlow<UiState>` (`.copy()`) | `DECLARE game GameState` + `replace_fields(old, ...)` + `restarted` / `load_level` flags |
+| Archetypes & Systems | Archetype tables + `Query` systems | World update | Unscheduled `CREATE TABLE` entities + `|> CALL physics.* / fx.*` |
+| Extract & View | `Extract` + render world | Dumb `@Composable` + State Hoisting | Optional Extract tables (`turbo`), read-only `CREATE COMPONENT` view, hoisted controls (`pool`) |
+
+### Sections Inside Each Game
+
+1. **Types, Constants & Static World Config** — `IMPORT MODULE ...`, `CREATE TYPE` aliases composed via `Alias.*`, constants, and prebuilt static geometry/palettes/backgrounds.
+2. **Time & MVI Intents** — Single `tick types.FrameTick` clock + `CREATE STREAM intents` + frame-coalesced `STREAM_REDUCE`.
+3. **Collisions & Domain Events** — Unscheduled schema-inferred contact tables, transition signals, and writable domain/FX streams (`INSERT INTO`).
+4. **Game State (`AppState` Reducer)** — Atomic `SET game = replace_fields(old, ...)`.
+5. **Entity Systems** — Local `verb_noun` table functions and unscheduled stateful archetype tables woken automatically by `tick.dt` / `tick.now`.
+6. **Extract & Render (Pure View)** — Optional unscheduled Extract tables (`turbo`) + pure read-only view component (`fx.render_*`, `ui.*`).
