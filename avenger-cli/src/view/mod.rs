@@ -584,21 +584,7 @@ impl eframe::App for Window {
                         .on_hover_text("The chart cells of a table pan, zoom, and show tooltips");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let dark = ctx.style().visuals.dark_mode;
-                    if ui
-                        .selectable_label(dark, "🌙")
-                        .on_hover_text("Dark")
-                        .clicked()
-                    {
-                        ctx.set_theme(egui::Theme::Dark);
-                    }
-                    if ui
-                        .selectable_label(!dark, "☀")
-                        .on_hover_text("Light")
-                        .clicked()
-                    {
-                        ctx.set_theme(egui::Theme::Light);
-                    }
+                    theme_toggle(ui, ctx);
                 });
             });
         });
@@ -907,6 +893,25 @@ fn follow(chart: String, sink: Sink) {
 /// make at its frames.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// Draws the dark and light theme toggles as mouse-only buttons so keyboard navigation (Tab,
+/// arrows, Space) in interactive charts and games cannot move focus into the top bar.
+fn theme_toggle(ui: &mut egui::Ui, ctx: &egui::Context) -> (egui::Response, egui::Response) {
+    let dark = ctx.style().visuals.dark_mode;
+    let dark_btn = ui
+        .add(egui::Button::selectable(dark, "🌙").sense(egui::Sense::CLICK))
+        .on_hover_text("Dark");
+    if dark_btn.clicked() {
+        ctx.set_theme(egui::Theme::Dark);
+    }
+    let light_btn = ui
+        .add(egui::Button::selectable(!dark, "☀").sense(egui::Sense::CLICK))
+        .on_hover_text("Light");
+    if light_btn.clicked() {
+        ctx.set_theme(egui::Theme::Light);
+    }
+    (dark_btn, light_btn)
+}
+
 /// The canonical path of `path`, or for a file that went away, its directory's with its name.
 pub(crate) fn canonical(path: &std::path::Path) -> PathBuf {
     match std::fs::canonicalize(path) {
@@ -918,5 +923,91 @@ pub(crate) fn canonical(path: &std::path::Path) -> PathBuf {
             (Some(parent), Some(name)) => parent.join(name),
             _ => path.to_path_buf(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_toggle_is_mouse_only_and_never_takes_keyboard_focus() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Light);
+
+        let draw = |input: egui::RawInput| {
+            let mut centers = (egui::Pos2::ZERO, egui::Pos2::ZERO);
+            let _ = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::top("bar").show(ctx, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (dark_btn, light_btn) = theme_toggle(ui, ctx);
+                        centers = (dark_btn.rect.center(), light_btn.rect.center());
+                    });
+                });
+            });
+            centers
+        };
+
+        // Initial layout pass.
+        let (dark_center, light_center) = draw(egui::RawInput::default());
+        assert!(!ctx.style().visuals.dark_mode);
+        assert!(ctx.memory(|m| m.focused()).is_none());
+
+        // Keyboard navigation (Tab, arrows, Space) must never focus the theme buttons.
+        for key in [
+            egui::Key::Tab,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowLeft,
+            egui::Key::Space,
+        ] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            draw(input);
+            assert!(
+                ctx.memory(|m| m.focused()).is_none(),
+                "key {key:?} must not move focus to the theme toggle"
+            );
+            assert!(!ctx.style().visuals.dark_mode);
+        }
+
+        let click = |pos: egui::Pos2| {
+            let mut down = egui::RawInput::default();
+            down.events.push(egui::Event::PointerMoved(pos));
+            down.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut up = egui::RawInput::default();
+            up.events.push(egui::Event::PointerMoved(pos));
+            up.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            (down, up)
+        };
+
+        let (down, up) = click(dark_center);
+        draw(down);
+        draw(up);
+        draw(egui::RawInput::default());
+        assert!(ctx.style().visuals.dark_mode);
+        assert!(ctx.memory(|m| m.focused()).is_none());
+
+        let (down, up) = click(light_center);
+        draw(down);
+        draw(up);
+        draw(egui::RawInput::default());
+        assert!(!ctx.style().visuals.dark_mode);
+        assert!(ctx.memory(|m| m.focused()).is_none());
     }
 }
