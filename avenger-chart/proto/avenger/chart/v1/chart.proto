@@ -633,6 +633,8 @@ message Layout {
   Action action = 41;
   // A controlled single-line text editor.
   TextInput text_input = 42;
+  // Mouse cursor shown when hovering this layout (inherited by children).
+  Cursor cursor = 43;
 }
 
 message Action {

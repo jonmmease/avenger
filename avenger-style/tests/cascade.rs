@@ -1616,3 +1616,28 @@ fn forced_colors_keep_a_popup_distinct_from_the_chart_under_it() {
         assert_eq!(hex(computed[node].color(Property::BorderColor)), "#000000");
     }
 }
+
+#[test]
+fn cursor_property_inherits_and_activates_interactions() {
+    let (mut tree, nodes) = chart();
+    let btn = tree.add(nodes.chart, Element::Layout);
+    tree.add_class(btn, "btn");
+    let label = tree.add(btn, Element::TextBox);
+
+    let plain = styles(
+        &with("layout.btn { cursor: auto; }"),
+        &tree,
+        &HostInputs::default(),
+    );
+    assert!(!plain.has_interactions());
+    assert_eq!(plain[label].keyword(Property::Cursor), Some("auto"));
+
+    let pointed = styles(
+        &with("layout.btn { cursor: pointer; }"),
+        &tree,
+        &HostInputs::default(),
+    );
+    assert!(pointed.has_interactions());
+    assert_eq!(pointed[btn].keyword(Property::Cursor), Some("pointer"));
+    assert_eq!(pointed[label].keyword(Property::Cursor), Some("pointer"));
+}

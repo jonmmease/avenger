@@ -30,6 +30,43 @@ const SIZE_OR_AUTO: Syntax = Syntax::Any(&[SIZE, Syntax::Keywords(&["auto"])]);
 const SIZE_OR_NONE: Syntax = Syntax::Any(&[SIZE, Syntax::Keywords(&["none"])]);
 const PAINT: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto", "none"]), Syntax::Color]);
 const LINE_STYLE: Syntax = Syntax::Keywords(&["none", "solid", "dashed", "dotted"]);
+const CURSOR: Syntax = Syntax::Keywords(&[
+    "auto",
+    "default",
+    "context-menu",
+    "help",
+    "pointer",
+    "progress",
+    "wait",
+    "cell",
+    "crosshair",
+    "text",
+    "vertical-text",
+    "alias",
+    "copy",
+    "move",
+    "no-drop",
+    "not-allowed",
+    "grab",
+    "grabbing",
+    "all-scroll",
+    "zoom-in",
+    "zoom-out",
+    "e-resize",
+    "n-resize",
+    "ne-resize",
+    "nw-resize",
+    "s-resize",
+    "se-resize",
+    "sw-resize",
+    "w-resize",
+    "ew-resize",
+    "ns-resize",
+    "nesw-resize",
+    "nwse-resize",
+    "col-resize",
+    "row-resize",
+]);
 const OUTPUT_OR_AUTO: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::OutputItem]);
 
 /// The plot area can opt out of forced colors but has no independent display.
@@ -329,6 +366,7 @@ properties! {
     OutlineOffset = "outline-offset", false, LENGTH, "2", FOCUS;
     // Whether the node draws: `true` or `block` draws it, and `false` or `none` hides it.
     Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none", "flex", "grid"])]), "true", DISPLAYABLE;
+    Cursor = "cursor", true, CURSOR, "auto", ADJUSTABLE;
     ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", ADJUSTABLE;
 
     // Scales.

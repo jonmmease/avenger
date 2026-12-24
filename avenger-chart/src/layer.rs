@@ -276,6 +276,16 @@ impl<'a> LayerRef<'a> {
         }
         .unwrap_or(true)
     }
+
+    /// The inline `cursor` set on the layer, or [`proto::Cursor::Unspecified`].
+    pub fn cursor(self) -> proto::Cursor {
+        match self {
+            Self::Cartesian(layer) => layer.cursor(),
+            Self::Canvas(layer) => layer.cursor(),
+            Self::Polar(layer) => layer.cursor(),
+            Self::Geo(layer) => layer.cursor(),
+        }
+    }
     /// The enclosing components and tools whose views hold the layer's mark, outermost first.
     pub fn scopes(self) -> &'a [proto::Scope] {
         match self {

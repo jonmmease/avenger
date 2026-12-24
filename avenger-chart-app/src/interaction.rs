@@ -121,6 +121,9 @@ impl Interaction {
     pub fn outline(&self, owner: &Instance) -> Option<[f32; 4]> {
         self.bindings.as_ref()?.outline(owner)
     }
+    pub fn cursor(&self) -> Option<avenger_common::cursor::CursorIcon> {
+        self.bindings.as_ref()?.cursor(self.hover.as_ref())
+    }
     pub fn paint(&mut self, scenes: &mut Scenes, keyboard: Option<&KeyboardFocus>) {
         if std::mem::take(&mut self.recheck) {
             let next = self.pointer.and_then(|p| {

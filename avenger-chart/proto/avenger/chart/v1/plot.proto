@@ -12,6 +12,7 @@ import "avenger/chart/v1/geo.proto";
 import "avenger/chart/v1/mark.proto";
 import "avenger/chart/v1/partition.proto";
 import "avenger/chart/v1/polar.proto";
+import "avenger/chart/v1/style.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
 
@@ -109,6 +110,8 @@ message CartesianLayer {
   // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
   // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
   optional bool interactive = 21;
+  // Mouse cursor shown when hovering marks drawn by this layer.
+  Cursor cursor = 22;
 }
 
 // A canvas draws in logical units without position scales.
@@ -141,6 +144,7 @@ message CanvasLayer {
   }
   bool fits_no_scale = 20;
   optional bool interactive = 21;
+  Cursor cursor = 22;
 }
 
 // A polar plot: its options and its layers.
@@ -204,6 +208,8 @@ message PolarLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
+  // As for `CartesianLayer.cursor`.
+  Cursor cursor = 20;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -268,4 +274,6 @@ message GeoLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
+  // As for `CartesianLayer.cursor`.
+  Cursor cursor = 20;
 }

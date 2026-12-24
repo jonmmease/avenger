@@ -186,8 +186,12 @@ impl Cascade {
         }
         let (palettes, palette_warnings) = palettes(&sets, &keys, &envs, host);
         computer.warnings.extend(palette_warnings);
+        let cursor = computer
+            .styles
+            .iter()
+            .any(|style| style.keyword(Property::Cursor).is_some_and(|k| k != "auto"));
         ComputedStyles {
-            interaction: state.read.get(),
+            interaction: state.read.get() || cursor,
             styles: computer.styles,
             warnings: computer.warnings,
             palettes,
