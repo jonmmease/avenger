@@ -1,5 +1,131 @@
 MODULE avenger.controls OPTIONS (description = 'Interactive controls that draw in `controls => [...]` or beside a chart, such as playback scrubbers.');
 
+IMPORT MODULE avenger.internal.widgets AS widgets;
+
+CREATE PUBLIC COMPONENT button<T>(
+  label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (excludes = ['content'], description = 'Plain text inside the button. For a chart, use content.'),
+  OUT on_click STREAM (value T) DEFAULT NULL
+    OPTIONS (description = 'Stream that receives one row for each activation while enabled.'),
+  value T DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Typed payload that each activation emits to on_click.'),
+  content ANY TYPE DEFAULT NULL NOT AGGREGATE
+    OPTIONS (excludes = ['label'], description = 'Scalar chart shown inside the button.'),
+  disabled BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Disable pointer and keyboard activation.')
+)
+OPTIONS (
+  at_least_one_of = ['label', 'content'],
+  description = 'Trigger an action by clicking or by pressing Space or Enter.'
+)
+BEGIN
+  -- Emit the payload and check the state that was drawn when the user clicked.
+  INSERT INTO on_click
+  FROM STREAM_NEW(avenger.events)
+  |> WHERE type = 'activate' AND mark_id = 'btn'
+    AND NOT IFNULL(avenger.previous.disabled, FALSE)
+  |> SELECT avenger.previous.value AS value;
+
+  FROM one_row
+  |> SELECT widgets.button(
+       IF(content IS NULL, text_box(label, syntax => 'plain'), content),
+       id => 'btn',
+       disabled => COALESCE(disabled, FALSE)
+     ) AS chart;
+END;
+
+CREATE PUBLIC COMPONENT listbox<T>(
+  value T NOT AGGREGATE
+    OPTIONS (description = 'Selected value. NULL selects no row, or the clear row when clear_label is set.'),
+  OUT on_select STREAM (value T) DEFAULT NULL
+    OPTIONS (description = 'Stream that receives selected values. The clear row emits NULL.'),
+  col T DEFAULT NULL
+    OPTIONS (description = 'Row expression. Distinct non-null values form the choices.'),
+  domain ARRAY<T> DEFAULT NULL NOT AGGREGATE
+    OPTIONS (excludes = ['label', 'group_label', 'option_disabled'],
+             description = 'Explicit choices in display order, in place of the fitted choices.'),
+  sort STRING DEFAULT 'ascending' NOT AGGREGATE
+    OPTIONS (description = 'Order of fitted choices.', values = ['ascending', 'descending']),
+  clear_label STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Label of an optional first row that clears the selection to NULL.'),
+  title STRING DEFAULT NULL NOT AGGREGATE
+    OPTIONS (description = 'Caption above the list. Defaults to the value argument name. An empty string hides it.'),
+  label STRING DEFAULT NULL
+    OPTIONS (description = 'Display label of the row. Defaults to its value.'),
+  group_label STRING DEFAULT NULL
+    OPTIONS (description = 'Section heading above related rows.'),
+  option_disabled BOOL DEFAULT NULL
+    OPTIONS (description = 'Show the row but skip it during selection.'),
+  disabled BOOL DEFAULT FALSE NOT AGGREGATE
+    OPTIONS (description = 'Prevent interaction with all rows.'),
+  empty_label STRING DEFAULT 'No options' NOT AGGREGATE
+    OPTIONS (description = 'Message for an empty list.')
+)
+OPTIONS (
+  at_least_one_of = ['col', 'domain'],
+  description = 'Choose a value from an inline single-select list.'
+)
+BEGIN
+  DECLARE choices ARRAY<STRUCT<val T, caption STRING, section STRING, locked BOOL>>;
+  DECLARE options ARRAY<STRUCT<token STRING, label STRING, group_label STRING, disabled BOOL>>;
+  -- Same construction as dropdown.
+  SET choices = ARRAY_CONCAT(
+    ARRAY(FROM UNNEST(ARRAY<T>[NULL]) AS v
+      |> WHERE clear_label IS NOT NULL
+      |> SELECT STRUCT(v AS val, clear_label AS caption, '' AS section, FALSE AS locked)),
+    CASE
+      WHEN domain IS NOT NULL THEN ARRAY(
+        FROM UNNEST((FROM GROUP ROWS |> AGGREGATE choice_list(col, domain, sort))) AS v WITH OFFSET AS pos
+        |> ORDER BY pos
+        |> SELECT STRUCT(v AS val, CAST(v AS STRING) AS caption, '' AS section, FALSE AS locked))
+      WHEN sort IN ('ascending', 'descending') THEN ARRAY(
+        FROM GROUP ROWS
+        |> WHERE col IS NOT NULL
+        |> SELECT DISTINCT col AS val,
+             IF(TRIM(IFNULL(label, '')) = '', CAST(col AS STRING), label) AS caption,
+             COALESCE(group_label, '') AS section, COALESCE(option_disabled, FALSE) AS locked
+        |> ORDER BY section, IF(sort = 'descending', val, NULL) DESC, val
+        |> SELECT STRUCT(val, caption, section, locked))
+      ELSE ERROR('sort must be ascending or descending')
+    END
+  );
+  SET options = ARRAY(
+    FROM UNNEST(choices) AS v WITH OFFSET AS pos
+    |> ORDER BY pos
+    |> SELECT STRUCT(FORMAT('%T', v.val) AS token, v.caption AS label,
+                     v.section AS group_label, v.locked AS disabled)
+  );
+  CREATE STREAM actions AS (
+    FROM avenger.events
+    |> WHERE type = 'activate' AND mark_id = 'list'
+    |> SELECT keys.list.token AS token
+  );
+
+  -- Decode against the options and choices that were drawn when the user clicked.
+  INSERT INTO on_select
+  FROM STREAM_NEW(actions)
+  |> WHERE NOT IFNULL(avenger.previous.disabled, FALSE)
+  |> EXTEND ARRAY_OFFSET(ARRAY_TRANSFORM(avenger.previous.options, opt -> opt.token), token) AS pos
+  |> WHERE pos IS NOT NULL AND NOT avenger.previous.choices[SAFE_OFFSET(pos)].locked
+  |> SELECT avenger.previous.choices[SAFE_OFFSET(pos)].val AS value;
+
+  FROM one_row
+  |> EXTEND COALESCE(title, ARGUMENT_TITLE(value), '') AS caption
+  |> EXTEND widgets.listbox(
+       options,
+       selected => FORMAT('%T', value),
+       id => 'list',
+       name => COALESCE(NULLIF(caption, ''), 'List'),
+       empty_label => empty_label,
+       disabled => COALESCE(disabled, FALSE)
+     ) AS list_view
+  |> SELECT IF(
+       caption != '',
+       layout(text_box(caption, syntax => 'plain'), list_view, flex_direction => 'column', gap => 4),
+       list_view
+     ) AS chart;
+END;
+
 CREATE PUBLIC COMPONENT checkbox(
   value BOOL NOT AGGREGATE
     OPTIONS (description = 'Current Boolean value. NULL looks unchecked until the first edit.'),
@@ -138,10 +264,10 @@ BEGIN
 
   INSERT INTO on_change
   FROM STREAM_NEW(actions)
-  |> WHERE NOT disabled
-  |> EXTEND ARRAY_OFFSET(ARRAY_TRANSFORM(options, opt -> opt.token), token) AS pos
-  |> WHERE pos IS NOT NULL AND NOT choices[SAFE_OFFSET(pos)].locked
-  |> SELECT choices[SAFE_OFFSET(pos)].val AS value;
+  |> WHERE NOT IFNULL(avenger.previous.disabled, FALSE)
+  |> EXTEND ARRAY_OFFSET(ARRAY_TRANSFORM(avenger.previous.options, opt -> opt.token), token) AS pos
+  |> WHERE pos IS NOT NULL AND NOT avenger.previous.choices[SAFE_OFFSET(pos)].locked
+  |> SELECT avenger.previous.choices[SAFE_OFFSET(pos)].val AS value;
 
   FROM one_row
   |> EXTEND ARRAY_FILTER(choices, v -> v.val IS NOT DISTINCT FROM value)[SAFE_OFFSET(0)] AS chosen
@@ -164,7 +290,7 @@ BEGIN
       ),
       flex_direction => 'column', gap => 6
     ),
-    listbox(options, selected => FORMAT('%T', value), id => 'choices',
+    widgets.listbox(options, selected => FORMAT('%T', value), id => 'choices',
        name => COALESCE(NULLIF(title, ''), ARGUMENT_TITLE(value)),
        value_label => display_text, empty_label => empty_label),
     mode => 'select', id => 'trigger',
@@ -218,15 +344,15 @@ BEGIN
   |> EXTEND (batch).ARRAY_REDUCE(
        STRUCT(avenger.previous.value AS held, FALSE AS changed),
        (s, action) -> CASE
-         WHEN ARRAY_LENGTH(choices) = 0 THEN s
+         WHEN IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) = 0 THEN s
          WHEN action.type = 'click' THEN
-           IF(action.idx < ARRAY_LENGTH(choices)
-              AND FORMAT('%T', choices[SAFE_OFFSET(action.idx)]) = action.token,
-              STRUCT(choices[SAFE_OFFSET(action.idx)], TRUE), s)
+           IF(action.idx < ARRAY_LENGTH(avenger.previous.choices)
+              AND FORMAT('%T', avenger.previous.choices[SAFE_OFFSET(action.idx)]) = action.token,
+              STRUCT(avenger.previous.choices[SAFE_OFFSET(action.idx)], TRUE), s)
          ELSE WITH(
-           n AS ARRAY_LENGTH(choices),
-           pos AS IF(s.held IS NULL AND clear_label IS NOT NULL, 0, ARRAY_OFFSET(choices, s.held)),
-           STRUCT(choices[OFFSET(IF(action.key IN ('ArrowRight', 'ArrowDown'),
+           n AS ARRAY_LENGTH(avenger.previous.choices),
+           pos AS IF(s.held IS NULL AND avenger.previous.clear_label IS NOT NULL, 0, ARRAY_OFFSET(avenger.previous.choices, s.held)),
+           STRUCT(avenger.previous.choices[OFFSET(IF(action.key IN ('ArrowRight', 'ArrowDown'),
              MOD(IFNULL(pos, -1) + 1, n), MOD(IFNULL(pos, 0) + n - 1, n)))], TRUE)
          )
        END
@@ -301,8 +427,8 @@ BEGIN
   INSERT INTO updates
   FROM STREAM_NEW(actions)
   |> AGGREGATE ARRAY_AGG(
-       STRUCT(type, key, token, choices[SAFE_OFFSET(idx)] AS clicked,
-         ARRAY_LENGTH(choices) AS n,
+       STRUCT(type, key, token, avenger.previous.choices[SAFE_OFFSET(idx)] AS clicked,
+         IFNULL(ARRAY_LENGTH(avenger.previous.choices), 0) AS n,
          type = 'key_press' AND key = 'Space' AS space,
          type IN ('key_press', 'key_release') OR (type = 'focus' AND key = 'Tab') AS show_cursor)
        ORDER BY seq
@@ -311,21 +437,21 @@ BEGIN
   |> EXTEND (batch).ARRAY_REDUCE(
        STRUCT(avenger.previous.value AS picked, FALSE AS changed, avenger.previous.cursor_state AS cursor),
        (s, e) -> WITH(
-         pos AS IFNULL(ARRAY_OFFSET(choices, s.cursor.item), 0),
-         active AS choices[SAFE_OFFSET(pos)],
+         pos AS IFNULL(ARRAY_OFFSET(avenger.previous.choices, s.cursor.item), 0),
+         active AS avenger.previous.choices[SAFE_OFFSET(pos)],
          toggle AS CASE
-           WHEN e.type = 'click' AND FORMAT('%T', e.clicked) = e.token THEN e.clicked
+           WHEN e.type = 'click' AND e.clicked IS NOT NULL AND FORMAT('%T', e.clicked) = e.token THEN e.clicked
            WHEN e.type = 'key_release' AND s.cursor.held = active THEN active
          END,
          STRUCT(
            IF(toggle IS NULL, s.picked,
-              ARRAY_FILTER(choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle))) AS picked,
+              ARRAY_FILTER(avenger.previous.choices, v -> (ARRAY_OFFSET(s.picked, v) IS NOT NULL) != (v = toggle))) AS picked,
            s.changed OR toggle IS NOT NULL AS changed,
            STRUCT(
              CASE
                WHEN toggle IS NOT NULL THEN toggle
                WHEN e.n > 0 AND e.type = 'key_press' AND e.key NOT IN ('Space', 'Escape')
-                 THEN choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, e.n - 1), e.n))]
+                 THEN avenger.previous.choices[OFFSET(MOD(pos + IF(e.key IN ('ArrowRight', 'ArrowDown'), 1, e.n - 1), e.n))]
                ELSE s.cursor.item
              END AS item,
              IF(e.space, IF(s.cursor.down, s.cursor.held, active), NULL) AS held,
@@ -503,7 +629,7 @@ BEGIN
   INSERT INTO updates
   FROM STREAM_NEW(actions)
   |> AGGREGATE ARRAY_AGG(
-       slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step)
+       slider_action(action, pointed, avenger.previous.bounds[SAFE_OFFSET(0)], avenger.previous.bounds[SAFE_OFFSET(1)], avenger.previous.step)
        ORDER BY seq
      ) AS batch
   |> WHERE ARRAY_LENGTH(batch) > 0
@@ -621,7 +747,7 @@ BEGIN
 
   INSERT INTO updates
   FROM STREAM_NEW(actions)
-  |> EXTEND slider_action(action, pointed, bounds[OFFSET(0)], bounds[OFFSET(1)], step) AS edit
+  |> EXTEND slider_action(action, pointed, avenger.previous.bounds[SAFE_OFFSET(0)], avenger.previous.bounds[SAFE_OFFSET(1)], avenger.previous.step) AS edit
   |> AGGREGATE ARRAY_AGG(
        STRUCT(edit, action, on_thumb, move_key, show_cursor,
          action = 'mouse_down' AND edit.snapped IS NOT NULL AS press,
@@ -822,10 +948,10 @@ BEGIN
   INSERT INTO updates
   FROM STREAM_NEW(commands)
   |> EXTEND
-       COALESCE(domain[SAFE_OFFSET(0)], captured_low, avenger.previous.known_low) AS lo,
-       COALESCE(domain[SAFE_OFFSET(1)], captured_high, avenger.previous.known_high) AS hi,
-       IFNULL(step > 0, FALSE) AS stepped
-  |> EXTEND IF(stepped, step, IF(hi > lo, (hi - lo) / 100.0, 1.0)) AS unit,
+       COALESCE(avenger.previous.domain[SAFE_OFFSET(0)], captured_low, avenger.previous.known_low) AS lo,
+       COALESCE(avenger.previous.domain[SAFE_OFFSET(1)], captured_high, avenger.previous.known_high) AS hi,
+       IFNULL(avenger.previous.step > 0, FALSE) AS stepped
+  |> EXTEND IF(stepped, avenger.previous.step, IF(hi > lo, (hi - lo) / 100.0, 1.0)) AS unit,
        GREATEST(lo, LEAST(hi, pointed)) AS clamped
   |> EXTEND FLOOR(GREATEST(0.0, hi - lo) / unit) AS whole,
        lo + FLOOR((clamped - lo) / unit) * unit AS lower
@@ -855,19 +981,19 @@ BEGIN
          WHEN e.action IN ('release', 'interrupted') THEN REPLACE_FIELDS(s, FALSE AS held)
          WHEN s.held THEN s
          WHEN e.action IN ('Space', 'play') THEN REPLACE_FIELDS(s,
-           IF(NOT s.active AND NOT loop AND s.pos >= e.hi, e.lo, s.pos) AS pos,
-           s.changed OR (NOT s.active AND NOT loop AND s.pos >= e.hi) AS changed,
+           IF(NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi, e.lo, s.pos) AS pos,
+           s.changed OR (NOT s.active AND NOT IFNULL(avenger.previous.loop, TRUE) AND s.pos >= e.hi) AS changed,
            NOT s.active AS active)
          WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, e.lo AS pos, TRUE AS changed)
-         WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos, TRUE AS changed, loop AND s.active AS active)
+         WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos, TRUE AS changed, IFNULL(avenger.previous.loop, TRUE) AND s.active AS active)
          WHEN e.action = 'advance' AND NOT s.active THEN s
          ELSE REPLACE_FIELDS(s,
-           GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(loop,
+           GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * IF(IFNULL(avenger.previous.loop, TRUE),
              (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)
              - FLOOR((IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta) / (e.last_index + 1)) * (e.last_index + 1),
              (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta)))) AS pos,
            TRUE AS changed,
-           IF(e.action = 'advance' AND NOT loop AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9, FALSE, s.active) AS active)
+           IF(e.action = 'advance' AND NOT IFNULL(avenger.previous.loop, TRUE) AND IFNULL(s.pos, e.lo) + e.unit >= e.hi - e.unit * 1e-9, FALSE, s.active) AS active)
        END
      ) AS reduced
   |> EXTEND batch[SAFE_OFFSET(ARRAY_LENGTH(batch) - 1)] AS recent
@@ -878,8 +1004,8 @@ BEGIN
        reduced.held AS dragging,
        reduced.undo AS saved_value,
        reduced.resume AS saved_playing,
-       COALESCE(domain[SAFE_OFFSET(0)], recent.lo, avenger.previous.known_low) AS known_low,
-       COALESCE(domain[SAFE_OFFSET(1)], recent.hi, avenger.previous.known_high) AS known_high;
+       COALESCE(avenger.previous.domain[SAFE_OFFSET(0)], recent.lo, avenger.previous.known_low) AS known_low,
+       COALESCE(avenger.previous.domain[SAFE_OFFSET(1)], recent.hi, avenger.previous.known_high) AS known_high;
 
   SET (playing, dragging, saved_value, saved_playing, known_low, known_high) = STREAM_REDUCE(
     updates,
@@ -1375,25 +1501,42 @@ CREATE PRIVATE COMPONENT color_actions<D>(
   custom BOOL NOT AGGREGATE, clear_name STRING NOT AGGREGATE
 )
 BEGIN
+  CREATE STREAM hex_edits (value STRING);
+  CREATE STREAM hex_submits (value STRING);
+  CREATE STREAM button_clicks (value STRING);
+
+  CREATE STREAM action_rows AS (
+    FROM STREAM_MERGE(
+      (FROM hex_edits
+       |> SELECT CAST(NULL AS STRING) AS ticket, 'input' AS part, value AS action,
+                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y),
+      (FROM hex_submits
+       |> SELECT CAST(NULL AS STRING) AS ticket, 'submit' AS part, value AS action,
+                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y),
+      (FROM button_clicks
+       |> SELECT CAST(NULL AS STRING) AS ticket, value AS part, CAST(NULL AS STRING) AS action,
+                 CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y)
+    )
+  );
+
   INSERT INTO events
-  FROM STREAM_NEW(avenger.events)
-  |> WHERE popup_session IS NOT NULL AND type IN ('activate', 'input', 'submit')
-  |> SELECT popup_session AS ticket, IF(type = 'activate', mark_id, type) AS part,
-            keys.hex.text AS action, CAST(NULL AS FLOAT64) AS x, CAST(NULL AS FLOAT64) AS y;
+  FROM STREAM_NEW(action_rows)
+  |> DROP seq;
 
   FROM one_row
   |> EXTEND IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line) AS shown
   |> SELECT layout(
     IF(custom, layout(
       text_box(IF(IFNULL(draft.valid, COLOR_HEX(saved) IS NOT NULL OR saved IS NULL) OR (shown = '' AND saved IS NULL), 'Hex', 'Invalid'), id => 'hex_label'),
-      item(text_field(IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
-                      id => 'hex'), flex_grow => 1, min_width => 0),
+      item(text_input(IF(draft.ticket IS NULL, COALESCE(COLOR_HEX(saved), saved, ''), draft.line),
+                      on_input => &hex_edits, on_submit => &hex_submits, title => '', id => 'hex'),
+           flex_grow => 1, min_width => 0),
       align_items => 'center', gap => 6
     ), NULL),
     layout(
-      IF(clear_name IS NOT NULL, button(text_box(clear_name, syntax => 'plain'), id => 'clear'), NULL),
-      IF(custom, button(text_box('Cancel'), id => 'cancel'), NULL),
-      IF(custom, button(text_box('Apply'), id => 'apply',
+      IF(clear_name IS NOT NULL, button(clear_name, on_click => &button_clicks, value => 'clear', id => 'clear'), NULL),
+      IF(custom, button('Cancel', on_click => &button_clicks, value => 'cancel', id => 'cancel'), NULL),
+      IF(custom, button('Apply', on_click => &button_clicks, value => 'apply', id => 'apply',
          disabled => NOT IFNULL(draft.valid, FALSE) OR (draft.paint IS NOT DISTINCT FROM COLOR_HEX(saved)
             AND (draft.paint IS NOT NULL OR saved IS NULL))), NULL),
       flex_wrap => 'wrap', justify_content => 'end', align_items => 'center', gap => 6
@@ -1479,9 +1622,9 @@ BEGIN
            REPLACE_FIELDS(s, STRUCT(e.ticket, s.raw AS original, settings AS configuration, ink AS paint,
              COALESCE(ink, s.raw, '') AS line, ink IS NOT NULL AS valid,
              picker_hsv(seed, 210) AS hsv, IFNULL(ARRAY_OFFSET(colors, ink), 0) AS idx, CAST(NULL AS STRING) AS drag) AS d, NULL AS receipt))
-         WHEN s.d.ticket IS NULL OR s.d.ticket != e.ticket THEN s
+         WHEN s.d.ticket IS NULL THEN s
          WHEN e.part IN ('popup_close', 'cancel') OR s.raw IS DISTINCT FROM s.d.original OR s.d.configuration != settings
-           THEN REPLACE_FIELDS(s, NULL AS d, e.ticket AS receipt)
+           THEN REPLACE_FIELDS(s, NULL AS d, s.d.ticket AS receipt)
          ELSE WITH(
            next_d AS picker_edit(s.d, e, colors, allow_custom,
              alpha OR IFNULL(LENGTH(COLOR_HEX(s.raw)) = 9, FALSE) OR ARRAY_LENGTH(ARRAY_FILTER(colors, c -> LENGTH(c) = 9)) > 0),
@@ -1489,7 +1632,7 @@ BEGIN
              OR (NOT allow_custom AND (e.part = 'clear' OR e.action IN ('click', 'Space'))),
            IF(accept AND next_d.valid,
              REPLACE_FIELDS(s, IF(next_d.paint IS NOT NULL AND next_d.paint = COLOR_HEX(s.raw), s.raw, next_d.paint) AS raw,
-               TRUE AS changed, NULL AS d, e.ticket AS receipt),
+               TRUE AS changed, NULL AS d, s.d.ticket AS receipt),
              REPLACE_FIELDS(s, next_d AS d)))
        END
      ) AS res
@@ -1568,7 +1711,7 @@ CREATE PUBLIC COMPONENT text_input(
   clear_on_submit BOOL DEFAULT FALSE NOT AGGREGATE
     OPTIONS (description = 'Clear the local draft after Enter in submit mode.'),
   initial_text STRING DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Single-line draft to load once in submit mode.'),
+    OPTIONS (description = 'Draft text to show in submit mode in place of `value`, without writing the submit target. Escape reverts to it.'),
   autofocus BOOL DEFAULT FALSE NOT AGGREGATE
     OPTIONS (description = 'Focus and select all when added to a focused chart with no focused control.'),
   disabled BOOL DEFAULT FALSE NOT AGGREGATE
@@ -1579,7 +1722,6 @@ OPTIONS (
 )
 BEGIN
   DECLARE mode STRING DEFAULT COALESCE(update, 'input');
-  DECLARE submitted BOOL DEFAULT FALSE;
   CREATE STREAM edits AS (
     FROM avenger.events
     |> WHERE mark_id = 'editor' AND type IN ('input', 'submit')
@@ -1596,31 +1738,20 @@ BEGIN
   |> WHERE type = 'submit'
   |> SELECT text AS value;
 
-  SET submitted = STREAM_REDUCE(
-    edits,
-    avenger.previous.submitted,
-    (seen, e) -> seen OR e.type = 'submit'
-  );
-
   FROM one_row
-  |> SELECT layout(
-    IF(COALESCE(title, ARGUMENT_TITLE(value)) != '',
-       text_box(COALESCE(title, ARGUMENT_TITLE(value)), syntax => 'plain'), NULL),
-    text_field(
-      COALESCE(
-        IF(mode = 'submit' AND initial_text IS NOT NULL AND NOT submitted,
-           initial_text, NULL),
-        value,
-        ''
-      ),
-      id => 'editor',
-      placeholder => COALESCE(placeholder, ''),
-      update => mode,
-      clear_on_submit => COALESCE(clear_on_submit, FALSE),
-      autofocus => COALESCE(autofocus, FALSE),
-      disabled => COALESCE(disabled, FALSE)
-    ),
-    flex_direction => 'column',
-    gap => 4
-  ) AS chart;
+  |> EXTEND COALESCE(title, ARGUMENT_TITLE(value), '') AS caption
+  |> EXTEND widgets.text_field(
+       COALESCE(IF(mode = 'submit', initial_text, NULL), value, ''),
+       id => 'editor',
+       placeholder => COALESCE(placeholder, ''),
+       update => mode,
+       clear_on_submit => COALESCE(clear_on_submit, FALSE),
+       autofocus => COALESCE(autofocus, FALSE),
+       disabled => COALESCE(disabled, FALSE)
+     ) AS field_view
+  |> SELECT IF(
+       caption != '',
+       layout(text_box(caption, syntax => 'plain'), field_view, flex_direction => 'column', gap => 4),
+       field_view
+     ) AS chart;
 END;

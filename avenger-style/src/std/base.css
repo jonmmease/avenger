@@ -156,6 +156,7 @@ layout.popup-select > layout { flex-grow: 1; min-width: 0px; }
 layout.listbox {
   width: 180px;
   height: 144px;
+  flex-shrink: 0;
   border-radius: 6px;
   background: env(background, white);
   border-width: 1px;
@@ -380,16 +381,18 @@ component[module="avenger.controls"][type=color_picker] layout.popup-panel { wid
 component[module="avenger.controls"][type=color_picker] layout#popup { width: 260px; }
 component[module="avenger.controls"][type=color_picker] text-box { font-size: 13px; }
 component[module="avenger.controls"][type=color_picker] text-box#hex_label { width: 42px; }
-component[module="avenger.controls"][type=color_picker] layout#apply { background: env(accent, #2465ad); }
-component[module="avenger.controls"][type=color_picker] layout#apply:disabled { background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 40%, env(background, white)); border-color: transparent; }
-component[module="avenger.controls"][type=color_picker] layout#apply text-box { color: contrast-color(env(accent, #2465ad)); }
+component[module="avenger.controls"][type=color_picker] component#apply layout.button { background: env(accent, #2465ad); }
+component[module="avenger.controls"][type=color_picker] component#apply layout.button:disabled { background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 40%, env(background, white)); border-color: transparent; }
+component[module="avenger.controls"][type=color_picker] component#apply layout.button text-box { color: contrast-color(env(accent, #2465ad)); }
 component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: env(accent, #2465ad); stroke-width: 2px; }
 component[module="avenger.controls"][type=color_picker] layout.color-readout { flex: 1 1 0px; min-width: 0px; }
 component[module="avenger.controls"][type=color_picker] layout.button { min-height: 32px; align-items: center; }
-component[module="avenger.controls"][type=color_picker] layout#clear { padding: 4px; border-width: 0; min-width: 0px; max-width: 240px; }
-component[module="avenger.controls"][type=color_picker] layout#clear text-box { min-width: 0px; }
+component[module="avenger.controls"][type=color_picker] component#clear { min-width: 0px; max-width: 240px; }
+component[module="avenger.controls"][type=color_picker] component#clear layout.button { padding: 4px; border-width: 0; min-width: 0px; max-width: 240px; }
+component[module="avenger.controls"][type=color_picker] component#clear layout.button text-box { min-width: 0px; }
 @container (width < 262px) {
-  component[module="avenger.controls"][type=color_picker] layout#clear { max-width: 145px; }
+  component[module="avenger.controls"][type=color_picker] component#clear,
+  component[module="avenger.controls"][type=color_picker] component#clear layout.button { max-width: 145px; }
   component[module="avenger.controls"][type=color_picker] layout#popup { min-width: 0px; }
 }
 component[module="avenger.controls"][type=color_picker] component.compact { display: none; }
@@ -398,6 +401,6 @@ component[module="avenger.controls"][type=color_picker] component.compact { disp
   component[module="avenger.controls"][type=color_picker] component.compact { display: block; }
 }
 @media (forced-colors: active) {
-  component[module="avenger.controls"][type=color_picker] layout#apply text-box { color: CanvasText !important; }
+  component[module="avenger.controls"][type=color_picker] component#apply layout.button text-box { color: CanvasText !important; }
   component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: Highlight !important; }
 }

@@ -179,7 +179,7 @@ impl EventQueue {
         }
     }
 
-    fn validate_input(&self, events: &RecordBatch) -> Result<()> {
+    pub fn validate_input(&self, events: &RecordBatch) -> Result<()> {
         let input = &self.inner.input;
         let fits = events.num_columns() == input.fields().len()
             && (events.schema().fields().iter().zip(input.fields())).all(|(found, want)| {

@@ -2178,7 +2178,11 @@ impl PlannedQuery {
     ) -> datafusion::common::Result<bool> {
         if self.writers.is_empty()
             && !self.variables.iter().any(|v| {
-                !v.default && v.every.is_none() && !selection::reads(&v.plan).is_disjoint(changed)
+                !v.default
+                    && !v.skip_initial_if_empty
+                    && matches!(v.every, None | Some(Every::Input))
+                    && !reads_new_events(&v.plan)
+                    && !selection::reads(&v.plan).is_disjoint(changed)
             })
             && !self.tables.iter().any(|t| {
                 t.every == Every::OnChange && !selection::reads(&t.plan).is_disjoint(changed)
@@ -2234,7 +2238,9 @@ impl PlannedQuery {
                     let mut edited = false;
                     if !variable.overridden
                         && !variable.default
-                        && variable.every.is_none()
+                        && !variable.skip_initial_if_empty
+                        && matches!(variable.every, None | Some(Every::Input))
+                        && !reads_new_events(&variable.plan)
                         && (!selection::reads(&variable.plan).is_disjoint(changed)
                             || depends(&variable.plan, &updates))
                     {

@@ -337,3 +337,62 @@ FROM penguins
         reanalyzed.diagnostics
     );
 }
+
+#[test]
+fn standard_controls_call_internal_widgets() {
+    let script = "DECLARE tint STRING DEFAULT '#356ad4' WITH STREAM;
+DECLARE name STRING DEFAULT 'Adelie' WITH STREAM;
+IMPORT MODULE avenger.controls.*;
+FROM penguins
+|> AGGREGATE layout(
+    color_picker(tint, &tint, clear_label => 'Clear'),
+    dropdown(name, &name, species),
+    text_input(name, &name),
+) AS chart";
+
+    let analysis = pass::analysis(script);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected standard controls using widgets.* to analyze cleanly: {:?}",
+        analysis.diagnostics
+    );
+}
+
+#[test]
+fn internal_widgets_module_is_hidden_from_discovery() {
+    let library = avenger_sql::library::Library::new();
+    assert!(
+        library
+            .module_functions()
+            .all(|(module, _)| !module.path.starts_with("avenger.internal.")),
+        "internal module leaked into module_functions"
+    );
+    assert!(
+        library.entries().all(|entry| match entry {
+            avenger_sql::library::search::Entry::Function(f) => {
+                !f.name.starts_with("avenger.internal.")
+            }
+            avenger_sql::library::search::Entry::Constructor { constructor, .. } => {
+                !constructor.name.starts_with("avenger.internal.")
+            }
+        }),
+        "internal module leaked into search entries"
+    );
+    for (bad, want) in [
+        ("button", "avenger.controls"),
+        ("listbox", "avenger.controls"),
+        ("text_field", "avenger.controls.text_input"),
+    ] {
+        let sql = format!("FROM one_row |> SELECT {bad}('x') AS chart");
+        let analysis = pass::analysis(&sql);
+        assert!(
+            analysis.diagnostics.iter().any(|d| {
+                d.help
+                    .as_deref()
+                    .is_some_and(|h| h.contains(want) && !h.contains("avenger.internal."))
+            }),
+            "{bad}: {:?}",
+            analysis.diagnostics
+        );
+    }
+}

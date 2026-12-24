@@ -730,12 +730,21 @@ async fn file_charts(
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     let mut charts = Vec::new();
-    for clauses in [Vec::new(), brushed(2, 3), brushed(1, 1), Vec::new()] {
+    for (i, clauses) in [Vec::new(), brushed(2, 3), brushed(1, 1), Vec::new()]
+        .into_iter()
+        .enumerate()
+    {
         let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
         let native = (query.clone().with_clauses(&selections).await.unwrap())
             .collect()
             .await
             .unwrap();
+        if i > 0 {
+            graph
+                .update(Vec::new(), None, true, &selections)
+                .await
+                .unwrap();
+        }
         let ran = graph.run(&selections, None).await.unwrap();
         assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[1]));
@@ -10249,7 +10258,20 @@ async fn a_project_copy_of_dropdown_gets_the_same_tokens_and_argument_checks() {
         .find("CREATE PRIVATE AGGREGATE FUNCTION choice_list")
         .unwrap();
     let end = source.find("CREATE PUBLIC COMPONENT radio").unwrap();
-    let body = source[start..end].replace("COMPONENT dropdown", "COMPONENT picker");
+    let popup_start = source[start..end].find("  |> SELECT popup(").unwrap();
+    let body = format!(
+        "{}  |> AGGREGATE mark_text(x => value(0), y => value(0), text => label, id => 'choices', keys => ['token']) AS chart;\nEND;\n",
+        source[start..start + popup_start]
+            .replace("COMPONENT dropdown", "COMPONENT picker")
+            .replace(
+                "  FROM one_row\n",
+                "  FROM UNNEST(options) AS o\n  |> EXTEND o.token AS token, o.label AS label\n",
+            )
+            // Keep the picker body up to the display_text EXTEND, replacing the popup render.
+            .split("  |> EXTEND ARRAY_FILTER")
+            .next()
+            .unwrap()
+    );
     write(
         root.path(),
         "modules/custom.av.sql",
@@ -10354,19 +10376,20 @@ async fn dropdown_checks_availability_and_uses_the_typed_value_even_for_identica
 async fn popup_actions_belong_to_the_declaring_component_in_live_and_saved_graphs() {
     use avenger_chart::events::{frame, types, Event};
     let (_root, project) = one_partition().await;
-    let sql = "DECLARE n INT64 DEFAULT 0 WITH STREAM;
+    let sql = "IMPORT MODULE avenger.controls.button;
+        DECLARE n INT64 DEFAULT 0 WITH STREAM;
         DECLARE m INT64 DEFAULT 0 WITH STREAM;
         DECLARE seen INT64 DEFAULT 0;
         SET seen = avenger.previous.seen + (FROM STREAM_NEW(avenger.events) |> AGGREGATE COUNT(*));
         CREATE COMPONENT counter(total INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64)) BEGIN
+          CREATE STREAM clicks (value INT64);
           INSERT INTO on_change
-          FROM STREAM_NEW(avenger.events)
-          |> WHERE type = 'activate' AND mark_id = 'add' AND popup_session IS NOT NULL
-          |> AGGREGATE COUNT(*) AS delta
+          FROM STREAM_NEW(clicks)
+          |> AGGREGATE SUM(value) AS delta
           |> WHERE delta > 0
           |> SELECT avenger.previous.total + delta AS value;
           FROM one_row |> SELECT popup(text_box('Edit'),
-            button(text_box('Add'), id => 'add'), id => 'menu') AS chart;
+            button('Add', &clicks, value => 1, id => 'add'), id => 'menu') AS chart;
         END;
         FROM one_row |> SELECT layout(counter(n, &n, id=>'first'),counter(m, &m, id=>'second')) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
@@ -10383,7 +10406,7 @@ async fn popup_actions_belong_to_the_declaring_component_in_live_and_saved_graph
             &graph,
             frame(&[
                 action(types::POPUP_OPEN, "menu"),
-                action(types::ACTIVATE, "add"),
+                action(types::ACTIVATE, "add.btn"),
                 action(types::POPUP_CLOSE, "menu"),
             ]),
         )
@@ -10403,10 +10426,12 @@ async fn popup_activation_only_updates_its_own_facet() {
         Chart,
     };
     let (_root, project) = one_partition().await;
-    let sql="CREATE COMPONENT counter(v INT64) BEGIN
+    let sql="IMPORT MODULE avenger.controls.button;
+CREATE COMPONENT counter(v INT64) BEGIN
   DECLARE n INT64 DEFAULT 0;
-  SET n = avenger.previous.n + (FROM STREAM_NEW(avenger.events) |> WHERE type='activate' AND mark_id='more' |> AGGREGATE COUNT(*));
-  FROM GROUP ROWS |> AGGREGATE MAX(v) AS x |> SELECT popup(text_box(FORMAT('Count %d',n)),button(text_box('Add'),id=>'more'),id=>'menu') AS chart;
+  CREATE STREAM clicks (value BOOL);
+  SET n = STREAM_REDUCE(clicks, avenger.previous.n, (acc, _) -> acc + 1);
+  FROM GROUP ROWS |> AGGREGATE MAX(v) AS x |> SELECT popup(text_box(FORMAT('Count %d',n)),button('Add', &clicks, id=>'more'),id=>'menu') AS chart;
 END;
 FROM UNNEST([1,2]) AS v |> EXTEND v AS k
 |> AGGREGATE counter(v,id=>'counter') AS chart GROUP BY k
@@ -10420,9 +10445,16 @@ FROM UNNEST([1,2]) AS v |> EXTEND v AS k
             .boxes
             .iter()
             .filter_map(|b| b.action_owner(&resolved.tree))
-            .filter(|o| o.id == "counter.more");
+            .filter(|o| o.id == "counter.more.btn");
         let first = owners.next().unwrap();
         assert_ne!(first.panel, owners.next().unwrap().panel);
+        let open = Event {
+            ty: types::POPUP_OPEN.into(),
+            mark_id: Some("counter.menu".into()),
+            panel: first.panel.clone(),
+            popup_session: Some("ticket".into()),
+            ..Default::default()
+        };
         let add = Event {
             ty: types::ACTIVATE.into(),
             mark_id: Some(first.id),
@@ -10430,7 +10462,7 @@ FROM UNNEST([1,2]) AS v |> EXTEND v AS k
             popup_session: Some("ticket".into()),
             ..Default::default()
         };
-        deliver_input(&graph, frame(&[add])).await.unwrap();
+        deliver_input(&graph, frame(&[open, add])).await.unwrap();
         let chart = Chart::from_bytes(first_chart(&graph).await).unwrap();
         let labels = chart
             .resolve()
@@ -10469,7 +10501,7 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
             ..Default::default()
         };
         let open = |s| row(types::POPUP_OPEN, "menu", s, None);
-        let apply = |s| row(types::ACTIVATE, "apply", s, None);
+        let apply = |s| row(types::ACTIVATE, "apply.btn", s, None);
         let edit = |s, line| row(types::INPUT, "field.editor", s, Some(line));
         let close = |s| row(types::POPUP_CLOSE, "menu", s, None);
         deliver_input(&graph, frame(&[open("A"), edit("A", "   "), apply("A")]))
@@ -10482,7 +10514,7 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
             frame(&[
                 edit("A", "  Net  "),
                 apply("A"),
-                row(types::ACTIVATE, "clear", "A", None),
+                row(types::ACTIVATE, "clear.btn", "A", None),
                 close("A"),
             ]),
         )
@@ -10501,14 +10533,21 @@ async fn controlled_edits_and_apply_reduce_in_order_in_live_and_saved_graphs() {
         assert_eq!(web.message().edit_revision, 42);
         deliver_input(
             &graph,
-            frame(&[open("B"), edit("B", "Discard"), apply("A"), close("A")]),
+            frame(&[
+                open("B"),
+                edit("B", "Discard"),
+                edit("A", "Stale"),
+                apply("A"),
+                close("A"),
+            ]),
         )
         .await
         .unwrap();
         assert_eq!(scheduled(&graph, "editor.active").to_string(), "B");
+        assert_eq!(scheduled(&graph, "editor.draft").to_string(), "Discard");
         deliver_input(
             &graph,
-            frame(&[row(types::ACTIVATE, "cancel", "B", None), open("C")]),
+            frame(&[row(types::ACTIVATE, "cancel.btn", "B", None), open("C")]),
         )
         .await
         .unwrap();
@@ -10573,8 +10612,8 @@ async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() 
             ..Default::default()
         };
         let open = |s| row(types::POPUP_OPEN, "trigger", s, None);
-        let apply = |s| row(types::ACTIVATE, "actions.apply", s, None);
-        let edit = |s, line| row(types::INPUT, "actions.hex", s, Some(line));
+        let apply = |s| row(types::ACTIVATE, "actions.apply.btn", s, None);
+        let edit = |s, line| row(types::INPUT, "actions.hex.editor", s, Some(line));
         deliver_input(
             &graph,
             frame(&[open("A"), edit("A", "abc"), edit("A", "xy"), apply("A")]),
@@ -10582,9 +10621,13 @@ async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() 
         .await
         .unwrap();
         assert_eq!(scheduled(&graph, "ink").to_string(), "#356ad4");
+        // Apply starts disabled after invalid "xy"; deliver the valid edit first so Apply enables.
+        deliver_input(&graph, frame(&[edit("A", "f000")]))
+            .await
+            .unwrap();
         deliver_input(
             &graph,
-            frame(&[edit("A", "f000"), apply("A"), edit("A", "fff"), apply("A")]),
+            frame(&[apply("A"), edit("A", "fff"), apply("A")]),
         )
         .await
         .unwrap();
@@ -10606,12 +10649,90 @@ async fn color_picker_orders_edits_and_confirms_once_in_live_and_saved_graphs() 
             focused: Some("picker.presets".into()),
             ..row(types::KEY_PRESS, "presets", "C", None)
         };
-        deliver_input(
-            &graph,
-            frame(&[open("C"), edit("C", "475569"), right, apply("C")]),
-        )
-        .await
-        .unwrap();
+        deliver_input(&graph, frame(&[open("C"), edit("C", "475569"), right]))
+            .await
+            .unwrap();
+        deliver_input(&graph, frame(&[apply("C")])).await.unwrap();
         assert_eq!(scheduled(&graph, "ink").to_string(), "#94a3b8");
     }
+}
+
+#[tokio::test]
+async fn popup_session_fencing_survives_reload_and_rejects_invalid_or_stale_batches() {
+    use avenger_chart::events::{frame, types, Event};
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE avenger.controls.button;
+        DECLARE n INT64 DEFAULT 0 WITH STREAM;
+        CREATE COMPONENT counter(total INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64)) BEGIN
+          CREATE STREAM clicks (value INT64);
+          INSERT INTO on_change
+          FROM STREAM_NEW(clicks)
+          |> AGGREGATE SUM(value) AS delta
+          |> WHERE delta > 0
+          |> SELECT avenger.previous.total + delta AS value;
+          FROM one_row |> SELECT popup(text_box('Edit'),
+            button('Add', &clicks, value => 1, id => 'add'), id => 'menu') AS chart;
+        END;
+        FROM one_row |> SELECT counter(n, &n, id => 'c') AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let graph = ChartQuery::chart_graph_of(&[query.clone()]).unwrap();
+    first_chart(&graph).await;
+
+    let row = |ty: &str, part: &str, session: &str, edit_revision: u64| Event {
+        ty: ty.into(),
+        mark_id: Some(format!("c.{part}")),
+        popup_session: Some(session.into()),
+        edit_revision,
+        tool_recipients: Some(vec![]),
+        ..Default::default()
+    };
+
+    // An all-stale batch must leave edit_revision and event_seq unchanged.
+    let before = graph.scheduled().await;
+    deliver_input(&graph, frame(&[row(types::ACTIVATE, "add.btn", "stale", 99)]))
+        .await
+        .unwrap();
+    let after = graph.scheduled().await;
+    assert_eq!(after.event_seq, before.event_seq);
+    assert_eq!(scheduled(&graph, "n"), ScalarValue::Int64(Some(0)));
+    let batches = graph.run(&Default::default(), None).await.unwrap().remove(0);
+    let mut bytes = chart_bytes(&batches);
+    avenger_chart::results::attach_edit_revision(&batches[0], &mut bytes);
+    assert_eq!(avenger_chart::Chart::from_bytes(bytes).unwrap().message().edit_revision, 0);
+
+    // A schema-invalid frame must not pollute open popup sessions.
+    let bad = datafusion::arrow::record_batch::RecordBatch::try_new(
+        std::sync::Arc::new(datafusion::arrow::datatypes::Schema::new(vec![
+            datafusion::arrow::datatypes::Field::new(
+                "type",
+                datafusion::arrow::datatypes::DataType::Utf8,
+                false,
+            ),
+        ])),
+        vec![std::sync::Arc::new(
+            datafusion::arrow::array::StringArray::from(vec![types::POPUP_OPEN]),
+        )],
+    )
+    .unwrap();
+    assert!(deliver_input(&graph, bad).await.is_err());
+    assert!(graph.scheduled().await.open_popups.is_empty());
+
+    // Open session B, reload the graph from Scheduled, and verify B stays open while A is dropped.
+    deliver_input(&graph, frame(&[row(types::POPUP_OPEN, "menu", "B", 0)]))
+        .await
+        .unwrap();
+    let kept = graph.scheduled().await;
+    assert_eq!(kept.open_popups.values().collect::<Vec<_>>(), vec!["B"]);
+    let reloaded = ChartQuery::chart_graph_of(&[query]).unwrap();
+    reloaded.set_scheduled(&kept).await;
+    deliver_input(
+        &reloaded,
+        frame(&[
+            row(types::ACTIVATE, "add.btn", "A", 0),
+            row(types::ACTIVATE, "add.btn", "B", 0),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(scheduled(&reloaded, "n"), ScalarValue::Int64(Some(1)));
 }

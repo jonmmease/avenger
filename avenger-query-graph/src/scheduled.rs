@@ -283,6 +283,8 @@ pub struct Scheduled {
     pub inserts: BTreeMap<(String, usize), KeptStatement<()>>,
     /// Last observed value of each `STREAM_CHANGES` emitter, keyed by target stream name.
     pub changes: BTreeMap<String, ScalarValue>,
+    /// Active popup session tokens by `(panel, mark_id)` of each open popup trigger.
+    pub open_popups: BTreeMap<(Option<Vec<u8>>, Option<String>), String>,
 }
 
 /// Inputs used only to match a statement across a reload. Arrow batches
@@ -320,6 +322,9 @@ impl Scheduled {
         self.rows.extend(later.rows);
         self.inserts.extend(later.inserts);
         self.changes.extend(later.changes);
+        if later.event_seq.is_some() && later.event_seq >= self.event_seq {
+            self.open_popups = later.open_popups;
+        }
     }
 }
 
@@ -389,5 +394,32 @@ mod tests {
         log.release(reader.read(), "test");
         assert_eq!(log.retention().unwrap().bytes, 0);
         assert_eq!(log.position(), 4096);
+    }
+
+    #[test]
+    fn extend_replaces_open_popups_only_for_newer_or_equal_snapshots() {
+        let key = (None, Some("menu".to_owned()));
+        let mut kept = Scheduled {
+            event_seq: Some(2),
+            open_popups: std::collections::BTreeMap::from([(key.clone(), "A".to_owned())]),
+            ..Default::default()
+        };
+        // Default / absent event_seq leaves existing popup state intact.
+        kept.extend(Scheduled::default());
+        assert_eq!(kept.open_popups.get(&key).map(String::as_str), Some("A"));
+
+        // Older snapshot does not overwrite newer popup state.
+        kept.extend(Scheduled {
+            event_seq: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(kept.open_popups.get(&key).map(String::as_str), Some("A"));
+
+        // Newer snapshot clears popups that closed between reloads.
+        kept.extend(Scheduled {
+            event_seq: Some(5),
+            ..Default::default()
+        });
+        assert!(kept.open_popups.is_empty());
     }
 }

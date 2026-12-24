@@ -3781,15 +3781,20 @@ impl Pass<'_> {
         let (safe, name_range, function, fills, builtin_used) = if let Some(builtin) =
             imported_builtin
         {
-            let display = names.join(".");
-            match (argument.as_ref())
-                .and_then(|argument| context::contextual(library, argument, builtin.name))
-            {
-                Some(called) => {
-                    let fills = called.fills.expect("a constructor fills a place");
-                    if fills.builds.array != fills.element {
-                        let param = &argument.as_ref().expect("an argument").param.name;
-                        let message = match fills.builds.array {
+            if builtin.is_widget() {
+                let module: Vec<String> = builtin.module.iter().map(|s| (*s).to_string()).collect();
+                let function = library.standard_builtin(&module, builtin.name)?;
+                (false, path_range, function, None, Some(builtin))
+            } else {
+                let display = names.join(".");
+                match (argument.as_ref())
+                    .and_then(|argument| context::contextual(library, argument, builtin.name))
+                {
+                    Some(called) => {
+                        let fills = called.fills.expect("a constructor fills a place");
+                        if fills.builds.array != fills.element {
+                            let param = &argument.as_ref().expect("an argument").param.name;
+                            let message = match fills.builds.array {
                                 true => format!(
                                     "`{param}` takes an array of its elements, as `{param} => [{display}(...)]`"
                                 ),
@@ -3797,32 +3802,33 @@ impl Pass<'_> {
                                     "`{param}` takes one `{display}(...)`, not an array of them"
                                 ),
                             };
-                        self.error(range, message);
-                        return None;
+                            self.error(range, message);
+                            return None;
+                        }
+                        self.model.constructors.push(model::ConstructorUse {
+                            range: path_range,
+                            constructor: fills.builds.constructor.clone(),
+                            place: fills.describe(),
+                        });
+                        constructed = called.function.clone();
+                        (false, path_range, &constructed, Some(fills), Some(builtin))
                     }
-                    self.model.constructors.push(model::ConstructorUse {
-                        range: path_range,
-                        constructor: fills.builds.constructor.clone(),
-                        place: fills.describe(),
-                    });
-                    constructed = called.function.clone();
-                    (false, path_range, &constructed, Some(fills), Some(builtin))
-                }
-                None => {
-                    if let Some(message) = (argument.as_ref()).and_then(|argument| {
-                        self.misplaced_builtin_tool(argument, call, builtin.name)
-                    }) {
-                        self.error(range, message);
-                    } else {
-                        self.report(
+                    None => {
+                        if let Some(message) = (argument.as_ref()).and_then(|argument| {
+                            self.misplaced_builtin_tool(argument, call, builtin.name)
+                        }) {
+                            self.error(range, message);
+                        } else {
+                            self.report(
                                 range,
                                 format!(
                                     "`{display}(...)` is a plot tool, so it only goes in `tools => [...]`"
                                 ),
                             )
                             .help(format!("pass it in `tools => [{display}(...)]`"));
+                        }
+                        return None;
                     }
-                    return None;
                 }
             }
         } else {
@@ -3937,6 +3943,12 @@ impl Pass<'_> {
                                     places.join(" or ")
                                 ),
                             };
+                            if places.is_empty() && name.eq_ignore_ascii_case("text_field") {
+                                self.report(name_range, message).help(
+                                    "`text_field` is internal to the standard library. Use `avenger.controls.text_input`.",
+                                );
+                                return None;
+                            }
                             self.hidden_error(name_range, message, &names, Item::Function);
                             return None;
                         }

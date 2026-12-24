@@ -776,11 +776,13 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
         labels,
         [
             "*",
+            "button",
             "checkbox",
             "checkboxes",
             "color_picker",
             "dropdown",
             "fps",
+            "listbox",
             "playback",
             "radio",
             "range_slider",
@@ -823,11 +825,13 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
     assert_eq!(
         labels,
         [
+            "button",
             "checkbox",
             "checkboxes",
             "color_picker",
             "dropdown",
             "fps",
+            "listbox",
             "playback",
             "radio",
             "range_slider",

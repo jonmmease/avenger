@@ -149,7 +149,7 @@ pub(super) fn functions() -> Vec<Function> {
         }));
     }
     functions.push(text_box());
-    functions.extend([action(false), action(true), listbox(), text_field()]);
+    functions.push(action(true));
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -187,6 +187,11 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(expr: ANY) -> ANY", planned_by_the_pass),
     );
     functions
+}
+
+/// Primitive widgets exported through `avenger.internal.widgets`.
+pub(super) fn widgets() -> Vec<Function> {
+    vec![action(false), listbox(), text_field()]
 }
 
 /// The constructors of avenger-chart, by their unique names, which the arguments of the chart

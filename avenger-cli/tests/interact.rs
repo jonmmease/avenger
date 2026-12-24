@@ -2606,7 +2606,9 @@ fn css_interaction_changes_pixels_without_a_sql_event_stream() {
         "CREATE COMPONENT focus_part() OPTIONS(focusable=TRUE, activation_keys=['Space'])
         BEGIN FROM one_row |> SELECT layout(padding => 32) AS chart; END;
         FROM one_row |> SELECT focus_part(id => 'button') AS chart;";
-    let button = "FROM one_row |> SELECT button(layout(padding => 32), id => 'button') AS chart;";
+    let button = "IMPORT MODULE avenger.controls.button;
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT button(content => layout(padding => 32), on_click => &clicks, id => 'button') AS chart;";
     for sql in [component, button] {
         check_pressed_colors(sql);
     }
@@ -2997,16 +2999,14 @@ fn checkbox_hit_area_includes_the_gap_and_only_stretches_on_request() {
 #[test]
 fn listbox_cancels_a_press_when_rows_reorder_before_release() {
     let trace=replay_at(
-        "DECLARE reverse_order BOOL DEFAULT FALSE;
-DECLARE picked STRING DEFAULT 'none';
+        "IMPORT MODULE avenger.controls.listbox;
+DECLARE reverse_order BOOL DEFAULT FALSE;
+DECLARE order_dir STRING DEFAULT 'ascending';
+DECLARE picked STRING DEFAULT 'none' WITH STREAM;
 SET reverse_order = IF((FROM STREAM_NEW(avenger.events) |> WHERE type = 'mouse_down' |> AGGREGATE COUNT(*)) > 0, NOT avenger.previous.reverse_order, avenger.previous.reverse_order);
-SET picked = COALESCE((FROM STREAM_NEW(avenger.events) |> WHERE type = 'activate' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.sizes.token), avenger.previous.picked);
-FROM one_row
-|> SELECT listbox(ARRAY(
-  FROM UNNEST(['a','b']) AS code
-  |> ORDER BY IF(reverse_order,code,NULL) DESC, code
-  |> SELECT STRUCT(code AS token, code AS label, '' AS group_label, FALSE AS disabled)
-), id=>'sizes') AS chart;",
+SET order_dir = IF(reverse_order, 'descending', 'ascending');
+FROM UNNEST(['a','b']) AS code
+|> AGGREGATE listbox(picked, &picked, col => code, sort => order_dir, title => '', id=>'sizes') AS chart;",
         "move 40 18\ndown\nup\nshow variables\nkey Home\nkey Enter\nshow variables",
         &["--size","320x260"]);
     let vars = trace
@@ -3023,7 +3023,7 @@ fn listbox_activations_work_inline_in_a_form_and_in_select_mode() {
     let inline = include_str!("../../examples/popups/sizes.av.sql");
     let trace = replay_at(
         inline,
-        "key Tab\nmove 32 36\ndown\nkey End\nkey Enter\nup\nshow variables\nclick 32 36\nshow variables",
+        "key Tab\nmove 32 88\ndown\nkey End\nkey Enter\nup\nshow variables\nclick 32 88\nshow variables",
         &["--size", "320x240"],
     );
     let values = trace
@@ -3033,35 +3033,39 @@ fn listbox_activations_work_inline_in_a_form_and_in_select_mode() {
         .collect::<Vec<_>>();
     assert_eq!(values, ["xl", "s"], "{trace:?}");
 
-    for (mode, steps, expected) in [
+    let form_sql = inline
+        .replace("listbox(", "popup(text_box('Pick'), listbox(")
+        .replace(
+            "id => 'sizes'\n     ),",
+            "id => 'sizes'\n     ), id => 'menu'),",
+        );
+    let select_sql = inline
+        .replace(
+            "IMPORT MODULE avenger.controls.listbox;",
+            "IMPORT MODULE avenger.controls.dropdown;",
+        )
+        .replace("listbox(", "dropdown(");
+    for (sql, steps, expected_val, expected) in [
         (
-            "",
+            form_sql,
             "key Enter\nkey End\nkey Enter\nkey Home\nkey Enter\nkey Escape",
+            "m",
             vec!["popup_open", "activate", "activate", "popup_close"],
         ),
         (
-            ", mode => 'select'",
+            select_sql,
             "key e\nkey Enter",
+            "xl",
             vec!["popup_open", "activate", "popup_close"],
         ),
     ] {
-        let sql = inline
-            .replace("listbox([", "popup(text_box('Pick'), listbox([")
-            .replace(
-                "id => 'sizes'),",
-                &format!("id => 'sizes'), id => 'menu'{mode}),"),
-            );
         let trace = replay_at(
             &sql,
             &format!("key Tab\n{steps}\nshow variables\nshow events"),
             &["--size", "320x300"],
         );
         let value = trace.iter().find_map(|r| r.get("variables")).unwrap();
-        assert_eq!(
-            value["size"],
-            if mode.is_empty() { "s" } else { "xl" },
-            "{trace:?}"
-        );
+        assert_eq!(value["size"], expected_val, "{trace:?}");
         let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
         let actions = events
             .iter()
@@ -3526,7 +3530,7 @@ show events"#,
         .filter(|row| row["type"] == "activate")
         .map(|row| row["mark"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(actions, ["settings.add", "settings.subtract"]);
+    assert_eq!(actions, ["settings.add.btn", "settings.subtract.btn"]);
 }
 
 #[test]
@@ -3663,7 +3667,9 @@ show events"#,
 #[test]
 fn popup_button_keyboard_activation_supersedes_a_held_press() {
     let trace = replay(
-        "FROM one_row |> SELECT button(text_box('Add'), id => 'add') AS chart",
+        "IMPORT MODULE avenger.controls.button;
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT button('Add', &clicks, id => 'add') AS chart",
         "move 10 10\ndown\nkey Enter\nup\nshow events",
     );
     let events = trace.iter().find_map(|r| r["events"].as_array()).unwrap();
@@ -3672,15 +3678,17 @@ fn popup_button_keyboard_activation_supersedes_a_held_press() {
         .filter(|e| e["type"] == "activate")
         .map(|e| &e["mark"])
         .collect();
-    assert_eq!(buttons, ["add"]);
+    assert_eq!(buttons, ["add.btn"]);
 }
 
 #[test]
 fn disabled_popup_is_skipped_by_keyboard_and_pointer() {
     let trace = replay(
-        "FROM one_row |> SELECT layout(
-      popup(text_box('Off'), button(text_box('Hidden')),disabled=>TRUE),
-      button(text_box('Next'),id=>'next')
+        "IMPORT MODULE avenger.controls.button;
+        CREATE STREAM clicks (value BOOL);
+        FROM one_row |> SELECT layout(
+      popup(text_box('Off'), button('Hidden', &clicks),disabled=>TRUE),
+      button('Next', &clicks, id=>'next')
     ) AS chart",
         "click 18 15\nkey Tab\nkey Enter\nshow events",
     );
@@ -3688,5 +3696,56 @@ fn disabled_popup_is_skipped_by_keyboard_and_pointer() {
     assert!(!events.iter().any(|e| e["type"] == "popup_open"));
     assert!(events
         .iter()
-        .any(|e| e["type"] == "activate" && e["mark"] == "next"));
+        .any(|e| e["type"] == "activate" && e["mark"] == "next.btn"));
+}
+
+#[test]
+fn slider_drag_updates_value_with_previous_tick_bounds() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.slider;
+         DECLARE n INT64 DEFAULT 10 WITH STREAM;
+         FROM one_row |> AGGREGATE slider(n, &n, domain => [0, 20], step => 2) AS chart",
+        "move 21 28
+down
+move 150 28
+up
+show variable n",
+    );
+    let n = trace
+        .iter()
+        .find_map(|r| r.get("variables"))
+        .and_then(|v| v.get("n"))
+        .expect("slider variable");
+    assert_eq!(n, &Value::from(14), "{trace:?}");
+}
+
+#[test]
+fn checkboxes_cursor_after_upstream_filter_removes_active_item() {
+    let trace = replay(
+        "IMPORT MODULE avenger.controls.checkboxes;
+         DECLARE picked ARRAY<STRING> DEFAULT [] WITH STREAM;
+         DECLARE narrow BOOL DEFAULT FALSE;
+         SET narrow = IF(
+           (FROM STREAM_NEW(avenger.events) |> WHERE type = 'key_press' AND key = 'f' |> AGGREGATE COUNT(*)) > 0,
+           TRUE,
+           avenger.previous.narrow
+         );
+         FROM UNNEST(['alpha', 'beta', 'gamma']) AS item
+         |> WHERE NOT narrow OR item != 'gamma'
+         |> AGGREGATE checkboxes(picked, &picked, col => item, title => '') AS chart",
+        "key Tab
+key ArrowLeft
+show variables
+key f
+key Space
+show variables",
+    );
+    let states = trace
+        .iter()
+        .filter_map(|r| r.get("variables"))
+        .collect::<Vec<_>>();
+    assert_eq!(states.len(), 2, "{trace:?}");
+    let after = states[1]["picked"].as_array().expect("picked array");
+    // After 'gamma' is filtered out, cursor resets to index 0 ('alpha'), so Space toggles 'alpha'.
+    assert_eq!(after, &["alpha"], "{after:?}");
 }

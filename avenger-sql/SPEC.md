@@ -523,10 +523,14 @@ A plain wrap from the chart API uses `wrap`. A layout's items are direct childre
 
 ### Buttons and popups
 
-Use `button(content, id => 'add')` to give a label, icon or layout one keyboard
-stop. Click it or press Enter or Space to emit one `activate` event. A pointer
-press must finish on the same button. Set `disabled => TRUE` to skip the stop
-and ignore activation.
+Use `avenger.controls.button` to give a label or scalar chart one keyboard
+stop and emit a typed payload to an `OUT` stream when clicked or when Enter or
+Space is pressed. A pointer press must finish on the same button. Set
+`disabled => TRUE` to skip the stop and suppress emissions. Pass a custom
+scalar chart with `content => ...`. The underlying primitive widgets
+(`button`, `listbox`, and `text_field`) live in the internal
+`avenger.internal.widgets` module and cannot be imported outside the standard
+library.
 
 `popup(trigger, content, id => 'menu')` uses the same trigger behavior and
 accepts the same `disabled` option. Only the trigger takes space in its parent.
@@ -535,16 +539,14 @@ necessary. A trigger can contain decorative marks and text. Keep controls
 in the panel instead. Nested popups, including dropdowns, are unsupported.
 
 ```sql
+IMPORT MODULE avenger.controls.button;
 DECLARE count INT64 DEFAULT 0;
-SET count = avenger.previous.count + (
-  FROM STREAM_NEW(avenger.events)
-  |> WHERE type = 'activate' AND mark_id = 'add'
-  |> AGGREGATE COUNT(*)
-);
+CREATE STREAM clicks (value BOOL);
+SET count = STREAM_REDUCE(clicks, avenger.previous.count, (n, _) -> n + 1);
 FROM one_row
 |> SELECT popup(
      text_box(FORMAT('Count %d', count)),
-     button(text_box('Add one'), id => 'add'),
+     button('Add one', &clicks, id => 'add'),
      id => 'menu'
    ) AS chart;
 ```
@@ -555,11 +557,10 @@ An outside press dismisses the panel without activating the chart behind it.
 Edits and button actions take effect immediately and leave the panel open.
 
 `popup_open` and `popup_close` carry the trigger's `mark_id`. Each opening
-gets a fresh opaque `popup_session` string, shared by its close, input and
-button activations. A standalone button has a NULL session. The declaring
-script or component receives its own semantic events, including only the
-matching occurrence of a repeated component. Give controls explicit local
-IDs when filtering by name.
+gets a fresh opaque `popup_session` string, shared by its close and nested
+control interactions. The declaring script or component receives its own
+semantic events, including only the matching occurrence of a repeated
+component. Give controls explicit local IDs when filtering by name.
 
 Use `close_session => finished` to close a form after validation. Set
 `finished` to the `popup_session` of the accepted action. A match closes
@@ -567,49 +568,46 @@ the panel and returns focus to the trigger, even when the saved value stays
 the same. NULL and a receipt from a previous opening leave the panel open.
 Select popups close on selection and reject this option.
 
-The [title editor](../examples/popups/title.av.sql) processes edits and
-actions in `seq` order. Apply accepts a nonblank title. Clear writes NULL.
-Cancel and Escape discard the draft. A `popup_close` event reports dismissal
-and never requests a commit.
+The [title editor](../examples/popups/title.av.sql) merges `text_input` and
+`button` `OUT` streams with popup open/close events in `seq` order. Apply
+accepts a nonblank title. Clear writes NULL. Cancel and Escape discard the
+draft. A `popup_close` event reports dismissal and never requests a commit.
 
-Style `layout.button`, `layout.popup-trigger` and `layout.popup-panel` with
-ordinary selectors. The [Settings example](../examples/popups/settings.av.sql)
+Style `component.<class> layout.button`, `layout.popup-trigger` and
+`layout.popup-panel` with ordinary selectors. The [Settings example](../examples/popups/settings.av.sql)
 combines a checkbox, text input and two buttons in a project component.
 
 ### Lists and select popups
 
-`listbox(rows, selected => code, id => 'sizes')` draws a single-select list.
-Supply an ordered array of `STRUCT<token STRING, label STRING, group_label STRING, disabled BOOL>`.
-Use unique, nonempty tokens and nonblank labels. Start a section with a new group
-label. Use NULL or an empty string for an ungrouped row. A disabled row stays
-visible and navigation skips it. Set `disabled => TRUE` to disable the whole
-list or `empty_label` to change the empty message.
+`avenger.controls.listbox` draws an inline single-select list that mirrors
+`avenger.controls.dropdown` and emits selected values to its `OUT on_select`
+stream. Supply choices with `col => ...` (along with optional `label`,
+`group_label`, and `option_disabled` row expressions) or `domain => [...]`.
+Set `clear_label` for an optional first row that emits `NULL`. Set
+`disabled => TRUE` to disable the whole list or `empty_label` to change the
+empty message. An empty `title => ''` omits the wrapper caption layout.
 
-A click, Enter or Space emits `activate`. Read the token from `keys.sizes.token`
-and look it up in the current choices. Labels can repeat and positions can
-change. `selected` is the committed token. Omit it or pass NULL for no selection.
-The [Sizes example](../examples/popups/sizes.av.sql) shows how to update a variable.
+The [Sizes example](../examples/popups/sizes.av.sql) shows how to update a
+variable with `listbox`.
 
 ```sql
-FROM one_row
-|> SELECT popup(
-     text_box('Choose size'),
-     listbox([
-       STRUCT('s' AS token, 'Small' AS label, NULL AS group_label, FALSE AS disabled),
-       STRUCT('m' AS token, 'Medium' AS label, NULL AS group_label, FALSE AS disabled)
-     ], name => 'Size', id => 'sizes'),
-     mode => 'select', id => 'menu'
-   ) AS chart;
+IMPORT MODULE avenger.controls.dropdown;
+DECLARE size STRING DEFAULT 'm' WITH STREAM;
+FROM UNNEST([
+  STRUCT('s' AS code, 'Small' AS label),
+  STRUCT('m' AS code, 'Medium' AS label)
+]) AS r
+|> AGGREGATE dropdown(size, &size, col => r.code, label => r.label, title => 'Size') AS chart;
 ```
 
-With `mode => 'select'`, supply a single `listbox` as the second argument.
-The trigger keeps focus. An arrow or a typed prefix opens the list. Moving the
-cursor previews a choice and activating it closes the list. The trigger emits
-`popup_open` and `popup_close`. The list emits `activate` with the same
-`popup_session`. Set `name` for the accessible field name and `value_label`
-for the description when no option matches. Without `mode` the popup is a
-form, even with just one list. The list then takes focus and stays open after
-activation.
+`popup(..., mode => 'select')` is reserved for standard-library select popups
+such as `avenger.controls.dropdown`, which wrap the internal `listbox`
+primitive as the second argument. Outside the standard library, use
+`avenger.controls.dropdown` for select popups and `avenger.controls.listbox`
+for inline lists. In select mode the trigger keeps focus, an arrow or typed
+prefix opens the list, moving the cursor previews a choice, and activating it
+closes the list. Without `mode` a popup is a form, even with just one list;
+the list then takes focus and stays open after activation.
 
 ### Flex and Grid layout
 

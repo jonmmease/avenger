@@ -293,6 +293,8 @@ pub(crate) struct Instance {
     pub body: Option<ast::ComponentBody>,
     /// The component or tool that the head finds for the path, in the scope of the caller.
     pub definition: Option<Component>,
+    /// Whether this instance's definition belongs to a standard-library module.
+    pub standard: bool,
 }
 
 /// A component or tool that a call of the script names by `path`: one of the script, by its own
@@ -764,6 +766,10 @@ impl Collected {
             statement: None,
             body: body.clone(),
             definition: None,
+            standard: callable
+                .module
+                .as_deref()
+                .is_some_and(|m| crate::library::standard::module(m).is_some()),
         });
         self.entries.push(Entry::Head(index));
         let (statements, view) = body.as_ref().map(split_view).unwrap_or_default();
@@ -884,7 +890,7 @@ pub(super) fn written_ids(
         .map(|(index, _)| index)
         .collect();
     let mut found: Vec<(String, usize, super::events::Part)> =
-        (super::events::written_ids(stmts, library, &active.scoped(&[], None)).into_iter())
+        (super::events::written_ids(stmts, library, &active.scoped(&[], None), false).into_iter())
             .filter(|(_, at, _)| !matches!(stmts[*at], ast::Stmt::CreateComponentStmt(_)))
             .map(|(id, at, part)| (id, script[at], part))
             .collect();
@@ -903,11 +909,13 @@ pub(super) fn written_ids(
         // The marks of the view have ids qualified by the instance.
         let wrapped = vec![ast::Stmt::Query(view)];
         let qualifier = &instances[*instance].id;
+        let standard = instances[*instance].standard;
         found.extend(
             (super::events::written_ids(
                 &wrapped,
                 library,
                 &active.scoped(instances, Some(*instance)),
+                standard,
             )
             .into_iter())
             .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
@@ -2342,8 +2350,9 @@ impl super::Pass<'_> {
         let in_patterns: Vec<Ty> = component
             .params
             .iter()
-            .filter(|p| p.mode == Mode::In && !p.row)
-            .flat_map(|p| {
+            .zip(args.iter())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.row && arg.is_some())
+            .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
                         .iter()
@@ -2444,6 +2453,27 @@ impl super::Pass<'_> {
                 .filter(|p| p.row)
                 .filter_map(|p| p.pattern.as_ref()),
         );
+        let mut chart_mismatch = false;
+        for (p, arg) in component.params.iter().zip(args.iter()) {
+            if p.row || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
+                continue;
+            }
+            let Some((arg_expr, _)) = arg else {
+                continue;
+            };
+            if let Some((_, planned)) = values.iter().find(|(n, _)| n == &p.name) {
+                chart_mismatch |= self.report_chart_for_non_chart_param(
+                    component,
+                    p,
+                    planned,
+                    scope.schema,
+                    arg_expr.range(),
+                );
+            }
+        }
+        if chart_mismatch {
+            return None;
+        }
         early.defer(&rows, &evidence);
         component.types = early.resolve(self, &evidence, at)?;
         for (p, arg) in component
@@ -3249,6 +3279,7 @@ impl super::Pass<'_> {
             &[ast::Stmt::Query(view)],
             self.library,
             &self.active.scoped(&self.instances, Some(parent)),
+            self.instances[parent].standard,
         );
         if (marks.iter()).any(|(id, _, _)| id.eq_ignore_ascii_case(&local)) {
             self.report(
@@ -3272,6 +3303,45 @@ impl super::Pass<'_> {
     /// are `args`: any general scalar expression (without row columns, aggregates, windows,
     /// `STREAM_NEW`, or `STREAM_REDUCE`), cast to the parameter's type, or the parameter's
     /// `DEFAULT`. `None` after an error.
+    fn report_chart_for_non_chart_param(
+        &mut self,
+        component: &Component,
+        param: &ComponentParam,
+        planned: &datafusion::logical_expr::Expr,
+        schema: Option<&datafusion::common::DFSchema>,
+        at: TextRange,
+    ) -> bool {
+        let Some(ty) = &param.ty else {
+            return false;
+        };
+        if !super::expr::is_chart_expr(planned, schema) {
+            return false;
+        }
+        let expected = crate::library::Ty::of_field(ty)
+            .map_or_else(|| ty.data_type().to_string(), |t| t.to_string());
+        let diag = self.report(
+            at,
+            format!(
+                "The parameter `{}` of {} {} expects {expected}, not a chart",
+                param.name,
+                component.noun(),
+                component.name,
+            ),
+        );
+        if component.params.iter().any(|p| {
+            p.mode == Mode::In
+                && !p.row
+                && p.stream.is_none()
+                && p.ty.is_none()
+                && p.pattern.is_none()
+                && p.open_bound.is_none()
+                && p.name.eq_ignore_ascii_case("content")
+        }) {
+            diag.help("pass the chart as `content => ...`");
+        }
+        true
+    }
+
     fn instance_params(
         &mut self,
         component: &Component,
@@ -3360,6 +3430,16 @@ impl super::Pass<'_> {
                             planned
                         }
                     } else {
+                        if self.report_chart_for_non_chart_param(
+                            component,
+                            param,
+                            &planned,
+                            scope.schema,
+                            at,
+                        ) {
+                            ok = false;
+                            continue;
+                        }
                         match &param.ty {
                             Some(ty)
                                 if matches!(ty.data_type(), DataType::List(_))

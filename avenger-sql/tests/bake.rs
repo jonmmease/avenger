@@ -170,11 +170,12 @@ async fn the_calls_that_read_a_variable_travel_as_their_declarations() {
     };
     use datafusion::common::{ParamValues, ScalarValue};
     use std::collections::HashMap;
-    let text = "DECLARE bins INT64 DEFAULT 10;
+    let text = "IMPORT MODULE avenger.controls.text_input;
+DECLARE bins INT64 DEFAULT 10;
 DECLARE label STRING DEFAULT 'Masses';
 DECLARE search STRING DEFAULT 'Adelie';
 FROM penguins |> AGGREGATE hconcat(
-  text_field(value => search, placeholder => label, id => 'search'),
+  text_input(value => search, placeholder => label, id => 'search', title => ''),
   mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins),
     coord => cartesian(inset_x => bins), min_width => 60, preferred_width => 100 + bins),
 ) AS chart";
@@ -186,7 +187,15 @@ FROM penguins |> AGGREGATE hconcat(
         .await)
         .unwrap();
     let ids: Vec<&str> = query.variables.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(ids, ["$__var_bins", "$__var_label", "$__var_search"]);
+    assert_eq!(
+        ids,
+        [
+            "$__var_bins",
+            "$__var_label",
+            "$__var_search",
+            "$__var_search.mode",
+        ]
+    );
     assert_eq!(variable_placeholder("bins"), "__var_bins");
 
     // The label is a constant of the plan, and `bins` and `search` are variables of its runs.
@@ -202,6 +211,10 @@ FROM penguins |> AGGREGATE hconcat(
         (
             "$__var_search".to_string(),
             Bound::Placeholder(variable_placeholder("search")),
+        ),
+        (
+            "$__var_search.mode".to_string(),
+            Bound::Value(ScalarValue::from("input")),
         ),
     ]);
     let sent = bake_plan(query.plan.clone(), &variables, &session.state()).unwrap();

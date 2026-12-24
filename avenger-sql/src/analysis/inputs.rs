@@ -12,7 +12,65 @@ use avenger_sql_syntax::{
 use datafusion::{
     common::tree_node::TreeNodeRecursion,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
+    optimizer::{optimize_projections::OptimizeProjections, OptimizerContext, OptimizerRule},
 };
+
+/// Removes expressions that no ancestor of the component projection reads, so a
+/// dead sibling column of the caller adds no reactive dependency to the component.
+///
+/// Leaves any subtree containing an unbound `selected(...)` call untouched, because
+/// `selected` does not name its columns until `avenger-selection-datafusion` binds it.
+fn prune_projected_input(plan: LogicalPlan) -> LogicalPlan {
+    if !super::selection::reads(&plan).is_empty() {
+        return prune_projections_above_selection(plan);
+    }
+    let rule = OptimizeProjections::new();
+    match rule.rewrite(plan.clone(), &OptimizerContext::new()) {
+        Ok(rewritten) => rewritten.data,
+        // Keep the unpruned plan: the result is never worse than before.
+        Err(_) => plan,
+    }
+}
+
+/// Drops unreferenced expressions from `Projection` nodes strictly above any node
+/// that reads an unbound selection, without pushing projections into or past it.
+fn prune_projections_above_selection(plan: LogicalPlan) -> LogicalPlan {
+    let LogicalPlan::Projection(mut outer) = plan else {
+        return plan;
+    };
+    if outer.expr.iter().any(super::selection::reads_selection) {
+        return LogicalPlan::Projection(outer);
+    }
+    let rebuilt = if let LogicalPlan::Projection(inner) = outer.input.as_ref() {
+        let mut needed = std::collections::HashSet::new();
+        for expr in &outer.expr {
+            needed.extend(expr.column_refs().into_iter().cloned());
+        }
+        let inner_schema = &inner.schema;
+        let kept: Vec<Expr> = inner
+            .expr
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| needed.contains(&inner_schema.columns()[*i]))
+            .map(|(_, e)| e.clone())
+            .collect();
+        if !kept.is_empty() && kept.len() < inner.expr.len() {
+            datafusion::logical_expr::Projection::try_new(kept, inner.input.clone())
+                .ok()
+                .map(LogicalPlan::Projection)
+        } else {
+            None
+        }
+    } else {
+        return LogicalPlan::Projection(outer);
+    };
+    if let Some(rebuilt) = rebuilt {
+        outer.input = std::sync::Arc::new(rebuilt);
+    }
+    let pruned_inner = prune_projections_above_selection(outer.input.as_ref().clone());
+    outer.input = std::sync::Arc::new(pruned_inner);
+    LogicalPlan::Projection(outer)
+}
 use std::collections::{HashMap, HashSet};
 
 pub(super) const INVALID: &str =
@@ -159,6 +217,7 @@ impl Pass<'_> {
             .and_then(|b| b.build())
             .map_err(|e| self.datafusion_error(at, e))
             .ok()?;
+        let plan = prune_projected_input(plan);
         if !self_contained(self, &plan) {
             self.report(at, "The input to component state depends on rows local to the calling query")
                 .help("Prepare the rows upstream or move the call outside the correlated query or branch.");

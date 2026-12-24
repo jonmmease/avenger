@@ -46,8 +46,8 @@ use avenger_streaming::{
 use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray, FixedSizeBinaryArray, RecordBatch},
-        compute::{cast, concat_batches, interleave, SortOptions},
+        array::{Array, ArrayRef, AsArray, BooleanArray, FixedSizeBinaryArray, RecordBatch},
+        compute::{cast, concat_batches, filter_record_batch, interleave, SortOptions},
         datatypes::{DataType, Field, Schema, SchemaRef},
         ipc::{reader::StreamReader, writer::StreamWriter},
     },
@@ -906,6 +906,8 @@ struct Held {
     change_values: HashMap<usize, ScalarValue>,
     moved: BTreeSet<usize>,
     ticked: Option<Ticked>,
+    /// Active popup sessions keyed by trigger `(panel, mark_id)`.
+    open_popups: BTreeMap<(Option<Vec<u8>>, Option<String>), String>,
 }
 
 // A retry continues the failed snapshot unless new input has arrived. Timer
@@ -1820,11 +1822,27 @@ impl ChartGraph {
                     .schema_metadata_mut()
                     .remove(avenger_chart::events::EDIT_REVISION);
             }
-            match log.append_host_events(frame, tick_id) {
+            if let Err(error) = log.validate_input(&frame) {
+                refused = Some(error);
+                break;
+            }
+            let filtered = {
+                let held = self.held();
+                filter_popup_sessions(&frame, &held.open_popups)?
+            };
+            let Some((filtered, next_open)) = filtered else {
+                continue;
+            };
+            match log.append_host_events(filtered, tick_id) {
                 Ok((rows, _)) => {
-                    if revision != 0 {
+                    if revision != 0 || next_open.is_some() {
                         let mut held = self.held();
-                        held.edit_revision = held.edit_revision.max(revision);
+                        if revision != 0 {
+                            held.edit_revision = held.edit_revision.max(revision);
+                        }
+                        if let Some(open) = next_open {
+                            held.open_popups = open;
+                        }
                     }
                     accepted.push(rows);
                 }
@@ -5267,13 +5285,14 @@ impl ChartGraph {
     /// delivery boundary. Each new graph starts with fresh subscriptions.
     pub async fn scheduled(&self) -> Scheduled {
         let _lane = self.serial.lock().await;
-        let (enabled, starts, lengths, inputs) = {
+        let (enabled, starts, lengths, inputs, open_popups) = {
             let held = self.held();
             (
                 held.enabled.clone(),
                 held.starts.clone(),
                 held.lengths.clone(),
                 held.input_keys.clone(),
+                held.open_popups.clone(),
             )
         };
         let mut previous_inputs = HashMap::new();
@@ -5288,6 +5307,7 @@ impl ChartGraph {
                 .iter()
                 .map(|p| (p.spec.name.clone(), p.sequences()))
                 .collect(),
+            open_popups,
             ..Default::default()
         };
         let values = self.scheduled_values();
@@ -5383,6 +5403,7 @@ impl ChartGraph {
             // That delivery must not advance frame schedules.
             held.started = self.reads_events();
             held.log = position;
+            held.open_popups.clone_from(&kept.open_popups);
         }
         for source in self.producers() {
             if let Some(seq) = kept.streams.get(&source.spec.name) {
@@ -5856,4 +5877,204 @@ fn flush_staged(
         bytes
     }));
     delivery.append_writable(target, payload, origins)
+}
+
+type PopupKey = (Option<Vec<u8>>, Option<String>);
+
+/// Drops events carrying a `popup_session` token that is not currently open,
+/// tracking active sessions per `(panel, mark_id)` trigger so separate triggers
+/// (such as a form popup and a select popup transitioning asynchronously) do not collide.
+fn filter_popup_sessions(
+    frame: &RecordBatch,
+    open_popups: &BTreeMap<PopupKey, String>,
+) -> Result<Option<(RecordBatch, Option<BTreeMap<PopupKey, String>>)>> {
+    use avenger_chart::events::{MARK_ID, PANEL, POPUP_SESSION, TYPE};
+    let schema = frame.schema();
+    let Ok(session_idx) = schema.index_of(POPUP_SESSION) else {
+        return Ok(Some((frame.clone(), None)));
+    };
+    let sessions = frame.column(session_idx).as_string::<i32>();
+    if sessions.null_count() == frame.num_rows() {
+        return Ok(Some((frame.clone(), None)));
+    }
+    let tys = frame.column(schema.index_of(TYPE)?).as_string::<i32>();
+    let marks = frame.column(schema.index_of(MARK_ID)?).as_string::<i32>();
+    let panels = frame.column(schema.index_of(PANEL)?).as_binary::<i32>();
+    let mut next_open = open_popups.clone();
+    let mut keep = Vec::with_capacity(frame.num_rows());
+    let mut kept = 0usize;
+    let mut changed = false;
+    for row in 0..frame.num_rows() {
+        let valid = if sessions.is_null(row) {
+            true
+        } else {
+            let session = sessions.value(row);
+            let ty = if tys.is_null(row) { "" } else { tys.value(row) };
+            match ty {
+                types::POPUP_OPEN => {
+                    let key = (
+                        (!panels.is_null(row)).then(|| panels.value(row).to_vec()),
+                        (!marks.is_null(row)).then(|| marks.value(row).to_owned()),
+                    );
+                    next_open.insert(key, session.to_owned());
+                    changed = true;
+                    true
+                }
+                types::POPUP_CLOSE => {
+                    let key = (
+                        (!panels.is_null(row)).then(|| panels.value(row).to_vec()),
+                        (!marks.is_null(row)).then(|| marks.value(row).to_owned()),
+                    );
+                    if next_open.get(&key).map(String::as_str) == Some(session) {
+                        next_open.remove(&key);
+                        changed = true;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => next_open.values().any(|active| active == session),
+            }
+        };
+        if valid {
+            kept += 1;
+        }
+        keep.push(valid);
+    }
+    if kept == 0 {
+        return Ok(None);
+    }
+    let filtered = if kept == frame.num_rows() {
+        frame.clone()
+    } else {
+        filter_record_batch(frame, &BooleanArray::from(keep))?
+    };
+    Ok(Some((filtered, changed.then_some(next_open))))
+}
+
+#[cfg(test)]
+mod popup_session_tests {
+    use super::*;
+
+    fn event(ty: &str, mark_id: &str, session: Option<&str>) -> Event {
+        Event {
+            ty: ty.into(),
+            mark_id: Some(mark_id.into()),
+            popup_session: session.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn separate_select_and_form_popups_stay_active_independently() {
+        let open = BTreeMap::new();
+        let batch = frame(&[
+            event(types::POPUP_OPEN, "editor.menu", Some("B")),
+            event(types::POPUP_OPEN, "editor.sort.trigger", Some("C")),
+            event(types::INPUT, "editor.field.editor", Some("B")),
+            event(types::ACTIVATE, "editor.sort.choices", Some("C")),
+            event(types::ACTIVATE, "editor.apply.btn", Some("A")),
+            event(types::POPUP_CLOSE, "editor.menu", Some("A")),
+            event(types::POPUP_CLOSE, "editor.sort.trigger", Some("C")),
+            event(types::ACTIVATE, "editor.sort.choices", Some("C")),
+            event(types::ACTIVATE, "editor.apply.btn", Some("B")),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&batch, &open).unwrap().unwrap();
+        let tys = filtered
+            .column(filtered.schema().index_of("type").unwrap())
+            .as_string::<i32>();
+        let sessions = filtered
+            .column(filtered.schema().index_of("popup_session").unwrap())
+            .as_string::<i32>();
+        let kept: Vec<(&str, &str)> = (0..filtered.num_rows())
+            .map(|i| (tys.value(i), sessions.value(i)))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                (types::POPUP_OPEN, "B"),
+                (types::POPUP_OPEN, "C"),
+                (types::INPUT, "B"),
+                (types::ACTIVATE, "C"),
+                (types::POPUP_CLOSE, "C"),
+                (types::ACTIVATE, "B"),
+            ]
+        );
+        let next = next.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next.values().next().map(String::as_str), Some("B"));
+
+        let close_b = frame(&[
+            event(types::POPUP_CLOSE, "editor.menu", Some("B")),
+            event(types::ACTIVATE, "editor.apply.btn", Some("B")),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&close_b, &next).unwrap().unwrap();
+        assert_eq!(filtered.num_rows(), 1);
+        assert!(next.unwrap().is_empty());
+    }
+
+    #[test]
+    fn unopened_and_non_popup_batches_preserve_state() {
+        let open = BTreeMap::new();
+        let stale = frame(&[
+            event(types::ACTIVATE, "editor.apply.btn", Some("A")),
+            event(types::POPUP_CLOSE, "editor.menu", Some("A")),
+        ]);
+        assert!(filter_popup_sessions(&stale, &open).unwrap().is_none());
+
+        let plain = frame(&[event(types::CLICK, "plot", None)]);
+        let (filtered, next) = filter_popup_sessions(&plain, &open).unwrap().unwrap();
+        assert_eq!(filtered.num_rows(), 1);
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn same_trigger_reopen_replaces_unclosed_session_and_distinct_panels_are_isolated() {
+        let open = BTreeMap::new();
+        let reopen = frame(&[
+            event(types::POPUP_OPEN, "menu", Some("A")),
+            event(types::POPUP_OPEN, "menu", Some("B")),
+            event(types::ACTIVATE, "apply.btn", Some("A")),
+            event(types::ACTIVATE, "apply.btn", Some("B")),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&reopen, &open).unwrap().unwrap();
+        let sessions = filtered
+            .column(filtered.schema().index_of("popup_session").unwrap())
+            .as_string::<i32>();
+        let kept: Vec<&str> = (0..filtered.num_rows())
+            .map(|i| sessions.value(i))
+            .collect();
+        assert_eq!(kept, vec!["A", "B", "B"]);
+        let next = next.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next.values().next().map(String::as_str), Some("B"));
+
+        let panel_event = |ty: &str, panel: &[u8], session: &str| Event {
+            ty: ty.into(),
+            mark_id: Some("menu".into()),
+            panel: Some(panel.to_vec()),
+            popup_session: Some(session.into()),
+            ..Default::default()
+        };
+        let panels = frame(&[
+            panel_event(types::POPUP_OPEN, &[1], "P1"),
+            panel_event(types::POPUP_OPEN, &[2], "P2"),
+            panel_event(types::POPUP_CLOSE, &[1], "P1"),
+            panel_event(types::ACTIVATE, &[1], "P1"),
+            panel_event(types::ACTIVATE, &[2], "P2"),
+        ]);
+        let (filtered, next) = filter_popup_sessions(&panels, &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        let sessions = filtered
+            .column(filtered.schema().index_of("popup_session").unwrap())
+            .as_string::<i32>();
+        let kept: Vec<&str> = (0..filtered.num_rows())
+            .map(|i| sessions.value(i))
+            .collect();
+        assert_eq!(kept, vec!["P1", "P2", "P1", "P2"]);
+        let next = next.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next.values().next().map(String::as_str), Some("P2"));
+    }
 }

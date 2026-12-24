@@ -1,3 +1,4 @@
+IMPORT MODULE avenger.controls.button;
 IMPORT MODULE avenger.controls.text_input;
 DECLARE caption STRING DEFAULT 'Orders' WITH STREAM;
 
@@ -12,14 +13,16 @@ BEGIN
 
   CREATE STREAM field_edits (value STRING);
   CREATE STREAM field_submits (value STRING);
+  CREATE STREAM button_actions (value STRING);
 
   CREATE STREAM actions AS (
     FROM STREAM_MERGE(
       (FROM field_edits |> SELECT 'input' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
       (FROM field_submits |> SELECT 'submit' AS cmd, value AS text, CAST(NULL AS STRING) AS ticket),
+      (FROM button_actions |> SELECT value AS cmd, CAST(NULL AS STRING) AS text, CAST(NULL AS STRING) AS ticket),
       (FROM avenger.events
-       |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close', 'activate')
-       |> SELECT IF(type = 'activate', mark_id, type) AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
+       |> WHERE popup_session IS NOT NULL AND type IN ('popup_open', 'popup_close')
+       |> SELECT type AS cmd, CAST(NULL AS STRING) AS text, popup_session AS ticket)
     )
   );
 
@@ -48,7 +51,6 @@ BEGIN
          WHEN e.cmd = 'popup_open'
            THEN STRUCT(IFNULL(s.saved, ''), e.ticket, NULL, s.saved, s.emit)
          WHEN s.opened IS NULL THEN s
-         WHEN e.ticket IS NOT NULL AND e.ticket != s.opened THEN s
          WHEN e.cmd = 'input' THEN REPLACE_FIELDS(s, e.text AS line)
          WHEN e.cmd = 'reset' THEN REPLACE_FIELDS(s, 'Orders' AS line)
          WHEN e.cmd = 'clear' THEN STRUCT('', NULL, s.opened, CAST(NULL AS STRING), TRUE)
@@ -85,10 +87,10 @@ BEGIN
          ),
          text_box(IF(TRIM(draft) = '', 'Enter a title or choose Clear.', 'Press Enter to apply.')),
          layout(
-           button(text_box('Apply'), id => 'apply'),
-           button(text_box('Reset'), id => 'reset'),
-           button(text_box('Clear'), id => 'clear'),
-           button(text_box('Cancel'), id => 'cancel'),
+           button('Apply', &button_actions, value => 'apply', id => 'apply'),
+           button('Reset', &button_actions, value => 'reset', id => 'reset'),
+           button('Clear', &button_actions, value => 'clear', id => 'clear'),
+           button('Cancel', &button_actions, value => 'cancel', id => 'cancel'),
            gap => 6
          ),
          flex_direction => 'column', gap => 8, padding => 12

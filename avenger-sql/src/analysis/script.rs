@@ -3058,7 +3058,14 @@ impl Pass<'_> {
     pub(super) fn builtin_definition(&self, builtin: &standard::StandardBuiltin) -> Definition {
         let role = self
             .library
-            .constructor(builtin.name)
+            .standard_builtin(
+                &builtin
+                    .module
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect::<Vec<_>>(),
+                builtin.name,
+            )
             .map_or(FunctionRole::Scalar, |f| f.role());
         Definition::Function {
             name: builtin.name.to_string(),
@@ -5378,6 +5385,21 @@ impl Pass<'_> {
         parent: Option<&InModule>,
     ) -> Option<(String, Option<String>)> {
         let names = import.names.clone();
+        if standard::is_internal(&names)
+            && !parent.is_some_and(|p| {
+                standard::is_key(&p.path) || p.path == super::module::STANDARD_KEY
+            })
+        {
+            self.report(
+                import.range,
+                format!(
+                    "Module {} is internal to the standard library",
+                    names.join(".")
+                ),
+            )
+            .help("Import controls from avenger.controls instead, such as avenger.controls.button, avenger.controls.listbox, or avenger.controls.text_input");
+            return None;
+        }
         // Each import of a project's module has a key of its own, which no alias can write, since
         // a quoted alias can hold a dot. The imports of a standard module share the key of its
         // path, so that the pass declares it once.

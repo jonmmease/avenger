@@ -1817,6 +1817,8 @@ pub struct Library {
     operators: HashMap<String, Function>,
     /// The constructors, by their unique names, such as `log_scale` and `scale.type`.
     constructors: HashMap<String, Function>,
+    /// The primitive widgets exported by `avenger.internal.widgets`, by lowercase name.
+    widgets: HashMap<String, Function>,
     /// The places of each name of a constructor, such as ``pin => pin(...)` in `scale(...)``,
     /// the first places that a walk from the chart functions finds.
     places: HashMap<String, Vec<String>>,
@@ -1865,6 +1867,9 @@ impl Library {
                 .collect(),
             constructors: (avenger::constructors().into_iter())
                 .map(|function| (function.name.clone(), function))
+                .collect(),
+            widgets: (avenger::widgets().into_iter())
+                .map(|function| (function.name.to_ascii_lowercase(), function))
                 .collect(),
             places: HashMap::new(),
             written: Default::default(),
@@ -1962,10 +1967,15 @@ impl Library {
     }
 
     /// The Rust-implemented built-in exported by the standard module `module` under `name`,
-    /// such as a tool constructor of `avenger.tools`.
+    /// such as a tool constructor of `avenger.tools` or a primitive widget of
+    /// `avenger.internal.widgets`.
     pub fn standard_builtin(&self, module: &[String], name: &str) -> Option<&Function> {
         let builtin = standard::builtin_in_module(module, name)?;
-        self.constructor(builtin.name)
+        if builtin.is_widget() {
+            self.widgets.get(&builtin.name.to_ascii_lowercase())
+        } else {
+            self.constructor(builtin.name)
+        }
     }
 
     /// The constructors of avenger's charts, by their unique names, in no order.
