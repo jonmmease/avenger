@@ -714,7 +714,11 @@ impl Validator {
         if mode.kind() == IN_KW {
             return;
         }
-        if let Some(default) = parameter.default_kw() {
+        let selection = (parameter.param_type()).is_some_and(|ty| ty.is_selection());
+        if let Some(default) = parameter
+            .default_kw()
+            .filter(|_| !(selection && mode.kind() == INOUT_KW))
+        {
             let range = match parameter.expr() {
                 Some(value) => default.text_range().cover(value.syntax().text_range()),
                 None => default.text_range(),
@@ -733,7 +737,6 @@ impl Validator {
                 "NOT AGGREGATE belongs to a parameter that a call gives a value, not to a target",
             );
         }
-        let selection = (parameter.param_type()).is_some_and(|ty| ty.is_selection());
         if selection && mode.kind() == OUT_KW {
             self.error(
                 DiagnosticCode::InvalidStatement,

@@ -1376,6 +1376,24 @@ impl super::Pass<'_> {
             }
             let default = if stream_param.is_some() {
                 None
+            } else if selection {
+                match parameter.expr() {
+                    Some(ast::Expr::Literal(lit)) if lit.kind() == Some(ast::LiteralKind::Null) => {
+                        Some(datafusion::logical_expr::Expr::Literal(
+                            datafusion::scalar::ScalarValue::Null,
+                            None,
+                        ))
+                    }
+                    Some(other) => {
+                        self.error(
+                            other.range(),
+                            "Selection parameters only accept DEFAULT NULL",
+                        );
+                        valid = false;
+                        continue;
+                    }
+                    None => None,
+                }
             } else {
                  match parameter.expr() {
                     Some(default) => {
@@ -2989,6 +3007,25 @@ impl super::Pass<'_> {
             }
             let Some((value, _)) = arg else {
                 if param.mode == Mode::InOut {
+                    if param.selection && param.default.is_some() {
+                        let own = own_name(&id, &param.name);
+                        if self.declared(&own) {
+                            self.own_name_taken(&id, &param.name, &own, range);
+                            continue;
+                        }
+                        self.selections.push(super::selection::Selection {
+                            name: own.clone(),
+                            resolution: avenger_selection::Resolution::Intersect,
+                            description: None,
+                            definition: match component.module {
+                                Some(_) => self.instance_errors(instance).1,
+                                None => component.definition,
+                            },
+                            fields: Some(Vec::new()),
+                        });
+                        names.push((param.name.clone(), own));
+                        continue;
+                    }
                     self.error(
                         range,
                         format!(
