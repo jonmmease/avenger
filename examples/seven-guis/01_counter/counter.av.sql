@@ -1,5 +1,7 @@
--- 7GUIs Task 1: Counter (MVI / TEA).
+-- 7GUIs Task 1: Counter (MVI with direct button intent).
 -- A read-only numeric display initialized to 0 and a Count button that increments it by 1.
+
+IMPORT MODULE avenger.controls.button;
 
 -- ============================================================================
 -- 1. Model
@@ -13,11 +15,7 @@ DECLARE model Model DEFAULT NEW Model { count: 0 };
 -- 2. Intent
 -- ============================================================================
 
-CREATE STREAM intents AS (
-    FROM avenger.events
-    |> WHERE type = 'activate' AND mark_id = 'count'
-    |> SELECT 'increment' AS action
-);
+CREATE STREAM intents (value STRING);
 
 -- ============================================================================
 -- 3. Update (Reducer)
@@ -27,7 +25,7 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.action WHEN 'increment' THEN replace_fields(s, s.count + 1 AS count) ELSE s END,
+        CASE e.value WHEN 'increment' THEN replace_fields(s, s.count + 1 AS count) ELSE s END,
 );
 
 -- ============================================================================
@@ -48,7 +46,7 @@ FROM one_row
             ),
             classes => ['readout'],
         ),
-        button(text_box('Count'), id => 'count'),
+        button('Count', &intents, value => 'increment', id => 'count'),
         align_items => 'center',
         gap => 10,
     ),

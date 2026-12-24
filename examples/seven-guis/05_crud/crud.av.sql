@@ -1,6 +1,10 @@
--- 7GUIs Task 5: CRUD (MVI / TEA + Relational Table).
+-- 7GUIs Task 5: CRUD (MVI with typed OUT-stream sources + relational table).
 -- Demonstrates separating domain entity collection (`people` table) from UI form state (`model`),
 -- live surname prefix filtering, single-select `listbox`, and conditional Update/Delete actions.
+
+IMPORT MODULE avenger.controls.button;
+IMPORT MODULE avenger.controls.listbox;
+IMPORT MODULE avenger.controls.text_input;
 
 -- ============================================================================
 -- 1. Model & Domain Entity Table
@@ -22,28 +26,38 @@ DECLARE model Model DEFAULT NEW Model {
 DECLARE started BOOL DEFAULT FALSE;
 
 -- ============================================================================
--- 2. Intent
+-- 2. Intent (Component Output Streams -> Tagged `STREAM_MERGE`)
 -- ============================================================================
 
+CREATE STREAM prefix_edits (value STRING);
+CREATE STREAM name_edits (value STRING);
+CREATE STREAM surname_edits (value STRING);
+CREATE STREAM selected_changes (value INT64);
+CREATE STREAM crud_actions (value STRING);
+
 CREATE STREAM intents AS (
-    FROM avenger.events
-    |> WHERE (type = 'input' AND mark_id IN ('prefix', 'name', 'surname'))
-        OR (type = 'activate' AND mark_id IN ('people_list', 'create', 'update', 'delete'))
-    |> SELECT
-        CASE
-            WHEN mark_id = 'prefix' THEN 'set_prefix'
-            WHEN mark_id = 'name' THEN 'set_name'
-            WHEN mark_id = 'surname' THEN 'set_surname'
-            WHEN mark_id = 'people_list' THEN 'select'
-            ELSE mark_id
-        END AS action,
-        CASE mark_id
-            WHEN 'prefix' THEN keys.prefix.text
-            WHEN 'name' THEN keys.name.text
-            WHEN 'surname' THEN keys.surname.text
-            WHEN 'people_list' THEN keys.people_list.token
-            ELSE CAST(NULL AS STRING)
-        END AS text,
+    FROM stream_merge(
+        (
+            FROM prefix_edits
+            |> SELECT 'set_prefix' AS action, value AS text, CAST(NULL AS INT64) AS id
+        ),
+        (
+            FROM name_edits
+            |> SELECT 'set_name' AS action, value AS text, CAST(NULL AS INT64) AS id
+        ),
+        (
+            FROM surname_edits
+            |> SELECT 'set_surname' AS action, value AS text, CAST(NULL AS INT64) AS id
+        ),
+        (
+            FROM selected_changes
+            |> SELECT 'select' AS action, CAST(NULL AS STRING) AS text, value AS id
+        ),
+        (
+            FROM crud_actions
+            |> SELECT value AS action, CAST(NULL AS STRING) AS text, CAST(NULL AS INT64) AS id
+        ),
+    )
 );
 
 -- ============================================================================
@@ -54,7 +68,7 @@ CREATE STREAM model_updates (next_model Model);
 
 INSERT INTO model_updates
 FROM stream_new(intents) AS ev
-|> LEFT JOIN avenger.previous.people AS p ON ev.action = 'select' AND CAST(p.id AS STRING) = ev.text
+|> LEFT JOIN avenger.previous.people AS p ON ev.action = 'select' AND p.id = ev.id
 |> AGGREGATE array_agg(
     STRUCT(ev.action, ev.text, p.id AS pid, p.name AS pname, p.surname AS psurname),
     ORDER BY ev.seq
@@ -165,57 +179,57 @@ SET started = TRUE;
 -- 4. View
 -- ============================================================================
 
+DECLARE selected_visible BOOL DEFAULT FALSE;
+SET selected_visible = coalesce(
+    (
+        FROM people
+        |> WHERE starts_with(lower(surname), lower(trim(model.prefix)))
+        |> AGGREGATE countif(id = model.selected_id) > 0
+    ),
+    FALSE,
+);
+
+DECLARE valid_form BOOL DEFAULT FALSE;
+SET valid_form = trim(model.name) != '' AND trim(model.surname) != '';
+
 FROM people
 |> WHERE starts_with(lower(surname), lower(trim(model.prefix)))
 |> AGGREGATE
-    array_agg(
-        STRUCT(
-            CAST(id AS STRING) AS token,
-            concat(surname, ', ', name) AS label,
-            '' AS group_label,
-            FALSE AS disabled,
-        ),
-        ORDER BY id
-    ) AS visible_rows,
-    countif(id = model.selected_id) > 0 AS selected_visible,
-|> EXTEND
-    trim(model.name) != '' AND trim(model.surname) != '' AS valid_form,
-    ifnull(
-        visible_rows,
-        ARRAY<STRUCT<token STRING, label STRING, group_label STRING, disabled BOOL>>[],
-    ) AS list_rows,
+    listbox(
+        model.selected_id,
+        &selected_changes,
+        col => id,
+        label => concat(surname, ', ', name),
+        title => '',
+        empty_label => 'No matches',
+        id => 'people_list',
+    ) AS people_list,
 |> SELECT layout(
     text_box('CRUD', classes => ['window-title']),
     layout(
         text_box('Filter prefix:', min_width => 84, classes => ['field-label']),
-        layout(text_field(model.prefix, id => 'prefix'), classes => ['crud-prefix']),
+        layout(
+            text_input(model.prefix, on_input => &prefix_edits, title => '', id => 'prefix'),
+            classes => ['crud-prefix'],
+        ),
         align_items => 'center',
         gap => 8,
     ),
     layout(
         item(
-            layout(
-                listbox(
-                    list_rows,
-                    selected => if(selected_visible, CAST(model.selected_id AS STRING), NULL),
-                    id => 'people_list',
-                    name => 'People',
-                    empty_label => 'No matches',
-                ),
-                classes => ['crud-list'],
-            ),
+            layout(people_list, classes => ['crud-list']),
             min_width => 204,
         ),
         layout(
             layout(
                 text_box('Name:', min_width => 66, classes => ['field-label']),
-                text_field(model.name, id => 'name'),
+                text_input(model.name, on_input => &name_edits, title => '', id => 'name'),
                 align_items => 'center',
                 gap => 8,
             ),
             layout(
                 text_box('Surname:', min_width => 66, classes => ['field-label']),
-                text_field(model.surname, id => 'surname'),
+                text_input(model.surname, on_input => &surname_edits, title => '', id => 'surname'),
                 align_items => 'center',
                 gap => 8,
             ),
@@ -227,13 +241,21 @@ FROM people
         gap => 14,
     ),
     layout(
-        button(text_box('Create'), id => 'create', disabled => NOT valid_form),
+        button('Create', &crud_actions, value => 'create', id => 'create', disabled => NOT valid_form),
         button(
-            text_box('Update'),
+            'Update',
+            &crud_actions,
+            value => 'update',
             id => 'update',
             disabled => NOT (selected_visible AND valid_form),
         ),
-        button(text_box('Delete'), id => 'delete', disabled => NOT selected_visible),
+        button(
+            'Delete',
+            &crud_actions,
+            value => 'delete',
+            id => 'delete',
+            disabled => NOT selected_visible,
+        ),
         gap => 8,
     ),
     flex_direction => 'column',

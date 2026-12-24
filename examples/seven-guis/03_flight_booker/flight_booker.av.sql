@@ -1,8 +1,10 @@
--- 7GUIs Task 3: Flight Booker (MVI / TEA).
+-- 7GUIs Task 3: Flight Booker (MVI with typed OUT-stream sources).
 -- Demonstrates declarative constraints: conditional enable/disable, per-field date validation,
 -- cross-field ordering (return >= start), and confirmation feedback on booking.
 
+IMPORT MODULE avenger.controls.button;
 IMPORT MODULE avenger.controls.dropdown;
+IMPORT MODULE avenger.controls.text_input;
 
 -- ============================================================================
 -- 1. Pure Validation Helper
@@ -28,10 +30,13 @@ DECLARE model Model DEFAULT NEW Model {
 };
 
 -- ============================================================================
--- 3. Intent (Dropdown Output Stream + Text Fields + Book Button)
+-- 3. Intent (Component Output Streams -> Tagged `STREAM_MERGE`)
 -- ============================================================================
 
 CREATE STREAM flight_kind_changes (value STRING);
+CREATE STREAM start_edits (value STRING);
+CREATE STREAM return_edits (value STRING);
+CREATE STREAM book_clicks (value BOOL);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
@@ -40,20 +45,16 @@ CREATE STREAM intents AS (
             |> SELECT 'set_kind' AS action, value AS text
         ),
         (
-            FROM avenger.events
-            |> WHERE (type = 'input' AND mark_id IN ('start_date', 'return_date'))
-                OR (type = 'activate' AND mark_id = 'book')
-            |> SELECT
-                CASE
-                    WHEN type = 'activate' THEN 'book'
-                    WHEN mark_id = 'start_date' THEN 'set_start'
-                    ELSE 'set_return'
-                END AS action,
-                CASE mark_id
-                    WHEN 'start_date' THEN keys.start_date.text
-                    WHEN 'return_date' THEN keys.return_date.text
-                    ELSE CAST(NULL AS STRING)
-                END AS text,
+            FROM start_edits
+            |> SELECT 'set_start' AS action, value AS text
+        ),
+        (
+            FROM return_edits
+            |> SELECT 'set_return' AS action, value AS text
+        ),
+        (
+            FROM book_clicks
+            |> SELECT 'book' AS action, CAST(NULL AS STRING) AS text
         ),
     )
 );
@@ -102,6 +103,30 @@ SET model = stream_reduce(
 -- 5. View (Pure Derived Constraints)
 -- ============================================================================
 
+DECLARE is_return BOOL DEFAULT FALSE;
+SET is_return = model.flight_kind = 'return flight';
+
+DECLARE start_date DATE;
+SET start_date = parse_flight_date(model.start_text);
+
+DECLARE return_date DATE;
+SET return_date = parse_flight_date(model.return_text);
+
+DECLARE start_invalid BOOL DEFAULT FALSE;
+SET start_invalid = start_date IS NULL;
+
+DECLARE return_invalid BOOL DEFAULT FALSE;
+SET return_invalid = is_return AND return_date IS NULL;
+
+DECLARE order_invalid BOOL DEFAULT FALSE;
+SET order_invalid = is_return
+    AND start_date IS NOT NULL
+    AND return_date IS NOT NULL
+    AND return_date < start_date;
+
+DECLARE can_book BOOL DEFAULT FALSE;
+SET can_book = NOT start_invalid AND NOT return_invalid AND NOT order_invalid;
+
 FROM one_row
 |> AGGREGATE
     dropdown(
@@ -112,20 +137,19 @@ FROM one_row
         id => 'flight_kind',
     ) AS kind_select,
 |> EXTEND
-    model.flight_kind = 'return flight' AS is_return,
-    parse_flight_date(model.start_text) AS start_date,
-    parse_flight_date(model.return_text) AS return_date,
-|> EXTEND
-    start_date IS NULL AS start_invalid,
-    is_return AND return_date IS NULL AS return_invalid,
-    is_return
-        AND start_date IS NOT NULL
-        AND return_date IS NOT NULL
-        AND return_date < start_date AS order_invalid,
-    text_field(model.start_text, id => 'start_date') AS start_field,
-    text_field(model.return_text, id => 'return_date', disabled => NOT is_return) AS return_field,
-|> EXTEND
-    NOT start_invalid AND NOT return_invalid AND NOT order_invalid AS can_book,
+    text_input(
+        model.start_text,
+        on_input => &start_edits,
+        title => '',
+        id => 'start_date',
+    ) AS start_field,
+    text_input(
+        model.return_text,
+        on_input => &return_edits,
+        title => '',
+        id => 'return_date',
+        disabled => NOT is_return,
+    ) AS return_field,
 |> SELECT layout(
     text_box('Flight Booker', classes => ['window-title']),
     layout(
@@ -140,11 +164,7 @@ FROM one_row
             layout(return_field, classes => ['invalid']),
             layout(return_field),
         ),
-        button(
-            text_box('Book', text_align => 'center', min_width => 196),
-            id => 'book',
-            disabled => NOT can_book,
-        ),
+        button('Book', &book_clicks, id => 'book', disabled => NOT can_book),
         CASE
             WHEN model.booked_message != '' THEN layout(
                 text_box(

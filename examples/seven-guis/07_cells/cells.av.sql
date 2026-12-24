@@ -1,9 +1,10 @@
--- 7GUIs Task 7: Cells (Pure Avenger SQL — MVI / TEA + Shunting-Yard AST & Fixpoint Evaluator).
+-- 7GUIs Task 7: Cells (MVI with grid events, typed OUT-stream sources, and SQL formula evaluator).
 -- A scrollable A0..Z99 spreadsheet with double-click / Enter in-place cell editing,
 -- a pure-SQL `parse_formulas` table function (tokenizer + shunting-yard parser emitting typed AST rows),
 -- an `eval_formulas` table function (bottom-up fixpoint evaluator over the AST rows),
 -- and automatic `#DIV/0`, `#CYCLE`, and `#ERR` error reporting.
 
+IMPORT MODULE avenger.controls.button;
 IMPORT MODULE avenger.controls.text_input;
 
 DECLARE num_cols INT64 DEFAULT 26;
@@ -730,6 +731,7 @@ DECLARE model Model DEFAULT NEW Model {
 -- ============================================================================
 
 CREATE STREAM cell_submits (value STRING);
+CREATE STREAM button_actions (value STRING);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
@@ -742,17 +744,16 @@ CREATE STREAM intents AS (
                 value AS text,
         ),
         (
+            FROM button_actions
+            |> SELECT
+                value AS action,
+                CAST(NULL AS INT64) AS c,
+                CAST(NULL AS INT64) AS r,
+                CAST(NULL AS STRING) AS text,
+        ),
+        (
             FROM avenger.events
             |> WHERE (type IN ('click', 'double_click') AND button = 'left' AND mark_id = 'cell')
-                OR (type = 'activate'
-                    AND mark_id IN (
-                        'edit_btn',
-                        'clear_btn',
-                        'left_btn',
-                        'right_btn',
-                        'up_btn',
-                        'down_btn',
-                    ))
                 OR (type = 'key_press'
                     AND key IN (
                         'Escape',
@@ -766,7 +767,6 @@ CREATE STREAM intents AS (
                 CASE
                     WHEN type = 'double_click' THEN 'start_edit'
                     WHEN type = 'click' THEN 'select'
-                    WHEN type = 'activate' THEN mark_id
                     WHEN key = 'Escape' THEN 'cancel_edit'
                     WHEN key = 'Enter' THEN 'enter_key'
                     ELSE key
@@ -809,14 +809,14 @@ SET model = stream_reduce(
                 ),
                 s,
             )
-            WHEN 'edit_btn' THEN replace_fields(
+            WHEN 'edit' THEN replace_fields(
                 s,
                 s.sel_col AS edit_col,
                 s.sel_row AS edit_row,
                 clamp_scroll(s.sel_col, s.scroll_col, vis_cols, num_cols) AS scroll_col,
                 clamp_scroll(s.sel_row, s.scroll_row, vis_rows, num_rows) AS scroll_row,
             )
-            WHEN 'clear_btn' THEN replace_fields(
+            WHEN 'clear' THEN replace_fields(
                 s,
                 upsert_cell(s.cells, s.sel_col, s.sel_row, '') AS cells,
                 CAST(NULL AS INT64) AS edit_col,
@@ -848,25 +848,25 @@ SET model = stream_reduce(
                 ),
                 s,
             )
-            WHEN 'left_btn' THEN replace_fields(
+            WHEN 'left' THEN replace_fields(
                 s,
                 greatest(0, s.scroll_col - 3) AS scroll_col,
                 CAST(NULL AS INT64) AS edit_col,
                 CAST(NULL AS INT64) AS edit_row,
             )
-            WHEN 'right_btn' THEN replace_fields(
+            WHEN 'right' THEN replace_fields(
                 s,
                 least(num_cols - vis_cols, s.scroll_col + 3) AS scroll_col,
                 CAST(NULL AS INT64) AS edit_col,
                 CAST(NULL AS INT64) AS edit_row,
             )
-            WHEN 'up_btn' THEN replace_fields(
+            WHEN 'up' THEN replace_fields(
                 s,
                 greatest(0, s.scroll_row - 5) AS scroll_row,
                 CAST(NULL AS INT64) AS edit_col,
                 CAST(NULL AS INT64) AS edit_row,
             )
-            WHEN 'down_btn' THEN replace_fields(
+            WHEN 'down' THEN replace_fields(
                 s,
                 least(num_rows - vis_rows, s.scroll_row + 5) AS scroll_row,
                 CAST(NULL AS INT64) AS edit_col,
@@ -1190,22 +1190,50 @@ FROM (
             ),
             classes => ['formula-bar'],
         ),
-        button(text_box('Edit'), id => 'edit_btn', disabled => model.edit_col IS NOT NULL),
-        button(text_box('Clear'), id => 'clear_btn', disabled => sel_raw = ''),
+        button(
+            'Edit',
+            &button_actions,
+            value => 'edit',
+            id => 'edit_btn',
+            disabled => model.edit_col IS NOT NULL,
+        ),
+        button(
+            'Clear',
+            &button_actions,
+            value => 'clear',
+            id => 'clear_btn',
+            disabled => sel_raw = '',
+        ),
         align_items => 'center',
         gap => 6,
     ),
     grid,
     layout(
-        button(text_box('←'), id => 'left_btn', disabled => model.scroll_col = 0),
         button(
-            text_box('→'),
+            '←',
+            &button_actions,
+            value => 'left',
+            id => 'left_btn',
+            disabled => model.scroll_col = 0,
+        ),
+        button(
+            '→',
+            &button_actions,
+            value => 'right',
             id => 'right_btn',
             disabled => model.scroll_col >= num_cols - vis_cols,
         ),
-        button(text_box('↑'), id => 'up_btn', disabled => model.scroll_row = 0),
         button(
-            text_box('↓'),
+            '↑',
+            &button_actions,
+            value => 'up',
+            id => 'up_btn',
+            disabled => model.scroll_row = 0,
+        ),
+        button(
+            '↓',
+            &button_actions,
+            value => 'down',
             id => 'down_btn',
             disabled => model.scroll_row >= num_rows - vis_rows,
         ),

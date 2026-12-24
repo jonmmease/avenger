@@ -1,6 +1,6 @@
 facet { display: none; }
 plot-area { border-color: transparent; }
-mark, component[type=text_input], layout.text-input { font-size: 14px; }
+mark, layout.text-input { font-size: 14px; }
 
 layout.window {
   background: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 4%, env(background, white));
@@ -46,6 +46,11 @@ layout.flight-col layout.text-input:disabled {
   border-color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 20%, env(background, white));
 }
 
+layout.flight-col component#book layout.button {
+  width: 220px;
+  justify-content: center;
+}
+
 layout.confirmation {
   width: 220px;
   background: color-mix(in srgb, #16a34a 12%, env(background, white));
@@ -72,6 +77,11 @@ layout.status-error {
 
 layout.timer-col {
   width: 316px;
+}
+
+layout.timer-col component#reset layout.button {
+  width: 316px;
+  justify-content: center;
 }
 
 text-box.field-label {
@@ -110,8 +120,7 @@ layout.cell-editor {
   width: 88px;
 }
 
-layout.cell-editor layout.text-input,
-layout.cell-editor component[type=text_input] layout#editor {
+layout.cell-editor layout.text-input {
   width: 88px;
   min-width: 88px;
   max-width: 88px;

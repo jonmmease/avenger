@@ -1,8 +1,9 @@
--- 7GUIs Task 4: Timer (MVI / TEA).
+-- 7GUIs Task 4: Timer (MVI with frame clock and typed OUT-stream sources).
 -- Demonstrates concurrent time ticks + live slider control + reset.
 -- Uses conditional `OPTIONS (every = 'frame', enabled = ...)` so the frame clock
 -- automatically sleeps once `elapsed >= duration` and resumes when duration increases or resets.
 
+IMPORT MODULE avenger.controls.button;
 IMPORT MODULE avenger.controls.slider;
 
 -- ============================================================================
@@ -43,6 +44,7 @@ FROM one_row
 |> SELECT tick.dt AS dt;
 
 CREATE STREAM duration_changes (value FLOAT64);
+CREATE STREAM resets (value BOOL);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
@@ -55,8 +57,7 @@ CREATE STREAM intents AS (
             |> SELECT 'set_duration' AS action, value AS value
         ),
         (
-            FROM avenger.events
-            |> WHERE type = 'activate' AND mark_id = 'reset'
+            FROM resets
             |> SELECT 'reset' AS action, 0.0 AS value
         ),
     )
@@ -94,9 +95,10 @@ CREATE TABLE gauge_track (shape GEOMETRY) AS (
     |> SELECT st_buffer(st_makeline(st_point(7.0, 7.0), st_point(193.0, 7.0)), 7.0, 16) AS shape
 );
 
-FROM (
-    FROM one_row
-    |> AGGREGATE slider(
+FROM gauge_track
+|> EXTEND if(model.duration <= 0.0, 1.0, least(model.elapsed / model.duration, 1.0)) AS progress
+|> AGGREGATE
+    slider(
         model.duration,
         &duration_changes,
         domain => [0.0, 30.0],
@@ -104,11 +106,8 @@ FROM (
         title => '',
         readout => FALSE,
         id => 'duration',
-       ) AS duration_slider
-) CROSS JOIN (
-    FROM gauge_track
-    |> EXTEND if(model.duration <= 0.0, 1.0, least(model.elapsed / model.duration, 1.0)) AS progress
-    |> AGGREGATE layer(
+    ) AS duration_slider,
+    layer(
         mark_canvas_shape(
             geometry => shape,
             fill => 'rgba(148, 163, 184, 0.28)',
@@ -121,8 +120,7 @@ FROM (
             interactive => FALSE,
             WHERE progress > 0.0
         ),
-       ) AS gauge
-)
+    ) AS gauge,
 |> SELECT layout(
     text_box('Timer', classes => ['window-title']),
     layout(
@@ -148,7 +146,7 @@ FROM (
             align_items => 'center',
             gap => 10,
         ),
-        button(text_box('Reset', text_align => 'center', min_width => 292), id => 'reset'),
+        button('Reset', &resets, id => 'reset'),
         flex_direction => 'column',
         gap => 10,
         classes => ['timer-col'],

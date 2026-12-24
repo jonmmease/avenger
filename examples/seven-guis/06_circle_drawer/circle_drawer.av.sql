@@ -1,8 +1,9 @@
--- 7GUIs Task 6: Circle Drawer (MVI / TEA).
+-- 7GUIs Task 6: Circle Drawer (MVI with canvas events and typed OUT-stream sources).
 -- Demonstrates interactive canvas creation, closest-circle hover hit-testing,
 -- right-click context menu, live diameter adjustment dialog, and command-log Undo/Redo.
 -- All state (circles + undo/redo history + UI overlay state) lives in one unified Model struct.
 
+IMPORT MODULE avenger.controls.button;
 IMPORT MODULE avenger.controls.slider;
 
 DECLARE canvas_w FLOAT64 DEFAULT 440.0;
@@ -87,10 +88,11 @@ DECLARE model Model DEFAULT NEW Model {
 };
 
 -- ============================================================================
--- 2. Intent (Diameter Slider Stream + Canvas & Button Events)
+-- 2. Intent (Component OUT Streams + Canvas Events)
 -- ============================================================================
 
 CREATE STREAM diameter_changes (value FLOAT64);
+CREATE STREAM button_actions (value STRING);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
@@ -103,16 +105,21 @@ CREATE STREAM intents AS (
                 value AS d,
         ),
         (
+            FROM button_actions
+            |> SELECT
+                value AS action,
+                CAST(NULL AS FLOAT64) AS px,
+                CAST(NULL AS FLOAT64) AS py,
+                CAST(NULL AS FLOAT64) AS d,
+        ),
+        (
             FROM avenger.events
-            |> WHERE (type = 'activate'
-                AND mark_id IN ('undo', 'redo', 'open_adjust', 'close_dialog'))
-                OR (type = 'mouse_down' AND mark_id = 'canvas' AND button IN ('left', 'right'))
+            |> WHERE (type = 'mouse_down' AND mark_id = 'canvas' AND button IN ('left', 'right'))
                 OR (type = 'cursor_moved' AND mark_id = 'canvas')
                 OR type = 'cursor_left'
                 OR (type = 'key_press' AND key = 'Escape')
             |> SELECT
                 CASE
-                    WHEN type = 'activate' THEN mark_id
                     WHEN type = 'mouse_down'
                         AND (button = 'right' OR (button = 'left' AND ctrl)) THEN 'right_click'
                     WHEN type = 'mouse_down' AND button = 'left' THEN 'left_click'
@@ -270,6 +277,12 @@ SET model = stream_reduce(
 -- 4. View
 -- ============================================================================
 
+DECLARE can_undo BOOL DEFAULT FALSE;
+SET can_undo = model.adjust_id IS NULL AND model.cursor > 0;
+
+DECLARE can_redo BOOL DEFAULT FALSE;
+SET can_redo = model.adjust_id IS NULL AND model.cursor < array_length(model.history);
+
 FROM (
     FROM one_row
     |> AGGREGATE slider(
@@ -309,14 +322,11 @@ FROM (
        ) AS surface
 )
 |> EXTEND array_find(model.circles, c -> c.id = model.adjust_id) AS adjust_circle
-|> EXTEND
-    model.adjust_id IS NULL AND model.cursor > 0 AS can_undo,
-    model.adjust_id IS NULL AND model.cursor < array_length(model.history) AS can_redo,
 |> SELECT layout(
     text_box('Circle Drawer', classes => ['window-title']),
     layout(
-        button(text_box('Undo'), id => 'undo', disabled => NOT can_undo),
-        button(text_box('Redo'), id => 'redo', disabled => NOT can_redo),
+        button('Undo', &button_actions, value => 'undo', id => 'undo', disabled => NOT can_undo),
+        button('Redo', &button_actions, value => 'redo', id => 'redo', disabled => NOT can_redo),
         text_box(
             if(
                 array_length(model.circles) = 0,
@@ -339,7 +349,7 @@ FROM (
             if(
                 model.menu_id IS NOT NULL,
                 layout(
-                    button(text_box('Adjust diameter…'), id => 'open_adjust'),
+                    button('Adjust diameter…', &button_actions, value => 'open_adjust', id => 'open_adjust'),
                     classes => ['floating-card'],
                 ),
                 NULL,
@@ -363,7 +373,7 @@ FROM (
                     ),
                     layout(
                         d_slider,
-                        button(text_box('Done'), id => 'close_dialog'),
+                        button('Done', &button_actions, value => 'close_dialog', id => 'close_dialog'),
                         align_items => 'center',
                         gap => 10,
                     ),
