@@ -3749,3 +3749,176 @@ show variables",
     // After 'gamma' is filtered out, cursor resets to index 0 ('alpha'), so Space toggles 'alpha'.
     assert_eq!(after, &["alpha"], "{after:?}");
 }
+
+#[test]
+fn viewport_zero_flash_mount_and_zero_lag_resize() {
+    let dir = project();
+    let target = dir.path().join("vp.av.sql");
+    fs::write(
+        &target,
+        "DECLARE w FLOAT64;
+         DECLARE h FLOAT64;
+         SET w = IFNULL((
+           FROM STREAM_NEW(avenger.events)
+           |> WHERE type = 'viewport' AND size.frame.width IS NOT NULL
+           |> ORDER BY seq DESC |> LIMIT 1
+           |> SELECT size.frame.width
+         ), avenger.previous.w);
+         SET h = IFNULL((
+           FROM STREAM_NEW(avenger.events)
+           |> WHERE type = 'viewport' AND size.frame.height IS NOT NULL
+           |> ORDER BY seq DESC |> LIMIT 1
+           |> SELECT size.frame.height
+         ), avenger.previous.h);
+         FROM one_row |> SELECT layout(
+           text_box(IF(w IS NULL, 'placeholder', CONCAT(CAST(CAST(ROUND(w) AS INT64) AS STRING), 'x', CAST(CAST(ROUND(h) AS INT64) AS STRING)))),
+           id => 'frame'
+         ) AS chart",
+    )
+    .unwrap();
+    let script = dir.path().join("steps.txt");
+    let shot = dir.path().join("frame0.svg");
+    fs::write(
+        &script,
+        format!(
+            "show variable w
+show variable h
+shot {}
+resize 500 300
+show variable w
+show variable h",
+            shot.display()
+        ),
+    )
+    .unwrap();
+    let out = interact()
+        .arg(&target)
+        .args(["--json", "--size", "320x240", "--script"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
+    assert_eq!(lines[0]["variables"]["w"], Value::from(310.0), "{lines:?}");
+    assert!(
+        lines[1]["variables"]["h"].as_f64().unwrap() > 0.0,
+        "{lines:?}"
+    );
+    let svg = fs::read_to_string(&shot).unwrap();
+    assert!(
+        !svg.contains("placeholder"),
+        "frame 0 flashed placeholder: {svg}"
+    );
+    let w_after = lines[3]["variables"]["w"].as_f64().unwrap();
+    assert!(
+        (w_after - 490.0).abs() < 1.0,
+        "expected 490 after resize, got {w_after}: {lines:?}"
+    );
+}
+
+#[test]
+fn viewport_plot_area_and_domain_pair_after_navigate() {
+    let dir = project();
+    let target = dir.path().join("plot_vp.av.sql");
+    fs::write(
+        &target,
+        "IMPORT MODULE avenger.tools.navigate;
+         DECLARE pw FLOAT64;
+         DECLARE dx_low FLOAT64;
+         SET pw = IFNULL((
+           FROM STREAM_NEW(avenger.events)
+           |> WHERE type = 'viewport' AND size.dots.plot_area.width IS NOT NULL
+           |> ORDER BY seq DESC |> LIMIT 1
+           |> SELECT size.dots.plot_area.width
+         ), avenger.previous.pw);
+         SET dx_low = IFNULL((
+           FROM STREAM_NEW(avenger.events)
+           |> WHERE type = 'viewport' AND domain.dots.x IS NOT NULL
+           |> ORDER BY seq DESC |> LIMIT 1
+           |> SELECT domain.dots.x[1]
+         ), avenger.previous.dx_low);
+         FROM UNNEST([1.0, 2.0, 5.0, 10.0]) AS x
+         |> AGGREGATE mark_symbol(x => x, y => x, id => 'dots', tools => [navigate()]) AS chart",
+    )
+    .unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        "show variable pw
+show variable dx_low
+scroll 220 150 4
+show variable pw
+show variable dx_low",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(&target)
+        .args(["--json", "--size", "400x300", "--script"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = json_lines(&String::from_utf8(out.stdout).unwrap()).collect();
+    let pw0 = lines[0]["variables"]["pw"].as_f64().unwrap();
+    let dx0 = lines[1]["variables"]["dx_low"].as_f64().unwrap();
+    assert!(pw0 > 0.0 && pw0 < 400.0, "got pw0={pw0}");
+    let pw1 = lines[2]["variables"]["pw"].as_f64().unwrap();
+    let dx1 = lines[3]["variables"]["dx_low"].as_f64().unwrap();
+    assert!(pw1 > 0.0 && pw1 < 400.0, "got pw1={pw1}");
+    assert!(
+        (dx1 - dx0).abs() > 1e-6,
+        "domain should update after wheel zoom: {dx0} -> {dx1}"
+    );
+}
+
+#[test]
+fn viewport_oscillation_warns_after_max_settle_passes() {
+    let dir = project();
+    let target = dir.path().join("osc.av.sql");
+    fs::write(
+        &target,
+        "DECLARE toggle BOOL DEFAULT FALSE;
+         SET toggle = IFNULL((
+           FROM STREAM_NEW(avenger.events)
+           |> WHERE type = 'viewport' AND size.osc.height IS NOT NULL
+           |> ORDER BY seq DESC |> LIMIT 1
+           |> SELECT size.osc.height < 25.0
+         ), avenger.previous.toggle);
+         FROM UNNEST([1, 2, 3, 4]) AS i
+         |> WHERE toggle OR i = 1
+         |> AGGREGATE layout(
+              layout_agg(text_box('line'), flex_direction => 'column', id => 'osc'),
+              flex_direction => 'column'
+            ) AS chart",
+    )
+    .unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(&script, "show charts").unwrap();
+    let out = interact()
+        .arg(&target)
+        .args(["--json", "--size", "300x300", "--script"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("viewport layout did not settle after 2 passes for: osc"),
+        "expected oscillation warning, got stdout: {}\nstderr: {stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

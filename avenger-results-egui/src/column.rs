@@ -221,6 +221,14 @@ impl ColumnView {
         self.links.events().set_capture(on);
     }
 
+    /// Configures which laid-out elements emit `type = 'viewport'` rows for live charts.
+    pub fn set_viewport_subscription(
+        &mut self,
+        subscription: avenger_chart::events::ViewportSubscription,
+    ) {
+        self.links.events().set_viewport_subscription(subscription);
+    }
+
     /// Whether the column has no section.
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()

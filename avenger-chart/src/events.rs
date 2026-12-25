@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use arrow::{
     array::{
-        ArrayRef, BooleanArray, Float64Array, Int64Array, ListBuilder, RecordBatch, StringArray,
-        StringBuilder, TimestampMicrosecondArray,
+        ArrayRef, BooleanArray, Float64Array, Float64Builder, Int64Array, ListBuilder, RecordBatch,
+        StringArray, StringBuilder, TimestampMicrosecondArray,
     },
     datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit},
 };
@@ -76,6 +76,22 @@ pub const DOMAIN_MARKS: &str = "domain_marks";
 pub const DOMAIN_TEXTS: &str = "domain_texts";
 /// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
 pub const VALUE_TEXT: &str = "value_text";
+/// The `id` of each element whose dimensions [`SIZE_WIDTHS`], [`SIZE_HEIGHTS`], [`PLOT_WIDTHS`],
+/// and [`PLOT_HEIGHTS`] hold.
+pub const SIZE_MARKS: &str = "size_marks";
+/// The content width (layouts) or outer chart width (plots) of each element of [`SIZE_MARKS`],
+/// in CSS logical pixels.
+pub const SIZE_WIDTHS: &str = "size_widths";
+/// The content height (layouts) or outer chart height (plots) of each element of [`SIZE_MARKS`],
+/// in CSS logical pixels.
+pub const SIZE_HEIGHTS: &str = "size_heights";
+/// The drawable coordinate plot-area width of each element of [`SIZE_MARKS`], or NULL for layouts.
+pub const PLOT_WIDTHS: &str = "plot_widths";
+/// The drawable coordinate plot-area height of each element of [`SIZE_MARKS`], or NULL for
+/// layouts.
+pub const PLOT_HEIGHTS: &str = "plot_heights";
+/// Physical screen pixels per logical CSS pixel for the host view that emitted the row.
+pub const PIXEL_RATIO: &str = "pixel_ratio";
 /// Identity of one open popup, scoped to its owning component.
 pub const POPUP_SESSION: &str = "popup_session";
 /// Scope entitled to receive a semantic action (empty for script scope).
@@ -93,6 +109,10 @@ pub const INVERTED: &str = "inverted";
 /// The struct column of a read of the table, which holds the domains of the scales of the
 /// positions of each mark in a field of the mark, from [`DOMAIN_TEXTS`].
 pub const DOMAIN: &str = "domain";
+/// The struct column of a read of the table, which holds the laid-out size and optional coordinate
+/// plot area of each element in a field of its `id`, from [`SIZE_WIDTHS`], [`SIZE_HEIGHTS`],
+/// [`PLOT_WIDTHS`], [`PLOT_HEIGHTS`], and [`PIXEL_RATIO`].
+pub const SIZE: &str = "size";
 /// The struct column of a read of the table, which holds the value that a row gives its
 /// variable in a field of the variable's name, from [`VALUE_TEXT`].
 pub const VALUE: &str = "value";
@@ -138,6 +158,7 @@ pub mod types {
     pub const ACTIVATE: &str = "activate";
     pub const POPUP_OPEN: &str = "popup_open";
     pub const POPUP_CLOSE: &str = "popup_close";
+    pub const VIEWPORT: &str = "viewport";
     pub const CLICK: &str = "click";
     pub const DOUBLE_CLICK: &str = "double_click";
     /// An instance of a component takes the keyboard focus.
@@ -205,6 +226,8 @@ pub fn schema() -> SchemaRef {
     let flag = |name: &str| Field::new(name, DataType::Boolean, false);
     let number = |name: &str| Field::new(name, DataType::Float64, true);
     let list = |name: &str| Field::new(name, texts(), true);
+    let float_list =
+        |name: &str| Field::new(name, DataType::new_list(DataType::Float64, true), true);
     Arc::new(Schema::new(vec![
         Field::new(TS, timestamp(), false),
         Field::new(TYPE, DataType::Utf8, false),
@@ -240,6 +263,12 @@ pub fn schema() -> SchemaRef {
         flag(CANCELED_KEY),
         text(POPUP_SESSION),
         text(ACTION_OWNER),
+        list(SIZE_MARKS),
+        float_list(SIZE_WIDTHS),
+        float_list(SIZE_HEIGHTS),
+        float_list(PLOT_WIDTHS),
+        float_list(PLOT_HEIGHTS),
+        number(PIXEL_RATIO),
     ]))
 }
 
@@ -283,6 +312,12 @@ pub struct Event {
     pub inverted_texts: Vec<Option<String>>,
     pub domain_marks: Vec<Option<String>>,
     pub domain_texts: Vec<Option<Vec<Option<String>>>>,
+    pub size_marks: Vec<Option<String>>,
+    pub size_widths: Vec<Option<f64>>,
+    pub size_heights: Vec<Option<f64>>,
+    pub plot_widths: Vec<Option<f64>>,
+    pub plot_heights: Vec<Option<f64>>,
+    pub pixel_ratio: Option<f64>,
     pub value_text: Option<String>,
     pub popup_session: Option<String>,
     /// Delivery metadata, never a column of the SQL event log.
@@ -306,6 +341,13 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         let mut builder = ListBuilder::new(StringBuilder::new());
         for event in events {
             builder.append_value(values(event).iter().map(Option::as_deref));
+        }
+        Arc::new(builder.finish())
+    };
+    let float_list = |values: &dyn Fn(&Event) -> &[Option<f64>]| -> ArrayRef {
+        let mut builder = ListBuilder::new(Float64Builder::new());
+        for event in events {
+            builder.append_value(values(event).iter().copied());
         }
         Arc::new(builder.finish())
     };
@@ -378,7 +420,8 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             | types::SUBMIT
             | types::ACTIVATE
             | types::POPUP_OPEN
-            | types::POPUP_CLOSE => Some(
+            | types::POPUP_CLOSE
+            | types::VIEWPORT => Some(
                 e.mark_id
                     .as_deref()?
                     .rsplit_once('.')
@@ -386,6 +429,12 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             ),
             _ => None,
         }),
+        list(&|event| &event.size_marks),
+        float_list(&|event| &event.size_widths),
+        float_list(&|event| &event.size_heights),
+        float_list(&|event| &event.plot_widths),
+        float_list(&|event| &event.plot_heights),
+        number(&|event| event.pixel_ratio),
     ];
     let mut batch =
         RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema");
@@ -402,6 +451,44 @@ pub fn frame(events: &[Event]) -> RecordBatch {
     batch
 }
 
+/// Which laid-out elements a document observes via `type = 'viewport'` or `size.<id>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ViewportSubscription {
+    /// No read of `type = 'viewport'` or `size.<id>`. Capture skips viewport diffing.
+    #[default]
+    None,
+    /// Only these qualified element IDs emit `viewport` rows.
+    Ids(std::collections::BTreeSet<String>),
+    /// Every `id`-bearing layout and plot layer emits `viewport` rows.
+    All,
+}
+
+impl ViewportSubscription {
+    /// Whether capture should track viewport changes at all.
+    pub fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Whether the element with qualified `id` is observed.
+    pub fn watches(&self, id: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Ids(ids) => ids.iter().any(|known| known.eq_ignore_ascii_case(id)),
+        }
+    }
+
+    /// Merge another subscription into `self`.
+    pub fn merge(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (_, Self::None) | (Self::All, _) => {}
+            (_, Self::All) => *self = Self::All,
+            (Self::None, other) => *self = other,
+            (Self::Ids(existing), Self::Ids(more)) => existing.extend(more),
+        }
+    }
+}
+
 /// Canonical event names for held-key feedback. Escape cancels, Tab traverses.
 pub fn activation_key(name: &str) -> bool {
     use avenger_keys::NamedKey;
@@ -413,5 +500,60 @@ pub fn activation_key(name: &str) -> bool {
                 && !name.trim().is_empty()
                 && !name.chars().any(char::is_control)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::AsArray;
+
+    #[test]
+    fn viewport_frame_populates_typed_columns_and_action_owner() {
+        let batch = frame(&[
+            Event {
+                ty: types::VIEWPORT.into(),
+                mark_id: Some("frame".into()),
+                size_marks: vec![Some("frame".into())],
+                size_widths: vec![Some(376.0)],
+                size_heights: vec![Some(276.0)],
+                plot_widths: vec![None],
+                plot_heights: vec![None],
+                pixel_ratio: Some(2.0),
+                ..Default::default()
+            },
+            Event {
+                ty: types::VIEWPORT.into(),
+                mark_id: Some("treemap_1.plot".into()),
+                size_marks: vec![Some("treemap_1.plot".into())],
+                size_widths: vec![Some(500.0)],
+                size_heights: vec![Some(400.0)],
+                plot_widths: vec![Some(440.0)],
+                plot_heights: vec![Some(340.0)],
+                pixel_ratio: Some(1.5),
+                ..Default::default()
+            },
+        ]);
+        let owners = batch
+            .column_by_name(ACTION_OWNER)
+            .unwrap()
+            .as_string::<i32>();
+        assert_eq!(owners.value(0), "");
+        assert_eq!(owners.value(1), "treemap_1");
+        let ratio = batch
+            .column_by_name(PIXEL_RATIO)
+            .unwrap()
+            .as_primitive::<arrow::datatypes::Float64Type>();
+        assert_eq!(ratio.value(0), 2.0);
+        assert_eq!(ratio.value(1), 1.5);
+        let plot_w = batch.column_by_name(PLOT_WIDTHS).unwrap().as_list::<i32>();
+        assert!(plot_w.value(0).is_null(0));
+        assert_eq!(
+            plot_w
+                .value(1)
+                .as_primitive::<arrow::datatypes::Float64Type>()
+                .value(0),
+            440.0
+        );
     }
 }

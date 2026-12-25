@@ -939,8 +939,129 @@ pub(crate) async fn image(
     options: &Options,
     renderer: &Renderer,
 ) -> Result<Image, Failure> {
-    let result = run_target(target).await?;
+    let planned = plan_target(target).await?;
+    if matches!(
+        &planned,
+        Planned::Query(query) if query.viewport_subscription().is_active()
+    ) {
+        return settle_static_image(target, format, options, renderer).await;
+    }
+    let result = collect_target(target, planned).await?;
     result_image(target, &result, format, options, renderer).await
+}
+
+async fn settle_static_image(
+    target: &Target,
+    format: Format,
+    options: &Options,
+    renderer: &Renderer,
+) -> Result<Image, Failure> {
+    use avenger_chart::events::frame;
+    use avenger_chart_app::{viewport_oscillation_warning, MAX_SETTLE_PASSES};
+
+    let mut spec = target.file.to_string_lossy().into_owned();
+    if let Some(cell) = target.cell_name() {
+        spec.push('#');
+        spec.push_str(&cell);
+    } else if let Some(line) = target.line {
+        spec.push(':');
+        spec.push_str(&line.to_string());
+    }
+    let clock = avenger_query_graph::ReplayClock::new(avenger_common::time::UNIX_EPOCH.into());
+    let events = avenger_streaming::EventQueue::new(avenger_chart::events::schema())
+        .map_err(|error| error.to_string())?;
+    let (mut session, outcome) = crate::view::Session::open_replay(&spec, &clock, events).await?;
+    let mut current = match outcome {
+        crate::view::Outcome::Ran(result) => result,
+        crate::view::Outcome::Failed(errors) => return Err(Failure::Usage(errors.join("\n"))),
+        _ => {
+            return result_image(
+                target,
+                &run_target(target).await?,
+                format,
+                options,
+                renderer,
+            )
+            .await
+        }
+    };
+    let Some(first_chart) = current.chart(0, 0).cloned() else {
+        return result_image(target, &current, format, options, renderer).await;
+    };
+    let sheets = target.stylesheet.sheet.iter().chain(&renderer.extra);
+    let cascade = avenger_style::chart_cascade(
+        options.color_scheme.background(),
+        options.transparent,
+        sheets,
+    );
+    let size = match options.size {
+        [Some(w), Some(h)] => [w, h],
+        sides => natural_size(&first_chart, &cascade, options, renderer, sides)?,
+    };
+    let updates = ChartUpdates::new();
+    updates.capture_events(true);
+    updates.set_viewport_subscription(session.viewport_subscription());
+    let pixel_ratio = if matches!(format, Format::Png) {
+        options.scale
+    } else {
+        1.0
+    };
+    updates.set_pixel_ratio(pixel_ratio);
+    updates.set_preferences(options.color_scheme.preferences());
+    for mode in &options.modes {
+        updates.set_mode(mode.clone(), true);
+    }
+    let mut app = ChartApp::new(first_chart, cascade, renderer.engine.clone())
+        .images(renderer.images.clone())
+        .updates(&updates)
+        .size(size)
+        .build()
+        .await
+        .map_err(|error| error.to_string())?
+        .with_runtime(renderer.runtime.clone())
+        .map_err(|error| error.to_string())?;
+    let now = std::time::Instant::now();
+    app.refresh_at(now).await;
+    for pass in 0..=MAX_SETTLE_PASSES {
+        let vp_rows = app.state_mut().take_viewport_events();
+        if vp_rows.is_empty() {
+            break;
+        }
+        if pass == MAX_SETTLE_PASSES {
+            let mut ids = std::collections::BTreeSet::new();
+            for row in &vp_rows {
+                if let Some(id) = &row.mark_id {
+                    ids.insert(id.clone());
+                }
+            }
+            let ids: Vec<String> = ids.into_iter().collect();
+            eprintln!("warning: {}", viewport_oscillation_warning(&ids));
+            break;
+        }
+        if let Some(outcome) = session.pushed(vec![frame(&vp_rows)]).await {
+            match outcome {
+                crate::view::Outcome::Ran(result) => {
+                    current = result;
+                    if let Some(next_chart) = current.chart(0, 0).cloned() {
+                        updates.send(
+                            avenger_chart_app::ChartUpdate::new(next_chart)
+                                .layout(avenger_chart_app::Layout::Hold),
+                        );
+                        let deadline = std::time::Instant::now()
+                            .checked_add(options.timeout)
+                            .ok_or_else(|| Failure::Usage("timeout out of range".into()))?;
+                        updates.settle(deadline);
+                        app.refresh_at(now).await;
+                    }
+                }
+                crate::view::Outcome::Failed(errors) => {
+                    return Err(Failure::Usage(errors.join("\n")));
+                }
+                _ => {}
+            }
+        }
+    }
+    result_image(target, &current, format, options, renderer).await
 }
 
 /// Draws `result`, the result of the target `target`, in the format `format`, one chart alone or a

@@ -2,7 +2,7 @@
 //! of its window, while its host asks for them. A host takes the rows with
 //! [`ChartAppState::take_events`] and gives them to the log of its document.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow::{
@@ -11,9 +11,9 @@ use arrow::{
     datatypes::DataType,
 };
 use avenger_app::app::Inputs;
-use avenger_chart::events::{types, Event};
+use avenger_chart::events::{types, Event, ViewportSubscription};
 use avenger_chart::resolve::Identity;
-use avenger_chart_eval::{EvaluatedBox, EvaluatedPlot};
+use avenger_chart_eval::{EvaluatedBox, EvaluatedPlot, EvaluatedViewport};
 use avenger_eventstream::{
     manager::Input,
     scene::{ModifiersState, SceneGraphEvent},
@@ -47,6 +47,47 @@ struct ActivePress {
 // One graph can acknowledge events from several chart views together.
 static LAST_EDIT: AtomicU64 = AtomicU64::new(0);
 
+/// Last delivered viewport state for one `(panel, id)` element.
+#[derive(Clone, PartialEq)]
+struct ViewportSnapshot {
+    width: f32,
+    height: f32,
+    plot_area: Option<[f32; 2]>,
+    pixel_ratio: f32,
+    domain_marks: Vec<Option<String>>,
+    domain_texts: Vec<Option<Texts>>,
+}
+
+const VIEWPORT_THRESHOLD: f32 = 0.5;
+
+/// Maximum follow-up layout/query passes allowed when `type = 'viewport'` events fire
+/// before presenting the current frame.
+pub const MAX_SETTLE_PASSES: usize = 2;
+
+/// Formats the warning emitted when `MAX_SETTLE_PASSES` is reached with pending viewport IDs.
+pub fn viewport_oscillation_warning(ids: &[String]) -> String {
+    format!(
+        "viewport layout did not settle after {MAX_SETTLE_PASSES} passes for: {}",
+        ids.join(", ")
+    )
+}
+
+fn viewport_layout_changed(prev: &ViewportSnapshot, next: &ViewportSnapshot) -> bool {
+    (next.width - prev.width).abs() >= VIEWPORT_THRESHOLD
+        || (next.height - prev.height).abs() >= VIEWPORT_THRESHOLD
+        || (next.pixel_ratio - prev.pixel_ratio).abs() > f32::EPSILON
+        || match (prev.plot_area, next.plot_area) {
+            (Some([pw0, ph0]), Some([pw1, ph1])) => {
+                (pw1 - pw0).abs() >= VIEWPORT_THRESHOLD || (ph1 - ph0).abs() >= VIEWPORT_THRESHOLD
+            }
+            (a, b) => a != b,
+        }
+}
+
+fn viewport_domain_changed(prev: &ViewportSnapshot, next: &ViewportSnapshot) -> bool {
+    prev.domain_marks != next.domain_marks || prev.domain_texts != next.domain_texts
+}
+
 /// The rows of the events that a chart app captures, and what the capture holds between inputs.
 #[derive(Default)]
 pub(crate) struct Capture {
@@ -54,6 +95,13 @@ pub(crate) struct Capture {
     pub(crate) on: bool,
     pub(crate) composing: bool,
     edited: bool,
+    /// Static viewport subscription derived from the document's SQL.
+    pub(crate) viewport_subscription: ViewportSubscription,
+    /// Last emitted viewport state per `(panel, qualified_id)`.
+    last_viewports: HashMap<(Option<Vec<u8>>, String), ViewportSnapshot>,
+    /// Whether any queued `type = 'viewport'` row requires layout settle (mount, size, plot_area,
+    /// or pixel_ratio change) as opposed to a domain-only `navigate()` change.
+    pending_viewport_settle: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// Follow the pressed item through reordering and reflow.
@@ -67,10 +115,62 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    pub(crate) fn set_viewport_subscription(&mut self, subscription: ViewportSubscription) {
+        if !subscription.is_active() {
+            self.last_viewports.clear();
+            self.pending_viewport_settle = false;
+        }
+        self.viewport_subscription = subscription;
+    }
+
+    pub(crate) fn has_pending_viewports(&self) -> bool {
+        self.rows.iter().any(|row| row.ty == types::VIEWPORT)
+    }
+
+    pub(crate) fn has_pending_viewport_settle(&self) -> bool {
+        self.pending_viewport_settle && self.has_pending_viewports()
+    }
+
+    pub(crate) fn pending_viewport_ids(&self) -> Vec<String> {
+        let mut ids = BTreeSet::new();
+        for row in &self.rows {
+            if row.ty == types::VIEWPORT {
+                if let Some(id) = &row.mark_id {
+                    ids.insert(id.clone());
+                }
+            }
+        }
+        ids.into_iter().collect()
+    }
+
+    pub(crate) fn take_viewport_events(&mut self) -> Vec<Event> {
+        let mut taken = Vec::new();
+        let mut keep = Vec::with_capacity(self.rows.len());
+        for row in std::mem::take(&mut self.rows) {
+            if row.ty == types::VIEWPORT {
+                taken.push(row);
+            } else {
+                keep.push(row);
+            }
+        }
+        self.rows = keep;
+        self.pending_viewport_settle = false;
+        taken
+    }
+
+    pub(crate) fn drop_pending_viewports(&mut self) -> Vec<String> {
+        let ids = self.pending_viewport_ids();
+        self.rows.retain(|row| row.ty != types::VIEWPORT);
+        self.pending_viewport_settle = false;
+        ids
+    }
+
     pub(crate) fn reconcile(
         &mut self,
         plots: &[EvaluatedPlot],
         boxes: &[EvaluatedBox],
+        viewports: &[EvaluatedViewport],
+        pixel_ratio: f32,
         time: impl Fn() -> i64,
     ) {
         self.visible.clear();
@@ -80,6 +180,7 @@ impl Capture {
                 .filter(|p| p.input_bounds().is_some())
                 .flat_map(|p| p.visible_tools.iter().cloned()),
         );
+        self.reconcile_viewports(plots, viewports, pixel_ratio, &time);
         let Some(press) = &mut self.press else { return };
         let present = match &press.target {
             Some(Press::Plot(id)) => plots
@@ -93,6 +194,96 @@ impl Capture {
             press.target = Some(Press::Cancelled);
         }
         self.cancel_tools(!present, time);
+    }
+
+    fn reconcile_viewports(
+        &mut self,
+        plots: &[EvaluatedPlot],
+        viewports: &[EvaluatedViewport],
+        pixel_ratio: f32,
+        time: &impl Fn() -> i64,
+    ) {
+        if !self.on || !self.viewport_subscription.is_active() {
+            return;
+        }
+        self.last_viewports.retain(|(panel, id), _| {
+            self.viewport_subscription.watches(id)
+                && viewports
+                    .iter()
+                    .any(|vp| vp.panel == *panel && vp.id == *id)
+        });
+        let ts = time();
+        for vp in viewports {
+            if !self.viewport_subscription.watches(&vp.id) {
+                continue;
+            }
+            let (domain_marks, domain_texts, plot_facets, facet_texts) =
+                match vp.plot_index.and_then(|i| plots.get(i)) {
+                    Some(plot) => {
+                        let (dm, dt) = domains(plot);
+                        let pf = plot
+                            .facets
+                            .iter()
+                            .map(|facet| Some(facet.id.clone()))
+                            .collect();
+                        let ft = plot
+                            .facets
+                            .iter()
+                            .map(|facet| {
+                                let value = plot.identity.partition.get(&facet.column)?;
+                                text(value, 0)
+                            })
+                            .collect();
+                        (dm, dt, pf, ft)
+                    }
+                    None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+                };
+            let snapshot = ViewportSnapshot {
+                width: vp.width,
+                height: vp.height,
+                plot_area: vp.plot_area,
+                pixel_ratio,
+                domain_marks,
+                domain_texts,
+            };
+            let key = (vp.panel.clone(), vp.id.clone());
+            let (layout_changed, domain_changed) = match self.last_viewports.get(&key) {
+                None => (true, false),
+                Some(prev) => (
+                    viewport_layout_changed(prev, &snapshot),
+                    viewport_domain_changed(prev, &snapshot),
+                ),
+            };
+            if !layout_changed && !domain_changed {
+                continue;
+            }
+            if layout_changed {
+                self.pending_viewport_settle = true;
+            }
+            self.last_viewports.insert(key, snapshot.clone());
+            let (plot_w, plot_h) = match vp.plot_area {
+                Some([w, h]) => (Some(w as f64), Some(h as f64)),
+                None => (None, None),
+            };
+            self.push(Event {
+                ts,
+                ty: types::VIEWPORT.into(),
+                mark_id: Some(vp.id.clone()),
+                panel: vp.panel.clone(),
+                plot_facets,
+                facet_texts,
+                domain_marks: snapshot.domain_marks,
+                domain_texts: snapshot.domain_texts,
+                size_marks: vec![Some(vp.id.clone())],
+                size_widths: vec![Some(vp.width as f64)],
+                size_heights: vec![Some(vp.height as f64)],
+                plot_widths: vec![plot_w],
+                plot_heights: vec![plot_h],
+                pixel_ratio: Some(pixel_ratio as f64),
+                tool_recipients: Some(vec![]),
+                ..Default::default()
+            });
+        }
     }
 
     fn cancel_tools(&mut self, all: bool, time: impl Fn() -> i64) {
@@ -145,6 +336,7 @@ impl Capture {
 
     /// The rows since the last call, in the order of their inputs.
     pub(crate) fn take(&mut self) -> Vec<Event> {
+        self.pending_viewport_settle = false;
         std::mem::take(&mut self.rows)
     }
 
@@ -197,8 +389,19 @@ impl Capture {
         }
     }
 
-    /// Combine adjacent moves or wheel inputs before the host takes them.
+    /// Combine adjacent moves or wheel inputs, and coalesce `viewport` rows per `(panel, mark_id)`,
+    /// before the host takes them.
     pub(crate) fn push(&mut self, mut row: Event) {
+        if row.ty == types::VIEWPORT {
+            if let Some(prev) = self.rows.iter_mut().find(|prev| {
+                prev.ty == types::VIEWPORT && prev.panel == row.panel && prev.mark_id == row.mark_id
+            }) {
+                *prev = row;
+                return;
+            }
+            self.rows.push(row);
+            return;
+        }
         if let Some(last) = self.rows.last_mut().filter(|last| {
             last.ty == row.ty
                 && last.panel == row.panel

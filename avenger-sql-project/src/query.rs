@@ -182,6 +182,11 @@ impl datafusion::catalog::TableProvider for InitialFrame {
 }
 
 impl ChartQuery {
+    /// Which laid-out elements this query observes via `size.<id>` or `type = 'viewport'`.
+    pub fn viewport_subscription(&self) -> &avenger_chart::events::ViewportSubscription {
+        &self.query.viewport_subscription
+    }
+
     pub(crate) async fn new(
         query: PlannedQuery,
         ctx: &SessionContext,
@@ -1159,6 +1164,10 @@ impl ChartQuery {
                 ctx: first.ctx.clone(),
             })
             .collect();
+        let mut viewport_subscription = avenger_chart::events::ViewportSubscription::None;
+        for query in queries {
+            viewport_subscription.merge(query.query.viewport_subscription.clone());
+        }
         let graph = ChartGraph::new(
             &first.store,
             &state,
@@ -1172,7 +1181,8 @@ impl ChartQuery {
         .with_tables(tables)?
         .with_inserts(chart_inserts)?
         .with_changes(chart_changes)?
-        .with_writers(writers, first_draw)?;
+        .with_writers(writers, first_draw)?
+        .with_viewport_subscription(viewport_subscription);
         let mut dag_steps = Vec::with_capacity(pending_steps.len());
         for step in pending_steps {
             match step {

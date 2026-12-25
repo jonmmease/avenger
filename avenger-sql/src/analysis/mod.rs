@@ -199,11 +199,14 @@ pub struct Analysis {
     /// Statements that retain state without a timer, in script order.
     pub input_statements: Vec<InputStatement>,
     /// The marks of the script that have an `id`, in the order of the text: a read of [`EVENTS`]
-    /// holds the fields of those that its statement names in `keys`, `inverted`, and `domain`.
+    /// holds the fields of those that its statement names in `keys`, `inverted`, `domain`, and
+    /// `size`.
     pub event_marks: Vec<EventMark>,
     /// The facets of the script that have an `id`, in the order of the text: a read of
     /// [`EVENTS`] holds the fields of those that its statement names in `facet`.
     pub event_facets: Vec<EventFacet>,
+    /// Which laid-out elements the script observes via `size.<id>` or `type = 'viewport'`.
+    pub viewport_subscription: avenger_chart::events::ViewportSubscription,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and SET that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -869,6 +872,7 @@ impl Analysis {
                     streams: self.streams.clone(),
                     inserts,
                     changes,
+                    viewport_subscription: self.viewport_subscription.clone(),
                 })
             })
             .collect()
@@ -1835,6 +1839,8 @@ pub struct PlannedQuery {
     pub inserts: Vec<PlannedInsert>,
     /// All reachable `STREAM_CHANGES(expr)` emitters in topological order.
     pub changes: Vec<PlannedChanges>,
+    /// Which laid-out elements this query observes via `size.<id>` or `type = 'viewport'`.
+    pub viewport_subscription: avenger_chart::events::ViewportSubscription,
 }
 
 /// A planned `INSERT [INTO]` statement ready to wire into `ChartGraph`.
@@ -2695,6 +2701,7 @@ pub fn analyze(
         },
         event_marks: pass.marks,
         event_facets: pass.facets,
+        viewport_subscription: pass.viewport_subscription,
         instance_reads,
     }
 }
@@ -3014,6 +3021,8 @@ pub(crate) struct Pass<'a> {
     /// pass plans, and those of them that gave a read no field, each with the reason.
     named: Vec<events::Named>,
     missing: Vec<(events::Named, String)>,
+    statement_mentions_viewport: bool,
+    viewport_subscription: avenger_chart::events::ViewportSubscription,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
     /// The temporary functions, and the functions of the imported modules under the keys of
@@ -3215,6 +3224,8 @@ impl<'a> Pass<'a> {
             shapes: Vec::new(),
             named: Vec::new(),
             missing: Vec::new(),
+            statement_mentions_viewport: false,
+            viewport_subscription: avenger_chart::events::ViewportSubscription::None,
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
@@ -3418,10 +3429,10 @@ impl Pass<'_> {
                     pass.instance = None;
                     return;
                 }
-                pass.named = events::named_parts(
-                    stmt.syntax(),
-                    &pass.active.scoped(&pass.instances, pass.instance),
-                );
+                let active = pass.active.scoped(&pass.instances, pass.instance);
+                pass.named = events::named_parts(stmt.syntax(), &active);
+                pass.statement_mentions_viewport =
+                    events::mentions_viewport_literal(stmt.syntax(), &active);
                 let (prefix, at) = pass.instance_errors(*instance);
                 // The body reads the values of the instance's parameters.
                 let params = (pass.bindings[*instance].as_ref())
@@ -3442,10 +3453,10 @@ impl Pass<'_> {
                 (stmt.syntax().text_range(), planned)
             }
             component::Entry::Script(stmt) => {
-                pass.named = events::named_parts(
-                    stmt.syntax(),
-                    &pass.active.scoped(&pass.instances, pass.instance),
-                );
+                let active = pass.active.scoped(&pass.instances, pass.instance);
+                pass.named = events::named_parts(stmt.syntax(), &active);
+                pass.statement_mentions_viewport =
+                    events::mentions_viewport_literal(stmt.syntax(), &active);
                 let planned = pass.script_statement(stmt, data);
                 (stmt.syntax().text_range(), planned)
             }

@@ -15,9 +15,10 @@ use avenger_chart_app::ScaleIdentity;
 
 use crate::exec::Exec;
 use avenger_app::app::{AvengerApp, Changes};
-use avenger_chart::Chart;
+use avenger_chart::{events::ViewportSubscription, Chart};
 use avenger_chart_app::{
-    ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout, SelectionFocus,
+    viewport_oscillation_warning, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates,
+    Layout, SelectionFocus, MAX_SETTLE_PASSES,
 };
 use avenger_common::cursor::CursorIcon;
 use avenger_common::time::Instant;
@@ -120,6 +121,14 @@ pub struct LiveChart {
     events: Events,
     /// Whether the app captures its events, as the chart last asked it.
     capturing: bool,
+    /// Last viewport subscription forwarded to this chart app.
+    viewport_subscription: ViewportSubscription,
+    /// Follow-up viewport settle passes used since the last settled frame.
+    viewport_passes: usize,
+    /// Latest display scale forwarded to the chart app.
+    pixel_ratio: f32,
+    /// Texture dimensions waiting to be applied immediately before the next draw.
+    pending_dimensions: Option<avenger_common::canvas::CanvasDimensions>,
 }
 
 impl LiveChart {
@@ -145,6 +154,7 @@ impl LiveChart {
         events: &Events,
     ) -> Result<Self, String> {
         let dimensions = gpu::dimensions(egui::vec2(size[0], size[1]), ctx.pixels_per_point());
+        let viewport_subscription = events.viewport_subscription();
         let updates = ChartUpdates::new();
         // The first build draws at the reader's preferences.
         updates.set_preferences(preferences);
@@ -154,6 +164,8 @@ impl LiveChart {
             .images((*cache).clone())
             .size(dimensions.size)
             .free_height(place == Place::Column)
+            .pixel_ratio(ctx.pixels_per_point())
+            .viewport_subscription(viewport_subscription.clone())
             .updates(&updates);
         let app = {
             let kept = kept.clone();
@@ -213,6 +225,10 @@ impl LiveChart {
             window_focused: true,
             events: events.clone(),
             capturing: false,
+            viewport_subscription,
+            viewport_passes: 0,
+            pixel_ratio: ctx.pixels_per_point(),
+            pending_dimensions: None,
         })
     }
 
@@ -269,7 +285,7 @@ impl LiveChart {
     /// Lays the chart of a column out at the width `width`, and gives its texture the height
     /// that the chart needs there, so that the frame that follows draws the chart at its new
     /// size. A host calls it before it places the chart, when its width can have changed.
-    pub fn fit(&mut self, ui: &egui::Ui, width: f32, state: &RenderState, runtime: &Exec) {
+    pub fn fit(&mut self, ui: &egui::Ui, width: f32, _state: &RenderState, runtime: &Exec) {
         let size = |chart: &Self| {
             let height = (chart.content_height()).unwrap_or(chart.app.size()[1]);
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
@@ -279,8 +295,8 @@ impl LiveChart {
         let focused = ui.input(|i| i.focused) && ui.memory(|m| m.has_focus(self.id));
         self.app.state_mut().set_host_focused(focused);
         // The app lays out at the width, and then tells the height of its texture.
-        self.resize(ui, size(self), state, runtime);
-        self.resize(ui, size(self), state, runtime);
+        self.resize(ui, size(self), runtime);
+        self.resize(ui, size(self), runtime);
     }
 
     /// The smallest width at which the chart lays out inside its rectangle, when the rectangle
@@ -351,7 +367,13 @@ impl LiveChart {
             self.capturing = capture;
             self.updates.capture_events(capture);
         }
-        self.resize(ui, rect, state, runtime);
+        let viewport_subscription = self.events.viewport_subscription();
+        if viewport_subscription != self.viewport_subscription {
+            self.viewport_subscription = viewport_subscription.clone();
+            self.updates
+                .set_viewport_subscription(viewport_subscription);
+        }
+        self.resize(ui, rect, runtime);
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
         let had_focus = self.app.state().has_focus();
@@ -380,7 +402,8 @@ impl LiveChart {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = settle;
-        if self.refresh.swap(false, Ordering::SeqCst) {
+        let applied_refresh = self.refresh.swap(false, Ordering::SeqCst);
+        if applied_refresh {
             let changes = runtime.block_on(self.app.refresh());
             self.apply(&changes);
         }
@@ -405,12 +428,39 @@ impl LiveChart {
             frame.tab_pressed,
             runtime,
         );
+        // When layout/mount/pixel_ratio viewport events are pending (and the user is not actively
+        // dragging inside the plot), push them immediately and defer uploading the frame texture
+        // until follow-up passes settle or MAX_SETTLE_PASSES is reached. Domain-only updates from
+        // `navigate()` paint immediately and deliver without counting against the settle cap.
+        let mut defer_paint = false;
+        if self.viewport_subscription.is_active() {
+            if self.app.state().has_pending_viewport_settle() && self.input.pressed.is_empty() {
+                if self.viewport_passes < MAX_SETTLE_PASSES {
+                    let vp_rows = self.app.state_mut().take_viewport_events();
+                    if !vp_rows.is_empty() {
+                        self.viewport_passes += 1;
+                        self.events.push(vp_rows);
+                        ui.ctx().request_repaint();
+                        defer_paint = true;
+                    }
+                } else {
+                    let ids = self.app.state_mut().drop_pending_viewports();
+                    eprintln!("warning: {}", viewport_oscillation_warning(&ids));
+                    self.viewport_passes = 0;
+                }
+            } else if applied_refresh || !self.input.pressed.is_empty() {
+                self.viewport_passes = 0;
+            }
+        }
         // One take in each frame, so the moves of the frame make one row.
         let rows = self.app.state_mut().take_events();
         if !rows.is_empty() {
             self.events.push(rows);
         }
-        if self.dirty {
+        if self.dirty && !defer_paint {
+            if let Some(dimensions) = self.pending_dimensions.take() {
+                self.texture.resize(state, dimensions);
+            }
             let app = &self.app;
             let scenes = app.scenes().iter().map(|scene| scene.as_ref());
             self.draw = self
@@ -486,14 +536,21 @@ impl LiveChart {
 
     /// Resizes the app to `rect` when its size changes, so that the frame draws the scenes that
     /// the app builds at the new size.
-    fn resize(&mut self, ui: &egui::Ui, rect: egui::Rect, state: &RenderState, runtime: &Exec) {
+    fn resize(&mut self, ui: &egui::Ui, rect: egui::Rect, runtime: &Exec) {
         let scale = ui.ctx().pixels_per_point();
         let dimensions = gpu::dimensions(rect.size(), scale);
         let size = dimensions.size;
-        if size == self.app.size() && scale == self.texture.requested.scale {
+        if size == self.app.size() && scale == self.pixel_ratio {
             return;
         }
-        self.texture.resize(state, dimensions);
+        self.viewport_passes = 0;
+        if scale != self.pixel_ratio {
+            self.pixel_ratio = scale;
+            self.updates.set_pixel_ratio(scale);
+        }
+        // Defer GPU texture reallocation until we actually paint so a skipped/deferred frame
+        // keeps showing the previous rendered image instead of flashing a blank target.
+        self.pending_dimensions = Some(dimensions);
         // The app builds its scenes at the new size in the update, so this frame draws them.
         self.update(
             &WindowEvent::WindowResize(WindowResizeEvent { size }),

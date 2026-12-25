@@ -976,7 +976,7 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     assert_eq!(at, "dots");
     assert!(
         message.ends_with(
-            ". `dots` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`"
+            ". `dots` is the `id` of a mark, whose fields are in `keys`, `inverted`, `domain`, and `size`"
         ),
         "{message}"
     );
@@ -1085,4 +1085,171 @@ fn layout_events_expose_typed_keys_but_no_positions() {
         "FROM one_row |> SELECT layout(text_box('A'),id=>'box') AS chart; FROM STREAM_NEW(avenger.events) |> SELECT keys.box",
     );
     assert!(message.contains("interactive"), "{message}");
+}
+
+#[tokio::test]
+async fn size_events_type_layouts_and_plots_and_subscribe_only_named_ids() {
+    use avenger_chart::events::ViewportSubscription;
+
+    let layout_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        DECLARE w FLOAT64;
+        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.width);
+        DECLARE h FLOAT64;
+        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.height);
+        DECLARE pr FLOAT64;
+        SET pr = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.pixel_ratio);
+        DECLARE no_plot BOOL;
+        SET no_plot = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.frame.plot_area IS NULL);
+        FROM one_row |> SELECT w, h, pr, no_plot";
+    let layout_analysis = pass::analysis(layout_sql);
+    assert!(
+        layout_analysis.diagnostics.is_empty(),
+        "{:?}",
+        layout_analysis.diagnostics
+    );
+    assert_eq!(
+        layout_analysis.viewport_subscription,
+        ViewportSubscription::Ids(["frame".into()].into())
+    );
+    let mut vp_layout = Event {
+        ty: avenger_chart::events::types::VIEWPORT.into(),
+        mark_id: Some("frame".into()),
+        size_marks: vec![Some("frame".into())],
+        size_widths: vec![Some(376.0)],
+        size_heights: vec![Some(276.0)],
+        plot_widths: vec![None],
+        plot_heights: vec![None],
+        pixel_ratio: Some(2.0),
+        ..Default::default()
+    };
+    let rows = pass::run_delivery(layout_sql, &[vp_layout.clone()]).await;
+    assert_eq!(
+        pretty_format_batches(&rows)
+            .unwrap()
+            .to_string()
+            .lines()
+            .nth(3)
+            .unwrap()
+            .trim(),
+        "| 376.0 | 276.0 | 2.0 | true    |"
+    );
+
+    let plot_sql = "FROM UNNEST([1.0, 2.0]) AS x |> AGGREGATE mark_symbol(x => x, y => x, id => 'dots') AS chart;
+        DECLARE w FLOAT64;
+        SET w = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.width);
+        DECLARE h FLOAT64;
+        SET h = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.height);
+        DECLARE pw FLOAT64;
+        SET pw = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.plot_area.width);
+        DECLARE ph FLOAT64;
+        SET ph = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT size.dots.plot_area.height);
+        FROM one_row |> SELECT w, h, pw, ph";
+    let plot_analysis = pass::analysis(plot_sql);
+    assert!(
+        plot_analysis.diagnostics.is_empty(),
+        "{:?}",
+        plot_analysis.diagnostics
+    );
+    assert_eq!(
+        plot_analysis.viewport_subscription,
+        ViewportSubscription::Ids(["dots".into()].into())
+    );
+    vp_layout.mark_id = Some("dots".into());
+    vp_layout.size_marks = vec![Some("dots".into())];
+    vp_layout.size_widths = vec![Some(400.0)];
+    vp_layout.size_heights = vec![Some(300.0)];
+    vp_layout.plot_widths = vec![Some(320.0)];
+    vp_layout.plot_heights = vec![Some(240.0)];
+    let rows = pass::run_delivery(plot_sql, &[vp_layout]).await;
+    assert_eq!(
+        pretty_format_batches(&rows)
+            .unwrap()
+            .to_string()
+            .lines()
+            .nth(3)
+            .unwrap()
+            .trim(),
+        "| 400.0 | 300.0 | 320.0 | 240.0 |"
+    );
+
+    // Filtering type = 'viewport' without naming size.<id> subscribes to All.
+    let all_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        DECLARE m STRING;
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'viewport' |> SELECT mark_id);
+        FROM one_row |> SELECT m";
+    assert_eq!(
+        pass::analysis(all_sql).viewport_subscription,
+        ViewportSubscription::All
+    );
+
+    // Ordinary event-reading scripts leave viewport capture disabled.
+    let click_sql = "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+        DECLARE m STRING;
+        SET m = (FROM STREAM_NEW(avenger.events) |> WHERE type = 'click' |> SELECT mark_id);
+        FROM one_row |> SELECT m";
+    assert_eq!(
+        pass::analysis(click_sql).viewport_subscription,
+        ViewportSubscription::None
+    );
+
+    // Unknown ID reports a compile error.
+    let (_, message) = error(
+        "FROM one_row |> SELECT layout(text_box('A'), id => 'frame') AS chart;
+         DECLARE w FLOAT64;
+         SET w = (FROM STREAM_NEW(avenger.events) |> SELECT size.nope.width);
+         FROM one_row |> SELECT w",
+    );
+    assert!(message.contains("nope"), "{message}");
+}
+
+#[tokio::test]
+async fn size_events_isolate_component_instances() {
+    use avenger_chart::events::ViewportSubscription;
+
+    let sql = "CREATE COMPONENT pane(label STRING NOT AGGREGATE) BEGIN
+        DECLARE w FLOAT64 DEFAULT 0.0;
+        SET w = IFNULL((
+            FROM STREAM_NEW(avenger.events)
+            |> WHERE type = 'viewport' AND size.frame.width IS NOT NULL
+            |> ORDER BY seq DESC
+            |> LIMIT 1
+            |> SELECT size.frame.width
+        ), avenger.previous.w);
+        FROM one_row |> SELECT layout(text_box(CONCAT(label, ':', CAST(CAST(w AS INT64) AS STRING))), id => 'frame') AS view;
+    END;
+    FROM one_row |> SELECT layout(pane('L', id => 'left'), pane('R', id => 'right')) AS chart";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.viewport_subscription,
+        ViewportSubscription::Ids(["left.frame".into(), "right.frame".into()].into())
+    );
+    let left = Event {
+        ty: avenger_chart::events::types::VIEWPORT.into(),
+        mark_id: Some("left.frame".into()),
+        size_marks: vec![Some("left.frame".into())],
+        size_widths: vec![Some(120.0)],
+        size_heights: vec![Some(80.0)],
+        plot_widths: vec![None],
+        plot_heights: vec![None],
+        pixel_ratio: Some(1.0),
+        ..Default::default()
+    };
+    let right = Event {
+        ty: avenger_chart::events::types::VIEWPORT.into(),
+        mark_id: Some("right.frame".into()),
+        size_marks: vec![Some("right.frame".into())],
+        size_widths: vec![Some(300.0)],
+        size_heights: vec![Some(100.0)],
+        plot_widths: vec![None],
+        plot_heights: vec![None],
+        pixel_ratio: Some(1.0),
+        ..Default::default()
+    };
+    let rows = pass::run_delivery(sql, &[left, right]).await;
+    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
 }

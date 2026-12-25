@@ -559,6 +559,15 @@ impl Session {
         self.graph().is_some_and(ChartGraph::reads_events)
     }
 
+    /// Which laid-out elements the graph of the last run observes via `size.<id>` or
+    /// `type = 'viewport'`.
+    pub fn viewport_subscription(&self) -> avenger_chart::events::ViewportSubscription {
+        self.graph()
+            .map_or(avenger_chart::events::ViewportSubscription::None, |g| {
+                g.viewport_subscription().clone()
+            })
+    }
+
     /// When the graph of the last run next wants a tick of its statements with a schedule: at
     /// each frame of the window, or at a time on the clock of the window's ticks. A graph
     /// without such a statement wants none, and a table without charts has no graph. The

@@ -27,6 +27,7 @@ mod app;
 mod listbox;
 pub use listbox::DropdownSnapshot;
 mod events;
+pub use events::{viewport_oscillation_warning, MAX_SETTLE_PASSES};
 mod focus;
 mod interaction;
 mod primitive;

@@ -8,7 +8,10 @@ use crate::{
 };
 use avenger_app::app::AvengerApp;
 use avenger_chart::{events::frame, results::QueryResult, Chart};
-use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout};
+use avenger_chart_app::{
+    viewport_oscillation_warning, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates,
+    Layout, MAX_SETTLE_PASSES,
+};
 use avenger_query_graph::ReplayClock;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_style::Cascade;
@@ -134,6 +137,7 @@ impl Host {
             .map_err(|error| error.to_string())?;
         let recorded = events.record();
         let (session, outcome) = Session::open_replay(target, &clock, events).await?;
+        let viewport_sub = session.viewport_subscription();
         let initial = session.clauses();
         let (opened, results) = results(outcome)?;
         let renderer = Renderer::new(options, &session.target().files)?;
@@ -181,6 +185,8 @@ impl Host {
                     };
                     let updates = ChartUpdates::new();
                     updates.capture_events(true);
+                    updates.set_viewport_subscription(viewport_sub.clone());
+                    updates.set_pixel_ratio(1.0);
                     for (name, clauses) in &initial {
                         updates.set_clauses(name, clauses.clone());
                     }
@@ -234,7 +240,7 @@ impl Host {
             }
         }
         let input = input.ok_or("no input chart at the requested target")?;
-        Ok(Self {
+        let mut host = Self {
             session,
             recorded,
             cells,
@@ -246,7 +252,71 @@ impl Host {
             driver: Driver::default(),
             timeout: options.timeout,
             json,
-        })
+        };
+        host.settle_viewports(origin, 0).await?;
+        Ok(host)
+    }
+
+    async fn settle_viewports(
+        &mut self,
+        now: Instant,
+        start_pass: usize,
+    ) -> Result<Vec<usize>, String> {
+        let sub = self.session.viewport_subscription();
+        if !sub.is_active() {
+            return Ok(Vec::new());
+        }
+        let mut changed = Vec::new();
+        for pass in start_pass..=MAX_SETTLE_PASSES {
+            let mut captured = Vec::new();
+            for cell in &mut self.cells {
+                captured.extend(cell.app.state_mut().take_viewport_events());
+            }
+            if captured.is_empty() {
+                break;
+            }
+            if pass == MAX_SETTLE_PASSES {
+                let mut ids = std::collections::BTreeSet::new();
+                for row in &captured {
+                    if let Some(id) = &row.mark_id {
+                        ids.insert(id.clone());
+                    }
+                }
+                let ids: Vec<String> = ids.into_iter().collect();
+                eprintln!("warning: {}", viewport_oscillation_warning(&ids));
+                break;
+            }
+            let frames = vec![frame(&captured)];
+            let outcome = self
+                .session
+                .pass_with_timing(Vec::new(), frames, None, None)
+                .await;
+            if let Some(outcome) = outcome {
+                for (unit, result) in results(outcome)?.1 {
+                    for (i, cell) in self
+                        .cells
+                        .iter_mut()
+                        .enumerate()
+                        .filter(|(_, c)| c.unit == unit)
+                    {
+                        let chart = result
+                            .chart(cell.row, cell.column)
+                            .ok_or("a chart disappeared during viewport settle")?;
+                        if cell.chart == *chart {
+                            continue;
+                        }
+                        cell.chart = chart.clone();
+                        cell.updates
+                            .send(ChartUpdate::new(chart.clone()).layout(Layout::Hold));
+                        cell.settle(now, self.timeout).await?;
+                        if !changed.contains(&i) {
+                            changed.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(changed)
     }
 
     pub fn target(&self) -> &Cell {
@@ -279,6 +349,9 @@ impl Host {
             cell.settle(now, self.timeout).await?;
             captured.extend(cell.app.state_mut().take_events());
         }
+        let had_viewport = captured
+            .iter()
+            .any(|row| row.ty == avenger_chart::events::types::VIEWPORT);
         let reports = std::mem::take(&mut *self.reports.lock().unwrap());
         if !reports.foci.is_empty() {
             self.session.focused(reports.foci).await;
@@ -338,6 +411,12 @@ impl Host {
                         changed.push(index);
                     }
                 }
+            }
+        }
+        let start_pass = usize::from(had_viewport);
+        for index in self.settle_viewports(now, start_pass).await? {
+            if !changed.contains(&index) {
+                changed.push(index);
             }
         }
         Ok(changed)

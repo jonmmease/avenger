@@ -93,6 +93,27 @@ makes the batch that the log of the document takes:
 Each value of a key, of a facet, and of a position is the text of Arrow's cast of the value, which
 the typed fields of avenger-sql's read of the events cast back.
 
+## Viewport events and host settle contract
+
+When a document reads `size.<id>` or filters `type = 'viewport'`, the host passes the static
+`ViewportSubscription` via `ChartApp::viewport_subscription` or
+`ChartUpdates::set_viewport_subscription` and forwards the display scale via
+`ChartApp::pixel_ratio` or `ChartUpdates::set_pixel_ratio` (`pixels_per_point` in native egui,
+`window.device_pixel_ratio()` in web views, and `1.0` in headless runs). Both default to disabled /
+`1.0`, so charts that do not subscribe pay zero viewport diffing or settling cost.
+
+While event capture is on and the subscription is active, `Capture::reconcile` emits coalesced
+`type = 'viewport'` rows for subscribed `(panel, id)` elements on initial mount, when any outer or
+`plot_area` dimension changes by at least `0.5` logical pixels, when `pixel_ratio` changes, or when
+a plot layer's domains change. Plot rows pair `size_*` / `plot_*` / `pixel_ratio` with
+`domain_marks` / `domain_texts` from the same evaluated snapshot.
+
+Hosts inspect `ChartAppState::has_pending_viewports` / `take_viewport_events` after layout and run
+up to `MAX_SETTLE_PASSES` (`2`) follow-up graph/layout passes (reinstalling updated charts with
+`Layout::Hold`) before presenting a frame or writing a static export. If viewport rows remain
+queued at the cap, hosts call `ChartAppState::drop_pending_viewports`, present the current scene,
+and emit `viewport_oscillation_warning(&ids)`.
+
 A host that gives the chart the height of its content, as an element of a page does, builds the
 app with `ChartApp::free_height(true)`. The chart then lays out at the width of the app and at the
 height that it needs at that width, and `ChartAppState::content_size` gives the size after each
