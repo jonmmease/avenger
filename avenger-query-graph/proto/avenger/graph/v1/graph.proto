@@ -45,6 +45,9 @@ message ChartGraphFile {
   repeated InsertFile inserts = 15;
   repeated StreamChangesFile changes = 16;
   repeated DagStepFile steps = 17;
+  // Viewport subscription for `type = 'viewport'` capture on baked graphs.
+  bool viewport_all = 18;
+  repeated string viewport_ids = 19;
 }
 
 // A table that the plans scan.

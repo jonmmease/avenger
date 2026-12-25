@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use avenger_app::{app::AvengerApp, error::AvengerAppError};
-use avenger_chart::Chart;
+use avenger_chart::{events::ViewportSubscription, Chart};
 use avenger_chart_eval::Registry;
 use avenger_image::ImageCache;
 use avenger_style::Cascade;
@@ -35,6 +35,8 @@ pub struct ChartApp {
     on_focus: Option<OnFocus>,
     size: [f32; 2],
     free_height: bool,
+    pixel_ratio: f32,
+    viewport_subscription: ViewportSubscription,
 }
 
 impl ChartApp {
@@ -52,6 +54,8 @@ impl ChartApp {
             on_focus: None,
             size: [800.0, 600.0],
             free_height: false,
+            pixel_ratio: 1.0,
+            viewport_subscription: ViewportSubscription::None,
         }
     }
 
@@ -125,6 +129,18 @@ impl ChartApp {
         self
     }
 
+    /// Physical screen pixels per logical CSS pixel reported in `size.<id>.pixel_ratio`.
+    pub fn pixel_ratio(mut self, pixel_ratio: f32) -> Self {
+        self.pixel_ratio = pixel_ratio;
+        self
+    }
+
+    /// Which laid-out elements emit `type = 'viewport'` events while event capture is on.
+    pub fn viewport_subscription(mut self, subscription: ViewportSubscription) -> Self {
+        self.viewport_subscription = subscription;
+        self
+    }
+
     /// Builds the app, which shows the chart, pans and zooms the scales of the plots that declare
     /// a `Navigate`, writes the selections of the plots and the layers that declare a `Select`, and
     /// shows the tooltips of the plots and the layers that declare a `Tooltip`. On native targets,
@@ -144,6 +160,10 @@ impl ChartApp {
         )
         .map_err(app_error)?;
         state.free_height = self.free_height;
+        state.pixel_ratio = self.pixel_ratio;
+        state
+            .capture
+            .set_viewport_subscription(self.viewport_subscription);
         // Text inputs draw in the scene of their tool, which handles their input.
         state.evaluator.set_draws_text_inputs(false);
         // The geo plots of every chart that the app installs load their tiles through the cache.

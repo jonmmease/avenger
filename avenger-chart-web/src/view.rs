@@ -201,6 +201,14 @@ struct ViewOptions {
     free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_layout: JsValue,
+    viewport_subscription: Option<ViewportSubscriptionOption>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ViewportSubscriptionOption {
+    all: bool,
+    ids: Vec<String>,
 }
 
 /// Which changes a view reports, as the page names them.
@@ -604,6 +612,14 @@ impl ChartView {
         updates.set_preferences(scheme.preferences());
         let on_events = options.on_events.dyn_into::<Function>().ok();
         updates.capture_events(on_events.is_some());
+        let viewport_subscription = match options.viewport_subscription {
+            Some(opt) if opt.all => avenger_chart::events::ViewportSubscription::All,
+            Some(opt) if !opt.ids.is_empty() => {
+                avenger_chart::events::ViewportSubscription::Ids(opt.ids.into_iter().collect())
+            }
+            _ => avenger_chart::events::ViewportSubscription::None,
+        };
+        updates.set_viewport_subscription(viewport_subscription.clone());
         let changes = Arc::new(Mutex::new(Vec::new()));
         let heard = changes.clone();
         let foci = Arc::new(Mutex::new(Vec::new()));
@@ -633,6 +649,8 @@ impl ChartView {
         };
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
+            .pixel_ratio(pixel_ratio())
+            .viewport_subscription(viewport_subscription)
             .free_height(options.free_height.unwrap_or_default());
         let app = if options.fetch_images.unwrap_or(true) {
             app.images(ImageCache::with_options(ImageCacheOptions {
@@ -853,6 +871,19 @@ impl ChartView {
             self.view.updates.set_views(change.domains);
         }
         Ok(())
+    }
+
+    /// Updates which laid-out elements emit `type = 'viewport'` rows via `onEvents`.
+    #[wasm_bindgen(js_name = setViewportSubscription)]
+    pub fn set_viewport_subscription(&self, all: bool, ids: Option<Vec<String>>) {
+        let subscription = if all {
+            avenger_chart::events::ViewportSubscription::All
+        } else if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
+            avenger_chart::events::ViewportSubscription::Ids(ids.into_iter().collect())
+        } else {
+            avenger_chart::events::ViewportSubscription::None
+        };
+        self.view.updates.set_viewport_subscription(subscription);
     }
 
     /// Clears the selection `name`, as a click outside a brush does.
@@ -1081,6 +1112,9 @@ async fn drive(view: Rc<View>) {
             }
             Input::Refresh => (Some(core.app.refresh().await), false),
             Input::Resize(observed) => {
+                if (observed.scale - core.observed.scale).abs() > f32::EPSILON {
+                    view.updates.set_pixel_ratio(observed.scale);
+                }
                 core.observed = observed;
                 let size = observed.size;
                 let resize = WindowEvent::WindowResize(WindowResizeEvent { size });

@@ -83,6 +83,8 @@ pub(crate) enum Message {
     /// Whether the charts of the window capture their events, which they do while the graph of
     /// the session reads the events.
     Capture(bool),
+    /// Which laid-out elements emit `type = 'viewport'` rows.
+    ViewportSubscription(avenger_chart::events::ViewportSubscription),
     /// Whether the window tells the session's thread each of its frames, and draws frame after
     /// frame, which it does while the graph of the session holds a `SET` with a schedule of
     /// each frame.
@@ -452,6 +454,10 @@ impl Window {
                 self.view.capture_events(on);
                 self.column.capture_events(on);
             }
+            Message::ViewportSubscription(sub) => {
+                self.view.set_viewport_subscription(sub.clone());
+                self.column.set_viewport_subscription(sub);
+            }
             Message::Frames(on) => self.each_frame = on,
             Message::Passed => self.passing = self.passing.saturating_sub(1),
             Message::Opened(Ok(sheet)) => {
@@ -721,9 +727,14 @@ fn follow(chart: String, sink: Sink) {
     // The charts capture their events while the graph of the session reads them, which a
     // change of the chart's files can start and end.
     let mut capture = false;
+    let mut viewport_sub = avenger_chart::events::ViewportSubscription::None;
     let mut captures = |session: &Session| {
         let on = session.reads_events();
-        std::mem::replace(&mut capture, on) == on || sink.send(Message::Capture(on))
+        let next_sub = session.viewport_subscription();
+        let ok_cap = std::mem::replace(&mut capture, on) == on || sink.send(Message::Capture(on));
+        let ok_sub = std::mem::replace(&mut viewport_sub, next_sub.clone()) == next_sub
+            || sink.send(Message::ViewportSubscription(next_sub));
+        ok_cap && ok_sub
     };
     if !captures(&session) {
         return;

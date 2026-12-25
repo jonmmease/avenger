@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow::array::RecordBatch;
-use avenger_chart::events::Event;
+use avenger_chart::events::{Event, ViewportSubscription};
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_selection::{Clause, Focus};
 use eframe::egui;
@@ -34,6 +34,7 @@ pub(crate) struct Events(Arc<Captured>);
 #[derive(Default)]
 struct Captured {
     capture: AtomicBool,
+    viewport_subscription: Mutex<ViewportSubscription>,
     rows: Mutex<Vec<Event>>,
 }
 
@@ -46,6 +47,25 @@ impl Events {
     /// Whether the live charts capture their events.
     pub(crate) fn capture(&self) -> bool {
         self.0.capture.load(Ordering::SeqCst)
+    }
+
+    /// Configures which laid-out elements emit `type = 'viewport'` rows.
+    pub(crate) fn set_viewport_subscription(&self, subscription: ViewportSubscription) {
+        let mut held = self
+            .0
+            .viewport_subscription
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held = subscription;
+    }
+
+    /// Active static viewport subscription for live charts in this view.
+    pub(crate) fn viewport_subscription(&self) -> ViewportSubscription {
+        self.0
+            .viewport_subscription
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Adds the rows `rows` of a chart, after the rows of the charts that showed before it.

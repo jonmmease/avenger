@@ -165,6 +165,14 @@ impl ResultView {
         self.links.events().set_capture(on);
     }
 
+    /// Configures which laid-out elements emit `type = 'viewport'` rows for live charts.
+    pub fn set_viewport_subscription(
+        &mut self,
+        subscription: avenger_chart::events::ViewportSubscription,
+    ) {
+        self.links.events().set_viewport_subscription(subscription);
+    }
+
     /// Has the live charts of the view that build from now on write their events to `events`,
     /// the events of the column around the view.
     pub(crate) fn join_events(&mut self, events: &Events) {

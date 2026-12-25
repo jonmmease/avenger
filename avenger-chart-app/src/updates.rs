@@ -16,7 +16,7 @@ use avenger_app::{
     task::{BoxError, Task},
     waker::{AppWaker, Refresh},
 };
-use avenger_chart::Chart;
+use avenger_chart::{events::ViewportSubscription, Chart};
 use avenger_chart_eval::{
     Carry, EvalError, Fit, Fitted, Layout, PreparedChart, Registry, ScaleIdentity, UpdateOptions,
     Views,
@@ -156,6 +156,10 @@ enum Command {
     Preferences(Preferences),
     /// Whether the app captures the events of its inputs.
     CaptureEvents(bool),
+    /// Which laid-out elements emit `type = 'viewport'` events.
+    ViewportSubscription(ViewportSubscription),
+    /// Physical pixels per logical CSS pixel for viewport events.
+    PixelRatio(f32),
 }
 
 /// What the app applies at a build: a prepared chart, new style inputs, a mode on or off, the
@@ -173,6 +177,8 @@ pub(crate) enum Applied {
     RefitLayout,
     Preferences(Preferences),
     CaptureEvents(bool),
+    ViewportSubscription(ViewportSubscription),
+    PixelRatio(f32),
 }
 
 /// A chart whose preparation waits for an app to bind the handle.
@@ -370,6 +376,17 @@ impl ChartUpdates {
         self.command(Command::CaptureEvents(on));
     }
 
+    /// Configures which laid-out elements emit `type = 'viewport'` rows while event capture is on.
+    /// Defaults to [`ViewportSubscription::None`], which skips viewport measurement and diffing.
+    pub fn set_viewport_subscription(&self, subscription: ViewportSubscription) {
+        self.command(Command::ViewportSubscription(subscription));
+    }
+
+    /// Sets physical screen pixels per logical CSS pixel reported in `size.<id>.pixel_ratio`.
+    pub fn set_pixel_ratio(&self, pixel_ratio: f32) {
+        self.command(Command::PixelRatio(pixel_ratio));
+    }
+
     /// The error of the last chart that failed to prepare, until a newer chart.
     pub fn error(&self) -> Option<Arc<BoxError>> {
         self.task.error()
@@ -464,6 +481,10 @@ impl ChartUpdates {
                     applied.push(Applied::Preferences(preferences))
                 }
                 Command::CaptureEvents(on) => applied.push(Applied::CaptureEvents(on)),
+                Command::ViewportSubscription(sub) => {
+                    applied.push(Applied::ViewportSubscription(sub))
+                }
+                Command::PixelRatio(ratio) => applied.push(Applied::PixelRatio(ratio)),
                 Command::Update {
                     chart,
                     styles,

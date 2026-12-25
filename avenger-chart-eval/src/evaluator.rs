@@ -100,6 +100,25 @@ pub struct PanelFrame {
     pub layer: usize,
 }
 
+/// A laid-out element whose outer size, optional coordinate `plot_area`, and optional plot layer
+/// domains can be reported on `type = 'viewport'` events.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluatedViewport {
+    /// Qualified element id (for example `frame`, `host`, or `treemap_1.frame`).
+    pub id: String,
+    /// Scope panel key matching `EvaluatedBox::panel` and `EvaluatedPlot::panel`.
+    pub panel: Option<Vec<u8>>,
+    /// Content width (layouts) or outer chart width (plots) in CSS logical pixels.
+    pub width: f32,
+    /// Content height (layouts) or outer chart height (plots) in CSS logical pixels.
+    pub height: f32,
+    /// Drawable coordinate plot-area `[width, height]` in CSS logical pixels, or `None` for
+    /// non-coordinate layouts.
+    pub plot_area: Option<[f32; 2]>,
+    /// Index into `EvaluatedChart::plots` for plot layers so capture reads matching domains.
+    pub plot_index: Option<usize>,
+}
+
 /// A chart evaluated at one size: its scene, the rows behind its marks, its plots, and the
 /// warnings of preparing and evaluating it.
 pub struct EvaluatedChart {
@@ -110,6 +129,7 @@ pub struct EvaluatedChart {
     pub data: SceneData,
     pub plots: Vec<EvaluatedPlot>,
     pub boxes: Vec<crate::boxes::EvaluatedBox>,
+    pub viewports: Vec<EvaluatedViewport>,
     pub warnings: Vec<EvalWarning>,
 }
 
@@ -1168,7 +1188,7 @@ impl ChartEvaluator {
             parts.extend(labels.map(|label| (*id, SceneMark::from(label))));
         }
         let popup = crate::listbox::open_styles(&self.nodes, &self.tree, &self.cascade, host);
-        let boxes = crate::boxes::draw(
+        let (boxes, mut viewports) = crate::boxes::draw(
             popup.as_ref(),
             &self.engine,
             self.draws_text_inputs,
@@ -1181,6 +1201,39 @@ impl ChartEvaluator {
             styles,
             &mut parts,
         );
+        for (plot_index, plot) in plots.iter().enumerate() {
+            if plot.layers.is_empty() {
+                continue;
+            }
+            let outer = solution
+                .region(&SlabId::Plot(plot_index))
+                .map_or([plot.rect[2], plot.rect[3]], |region| {
+                    [region.boxed.width, region.boxed.height]
+                });
+            let plot_area = plot.input_bounds().map_or([0.0, 0.0], |[low, high]| {
+                [(high[0] - low[0]).max(0.0), (high[1] - low[1]).max(0.0)]
+            });
+            let panel = plot
+                .panel
+                .clone()
+                .or_else(|| (!plot.facets.is_empty()).then(|| plot.identity.panel_key()));
+            for layer in &plot.layers {
+                if layer.suppressed {
+                    continue;
+                }
+                let Some(id) = layer.identity.given_id() else {
+                    continue;
+                };
+                viewports.push(EvaluatedViewport {
+                    id: id.to_owned(),
+                    panel: panel.clone(),
+                    width: outer[0].max(0.0),
+                    height: outer[1].max(0.0),
+                    plot_area: Some(plot_area),
+                    plot_index: Some(plot_index),
+                });
+            }
+        }
         // Each positioned subtree gets the same local range (-2 through +1)
         // for backgrounds, marks and axes.
         let lowered = &prepared.lowered;
@@ -1221,6 +1274,7 @@ impl ChartEvaluator {
             data,
             plots,
             boxes,
+            viewports,
             warnings,
         })
     }

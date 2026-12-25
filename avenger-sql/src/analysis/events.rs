@@ -38,6 +38,8 @@ pub(super) enum StructColumn {
     Inverted,
     /// The domains of the scales of the positions of a mark, by the `id` of the mark.
     Domain,
+    /// The laid-out dimensions and optional coordinate plot area of a layout or mark, by its `id`.
+    Size,
     /// The key of the panel under the pointer, by the `id` of its facet.
     Facet,
 }
@@ -60,13 +62,20 @@ impl Part {
 }
 
 impl StructColumn {
-    const ALL: [Self; 4] = [Self::Keys, Self::Inverted, Self::Domain, Self::Facet];
+    const ALL: [Self; 5] = [
+        Self::Keys,
+        Self::Inverted,
+        Self::Domain,
+        Self::Size,
+        Self::Facet,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Keys => events::KEYS,
             Self::Inverted => events::INVERTED,
             Self::Domain => events::DOMAIN,
+            Self::Size => events::SIZE,
             Self::Facet => events::FACET,
         }
     }
@@ -74,7 +83,7 @@ impl StructColumn {
     /// The part whose name is a field of the column.
     fn part(self) -> Part {
         match self {
-            Self::Keys | Self::Inverted | Self::Domain => Part::Mark,
+            Self::Keys | Self::Inverted | Self::Domain | Self::Size => Part::Mark,
             Self::Facet => Part::Facet,
         }
     }
@@ -101,16 +110,36 @@ pub struct EventMark {
     pub positions: Vec<(String, DataType)>,
 }
 
+/// The uniform Arrow type of `size.<id>` for any layout or mark.
+pub fn size_type() -> DataType {
+    let plot_area = DataType::Struct(
+        vec![
+            Field::new("width", DataType::Float64, true),
+            Field::new("height", DataType::Float64, true),
+        ]
+        .into(),
+    );
+    DataType::Struct(
+        vec![
+            Field::new("width", DataType::Float64, true),
+            Field::new("height", DataType::Float64, true),
+            Field::new("pixel_ratio", DataType::Float64, true),
+            Field::new("plot_area", plot_area, true),
+        ]
+        .into(),
+    )
+}
+
 impl EventMark {
     /// The type of the field of the mark in the struct column `column` of a read of the events,
-    /// `keys`, `inverted`, or `domain`, without regard to case: the struct of its keys, of its
-    /// position, or of the domains of its positions. `None` for another name, and for the keys
-    /// of a mark without keys.
+    /// `keys`, `inverted`, `domain`, or `size`, without regard to case. `None` for another name,
+    /// and for the keys of a mark without keys.
     pub fn field_type(&self, column: &str) -> Option<DataType> {
         let fields = match StructColumn::of(column)? {
             StructColumn::Keys => self.keys.clone(),
             StructColumn::Inverted => self.positions.clone(),
             StructColumn::Domain => domain_fields(&self.positions),
+            StructColumn::Size => return Some(size_type()),
             StructColumn::Facet => return None,
         };
         let fields: Vec<Field> = (fields.iter())
@@ -203,7 +232,19 @@ pub(super) fn named_parts(statement: &SyntaxNode, active: &super::pipe_if::Activ
     found
 }
 
-/// Whether `name` is the name of a facet function, a composition that takes a key.
+/// Whether `statement` holds a string literal equal to `events::types::VIEWPORT` in an active
+/// branch.
+pub(super) fn mentions_viewport_literal(
+    statement: &SyntaxNode,
+    active: &super::pipe_if::Active,
+) -> bool {
+    statement
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .filter(|expr| active.contains(expr.syntax()))
+        .filter_map(|expr| literal_string(&expr))
+        .any(|text| text == events::types::VIEWPORT)
+}
 pub(super) fn is_facet(name: &str) -> bool {
     avenger_chart::functions::composition(&name.to_ascii_lowercase())
         .is_some_and(|composition| composition.kind.takes_key())
@@ -495,6 +536,12 @@ impl Pass<'_> {
         &mut self,
         qualifier: &TableReference,
     ) -> Vec<(StructColumn, Expr)> {
+        if self.statement_mentions_viewport
+            && !self.named.iter().any(|n| n.column == StructColumn::Size)
+        {
+            self.viewport_subscription
+                .merge(events::ViewportSubscription::All);
+        }
         let mut columns = Vec::new();
         for column in StructColumn::ALL {
             let names: Vec<Named> = (self.named.iter())
@@ -601,7 +648,10 @@ impl Pass<'_> {
                 false => text,
             }
         };
-        if first.positions.is_empty() && (column != StructColumn::Keys || first.keys.is_empty()) {
+        if column != StructColumn::Size
+            && first.positions.is_empty()
+            && (column != StructColumn::Keys || first.keys.is_empty())
+        {
             let message = if column == StructColumn::Keys {
                 format!(
                     "Layout `{}` needs interactive => TRUE and keys => ['id'] to expose a key",
@@ -668,6 +718,38 @@ impl Pass<'_> {
                         [lit(channel.clone()), try_cast(values, ty.clone())]
                     })
                     .collect();
+                (layer.clone().is_not_null(), fields)
+            }
+            StructColumn::Size => {
+                self.viewport_subscription
+                    .merge(events::ViewportSubscription::Ids([first.id.clone()].into()));
+                let layer = datafusion::logical_expr::cast(
+                    array_position(log(events::SIZE_MARKS), id, lit(1_i64)),
+                    DataType::Int64,
+                );
+                let width = array_element(log(events::SIZE_WIDTHS), layer.clone());
+                let height = array_element(log(events::SIZE_HEIGHTS), layer.clone());
+                let plot_w = array_element(log(events::PLOT_WIDTHS), layer.clone());
+                let plot_h = array_element(log(events::PLOT_HEIGHTS), layer.clone());
+                let plot_area = when(
+                    plot_w
+                        .clone()
+                        .is_not_null()
+                        .and(plot_h.clone().is_not_null()),
+                    core::named_struct(vec![lit("width"), plot_w, lit("height"), plot_h]),
+                )
+                .end()
+                .ok()?;
+                let fields = vec![
+                    lit("width"),
+                    width,
+                    lit("height"),
+                    height,
+                    lit("pixel_ratio"),
+                    log(events::PIXEL_RATIO),
+                    lit("plot_area"),
+                    plot_area,
+                ];
                 (layer.clone().is_not_null(), fields)
             }
         };
@@ -818,7 +900,7 @@ impl Pass<'_> {
                 });
                 let note = match mark {
                     true => format!(
-                        ". `{}` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`",
+                        ". `{}` is the `id` of a mark, whose fields are in `keys`, `inverted`, `domain`, and `size`",
                         name.id
                     ),
                     false => String::new(),

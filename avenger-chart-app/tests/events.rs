@@ -2200,3 +2200,260 @@ async fn inline_cursor_on_layer_and_layout_overrides_stylesheet() {
     send(&mut lapp, [WindowEvent::CursorLeft]).await;
     assert_eq!(lapp.cursor(), CursorIcon::Default);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn viewport_capture_diffing_threshold_coalescing_and_domain_pairing() {
+    use avenger_chart::events::ViewportSubscription;
+    use avenger_chart::proto::{Layout, TextBox};
+    use avenger_chart_eval::ScaleIdentity;
+    use avenger_eventstream::window::WindowResizeEvent;
+
+    let layout_chart = Chart::builder(
+        Layout::builder()
+            .id("frame")
+            .padding(10.)
+            .children([TextBox::new("hello").min_width(40.)]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+
+    // Unsubscribed chart emits zero viewport rows.
+    let mut unsub = capturing(layout_chart.clone()).await;
+    assert!(events(&mut unsub).is_empty());
+
+    // Subscribed layout emits once on initial mount, suppresses < 0.5 px change,
+    // emits >= 0.5 px change, emits on pixel_ratio change, and coalesces repeated resizes.
+    let (mut lapp, updates, _) = app(layout_chart).await;
+    lapp = lapp.with_clock(|| TIME);
+    updates.capture_events(true);
+    updates.set_viewport_subscription(ViewportSubscription::Ids(["frame".into()].into()));
+    updates.set_pixel_ratio(1.0);
+    lapp.refresh().await;
+    let initial = events(&mut lapp);
+    assert_eq!(types_of(&initial), [types::VIEWPORT]);
+    assert_eq!(initial[0].mark_id.as_deref(), Some("frame"));
+    assert_eq!(initial[0].panel, None);
+    assert_eq!(initial[0].pixel_ratio, Some(1.0));
+    assert_eq!(initial[0].plot_widths, [None]);
+    assert_eq!(initial[0].plot_heights, [None]);
+    let w0 = initial[0].size_widths[0].unwrap();
+    let h0 = initial[0].size_heights[0].unwrap();
+
+    // Sub-0.5 px resize emits nothing.
+    let size = lapp.size();
+    let now = std::time::Instant::now();
+    lapp.update(
+        &WindowEvent::WindowResize(WindowResizeEvent {
+            size: [size[0] + 0.4, size[1]],
+        }),
+        now,
+    )
+    .await;
+    assert!(events(&mut lapp).is_empty());
+
+    // Multiple resizes before taking coalesce into a single latest row.
+    lapp.update(
+        &WindowEvent::WindowResize(WindowResizeEvent {
+            size: [size[0] + 20.0, size[1]],
+        }),
+        now,
+    )
+    .await;
+    lapp.update(
+        &WindowEvent::WindowResize(WindowResizeEvent {
+            size: [size[0] + 50.0, size[1]],
+        }),
+        now,
+    )
+    .await;
+    let coalesced = events(&mut lapp);
+    assert_eq!(coalesced.len(), 1);
+    assert!((coalesced[0].size_widths[0].unwrap() - (w0 + 50.0)).abs() < 0.5);
+    assert!((coalesced[0].size_heights[0].unwrap() - h0).abs() < 0.5);
+
+    // pixel_ratio change emits even without geometry change.
+    updates.set_pixel_ratio(2.0);
+    lapp.refresh().await;
+    let pr = events(&mut lapp);
+    assert_eq!(pr.len(), 1);
+    assert_eq!(pr[0].pixel_ratio, Some(2.0));
+
+    // Plot viewport row pairs plot_area with domain_marks/domain_texts from the same snapshot.
+    let plot_chart = Chart::builder(Plot::cartesian([points(cars())]).tools([Navigate::builder()]))
+        .build()
+        .unwrap();
+    let (mut papp, pupdates, _) = app(plot_chart).await;
+    papp = papp.with_clock(|| TIME);
+    pupdates.capture_events(true);
+    pupdates.set_viewport_subscription(ViewportSubscription::Ids(["points".into()].into()));
+    papp.refresh().await;
+    let first = events(&mut papp);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].plot_widths[0].unwrap() > 0.0);
+    assert!(first[0].plot_heights[0].unwrap() > 0.0);
+    assert_eq!(first[0].domain_marks, [Some("points".into())]);
+    let old_domain = first[0].domain_texts.clone();
+
+    let plot_id = papp.state().plots()[0].identity.clone();
+    let x_scale = ScaleIdentity::Plot {
+        plot: plot_id,
+        channel: Channel::X,
+        index: 0,
+    };
+    pupdates.set_views(vec![(
+        x_scale,
+        Arc::new(Float64Array::from(vec![2000.0, 4000.0])) as ArrayRef,
+    )]);
+    papp.refresh().await;
+    let nav = events(&mut papp);
+    assert_eq!(nav.len(), 1);
+    assert_eq!(nav[0].domain_marks, [Some("points".into())]);
+    assert_ne!(nav[0].domain_texts, old_domain);
+    assert_eq!(
+        nav[0].domain_texts[0].as_deref().unwrap(),
+        &[Some("2000.0".into()), Some("4000.0".into())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn domain_only_viewport_change_does_not_require_layout_settle() {
+    use avenger_chart::events::ViewportSubscription;
+    use avenger_chart_eval::ScaleIdentity;
+
+    let plot_chart = Chart::builder(Plot::cartesian([points(cars())]).tools([Navigate::builder()]))
+        .build()
+        .unwrap();
+    let (mut papp, pupdates, _) = app(plot_chart).await;
+    papp = papp.with_clock(|| TIME);
+    pupdates.capture_events(true);
+    pupdates.set_viewport_subscription(ViewportSubscription::Ids(["points".into()].into()));
+    papp.refresh().await;
+
+    assert!(papp.state().has_pending_viewports());
+    assert!(papp.state().has_pending_viewport_settle());
+    let initial = papp.state_mut().take_viewport_events();
+    assert_eq!(initial.len(), 1);
+    assert!(!papp.state().has_pending_viewports());
+    assert!(!papp.state().has_pending_viewport_settle());
+
+    // Domain-only change emits a viewport event without requesting layout settle.
+    let plot_id = papp.state().plots()[0].identity.clone();
+    let x_scale = ScaleIdentity::Plot {
+        plot: plot_id,
+        channel: Channel::X,
+        index: 0,
+    };
+    pupdates.set_views(vec![(
+        x_scale,
+        Arc::new(Float64Array::from(vec![2000.0, 4000.0])) as ArrayRef,
+    )]);
+    papp.refresh().await;
+    assert!(papp.state().has_pending_viewports());
+    assert!(!papp.state().has_pending_viewport_settle());
+    let nav = events(&mut papp);
+    assert_eq!(nav.len(), 1);
+    assert_eq!(types_of(&nav), [types::VIEWPORT]);
+    assert_eq!(
+        nav[0].domain_texts[0].as_deref().unwrap(),
+        &[Some("2000.0".into()), Some("4000.0".into())]
+    );
+    assert!(!papp.state().has_pending_viewports());
+    assert!(!papp.state().has_pending_viewport_settle());
+
+    // pixel_ratio change requires layout settle again.
+    pupdates.set_pixel_ratio(2.0);
+    papp.refresh().await;
+    assert!(papp.state().has_pending_viewports());
+    assert!(papp.state().has_pending_viewport_settle());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn faceted_viewport_events_carry_facet_keys_and_do_not_oscillate() {
+    use avenger_chart::events::ViewportSubscription;
+    use avenger_chart_eval::ScaleIdentity;
+    use std::collections::BTreeSet;
+
+    let (mut fapp, fupdates, _) = app(grid()).await;
+    fapp = fapp.with_clock(|| TIME);
+    fupdates.capture_events(true);
+    fupdates.set_viewport_subscription(ViewportSubscription::Ids(["points".into()].into()));
+    fapp.refresh().await;
+
+    let initial = fapp.state_mut().take_viewport_events();
+    let plot_count = fapp.state().plots().len();
+    assert!(plot_count > 1);
+    assert_eq!(initial.len(), plot_count);
+
+    let mut panels = BTreeSet::new();
+    let mut facet_vals = BTreeSet::new();
+    for row in &initial {
+        assert_eq!(types_of(std::slice::from_ref(row)), [types::VIEWPORT]);
+        assert_eq!(row.mark_id.as_deref(), Some("points"));
+        assert_eq!(row.plot_facets, texts(&[Some("origins"), Some("sizes")]));
+        assert!(row.plot_widths[0].unwrap() > 0.0);
+        assert!(row.plot_heights[0].unwrap() > 0.0);
+        panels.insert(row.panel.clone().expect("faceted panel key"));
+        facet_vals.insert(row.facet_texts.clone());
+    }
+    assert_eq!(panels.len(), plot_count);
+    assert_eq!(facet_vals.len(), plot_count);
+
+    // Unchanged refresh emits no viewport rows (no key-collision oscillation).
+    fapp.refresh().await;
+    assert!(events(&mut fapp).is_empty());
+
+    // Independent-scale facet: changing one panel's domain emits only that panel's row
+    // without requiring layout settle.
+    let cells = Node::partitions(&sized_cars(), "origin", PartitionOrder::Ascending, |cell| {
+        Ok(Plot::cartesian([points(cell)]))
+    })
+    .unwrap();
+    let indep = Chart::builder(
+        Concat::new(Direction::Row)
+            .facet("origin")
+            .resolve(Resolve::builder().x(Sharing::Independent))
+            .children(cells)
+            .id("origins"),
+    )
+    .build()
+    .unwrap();
+    let (mut iapp, iupdates, _) = app(indep).await;
+    iapp = iapp.with_clock(|| TIME);
+    iupdates.capture_events(true);
+    iupdates.set_viewport_subscription(ViewportSubscription::Ids(["points".into()].into()));
+    iapp.refresh().await;
+    let first = iapp.state_mut().take_viewport_events();
+    let indep_count = iapp.state().plots().len();
+    assert!(indep_count > 1);
+    assert_eq!(first.len(), indep_count);
+
+    // Idle refresh stays quiet even when panels have distinct domains.
+    iapp.refresh().await;
+    assert!(events(&mut iapp).is_empty());
+
+    let target_plot = iapp.state().plots()[0].identity.clone();
+    let target_facets = first[0].facet_texts.clone();
+    iupdates.set_views(vec![(
+        ScaleIdentity::Plot {
+            plot: target_plot,
+            channel: Channel::X,
+            index: 0,
+        },
+        Arc::new(Float64Array::from(vec![2000.0, 4000.0])) as ArrayRef,
+    )]);
+    iapp.refresh().await;
+    assert!(iapp.state().has_pending_viewports());
+    assert!(!iapp.state().has_pending_viewport_settle());
+    let updated = events(&mut iapp);
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].plot_facets, texts(&[Some("origins")]));
+    assert_eq!(updated[0].facet_texts, target_facets);
+    assert_eq!(
+        updated[0].domain_texts[0].as_deref().unwrap(),
+        &[Some("2000.0".into()), Some("4000.0".into())]
+    );
+}

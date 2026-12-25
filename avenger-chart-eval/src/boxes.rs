@@ -159,8 +159,9 @@ pub(crate) fn draw(
     nodes: &StyleNodes,
     styles: &ComputedStyles,
     marks: &mut Vec<(SlabId, SceneMark)>,
-) -> Vec<EvaluatedBox> {
+) -> (Vec<EvaluatedBox>, Vec<crate::EvaluatedViewport>) {
     let mut boxes = Vec::new();
+    let mut viewports = Vec::new();
     for item in &resolved.tree.boxes {
         let path = &item.path;
         let Some(id) = lowered.nodes.get(path) else {
@@ -170,6 +171,32 @@ pub(crate) fn draw(
             continue;
         };
         let r = region.content;
+        let partition = &resolved.tree.partitions[path];
+        if let Node::Layout(layout) = item.node {
+            if !layout.id.is_empty() {
+                let qualified = item
+                    .components
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .chain([layout.id.as_str()])
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let panel =
+                    avenger_chart::resolve::scope_panel(item.components.iter().copied(), partition)
+                        .or_else(|| {
+                            (!partition.is_empty())
+                                .then(|| Identity::given("", partition.clone()).panel_key())
+                        });
+                viewports.push(crate::EvaluatedViewport {
+                    id: qualified,
+                    panel,
+                    width: r.width.max(0.0),
+                    height: r.height.max(0.0),
+                    plot_area: None,
+                    plot_index: None,
+                });
+            }
+        }
         let view = match item.node {
             Node::Component(c) => Some(c),
             _ => None,
@@ -202,7 +229,6 @@ pub(crate) fn draw(
         if scope.is_none() && target.is_none() {
             continue;
         }
-        let partition = &resolved.tree.partitions[path];
         let component = scope.map(|s| {
             avenger_chart::resolve::Occurrence::of(
                 item.components.iter().copied().chain([s]),
@@ -376,5 +402,5 @@ pub(crate) fn draw(
             ring,
         });
     }
-    boxes
+    (boxes, viewports)
 }

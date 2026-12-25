@@ -393,6 +393,8 @@ pub struct ChartAppState {
     /// The preferences of the reader, such as the color scheme, which the chart's styles and the
     /// app's tooltips and brushes follow.
     pub(crate) preferences: Preferences,
+    /// Physical screen pixels per logical CSS pixel reported in `size.<id>.pixel_ratio`.
+    pub(crate) pixel_ratio: f32,
     /// The rows of the events that the app captures for its host.
     pub(crate) capture: Capture,
     /// Whether the host gives this chart keyboard focus.
@@ -445,6 +447,7 @@ impl ChartAppState {
             lassos: Vec::new(),
             edit_revision,
             preferences: Preferences::default(),
+            pixel_ratio: 1.0,
             capture: Capture::default(),
             host_focused: false,
             keyboard: None,
@@ -502,6 +505,37 @@ impl ChartAppState {
     /// above the chart's.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.capture.take()
+    }
+
+    /// Whether any `type = 'viewport'` rows are currently queued in this app.
+    pub fn has_pending_viewports(&self) -> bool {
+        self.capture.has_pending_viewports()
+    }
+
+    /// Whether any queued `type = 'viewport'` row requires layout settle (mount, size, plot_area,
+    /// or pixel_ratio change) as opposed to a domain-only `navigate()` change.
+    pub fn has_pending_viewport_settle(&self) -> bool {
+        self.capture.has_pending_viewport_settle()
+    }
+
+    /// Unique `mark_id`s of queued `type = 'viewport'` rows, sorted for diagnostics.
+    pub fn pending_viewport_ids(&self) -> Vec<String> {
+        self.capture.pending_viewport_ids()
+    }
+
+    /// Removes and returns queued `type = 'viewport'` rows, preserving any other queued events.
+    pub fn take_viewport_events(&mut self) -> Vec<Event> {
+        self.capture.take_viewport_events()
+    }
+
+    /// Drops queued `type = 'viewport'` rows when a settle cap is reached.
+    pub fn drop_pending_viewports(&mut self) -> Vec<String> {
+        self.capture.drop_pending_viewports()
+    }
+
+    /// Active static viewport subscription configured for this app.
+    pub fn viewport_subscription(&self) -> &avenger_chart::events::ViewportSubscription {
+        &self.capture.viewport_subscription
     }
 
     /// The warnings of the last evaluation.

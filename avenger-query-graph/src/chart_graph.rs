@@ -30,7 +30,7 @@ use std::{
     time::Duration,
 };
 
-use avenger_chart::events::{frame, types, Event};
+use avenger_chart::events::{frame, types, Event, ViewportSubscription};
 use avenger_chart_datafusion::codec::{Hosts, PlanCodec};
 use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
@@ -1091,6 +1091,8 @@ pub struct ChartGraph {
     held: Arc<Mutex<Held>>,
     /// Only hosts that inspect live variables keep the bindings of the last successful run.
     inspection: Option<Arc<Inspection>>,
+    /// Which laid-out elements the document observes via `size.<id>` or `type = 'viewport'`.
+    viewport_subscription: ViewportSubscription,
 }
 
 /// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
@@ -1240,6 +1242,7 @@ impl ChartGraph {
             writers: Vec::new(),
             serial: Arc::default(),
             inspection: None,
+            viewport_subscription: ViewportSubscription::None,
         })
     }
 
@@ -1619,6 +1622,17 @@ impl ChartGraph {
         }
         self.bind_streams();
         Ok(self)
+    }
+
+    /// Set which laid-out elements this graph observes via `size.<id>` or `type = 'viewport'`.
+    pub fn with_viewport_subscription(mut self, subscription: ViewportSubscription) -> Self {
+        self.viewport_subscription = subscription;
+        self
+    }
+
+    /// Which laid-out elements this graph observes via `size.<id>` or `type = 'viewport'`.
+    pub fn viewport_subscription(&self) -> &ViewportSubscription {
+        &self.viewport_subscription
     }
 
     /// Supply an explicit topological DAG execution schedule across streams, inserts,
@@ -2526,6 +2540,7 @@ impl ChartGraph {
             baked_steps,
             writers,
             log,
+            self.viewport_subscription.clone(),
         )
     }
 
@@ -2553,6 +2568,7 @@ impl ChartGraph {
         steps: Vec<DagStep>,
         writers: Vec<Writer>,
         log: Option<EventQueue>,
+        viewport_subscription: ViewportSubscription,
     ) -> Result<Self> {
         let mut registered = state.clone();
         let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
@@ -2610,6 +2626,7 @@ impl ChartGraph {
             writers: Vec::new(),
             serial: Arc::default(),
             inspection: None,
+            viewport_subscription,
         };
         // The log stays for the statements that read raw host events.
         graph.writers = writers;
@@ -2984,6 +3001,11 @@ impl ChartGraph {
         if (!modules.is_empty() || !wasm_modules.is_empty()) && !warnings.is_empty() {
             return plan_err!("Incomplete guest graph: {}", warnings.join(", "));
         }
+        let (viewport_all, viewport_ids) = match &self.viewport_subscription {
+            ViewportSubscription::None => (false, Vec::new()),
+            ViewportSubscription::Ids(ids) => (false, ids.iter().cloned().collect()),
+            ViewportSubscription::All => (true, Vec::new()),
+        };
         let file = ChartGraphFile {
             version: FILE_VERSION,
             javascript: modules.into_keys().collect(),
@@ -3015,6 +3037,8 @@ impl ChartGraph {
             inserts: encoded_inserts,
             changes: encoded_changes,
             steps: encoded_steps,
+            viewport_all,
+            viewport_ids,
         };
         Ok(Encoded {
             has_writers: self.has_writers(),
@@ -3392,6 +3416,13 @@ impl ChartGraph {
         if !modules.keys().eq(file.javascript.iter()) {
             return plan_err!("JavaScript inventory mismatch");
         }
+        let viewport_subscription = if file.viewport_all {
+            ViewportSubscription::All
+        } else if !file.viewport_ids.is_empty() {
+            ViewportSubscription::Ids(file.viewport_ids.into_iter().collect())
+        } else {
+            ViewportSubscription::None
+        };
         Self::baked(
             state,
             tables,
@@ -3410,6 +3441,7 @@ impl ChartGraph {
             decoded_steps,
             writers,
             log,
+            viewport_subscription,
         )
     }
 

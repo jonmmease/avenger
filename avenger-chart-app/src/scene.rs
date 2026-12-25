@@ -89,6 +89,8 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 Applied::RefitLayout => state.evaluator.refit_layout(),
                 Applied::Preferences(preferences) => state.preferences = preferences,
                 Applied::CaptureEvents(on) => state.capture.set(on),
+                Applied::ViewportSubscription(sub) => state.capture.set_viewport_subscription(sub),
+                Applied::PixelRatio(ratio) => state.pixel_ratio = ratio,
             }
         }
         tools::write_moved(state, None);
@@ -122,7 +124,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state.form = Default::default();
                 state.text_inputs = Default::default();
                 crate::focus::reconcile(state, scenes.time());
-                state.capture.reconcile(&[], &[], || scenes.time());
+                state
+                    .capture
+                    .reconcile(&[], &[], &[], state.pixel_ratio, || scenes.time());
                 selections::refocus(state);
                 crate::primitive::reconcile_all(state, scenes.size(), scenes.time());
                 state.content_size = None;
@@ -146,9 +150,13 @@ impl AppBuild<ChartAppState> for ChartBuild {
         // Deliver blur to the previous recipients before retiring a hidden tool.
         state.form.frame = evaluated.panel;
         crate::focus::reconcile(state, scenes.time());
-        state
-            .capture
-            .reconcile(&state.plots, &state.boxes, || scenes.time());
+        state.capture.reconcile(
+            &state.plots,
+            &state.boxes,
+            &evaluated.viewports,
+            state.pixel_ratio,
+            || scenes.time(),
+        );
         state.warnings = evaluated.warnings;
         selections::refocus(state);
         crate::primitive::reconcile_all(state, scenes.size(), scenes.time());

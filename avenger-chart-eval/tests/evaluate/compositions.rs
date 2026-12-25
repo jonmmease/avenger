@@ -2345,3 +2345,90 @@ fn shared_x_collapses_axes_inside_each_card() {
     assert_eq!(out.plots[0].rect[2], out.plots[1].rect[2]);
     assert_eq!(count(&chart, size, "weight"), 2);
 }
+
+#[test]
+fn viewports_report_layout_content_and_plot_outer_vs_plot_area() {
+    use avenger_chart::proto::{
+        Canvas, CanvasLayer, CanvasPlot, Cartesian, Layout, LayoutItem, TextBox,
+    };
+
+    // 1. Non-interactive padded layout: reports content box, no plot_area, no EvaluatedBox.
+    let child = NodeBuilder::from(TextBox::new("body").min_width(100.))
+        .item(LayoutItem::builder().min_height(100.));
+    let padded = Chart::builder(
+        Layout::builder()
+            .id("frame")
+            .padding(12.)
+            .border_color("#000000")
+            .border_width(2.)
+            .children([child]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let out = evaluate(&padded, [400., 300.]);
+    assert!(out.boxes.is_empty());
+    let vp = out.viewports.iter().find(|v| v.id == "frame").unwrap();
+    assert!((vp.width - 372.).abs() < 0.5, "got {}", vp.width);
+    assert!((vp.height - 100.).abs() < 0.5, "got {}", vp.height);
+    assert_eq!(vp.plot_area, None);
+    assert_eq!(vp.plot_index, None);
+
+    // 2. Cartesian plot with axes and inset: outer > plot_area.
+    let cart = Chart::builder(Plot::cartesian(
+        CartesianPlot::new([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )
+        .id("dots")])
+        .options(Cartesian::builder().inset_x(10.)),
+    ))
+    .build()
+    .unwrap();
+    let out = evaluate(&cart, [400., 300.]);
+    let vp = out.viewports.iter().find(|v| v.id == "dots").unwrap();
+    let pa = vp.plot_area.expect("plot has plot_area");
+    assert!(
+        vp.width > pa[0] + 15.0,
+        "outer {} vs plot_area {}",
+        vp.width,
+        pa[0]
+    );
+    assert!(
+        vp.height > pa[1] + 5.0,
+        "outer {} vs plot_area {}",
+        vp.height,
+        pa[1]
+    );
+    assert_eq!(vp.plot_index, Some(0));
+
+    // 3. Canvas plot with view_box inside a taller box: plot_area excludes gutters.
+    let canvas = Chart::builder(Plot::canvas(
+        CanvasPlot::new([CanvasLayer::rect(
+            cars_dataset().slice(0, 1),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_value(0.))
+                .y(Encoding::direct_value(0.))
+                .width(100.)
+                .height(50.),
+        )
+        .id("art")])
+        .options(Canvas::builder().view_box([100., 50.])),
+    ))
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let out = evaluate(&canvas, [200., 200.]);
+    let vp = out.viewports.iter().find(|v| v.id == "art").unwrap();
+    let pa = vp.plot_area.expect("canvas has plot_area");
+    assert!((vp.width - 200.).abs() < 0.5, "got {}", vp.width);
+    assert!((vp.height - 200.).abs() < 0.5, "got {}", vp.height);
+    assert!((pa[0] - 200.).abs() < 0.5, "got {}", pa[0]);
+    assert!((pa[1] - 100.).abs() < 0.5, "got {}", pa[1]);
+}
