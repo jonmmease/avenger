@@ -6,6 +6,7 @@ pub mod events;
 pub mod fonts;
 pub mod input;
 pub mod styles;
+pub mod tooltip;
 #[cfg(target_arch = "wasm32")]
 mod view;
 

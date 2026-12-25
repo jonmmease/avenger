@@ -184,6 +184,28 @@ impl WorkerGraph {
         self.session.borrow().reads_events()
     }
 
+    /// Whether the graph contains deferred custom tooltip plans.
+    #[wasm_bindgen(getter, js_name = hasTooltips)]
+    pub fn has_tooltips(&self) -> bool {
+        self.session.borrow().has_tooltips()
+    }
+
+    /// Evaluates the deferred custom tooltip plan for `(chart, slot)` with an optional 1-row
+    /// Arrow IPC stream of captured hit parameters.
+    pub fn tooltip(&self, chart: u32, slot: u32, params: Option<Vec<u8>>) -> Promise {
+        let run = self
+            .session
+            .borrow()
+            .tooltip(chart as usize, slot, params.as_deref());
+        future_to_promise(async move {
+            let run = run.map_err(|error| JsError::new(&error))?;
+            match run.run().await.map_err(run_error)? {
+                Some(bytes) => Ok(Uint8Array::from(bytes.as_slice()).into()),
+                None => Ok(JsValue::NULL),
+            }
+        })
+    }
+
     /// Submit frames, current inputs and an optional clock as one operation.
     pub fn update(&self, frames: Vec<Uint8Array>, at: Option<f64>, input: bool) -> Promise {
         let frames: Vec<_> = frames.iter().map(Uint8Array::to_vec).collect();

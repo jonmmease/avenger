@@ -13,7 +13,7 @@ use avenger_app::app::{AvengerApp, Changes};
 use avenger_chart::{events, ChangeMessage, Chart};
 use avenger_chart_app::{
     Carry, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Fit, Reports,
-    ScaleIdentity, SelectionFocus, Views,
+    ScaleIdentity, SelectionFocus, TooltipReply, TooltipRequest, Views,
 };
 use avenger_common::{canvas::CanvasDimensions, time::Instant};
 use avenger_eventstream::scene::ModifiersState;
@@ -42,6 +42,7 @@ use crate::{
     fonts::{label_engine, read_fonts},
     input::{self, Touches, Wheel},
     styles::{cascade, load, ProjectStyles},
+    tooltip::params_bytes,
 };
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -78,6 +79,8 @@ export interface ViewOptions {
    * gives each frame to their graph, when the graph reads the events. An input without a row
    * gives no frame. */
   onEvents?: (frame: Uint8Array) => void;
+  /** Hears deferred custom tooltip requests (`null` cancels any pending request). */
+  onTooltipRequest?: (request: TooltipRequest | null) => void;
   /** Whether the page leaves the height of the canvas free. The chart then lays out at the
    * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
    * size, so that the page can give the canvas that height. By default, the chart lays out at
@@ -108,6 +111,13 @@ export interface ChartChange {
 export interface ChartFocus {
   bytes: Uint8Array;
   selection: string | null;
+}
+
+/** A deferred custom tooltip request emitted by the chart's tooltip presenter. */
+export interface TooltipRequest {
+  generation: number;
+  slot: number;
+  params?: Uint8Array;
 }
 
 /** What the layout of a chart asks of its canvas, in CSS pixels. */
@@ -197,6 +207,8 @@ struct ViewOptions {
     on_focus: JsValue,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_events: JsValue,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    on_tooltip_request: JsValue,
     reports: Option<ReportsOption>,
     free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
@@ -477,6 +489,8 @@ struct View {
     /// the step. The app captures its events only for a view with the callback.
     on_events: Option<Function>,
     events: RefCell<Vec<events::Event>>,
+    tooltip_requests: Arc<Mutex<Vec<Option<TooltipRequest>>>>,
+    on_tooltip_request: Option<Function>,
     /// The callback that hears the content size and the smallest width of the app, and what it
     /// last heard.
     on_layout: Option<Function>,
@@ -624,6 +638,8 @@ impl ChartView {
         let heard = changes.clone();
         let foci = Arc::new(Mutex::new(Vec::new()));
         let focused = foci.clone();
+        let tooltip_requests = Arc::new(Mutex::new(Vec::new()));
+        let tooltip_requested = tooltip_requests.clone();
         let reports = match options.reports {
             Some(ReportsOption::Settled) => Reports::Settled,
             Some(ReportsOption::Every) | None => Reports::Every,
@@ -673,6 +689,11 @@ impl ChartView {
                     foci.push(focus.cloned());
                 }
             })
+            .on_tooltip_request(move |request| {
+                if let Ok(mut pending) = tooltip_requested.lock() {
+                    pending.push(request);
+                }
+            })
             .build()
             .await
             .map_err(|error| JsError::new(&error.to_string()))?;
@@ -700,6 +721,8 @@ impl ChartView {
             on_focus: options.on_focus.dyn_into::<Function>().ok(),
             on_events,
             events: RefCell::default(),
+            tooltip_requests,
+            on_tooltip_request: options.on_tooltip_request.dyn_into::<Function>().ok(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
             layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(&app)),
@@ -911,6 +934,34 @@ impl ChartView {
     #[wasm_bindgen(js_name = setMode)]
     pub fn set_mode(&self, name: String, on: bool) {
         self.view.updates.set_mode(name, on);
+    }
+
+    /// Delivers a deferred custom tooltip reply without rebuilding the base chart layer.
+    #[wasm_bindgen(js_name = setTooltipReply)]
+    pub fn set_tooltip_reply(
+        &self,
+        generation: f64,
+        slot: u32,
+        chart: Option<Vec<u8>>,
+        error: Option<String>,
+    ) {
+        if !generation.is_finite() || generation < 0.0 {
+            return;
+        }
+        let result = match chart {
+            Some(bytes) => Chart::from_bytes(bytes)
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            None => match error {
+                Some(message) => Err(message),
+                None => Ok(None),
+            },
+        };
+        self.view.updates.send_tooltip(TooltipReply {
+            generation: generation as u64,
+            slot,
+            result,
+        });
     }
 
     /// Styles the chart with the project's stylesheets `styles`, or with the base stylesheet
@@ -1269,15 +1320,66 @@ fn report_events(view: &Rc<View>) {
     }
 }
 
-/// Passes the events, the foci, and the changes that the app reported to the page's `onEvents`,
-/// `onFocus`, and `onChange`, in that order, after the step that made them, when the view holds
-/// its app again, so a callback can call the view.
+/// Passes deferred custom tooltip requests that the app emitted to the page's
+/// `onTooltipRequest`.
+fn report_tooltips(view: &Rc<View>) {
+    let requests = match view.tooltip_requests.lock() {
+        Ok(mut requests) => std::mem::take(&mut *requests),
+        Err(_) => return,
+    };
+    let Some(on_tooltip_request) = &view.on_tooltip_request else {
+        return;
+    };
+    for request in requests {
+        let arg = match request {
+            None => JsValue::NULL,
+            Some(request) => {
+                let params = match params_bytes(&request.params) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        log(&format!(
+                            "avenger-chart-web: tooltip params have no bytes: {error}"
+                        ));
+                        continue;
+                    }
+                };
+                let object = Object::new();
+                let set = |key: &str, value: JsValue| {
+                    let _ = Reflect::set(&object, &JsValue::from_str(key), &value);
+                };
+                set("generation", JsValue::from_f64(request.generation as f64));
+                set("slot", JsValue::from(request.slot));
+                if let Some(bytes) = params {
+                    set("params", Uint8Array::from(&bytes[..]).into());
+                }
+                object.into()
+            }
+        };
+        if let Err(error) = on_tooltip_request.call1(&JsValue::NULL, &arg) {
+            web_sys::console::error_2(
+                &JsValue::from_str("avenger-chart-web: onTooltipRequest threw"),
+                &error,
+            );
+        }
+        if view.destroyed.get() {
+            return;
+        }
+    }
+}
+
+/// Passes the events, the foci, the tooltip requests, and the changes that the app reported to
+/// the page's `onEvents`, `onFocus`, `onTooltipRequest`, and `onChange`, in that order, after the
+/// step that made them, when the view holds its app again, so a callback can call the view.
 fn report(view: &Rc<View>) {
     report_events(view);
     if view.destroyed.get() {
         return;
     }
     report_foci(view);
+    if view.destroyed.get() {
+        return;
+    }
+    report_tooltips(view);
     if view.destroyed.get() {
         return;
     }

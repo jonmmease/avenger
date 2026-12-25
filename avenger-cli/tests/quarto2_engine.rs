@@ -1615,3 +1615,94 @@ FROM one_row
         &["fold:0:4:2:5:end", "fold:1:4:2:6:end", "fold:2:5:3:8:end"],
     );
 }
+
+#[test]
+fn a_static_host_chart_with_a_custom_tooltip_keeps_the_query_runtime_and_prunes_columns() {
+    use arrow::array::AsArray;
+    use avenger_query_graph::proto::ChartGraphFile;
+    use datafusion::common::{ParamValues, ScalarValue};
+    use std::collections::BTreeMap;
+
+    let (_directory, root) = project();
+    let text = r#"```{avenger-sql}
+IMPORT MODULE avenger.tools.*;
+CREATE TABLE products AS (
+    FROM UNNEST([
+        STRUCT('Atlas' AS product, 10.0 AS sales),
+        STRUCT('Cedar', 20.0)
+    ])
+);
+CREATE TABLE history AS (
+    FROM UNNEST([
+        STRUCT('Atlas' AS product, 1.0 AS day, 5.0 AS value, 100 AS unused_a, 'x' AS unused_b),
+        STRUCT('Atlas', 2.0, 8.0, 200, 'y'),
+        STRUCT('Cedar', 1.0, 3.0, 300, 'z'),
+        STRUCT('Cedar', 2.0, 9.0, 400, 'w')
+    ])
+);
+FROM products
+|> AGGREGATE mark_bar(
+    x => product,
+    y => sales,
+    tools => [tooltip(content => hit -> (
+        FROM history
+        |> WHERE product = hit.data.product
+        |> AGGREGATE mark_line(x => day, y => value, width => 120, height => 60) AS chart
+    ))]
+) AS chart
+```
+"#;
+    let document = root.join("tooltip.av.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+
+    // Must select Library::Query and emit a .graph reference.
+    let html = response["cells"][0]["outputs"][0]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    assert!(
+        html.contains("<avenger-chart ") && html.contains(" graph=\""),
+        "expected graph-backed element, got: {html}"
+    );
+    let config = runtime_config(response["header"].as_str().unwrap());
+    assert!(
+        !config["worker"].is_null(),
+        "expected query worker runtime for static host with custom tooltip"
+    );
+    let graph_name = html
+        .split("graph=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(graph_name)).unwrap();
+
+    let file = ChartGraphFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.tooltips.len(), 1);
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph =
+        avenger_query_graph::chart_graph::ChartGraph::decode(&bytes, &session.state()).unwrap();
+    assert!(graph.has_tooltips());
+
+    let params = ParamValues::from(vec![(
+        "__tooltip_0_0".to_string(),
+        ScalarValue::Utf8(Some("Atlas".to_string())),
+    )]);
+    let batches = block(graph.run_tooltip(0, 0, params, &BTreeMap::new()));
+    let chart_bytes = batches[0].column(0).as_binary_view().value(0);
+    let chart_text = rows_of(chart_bytes);
+    assert!(
+        chart_text.contains("5.0") && chart_text.contains("8.0"),
+        "{chart_text}"
+    );
+    assert!(
+        !chart_text.contains("3.0") && !chart_text.contains("9.0"),
+        "{chart_text}"
+    );
+}

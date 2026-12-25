@@ -186,6 +186,8 @@ export async function createClient(options = {}) {
     unschedule(group);
     group.inputs = [];
     group.frames = [];
+    group.tooltips.clear();
+    group.tooltipGen.clear();
     group.pendingOpen = undefined;
     ready.delete(group);
     if (group.open && !stopped) enqueue(group); // close after the active request
@@ -215,7 +217,7 @@ export async function createClient(options = {}) {
       // An import can stay pending forever when a module awaits an unresolved promise.
       const opening = request.kind === "open";
       if ((opening && request.javascript?.entries.length) ||
-          (group?.wasm && (opening || request.kind === "step"))) {
+          (group?.wasm && (opening || request.kind === "step" || request.kind === "tooltip"))) {
         const ms = group.wasm ? (opening ? openBudget : stepBudget) : jsOpenBudget;
         const phase = group.wasm ? "wasm-timeout" : "javascript-timeout";
         active.watch = { phase, end: Date.now() + ms, elapsed: performance.now() + ms };
@@ -273,6 +275,7 @@ export async function createClient(options = {}) {
     const bindings = javascript && resolveFunctions(javascript);
     const group = {
       wasm: !!modules, id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
+      tooltips: new Map(), tooltipGen: new Map(),
       updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
       update, error,
       writes: new Set(),
@@ -282,6 +285,24 @@ export async function createClient(options = {}) {
       },
       focus(view, bytes) { queue(group, bytes, { view }); },
       push(frame) { if (group.readsEvents !== false) queue(group, frame); },
+      tooltip(viewKey, chart, request, deliver) {
+        if (group.failed) {
+          group.tooltips.delete(viewKey);
+          group.tooltipGen.delete(viewKey);
+          return;
+        }
+        if (request == null) {
+          group.tooltips.delete(viewKey);
+          group.tooltipGen.delete(viewKey);
+          return;
+        }
+        const params = request.params ? copyBytes(request.params) : undefined;
+        group.tooltipGen.set(viewKey, request.generation);
+        group.tooltips.set(viewKey, {
+          viewKey, chart, slot: request.slot, generation: request.generation, params, deliver,
+        });
+        enqueue(group);
+      },
       setActive(enabled) {
         group.enabled = enabled;
         if (enabled) schedule(group);
@@ -364,12 +385,16 @@ export async function createClient(options = {}) {
     return group.framed && (group.enabled || !group.inputDriven);
   }
 
-  function eligible(group) {
-    if (group.failed) return group.open;
-    if (!group.open) return !!group.pendingOpen;
+  function needsStep(group) {
     if (group.retryOrder !== undefined || group.tick) return true;
     if (waitForFrame(group)) return !group.inputDriven && group.inputs.length > 0;
     return group.inputs.length > 0 || group.frames.length > 0;
+  }
+
+  function eligible(group) {
+    if (group.failed) return group.open;
+    if (!group.open) return !!group.pendingOpen;
+    return needsStep(group) || group.tooltips.size > 0;
   }
 
   function enqueue(group) {
@@ -381,14 +406,26 @@ export async function createClient(options = {}) {
   function dispatch() {
     if (active || stopped || suspended) return;
     for (const group of ready) {
-      ready.delete(group);
-      if (!eligible(group)) continue;
-      if (group.failed) return send(group, { kind: "close" });
+      if (group.failed) {
+        if (!group.open) {
+          ready.delete(group);
+          continue;
+        }
+        ready.delete(group);
+        return send(group, { kind: "close" });
+      }
       if (!group.open) {
+        if (!group.pendingOpen) {
+          ready.delete(group);
+          continue;
+        }
+        ready.delete(group);
         const request = group.pendingOpen;
         group.pendingOpen = undefined;
         return send(group, request, [request.bytes.buffer]);
       }
+      if (!needsStep(group)) continue;
+      ready.delete(group);
       const now = performance.now();
       const retry = group.retryOrder !== undefined;
       const due = !retry && (group.tick || (!group.framed && group.enabled && now >= deadline(group)));
@@ -411,13 +448,31 @@ export async function createClient(options = {}) {
         frames.length ? group.frameOrder : 0, due ? group.tickOrder : 0);
       return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers, order);
     }
+    for (const group of ready) {
+      if (!group.open || group.failed || !group.tooltips.size) {
+        ready.delete(group);
+        continue;
+      }
+      const [key, entry] = group.tooltips.entries().next().value;
+      group.tooltips.delete(key);
+      if (!group.tooltips.size) ready.delete(group);
+      const transfers = entry.params ? [entry.params.buffer] : [];
+      send(group, {
+        kind: "tooltip",
+        chart: entry.chart,
+        slot: entry.slot,
+        params: entry.params,
+      }, transfers);
+      if (active) active.tooltip = entry;
+      return;
+    }
   }
 
   function receive(reply) {
     if (stopped) return;
     if (reply?.fatal) return stop(["init","javascript"].includes(reply.fatal) ? reply.fatal : "worker");
     if (!active || reply?.version !== version) return stop("protocol");
-    const { group, request, order } = active;
+    const { group, request, order, tooltip } = active;
     if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
       return stop("protocol");
     }
@@ -442,6 +497,32 @@ export async function createClient(options = {}) {
     clearDeadline();
     active = undefined;
     if (!group) return dispatch();
+    if (reply.kind === "tooltip") {
+      if (reply.failed === "wasm") {
+        group.open = false;
+        fail(group, "wasm");
+        return dispatch();
+      }
+      if (group.failed) {
+        if (group.open) enqueue(group);
+        else dispatch();
+        return;
+      }
+      if (!(reply.failed || reply.chart === null || reply.chart instanceof Uint8Array)) {
+        fail(group, "protocol");
+        return dispatch();
+      }
+      enqueue(group);
+      if (tooltip && group.tooltipGen.get(tooltip.viewKey) === tooltip.generation) {
+        tooltip.deliver(
+          tooltip.generation,
+          tooltip.slot,
+          reply.failed ? null : reply.chart,
+          reply.failed ? "tooltip query failed" : undefined,
+        );
+      }
+      return;
+    }
     if (reply.failed || reply.kind === "close") {
       group.open = false;
       if (reply.failed) fail(group, reply.failed);
@@ -485,6 +566,7 @@ export async function createClient(options = {}) {
     if (opening) {
       group.writes = new Set(reply.writes);
       group.readsEvents = reply.readsEvents;
+      group.hasTooltips = !!reply.hasTooltips;
       group.inputDriven = reply.inputDriven;
       if (!group.readsEvents) discardFrames(group);
       group.resolve();
@@ -618,7 +700,7 @@ function open(client, source, javascript, wasm, onError, remove) {
   const session = client.connect(source, { javascript, wasm }, update, error);
   group.session = session;
 
-  async function createView(canvas, { output = 0, onChange, onFocus, onEvents, ...options } = {}) {
+  async function createView(canvas, { output = 0, onChange, onFocus, onEvents, onTooltipRequest, ...options } = {}) {
     check();
     if (!Number.isInteger(output) || !session.charts[output]) throw RangeError("no chart at output " + output);
     const bytes = session.charts[output];
@@ -627,6 +709,7 @@ function open(client, source, javascript, wasm, onError, remove) {
     const live = () => views.has(entry) && !session.failed;
     function close() {
       if (!views.delete(entry)) return;
+      session.tooltip(entry, output, null);
       group.focus(entry);
       entry.view?.free();
     }
@@ -650,6 +733,13 @@ function open(client, source, javascript, wasm, onError, remove) {
           session.push(frame);
           onEvents?.(frame);
         } : undefined,
+        onTooltipRequest(request) {
+          if (!live()) return;
+          session.tooltip(entry, output, request, (generation, slot, chart, error) => {
+            if (live() && entry.view) entry.view.setTooltipReply(generation, slot, chart, error);
+          });
+          onTooltipRequest?.(request);
+        },
       });
       check();
       // A sibling can change both the output and the linked state while
