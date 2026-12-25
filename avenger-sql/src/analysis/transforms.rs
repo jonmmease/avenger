@@ -6,7 +6,6 @@
 //! struct, and the window node of its projection plans it through
 //! [`avenger_datafusion_transforms::plan_windows`].
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use avenger_datafusion_rasterize::{RasterAxis, Rasterize};
@@ -76,6 +75,28 @@ fn is_temporal_axis(ty: &DataType) -> bool {
         ty,
         DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _)
     )
+}
+
+/// Key identifying an auto-fitted `rasterize(...)` axis domain within a single `AGGREGATE`.
+#[derive(Clone, PartialEq)]
+pub(super) struct RasterDomainKey {
+    expr: Expr,
+    scale_type: &'static str,
+    base: Option<u64>,
+    exponent: Option<u64>,
+    constant: Option<u64>,
+}
+
+impl RasterDomainKey {
+    fn new(expr: &Expr, scale: &ParsedRasterScale) -> Self {
+        Self {
+            expr: expr.clone(),
+            scale_type: scale.scale_type,
+            base: scale.base.map(f64::to_bits),
+            exponent: scale.exponent.map(f64::to_bits),
+            constant: scale.constant.map(f64::to_bits),
+        }
+    }
 }
 
 /// A validated and normalized `x_scale` / `y_scale` specification for `rasterize(...)`.
@@ -481,8 +502,7 @@ impl Pass<'_> {
     }
 
     /// A call of `rasterize`: bins rows into a 1D or 2D pixel grid through axis scales and
-    /// aggregates each cell into dense `ARRAY` planes inside a `Raster1D` / `Raster2D` (or
-    /// `RasterPlanes1D` / `RasterPlanes2D`) struct.
+    /// aggregates each cell into a dense `ARRAY` inside a `Raster1D` / `Raster2D` struct.
     pub(super) fn rasterize(
         &mut self,
         call: &ast::CallExpr,
@@ -612,64 +632,8 @@ impl Pass<'_> {
             raster_cell: true,
             ..scope.aggregates()
         };
-        let (plane_names, cell_aggregates) = match agg_ast {
-            ast::Expr::StructExpr(structure) => {
-                if structure.lt().is_some() || structure.braced_fields().is_some() {
-                    self.error(
-                        *agg_range,
-                        "rasterize multi-plane STRUCT takes parenthesized aliased aggregates, as \
-                         STRUCT(COUNT(*) AS n, AVG(v) AS mean)",
-                    );
-                    return None;
-                }
-                let entries: Vec<ast::AliasedExpr> = structure.aliased_exprs().collect();
-                if entries.is_empty() {
-                    self.error(
-                        *agg_range,
-                        "rasterize STRUCT requires at least one aggregate field",
-                    );
-                    return None;
-                }
-                let mut names = Vec::with_capacity(entries.len());
-                let mut aggs = Vec::with_capacity(entries.len());
-                let mut seen = HashSet::new();
-                for entry in entries {
-                    let entry_range = entry.syntax().text_range();
-                    let Some(name) = entry
-                        .alias()
-                        .and_then(|alias| alias.name())
-                        .and_then(|name| name.text())
-                        .filter(|name| !name.is_empty())
-                    else {
-                        self.error(
-                            entry_range,
-                            "Each field of a rasterize STRUCT must have a non-empty alias, as \
-                             COUNT(*) AS n",
-                        );
-                        return None;
-                    };
-                    if !seen.insert(name.to_ascii_lowercase()) {
-                        self.error(
-                            entry_range,
-                            format!("Duplicate field name `{name}` in rasterize STRUCT"),
-                        );
-                        return None;
-                    }
-                    let expr_ast = entry.expr()?;
-                    let expr_range = expr_ast.syntax().text_range();
-                    let planned = self.expr(&expr_ast, agg_scope)?;
-                    let agg = self.check_raster_aggregate(planned, expr_range)?;
-                    names.push(name);
-                    aggs.push(agg);
-                }
-                (Some(names), aggs)
-            }
-            other => {
-                let planned = self.expr(other, agg_scope)?;
-                let agg = self.check_raster_aggregate(planned, *agg_range)?;
-                (None, vec![agg])
-            }
-        };
+        let planned_agg = self.expr(agg_ast, agg_scope)?;
+        let cell_aggregate = self.check_raster_aggregate(planned_agg, *agg_range)?;
 
         // Analyze axis coordinates, dimensions, domains, and scale specs.
         let row_scope = Scope {
@@ -716,23 +680,40 @@ impl Pass<'_> {
             return None;
         };
 
-        let inner_agg_types: Vec<DataType> = cell_aggregates
-            .iter()
-            .map(|agg| self.type_of(agg, agg_scope))
-            .collect::<Option<Vec<_>>>()?;
+        let inner_agg_type = self.type_of(&cell_aggregate, agg_scope)?;
 
+        let x_cache_key = x_domain
+            .is_none()
+            .then(|| RasterDomainKey::new(&x_expr, &x_scale));
+        let (x_domain, x_cached) = match (x_domain, &x_cache_key) {
+            (Some(domain), _) => (Some(domain), false),
+            (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
+                Some((_, domain)) => (Some(domain.clone()), true),
+                None => (None, false),
+            },
+            (None, None) => (None, false),
+        };
         let x_axis = x_scale.to_axis(x_expr, width_expr.clone(), x_domain);
         let mut query = Rasterize::new(x_axis);
         let y_meta = if let Some((y_expr, y_ty, height_expr, y_scale, y_domain)) = y_args {
+            let y_cache_key = y_domain
+                .is_none()
+                .then(|| RasterDomainKey::new(&y_expr, &y_scale));
+            let (y_domain, y_cached) = match (y_domain, &y_cache_key) {
+                (Some(domain), _) => (Some(domain), false),
+                (None, Some(key)) => match self.raster_domains.iter().find(|(k, _)| k == key) {
+                    Some((_, domain)) => (Some(domain.clone()), true),
+                    None => (None, false),
+                },
+                (None, None) => (None, false),
+            };
             let y_axis = y_scale.to_axis(y_expr, height_expr.clone(), y_domain);
             query = query.with_y(y_axis);
-            Some((y_ty, height_expr, y_scale))
+            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached))
         } else {
             None
         };
-        for agg in cell_aggregates {
-            query = query.aggregate(agg);
-        }
+        query = query.aggregate(cell_aggregate);
 
         let mut planned = match query.expressions(&input) {
             Ok(planned) => planned,
@@ -742,22 +723,18 @@ impl Pass<'_> {
             }
         };
 
-        let values_expr = match &plane_names {
-            Some(names) => {
-                let mut field_args = Vec::with_capacity(names.len() * 2);
-                for (name, agg) in names.iter().zip(planned.aggregates) {
-                    field_args.push(self.string_literal(name));
-                    field_args.push(agg);
-                }
-                Self::constructed_struct(field_args, Vec::new())
-            }
-            None => planned.aggregates.remove(0),
-        };
+        if let (Some(key), false) = (x_cache_key, x_cached) {
+            self.raster_domains.push((key, planned.x_domain.clone()));
+        }
+        let values_expr = planned.aggregates.remove(0);
 
         let is_2d = y_meta.is_some();
         let (outer, y_ty) = match y_meta {
-            Some((y_ty, height_expr, y_scale)) => {
+            Some((y_ty, height_expr, y_scale, y_cache_key, y_cached)) => {
                 let y_domain = planned.y_domain.expect("2D planned raster has y_domain");
+                if let (Some(key), false) = (y_cache_key, y_cached) {
+                    self.raster_domains.push((key, y_domain.clone()));
+                }
                 let outer = Self::constructed_struct(
                     vec![
                         self.string_literal("width"),
@@ -801,17 +778,7 @@ impl Pass<'_> {
             .type_of(&outer, scope)
             .map(|ty| types::googlesql_name(&ty))
             .unwrap_or_else(|| "STRUCT".to_string());
-        let agg_desc = match &plane_names {
-            Some(names) => {
-                let fields: Vec<String> = names
-                    .iter()
-                    .zip(&inner_agg_types)
-                    .map(|(n, ty)| format!("{n} {}", types::googlesql_name(ty)))
-                    .collect();
-                format!("STRUCT<{}>", fields.join(", "))
-            }
-            None => types::googlesql_name(&inner_agg_types[0]),
-        };
+        let agg_desc = types::googlesql_name(&inner_agg_type);
         let x_name = types::googlesql_name(&x_ty);
         let form_text = match &y_ty {
             Some(y_ty) => format!(
@@ -841,8 +808,7 @@ impl Pass<'_> {
         let Expr::AggregateFunction(agg) = unaliased else {
             self.error(
                 at,
-                "rasterize takes a direct aggregate function (or STRUCT of direct aggregate \
-                 functions), such as COUNT(*) or AVG(v)",
+                "rasterize takes a direct aggregate function, such as COUNT(*) or AVG(v)",
             );
             return None;
         };

@@ -1462,23 +1462,22 @@ fn rasterize() -> Function {
     .without_where()
     .without_window()
     .description(
-        "Computes one or more aggregates over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \
-         `width`, `y`, `height`) grid inside `|> AGGREGATE`, composing directly with `GROUP BY` \
-         and scalar aggregates in a single scan. The first positional argument is either a single \
-         direct aggregate such as `COUNT(*)` (returning `values: ARRAY<T>`) or a `STRUCT(...)` of \
-         aliased direct aggregates (returning `values: STRUCT<...>` of `ARRAY` planes). Inside \
-         the cell aggregate, `MIN_BY`, `MAX_BY`, and `ANY_VALUE(... HAVING MIN/MAX ...)` select \
-         per-cell extreme values. Rows outside an axis domain or with `NULL`/`NaN` coordinates \
-         count nowhere; rows at the upper edge land in the last cell. In 2D grids, row 0 is at \
-         the upper end of `y_domain`. A `0` dimension emits empty `[]` planes and a `NULL` \
-         dimension emits `NULL` planes. Structural type aliases (`Raster1D`, `Raster2D`, \
-         `RasterPlanes1D`, `RasterPlanes2D`, `RasterScale`) live in `avenger.raster`.",
+        "Computes a single aggregate over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \
+         `width`, `y`, `height`) grid inside `|> AGGREGATE`, composing directly with `GROUP BY`, \
+         scalar aggregates, and additional `rasterize(...)` calls in a single scan (sharing \
+         identical auto-fitted axis domains). The first positional argument is a direct aggregate \
+         such as `COUNT(*)` or `AVG(v)`, returning `values: ARRAY<T>`. Inside the cell \
+         aggregate, `MIN_BY`, `MAX_BY`, and `ANY_VALUE(... HAVING MIN/MAX ...)` select per-cell \
+         extreme values. Rows outside an axis domain or with `NULL`/`NaN` coordinates count \
+         nowhere; rows at the upper edge land in the last cell. In 2D grids, row 0 is at the \
+         upper end of `y_domain`. A `0` dimension emits an empty `[]` array and a `NULL` \
+         dimension emits `NULL`. Structural type aliases (`Raster1D`, `Raster2D`, `RasterScale`) \
+         live in `avenger.raster`.",
     )
     .param(
         "aggregate",
-        "A direct aggregate expression such as `COUNT(*)` or `AVG(v)`, or a `STRUCT(...)` of \
-         aliased direct aggregates for multi-plane rasters. `DISTINCT` aggregates are not \
-         supported.",
+        "A direct aggregate expression such as `COUNT(*)` or `AVG(v)`. `DISTINCT` aggregates are \
+         not supported.",
     )
     .param(
         "x",
@@ -1526,7 +1525,7 @@ fn rasterize() -> Function {
         "(aggregate: ANY, x => ANY, width => INT64[, x_domain => ARRAY<ANY>][, x_scale => \
          ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')]) -> STRUCT<width INT64, \
          x_domain ARRAY<ANY>, x_scale STRUCT<type STRING, base FLOAT64, exponent FLOAT64, \
-         constant FLOAT64>, values ANY>",
+         constant FLOAT64>, values ARRAY<ANY>>",
         planned_by_the_pass,
     )
     .form(
@@ -1535,7 +1534,8 @@ fn rasterize() -> Function {
          y_domain => ARRAY<ANY>][, y_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', \
          'time')]) -> STRUCT<width INT64, height INT64, x_domain ARRAY<ANY>, x_scale STRUCT<type \
          STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, y_domain ARRAY<ANY>, y_scale \
-         STRUCT<type STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, values ANY>",
+         STRUCT<type STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, values \
+         ARRAY<ANY>>",
         planned_by_the_pass,
     )
     .example(

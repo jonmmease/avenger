@@ -246,9 +246,9 @@ FROM date_pts
     );
 }
 
-/// Full 1D M4 end-to-end query using multi-plane `STRUCT(...)` with `MIN`/`MAX`/`MIN_BY`/`MAX_BY`,
-/// `ANY_VALUE(... HAVING MIN/MAX ...)`, `UNNEST ... WITH OFFSET`, `ARRAY_SORT`, and
-/// `ARRAY_DISTINCT`, matching `RasterPlanes1D`.
+/// Full 1D M4 end-to-end query using eight single-array `rasterize(...)` calls in one
+/// `|> AGGREGATE` with `MIN`/`MAX`/`MIN_BY`/`MAX_BY`, `ANY_VALUE(... HAVING MIN/MAX ...)`,
+/// `UNNEST ... WITH OFFSET`, `ARRAY_SORT`, and `ARRAY_DISTINCT`, matching `Raster1D`.
 #[tokio::test]
 async fn full_1d_m4_end_to_end_query() {
     // 3 pixels over t in [0.0, 3.0]:
@@ -283,45 +283,37 @@ async fn full_1d_m4_end_to_end_query() {
     let catalog = catalog_with("series", batch);
 
     let sql = "IMPORT MODULE avenger.raster.*;
-CREATE TYPE M4Planes AS STRUCT<
-  t_first ARRAY<FLOAT64>,
-  y_first ARRAY<FLOAT64>,
-  t_min   ARRAY<FLOAT64>,
-  y_min   ARRAY<FLOAT64>,
-  t_max   ARRAY<FLOAT64>,
-  y_max   ARRAY<FLOAT64>,
-  t_last  ARRAY<FLOAT64>,
-  y_last  ARRAY<FLOAT64>
->;
-CREATE FUNCTION check_m4(r RasterPlanes1D<M4Planes>) RETURNS RasterPlanes1D<M4Planes> AS (r);
+CREATE FUNCTION check_m4(r Raster1D<FLOAT64>) RETURNS ARRAY<FLOAT64> AS (r.values);
 FROM series
-|> AGGREGATE rasterize(
-    STRUCT(
-      MIN(t) AS t_first,
-      MIN_BY(y, t) AS y_first,
-      ANY_VALUE(t HAVING MIN y) AS t_min,
-      MIN(y) AS y_min,
-      ANY_VALUE(t HAVING MAX y) AS t_max,
-      MAX(y) AS y_max,
-      MAX(t) AS t_last,
-      MAX_BY(y, t) AS y_last
-    ),
-    x => t,
-    width => 3,
-    x_domain => [0.0, 3.0]
-   ) AS r
-|> SELECT check_m4(r).values AS v
-|> JOIN UNNEST(v.t_first) AS t_first WITH OFFSET AS px
-|> WHERE t_first IS NOT NULL
+|> AGGREGATE
+    rasterize(MIN(t), x => t, width => 3, x_domain => [0.0, 3.0]) AS t_first,
+    rasterize(MIN_BY(y, t), x => t, width => 3, x_domain => [0.0, 3.0]) AS y_first,
+    rasterize(ANY_VALUE(t HAVING MIN y), x => t, width => 3, x_domain => [0.0, 3.0]) AS t_min,
+    rasterize(MIN(y), x => t, width => 3, x_domain => [0.0, 3.0]) AS y_min,
+    rasterize(ANY_VALUE(t HAVING MAX y), x => t, width => 3, x_domain => [0.0, 3.0]) AS t_max,
+    rasterize(MAX(y), x => t, width => 3, x_domain => [0.0, 3.0]) AS y_max,
+    rasterize(MAX(t), x => t, width => 3, x_domain => [0.0, 3.0]) AS t_last,
+    rasterize(MAX_BY(y, t), x => t, width => 3, x_domain => [0.0, 3.0]) AS y_last
+|> SELECT
+    check_m4(t_first) AS t_first,
+    check_m4(y_first) AS y_first,
+    check_m4(t_min)   AS t_min,
+    check_m4(y_min)   AS y_min,
+    check_m4(t_max)   AS t_max,
+    check_m4(y_max)   AS y_max,
+    check_m4(t_last)  AS t_last,
+    check_m4(y_last)  AS y_last
+|> JOIN UNNEST(t_first) AS tf WITH OFFSET AS px
+|> WHERE tf IS NOT NULL
 |> SELECT
     px,
     ARRAY_DISTINCT(
       ARRAY_SORT(
         [
-          STRUCT(v.t_first[OFFSET(px)] AS t, v.y_first[OFFSET(px)] AS y),
-          STRUCT(v.t_min[OFFSET(px)]   AS t, v.y_min[OFFSET(px)]   AS y),
-          STRUCT(v.t_max[OFFSET(px)]   AS t, v.y_max[OFFSET(px)]   AS y),
-          STRUCT(v.t_last[OFFSET(px)]  AS t, v.y_last[OFFSET(px)]  AS y)
+          STRUCT(t_first[OFFSET(px)] AS t, y_first[OFFSET(px)] AS y),
+          STRUCT(t_min[OFFSET(px)]   AS t, y_min[OFFSET(px)]   AS y),
+          STRUCT(t_max[OFFSET(px)]   AS t, y_max[OFFSET(px)]   AS y),
+          STRUCT(t_last[OFFSET(px)]  AS t, y_last[OFFSET(px)]  AS y)
         ] AS p
         ORDER BY p.t
       )
@@ -657,12 +649,14 @@ async fn auto_fitted_domains_1d_and_2d() {
     );
 
     let sql_2d = "FROM UNNEST([
-  STRUCT(0.0 AS x, 0.0 AS y),
-  STRUCT(2.0 AS x, 2.0 AS y),
-  STRUCT(0.2 AS x, 1.8 AS y)
+  STRUCT(0.0 AS x, 0.0 AS y, 10.0 AS v),
+  STRUCT(2.0 AS x, 2.0 AS y, 20.0 AS v),
+  STRUCT(0.2 AS x, 1.8 AS y, 30.0 AS v)
 ])
-|> AGGREGATE rasterize(COUNT(*), x => x, width => 2, y => y, height => 2) AS r
-|> SELECT r.x_domain, r.y_domain, r.values";
+|> AGGREGATE
+    rasterize(COUNT(*), x => x, width => 2, y => y, height => 2) AS n,
+    rasterize(AVG(v), x => x, width => 2, y => y, height => 2) AS mean_v
+|> SELECT n.x_domain, n.y_domain, n.values, mean_v.x_domain, mean_v.y_domain, mean_v.values";
     let b = &run(sql_2d).await.unwrap()[0];
     assert_eq!(col_f64_list(b, 0, 0), Some(vec![Some(0.0), Some(2.0)]));
     assert_eq!(col_f64_list(b, 1, 0), Some(vec![Some(0.0), Some(2.0)]));
@@ -671,6 +665,12 @@ async fn auto_fitted_domains_1d_and_2d() {
     assert_eq!(
         col_i64_list(b, 2, 0),
         Some(vec![Some(1), Some(1), Some(1), Some(0)])
+    );
+    assert_eq!(col_f64_list(b, 3, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(col_f64_list(b, 4, 0), Some(vec![Some(0.0), Some(2.0)]));
+    assert_eq!(
+        col_f64_list(b, 5, 0),
+        Some(vec![Some(30.0), Some(20.0), Some(10.0), None])
     );
 }
 
@@ -719,17 +719,11 @@ async fn inner_where_modifiers_and_nan_keys() {
     let catalog = catalog_with("filtered", batch);
 
     let sql = "FROM filtered
-|> AGGREGATE rasterize(
-    STRUCT(
-      COUNT(* WHERE v > 2.0) AS big_n,
-      MIN_BY(v, t WHERE ok) AS first_ok,
-      MAX_BY(v, t WHERE ok) AS last_ok
-    ),
-    x => x,
-    width => 2,
-    x_domain => [0.0, 2.0]
-   ) AS r
-|> SELECT r.values.big_n, r.values.first_ok, r.values.last_ok";
+|> AGGREGATE
+    rasterize(COUNT(* WHERE v > 2.0), x => x, width => 2, x_domain => [0.0, 2.0]) AS big_n,
+    rasterize(MIN_BY(v, t WHERE ok), x => x, width => 2, x_domain => [0.0, 2.0]) AS first_ok,
+    rasterize(MAX_BY(v, t WHERE ok), x => x, width => 2, x_domain => [0.0, 2.0]) AS last_ok
+|> SELECT big_n.values, first_ok.values, last_ok.values";
     let b = &run_in(&session(), &catalog, sql).await.unwrap()[0];
     // px 0: v > 2.0 matches 999, 888, 4 -> 3; px 1: matches 5 -> 1
     assert_eq!(col_i64_list(b, 0, 0), Some(vec![Some(3), Some(1)]));
@@ -898,26 +892,10 @@ fn error_diagnostics_and_semantic_model() {
             "FROM t |> AGGREGATE rasterize(COUNT(*), x => x, width => 4, x_domain => 10) AS r",
             "ARRAY",
         ),
-        // Empty / unaliased / duplicate / braced / typed STRUCT fields
+        // STRUCT multi-plane aggregate is rejected in favor of one rasterize() per column
         (
-            "FROM t |> AGGREGATE rasterize(STRUCT(), x => x, width => 4) AS r",
-            "at least one aggregate",
-        ),
-        (
-            "FROM t |> AGGREGATE rasterize(STRUCT(COUNT(*)), x => x, width => 4) AS r",
-            "non-empty alias",
-        ),
-        (
-            "FROM t |> AGGREGATE rasterize(STRUCT(COUNT(*) AS n, SUM(x) AS N), x => x, width => 4) AS r",
-            "Duplicate field name",
-        ),
-        (
-            "FROM t |> AGGREGATE rasterize(STRUCT<n INT64>(COUNT(*)), x => x, width => 4) AS r",
-            "parenthesized aliased aggregates",
-        ),
-        (
-            "FROM t |> AGGREGATE rasterize(STRUCT { n: COUNT(*) }, x => x, width => 4) AS r",
-            "parenthesized aliased aggregates",
+            "FROM t |> AGGREGATE rasterize(STRUCT(COUNT(*) AS n), x => x, width => 4) AS r",
+            "direct aggregate",
         ),
         // Outer clauses and SAFE.
         (

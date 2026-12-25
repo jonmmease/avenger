@@ -2921,6 +2921,7 @@ impl Pass<'_> {
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
         let saved_aggregate_input = std::mem::replace(&mut self.aggregate_input, rows.plan.clone());
+        let saved_raster_domains = std::mem::take(&mut self.raster_domains);
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -2981,6 +2982,7 @@ impl Pass<'_> {
             });
         }
         self.aggregate_input = saved_aggregate_input;
+        self.raster_domains = saved_raster_domains;
         // Each subquery over `GROUP ROWS` reads a column of the node of the subqueries, which
         // joins the aggregate by the keys.
         let frame = self.end_group_rows();
