@@ -4,10 +4,10 @@
 
 use arrow::array::Array;
 use avenger_app::task::{BoxError, Cancel};
-use avenger_datafusion_rasterize::Rasterize;
+use avenger_datafusion_rasterize::{RasterAxis, Rasterize};
 use avenger_scales::scales::linear::LinearScale;
 use datafusion::functions_aggregate::expr_fn::{first_value, last_value, max, min};
-use datafusion::logical_expr::{col, Expr, SortExpr};
+use datafusion::logical_expr::{col, lit, Expr, SortExpr};
 use datafusion::prelude::DataFrame;
 
 /// What a line was decimated for: the view's x domain and the plot's width in device pixels.
@@ -48,13 +48,14 @@ fn aggregates() -> [Expr; 8] {
 /// width.
 pub async fn line(series: DataFrame, key: LineKey, cancel: Cancel) -> Result<Line, BoxError> {
     let scale = LinearScale::configured(key.x, (0.0, 1.0));
+    let width = key.width as usize;
     let query = aggregates().into_iter().fold(
-        Rasterize::new(col("x"), &scale, key.width as usize),
+        Rasterize::new(RasterAxis::from_scale(col("x"), &scale, lit(width as i64))),
         Rasterize::aggregate,
     );
-    let batches = query.plan(series)?.collect().await?;
+    let batches = query.plan_dataframe(series)?.collect().await?;
     cancel.yield_now().await?;
-    let planes = query.pack(&batches)?.remove(0).planes;
+    let planes = query.pack(&batches, width, 1)?.remove(0).planes;
     let mut points = Vec::new();
     let mut y: Option<(f64, f64)> = None;
     for column in 0..planes[0].len() {

@@ -1,31 +1,211 @@
-//! Pixel rasters of a DataFrame's rows, aggregated in DataFusion.
+//! Pixel rasters of a DataFusion [`LogicalPlan`]'s or [`DataFrame`]'s rows.
 //!
 //! [`Rasterize`] maps each row's x, and optionally its y, to pixels through avenger-scales'
 //! scales, and aggregates the rows of each pixel cell with any DataFusion aggregate, such as
 //! `count`, `avg`, or a `first_value` ordered by another column. Each partition aggregates its
 //! rows into a dense grid of the aggregate's own groups state, with no hash table, and the
-//! final aggregation merges the partitions' grids. [`Rasterize::pack`] turns the result into
-//! dense planes, one for each aggregate.
+//! final aggregation merges the partitions' grids.
+//!
+//! [`RasterAxis`] takes runtime expressions for pixel counts (which must not reference input
+//! columns) and optional domains (omitted domains auto-fit via `avenger-scales`), so a single
+//! planned [`LogicalPlan`] can be rebound across resize, pan, and zoom via
+//! `LogicalPlan::with_param_values`. Output columns are `List<T>` values preserving each inner
+//! aggregate's native Arrow element type; [`Rasterize::pack`] converts them to dense
+//! `Float64Array` planes for a given `(width, height)`.
 
 mod udaf;
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow::array::{Array, AsArray, Float64Array, RecordBatch};
+use arrow::array::{
+    new_empty_array, Array, ArrayRef, AsArray, Float64Array, ListArray, RecordBatch,
+};
+use arrow::buffer::OffsetBuffer;
 use arrow::compute::{cast, SortOptions};
-use arrow::datatypes::{DataType, Float64Type};
-use avenger_scales::datafusion::{config_expr, scale_expr};
-use avenger_scales::scales::ConfiguredScale;
+use arrow::datatypes::{DataType, Field, Float64Type};
+use avenger_scales::datafusion::{config_expr, fit_expr, scale_expr, summary_expr};
+use avenger_scales::scalar::Scalar;
+use avenger_scales::scales::domain_summary::{
+    CategoryOptions, DomainOptions, IntervalOptions, SummaryKind,
+};
+use avenger_scales::scales::{ConfiguredScale, ScaleConfig, ScaleContext, ScaleImpl};
 use datafusion::common::{internal_err, plan_err, Result, ScalarValue};
+use datafusion::functions::core::expr_fn::{get_field, named_struct};
+use datafusion::functions_nested::expr_fn::make_array;
 use datafusion::logical_expr::expr::{AggregateFunction, NullTreatment};
-use datafusion::logical_expr::{AggregateUDF, Expr};
+use datafusion::logical_expr::expr_fn::scalar_subquery;
+use datafusion::logical_expr::{
+    cast as cast_expr, lit, AggregateUDF, Expr, LogicalPlan, LogicalPlanBuilder,
+};
 use datafusion::prelude::DataFrame;
 
-use crate::udaf::{Grid, RasterizeUdaf};
+use crate::udaf::RasterizeUdaf;
+pub use crate::udaf::DEFAULT_MAX_CELLS;
 
-/// Rasterizes a DataFrame's rows: bins them into a grid of pixel cells and aggregates the rows
-/// of each cell.
+/// One axis of a raster grid: the expression to bin, its scale, its pixel count, and an optional
+/// domain expression. When no domain is set, the query fits the domain to the input rows through
+/// `avenger-scales`.
+#[derive(Debug, Clone)]
+pub struct RasterAxis {
+    values: Expr,
+    scale: Arc<dyn ScaleImpl>,
+    options: HashMap<String, Scalar>,
+    domain: Option<Expr>,
+    size: Expr,
+}
+
+/// A constant `List` literal expression holding `values`.
+fn list_literal(values: &ArrayRef) -> Expr {
+    let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
+    let offsets = OffsetBuffer::from_lengths([values.len()]);
+    let list = ListArray::new(field, offsets, values.clone(), None);
+    lit(ScalarValue::List(Arc::new(list)))
+}
+
+impl RasterAxis {
+    /// An axis that bins `values` through `scale` into `size` pixels.
+    ///
+    /// `size` must not depend on input columns. Call [`RasterAxis::with_domain`] to specify an
+    /// explicit domain expression (such as a list literal or placeholder); otherwise the query
+    /// auto-fits the domain to the input rows.
+    pub fn new(values: Expr, scale: Arc<dyn ScaleImpl>, size: Expr) -> Self {
+        Self {
+            values,
+            scale,
+            options: HashMap::new(),
+            domain: None,
+            size,
+        }
+    }
+
+    /// An axis initialized from a [`ConfiguredScale`]'s implementation, options, and domain (if
+    /// non-empty), binning into `size` pixels.
+    pub fn from_scale(values: Expr, scale: &ConfiguredScale, size: Expr) -> Self {
+        let domain = (!scale.config.domain.is_empty()).then(|| list_literal(&scale.config.domain));
+        Self {
+            values,
+            scale: scale.scale_impl.clone(),
+            options: scale.config.options.clone(),
+            domain,
+            size,
+        }
+    }
+
+    /// Set the domain expression (expected to evaluate to a `List` compatible with the scale).
+    pub fn with_domain(mut self, domain: Expr) -> Self {
+        self.domain = Some(domain);
+        self
+    }
+
+    /// Replace the scale's options map. `clamp` is always forced off during binning.
+    pub fn with_options(mut self, options: HashMap<String, Scalar>) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Set a single scale option. `clamp` is always forced off during binning.
+    pub fn with_option(mut self, name: impl Into<String>, value: Scalar) -> Self {
+        self.options.insert(name.into(), value);
+        self
+    }
+
+    /// The axis's options with `clamp` forced off when the scale defines it.
+    fn options_without_clamp(&self) -> HashMap<String, Scalar> {
+        let mut options = self.options.clone();
+        if self
+            .scale
+            .option_definitions()
+            .iter()
+            .any(|option| option.name == "clamp")
+        {
+            options.insert("clamp".to_string(), false.into());
+        }
+        options
+    }
+
+    /// The axis's `options` struct literal, built through `avenger-scales`'s own encoding.
+    fn options_literal(&self) -> Result<Expr> {
+        let dummy = ScaleConfig {
+            domain: new_empty_array(&DataType::Float64),
+            range: new_empty_array(&DataType::Float64),
+            options: self.options_without_clamp(),
+            context: ScaleContext::default(),
+        };
+        let config = config_expr(&dummy)?;
+        let Expr::Literal(ScalarValue::Struct(struct_array), _) = config else {
+            return internal_err!("avenger-scales config_expr returns a struct literal");
+        };
+        let Some(options) = struct_array.column_by_name("options") else {
+            return internal_err!("avenger-scales config struct has no options field");
+        };
+        let Some(options_struct) = options.as_struct_opt() else {
+            return internal_err!("avenger-scales options field is a struct");
+        };
+        Ok(lit(ScalarValue::Struct(Arc::new(options_struct.clone()))))
+    }
+
+    /// The explicit domain expression, or a scalar subquery that auto-fits the domain to `input`.
+    fn resolve_domain(&self, input: &LogicalPlan) -> Result<Expr> {
+        if let Some(domain) = &self.domain {
+            return Ok(domain.clone());
+        }
+        let configured = ConfiguredScale {
+            scale_impl: self.scale.clone(),
+            config: ScaleConfig {
+                domain: new_empty_array(&DataType::Float64),
+                range: Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                options: self.options_without_clamp(),
+                context: ScaleContext::default(),
+            },
+        };
+        let domain_options = match self.scale.summary_kind() {
+            Some(SummaryKind::Interval) => DomainOptions::Interval(IntervalOptions {
+                zero: false,
+                nice: None,
+                ..Default::default()
+            }),
+            Some(SummaryKind::Categories) => DomainOptions::Categories(CategoryOptions::default()),
+            Some(SummaryKind::Sample) => DomainOptions::Sample,
+            None => {
+                return plan_err!(
+                    "{} scale requires an explicit domain",
+                    self.scale.scale_type()
+                );
+            }
+        };
+        let summary = summary_expr(&configured, self.values.clone(), None)?;
+        let fit = fit_expr(&configured, summary, &domain_options)?;
+        let fit_plan = LogicalPlanBuilder::from(input.clone())
+            .aggregate(Vec::<Expr>::new(), vec![fit.alias("__fit")])?
+            .build()?;
+        Ok(get_field(scalar_subquery(Arc::new(fit_plan)), "domain"))
+    }
+
+    /// The values' pixels through the scale, with the range from `0` to `size` (or `size` to `0`
+    /// when `flip` is true) and no clamp.
+    fn pixels(&self, input: &LogicalPlan, flip: bool) -> Result<Expr> {
+        let domain = self.resolve_domain(input)?;
+        let size_f64 = cast_expr(self.size.clone(), DataType::Float64);
+        let range = match flip {
+            false => make_array(vec![lit(0.0_f64), size_f64]),
+            true => make_array(vec![size_f64, lit(0.0_f64)]),
+        };
+        let config = named_struct(vec![
+            lit("domain"),
+            domain,
+            lit("range"),
+            range,
+            lit("options"),
+            self.options_literal()?,
+        ]);
+        scale_expr(self.scale.as_ref(), self.values.clone(), config)
+    }
+}
+
+/// Rasterizes a DataFusion [`LogicalPlan`]'s or [`DataFrame`]'s rows: bins them into a grid of
+/// pixel cells and aggregates the rows of each cell.
 ///
 /// The query sets each scale's range to the grid's pixels: x from 0 at the left to the grid's
 /// width, and y from the grid's height at the bottom to 0 at the top, so row 0 of a raster is
@@ -34,64 +214,34 @@ use crate::udaf::{Grid, RasterizeUdaf};
 /// the last cell.
 #[derive(Debug, Clone)]
 pub struct Rasterize {
-    x: Binned,
-    y: Option<Binned>,
-    width: usize,
-    height: usize,
+    x: RasterAxis,
+    y: Option<RasterAxis>,
+    max_cells: usize,
     aggregates: Vec<Expr>,
     group_by: Vec<Expr>,
 }
 
-/// An expression with the scale that maps it to pixels.
-#[derive(Debug, Clone)]
-struct Binned {
-    values: Expr,
-    scale: ConfiguredScale,
-}
-
-impl Binned {
-    /// The values' pixels through the scale, with the range from `start` to `end` and no clamp.
-    fn pixels(&self, start: f64, end: f64) -> Result<Expr> {
-        let mut scale = self.scale.clone().with_range_interval((start, end));
-        let definitions = scale.scale_impl.option_definitions();
-        if definitions.iter().any(|option| option.name == "clamp") {
-            scale
-                .config
-                .options
-                .insert("clamp".to_string(), false.into());
-        }
-        scale_expr(
-            scale.scale_impl.as_ref(),
-            self.values.clone(),
-            config_expr(&scale.config)?,
-        )
-    }
-}
-
 impl Rasterize {
-    /// A query that bins rows into `width` columns by `x` through `scale`, in a raster one row
-    /// high.
-    pub fn new(x: Expr, scale: &ConfiguredScale, width: usize) -> Self {
+    /// A query that bins rows by `x` into a raster one row high.
+    pub fn new(x: RasterAxis) -> Self {
         Self {
-            x: Binned {
-                values: x,
-                scale: scale.clone(),
-            },
+            x,
             y: None,
-            width,
-            height: 1,
+            max_cells: DEFAULT_MAX_CELLS,
             aggregates: Vec::new(),
             group_by: Vec::new(),
         }
     }
 
-    /// Bin rows into `height` rows by `y` through `scale` as well.
-    pub fn with_y(mut self, y: Expr, scale: &ConfiguredScale, height: usize) -> Self {
-        self.y = Some(Binned {
-            values: y,
-            scale: scale.clone(),
-        });
-        self.height = height;
+    /// Bin rows by `y` for the vertical dimension as well.
+    pub fn with_y(mut self, y: RasterAxis) -> Self {
+        self.y = Some(y);
+        self
+    }
+
+    /// Override the maximum number of cells (`width * height`) allowed in a single raster grid.
+    pub fn with_max_cells(mut self, max_cells: usize) -> Self {
+        self.max_cells = max_cells;
         self
     }
 
@@ -99,6 +249,8 @@ impl Rasterize {
     /// Its `FILTER`, `ORDER BY`, and null treatment apply within each cell. DISTINCT aggregates
     /// and aggregates that need their rows in order, other than WITHIN GROUP aggregates such as
     /// percentiles, aren't supported.
+    ///
+    /// An outer [`Expr::Alias`] name is preserved as the output column name.
     pub fn aggregate(mut self, aggregate: Expr) -> Self {
         self.aggregates.push(aggregate);
         self
@@ -113,38 +265,55 @@ impl Rasterize {
         self
     }
 
-    /// `df`'s rows aggregated by the group-by expressions, with one column for each aggregate
-    /// that holds a list of the aggregate's values over the grid's cells, for
-    /// [`Rasterize::pack`].
-    pub fn plan(&self, df: DataFrame) -> Result<DataFrame> {
-        if self.width == 0 || self.height == 0 {
-            return plan_err!("a raster has at least one column and one row");
-        }
-        let grid = Grid {
-            width: self.width,
-            height: self.height,
-            binned_y: self.y.is_some(),
-        };
-        let mut pixels = vec![self.x.pixels(0.0, self.width as f64)?];
+    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
+        let binned_y = self.y.is_some();
+        let mut pixels = vec![self.x.pixels(input, false)?];
+        let mut dims = vec![self.x.size.clone()];
         if let Some(y) = &self.y {
-            pixels.push(y.pixels(self.height as f64, 0.0)?);
+            pixels.push(y.pixels(input, true)?);
+            dims.push(y.size.clone());
         }
-        let aggregates = self
-            .aggregates
+        self.aggregates
             .iter()
             .enumerate()
             .map(|(index, aggregate)| {
-                Ok(raster_aggregate(aggregate, grid, &pixels)?.alias(format!("__raster_{index}")))
+                let alias_name = match aggregate {
+                    Expr::Alias(alias) => alias.name.clone(),
+                    _ => format!("__raster_{index}"),
+                };
+                Ok(
+                    raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims)?
+                        .alias(alias_name),
+                )
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect()
+    }
+
+    /// `input`'s rows aggregated by the group-by expressions, returning a [`LogicalPlan`] whose
+    /// aggregate columns are `List<T>` values preserving each inner aggregate's native Arrow type.
+    pub fn plan(&self, input: LogicalPlan) -> Result<LogicalPlan> {
+        let aggregates = self.build_aggregates(&input)?;
+        LogicalPlanBuilder::from(input)
+            .aggregate(self.group_by.clone(), aggregates)?
+            .build()
+    }
+
+    /// Convenience wrapper around [`Rasterize::plan`] for a [`DataFrame`].
+    pub fn plan_dataframe(&self, df: DataFrame) -> Result<DataFrame> {
+        let aggregates = self.build_aggregates(df.logical_plan())?;
         df.aggregate(self.group_by.clone(), aggregates)
     }
 
-    /// The rasters in `batches`, the collected rows of [`Rasterize::plan`]: one for each
-    /// group, ordered by the groups' values, or one when the query has no group-by expressions.
-    pub fn pack(&self, batches: &[RecordBatch]) -> Result<Vec<Raster>> {
+    /// The rasters in `batches` for a `width × height` grid: one for each group, ordered by the
+    /// groups' values, or one when the query has no group-by expressions.
+    pub fn pack(
+        &self,
+        batches: &[RecordBatch],
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<Raster>> {
         let groups = self.group_by.len();
-        let cells = self.width * self.height;
+        let cells = width * height;
         let mut rasters = Vec::new();
         for batch in batches {
             for row in 0..batch.num_rows() {
@@ -156,17 +325,23 @@ impl Rasterize {
                         let Some(lists) = batch.column(groups + plane).as_list_opt::<i32>() else {
                             return internal_err!("a raster plan's planes are lists");
                         };
+                        if lists.is_null(row) {
+                            return internal_err!("cannot pack a NULL raster plane");
+                        }
                         let values = cast(&lists.value(row), &DataType::Float64)?;
                         if values.len() != cells {
-                            return internal_err!("a raster plane has a value for each cell");
+                            return internal_err!(
+                                "a raster plane has {cells} cells, got {}",
+                                values.len()
+                            );
                         }
                         Ok(values.as_primitive::<Float64Type>().clone())
                     })
                     .collect::<Result<Vec<_>>>()?;
                 rasters.push(Raster {
                     group,
-                    width: self.width,
-                    height: self.height,
+                    width,
+                    height,
                     planes,
                 });
             }
@@ -176,8 +351,14 @@ impl Rasterize {
     }
 }
 
-/// `aggregate` over the cells of `grid`, which the rows' `pixels` give.
-fn raster_aggregate(aggregate: &Expr, grid: Grid, pixels: &[Expr]) -> Result<Expr> {
+/// `aggregate` over the cells of a grid, which the rows' `pixels` and grid `dims` give.
+fn raster_aggregate(
+    aggregate: &Expr,
+    binned_y: bool,
+    max_cells: usize,
+    pixels: &[Expr],
+    dims: &[Expr],
+) -> Result<Expr> {
     // Helpers such as `count_all` alias their aggregate, and callers can alias it again.
     let mut unaliased = aggregate;
     while let Expr::Alias(alias) = unaliased {
@@ -208,8 +389,9 @@ fn raster_aggregate(aggregate: &Expr, grid: Grid, pixels: &[Expr]) -> Result<Exp
         })
         .collect();
     let ignore_nulls = params.null_treatment == Some(NullTreatment::IgnoreNulls);
-    let udaf = RasterizeUdaf::new(func.clone(), grid, ordering, ignore_nulls);
+    let udaf = RasterizeUdaf::new(func.clone(), binned_y, max_cells, ordering, ignore_nulls);
     let mut args = pixels.to_vec();
+    args.extend(dims.iter().cloned());
     args.extend(params.args.iter().cloned());
     args.extend(order_by.iter().map(|sort| sort.expr.clone()));
     Ok(Expr::AggregateFunction(AggregateFunction::new_udf(

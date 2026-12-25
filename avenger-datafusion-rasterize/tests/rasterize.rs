@@ -1,24 +1,37 @@
 //! Raster queries bin rows into pixel cells through their scales and aggregate each cell's rows.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
-use avenger_datafusion_rasterize::{Raster, Rasterize};
+use arrow::array::{
+    Array, ArrayRef, AsArray, Float64Array, Int64Array, ListArray, RecordBatch, StringArray,
+    TimestampNanosecondArray,
+};
+use arrow::buffer::OffsetBuffer;
+use arrow::datatypes::{DataType, Field, Int64Type, TimeUnit, TimestampNanosecondType};
+use avenger_datafusion_rasterize::{Raster, RasterAxis, Rasterize};
 use avenger_scales::scales::linear::LinearScale;
 use avenger_scales::scales::log::LogScale;
-use datafusion::common::ScalarValue;
+use datafusion::common::{ParamValues, ScalarValue};
 use datafusion::datasource::MemTable;
+use datafusion::functions::math::expr_fn::round;
 use datafusion::functions_aggregate::count::count_all;
 use datafusion::functions_aggregate::expr_fn::{
     approx_percentile_cont, avg, count, first_value, sum,
 };
-use datafusion::logical_expr::{col, lit, ExprFunctionExt};
+use datafusion::logical_expr::expr::Placeholder;
+use datafusion::logical_expr::{cast, col, lit, Expr, ExprFunctionExt, LogicalPlanBuilder};
 use datafusion::physical_plan::{collect, displayable};
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
 
 /// The partitions that each table's rows split into, so each query aggregates partial grids and
 /// merges them.
 const PARTITIONS: usize = 3;
+
+fn context() -> SessionContext {
+    let config = SessionConfig::new().with_target_partitions(PARTITIONS);
+    SessionContext::new_with_config(config)
+}
 
 fn frame(columns: Vec<(&str, ArrayRef)>) -> DataFrame {
     let batch = RecordBatch::try_from_iter(columns).unwrap();
@@ -31,24 +44,48 @@ fn frame(columns: Vec<(&str, ArrayRef)>) -> DataFrame {
         })
         .collect();
     let table = MemTable::try_new(batch.schema(), partitions).unwrap();
-    let config = SessionConfig::new().with_target_partitions(PARTITIONS);
-    SessionContext::new_with_config(config)
-        .read_table(Arc::new(table))
-        .unwrap()
+    context().read_table(Arc::new(table)).unwrap()
 }
 
 fn floats(values: &[Option<f64>]) -> ArrayRef {
     Arc::new(Float64Array::from(values.to_vec()))
 }
 
-async fn rasters(query: &Rasterize, df: DataFrame) -> Vec<Raster> {
-    let plan = query.plan(df).unwrap();
+fn placeholder(name: &str, data_type: DataType) -> Expr {
+    Expr::Placeholder(Placeholder::new_with_field(
+        name.to_string(),
+        Some(Arc::new(Field::new(name, data_type, true))),
+    ))
+}
+
+fn list_f64_scalar(values: Vec<f64>) -> ScalarValue {
+    let field = Arc::new(Field::new_list_field(DataType::Float64, true));
+    let offsets = OffsetBuffer::from_lengths([values.len()]);
+    let list = ListArray::new(field, offsets, Arc::new(Float64Array::from(values)), None);
+    ScalarValue::List(Arc::new(list))
+}
+
+fn f64_list_type() -> DataType {
+    DataType::new_list(DataType::Float64, true)
+}
+
+fn params_map<const N: usize>(entries: [(&str, ScalarValue); N]) -> ParamValues {
+    ParamValues::Map(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.trim_start_matches('$').to_string(), v.into()))
+            .collect::<HashMap<_, _>>(),
+    )
+}
+
+async fn rasters(query: &Rasterize, df: DataFrame, width: usize, height: usize) -> Vec<Raster> {
+    let plan = query.plan_dataframe(df).unwrap();
     let context = Arc::new(plan.task_ctx());
     let physical = plan.create_physical_plan().await.unwrap();
     let shown = displayable(physical.as_ref()).indent(false).to_string();
     assert!(shown.contains("mode=Partial"), "{shown}");
     query
-        .pack(&collect(physical, context).await.unwrap())
+        .pack(&collect(physical, context).await.unwrap(), width, height)
         .unwrap()
 }
 
@@ -94,19 +131,19 @@ async fn a_count_raster_counts_the_rows_in_each_cell() {
         None,
     ];
     let df = frame(vec![("x", floats(&xs)), ("y", floats(&ys))]);
-    let query = Rasterize::new(
+    let query = Rasterize::new(RasterAxis::from_scale(
         col("x"),
         &LinearScale::configured((0.0, 4.0), (0.0, 1.0)),
-        4,
-    )
-    .with_y(
+        lit(4_i64),
+    ))
+    .with_y(RasterAxis::from_scale(
         col("y"),
         &LinearScale::configured((0.0, 3.0), (0.0, 1.0)),
-        3,
-    )
+        lit(3_i64),
+    ))
     .aggregate(count(lit(1)))
     .aggregate(count_all().alias("count"));
-    let rasters = rasters(&query, df).await;
+    let rasters = rasters(&query, df, 4, 3).await;
     assert_eq!(rasters.len(), 1);
     assert_eq!(rasters[0].planes[1], rasters[0].planes[0]);
 
@@ -142,11 +179,11 @@ async fn aggregates_fill_planes_and_groups_get_rasters() {
         ),
     ]);
     let by_t = || vec![col("t").sort(true, false)];
-    let query = Rasterize::new(
+    let query = Rasterize::new(RasterAxis::from_scale(
         col("x"),
         &LinearScale::configured((0.0, 3.0), (0.0, 1.0)),
-        3,
-    )
+        lit(3_i64),
+    ))
     .aggregate(avg(col("v")))
     .aggregate(first_value(col("v"), by_t()))
     // `sum` ignores its rows' order.
@@ -158,7 +195,7 @@ async fn aggregates_fill_planes_and_groups_get_rasters() {
     ))
     .aggregate(count(lit(1)).filter(col("v").gt(lit(2.0))).build().unwrap())
     .group_by(col("kind"));
-    let rasters = rasters(&query, df).await;
+    let rasters = rasters(&query, df, 3, 1).await;
     let groups: Vec<_> = rasters.iter().map(|raster| raster.group.clone()).collect();
     let kind = |kind: &str| vec![ScalarValue::Utf8(Some(kind.to_string()))];
     assert_eq!(groups, [kind("a"), kind("b")]);
@@ -191,16 +228,434 @@ async fn aggregates_fill_planes_and_groups_get_rasters() {
 async fn a_log_scale_bins_equal_ratios_into_equal_widths() {
     let xs = [5.0, 50.0, 500.0, 5000.0, 10000.0, 0.5].map(Some);
     let df = frame(vec![("x", floats(&xs))]);
-    let query = Rasterize::new(
+    let query = Rasterize::new(RasterAxis::from_scale(
         col("x"),
         &LogScale::configured((1.0, 10000.0), (0.0, 1.0)),
-        4,
-    )
+        lit(4_i64),
+    ))
     .aggregate(count(lit(1)));
-    let rasters = rasters(&query, df).await;
+    let rasters = rasters(&query, df, 4, 1).await;
     assert_eq!(
         cells(&rasters[0].planes[0]),
         [Some(1.0), Some(1.0), Some(1.0), Some(2.0)]
     );
     assert_eq!(rasters[0].height, 1);
+}
+
+/// A single `LogicalPlan` planned with `Expr::Placeholder`s for dimensions and domains can be
+/// rebound and executed multiple times via `with_param_values` (resize + pan/zoom), preserving
+/// column alias names and native Arrow element types.
+#[tokio::test]
+async fn dynamic_plan_rebinds_placeholders_for_resize_and_pan_zoom() {
+    let xs = [0.5, 0.0, 4.0, 3.5, 3.5, 1.5, 2.5].map(Some);
+    let ys = [0.5, 3.0, 0.0, 2.5, 2.5, 1.5, 0.5].map(Some);
+    let df = frame(vec![("x", floats(&xs)), ("y", floats(&ys))]);
+    let ctx = context();
+    let input = df.into_unoptimized_plan();
+
+    let x_axis = RasterAxis::new(
+        col("x"),
+        Arc::new(LinearScale),
+        placeholder("$w", DataType::Int64),
+    )
+    .with_domain(placeholder("$x_dom", f64_list_type()));
+    let y_axis = RasterAxis::new(
+        col("y"),
+        Arc::new(LinearScale),
+        placeholder("$h", DataType::Int64),
+    )
+    .with_domain(placeholder("$y_dom", f64_list_type()));
+    let query = Rasterize::new(x_axis)
+        .with_y(y_axis)
+        .aggregate(count(lit(1)).alias("n"));
+
+    let plan = query.plan(input).unwrap();
+
+    // First run: 4 × 3 over [0, 4] × [0, 3].
+    let params1 = params_map([
+        ("$w", ScalarValue::Int64(Some(4))),
+        ("$h", ScalarValue::Int64(Some(3))),
+        ("$x_dom", list_f64_scalar(vec![0.0, 4.0])),
+        ("$y_dom", list_f64_scalar(vec![0.0, 3.0])),
+    ]);
+    let bound1 = plan.clone().with_param_values(params1).unwrap();
+    let batches1 = ctx
+        .execute_logical_plan(bound1)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(batches1[0].schema().field(0).name(), "n");
+    let lists1 = batches1[0].column(0).as_list::<i32>();
+    assert_eq!(lists1.value_type(), DataType::Int64);
+    let vals1 = lists1.value(0);
+    let ints1 = vals1.as_primitive::<Int64Type>();
+    // Row 0 is top (y in [2, 3]), row 2 is bottom (y in [0, 1]).
+    assert_eq!(
+        ints1.values().to_vec(),
+        vec![
+            1, 0, 0, 2, // y in [2, 3]
+            0, 1, 0, 0, // y in [1, 2)
+            1, 0, 1, 1, // y in [0, 1)
+        ]
+    );
+
+    // Second run: same plan, 2 × 2 zoomed to [2, 4] × [0, 2].
+    let params2 = params_map([
+        ("$w", ScalarValue::Int64(Some(2))),
+        ("$h", ScalarValue::Int64(Some(2))),
+        ("$x_dom", list_f64_scalar(vec![2.0, 4.0])),
+        ("$y_dom", list_f64_scalar(vec![0.0, 2.0])),
+    ]);
+    let bound2 = plan.with_param_values(params2).unwrap();
+    let batches2 = ctx
+        .execute_logical_plan(bound2)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let lists2 = batches2[0].column(0).as_list::<i32>();
+    let vals2 = lists2.value(0);
+    let ints2 = vals2.as_primitive::<Int64Type>();
+    // Points inside [2, 4] × [0, 2]: (4.0, 0.0) -> (col 1, row 1), (2.5, 0.5) -> (col 0, row 1).
+    assert_eq!(ints2.values().to_vec(), vec![0, 0, 1, 1]);
+
+    // `pack` works on dynamic plans when passed the resolved dimensions.
+    let packed = query.pack(&batches2, 2, 2).unwrap();
+    assert_eq!(packed.len(), 1);
+    assert_eq!(
+        packed[0].planes[0].values().to_vec(),
+        vec![0.0, 0.0, 1.0, 1.0]
+    );
+}
+
+/// Computed dimension expressions over placeholders (such as `round($plot_w * $dpr)`) resolve
+/// cleanly at execution time across multiple partitions.
+#[tokio::test]
+async fn computed_dimension_expressions_over_placeholders() {
+    let xs = [0.5, 1.5, 2.5, 3.5].map(Some);
+    let df = frame(vec![("x", floats(&xs))]);
+    let ctx = context();
+    let width_expr = cast(
+        round(vec![
+            placeholder("$plot_w", DataType::Float64) * placeholder("$dpr", DataType::Float64),
+        ]),
+        DataType::Int64,
+    );
+    let x_axis = RasterAxis::new(col("x"), Arc::new(LinearScale), width_expr)
+        .with_domain(placeholder("$x_dom", f64_list_type()));
+    let plan = Rasterize::new(x_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(df.into_unoptimized_plan())
+        .unwrap();
+
+    // 2.0 * 2.0 = 4 columns
+    let params = params_map([
+        ("$plot_w", ScalarValue::Float64(Some(2.0))),
+        ("$dpr", ScalarValue::Float64(Some(2.0))),
+        ("$x_dom", list_f64_scalar(vec![0.0, 4.0])),
+    ]);
+    let bound = plan.with_param_values(params).unwrap();
+    let batches = ctx
+        .execute_logical_plan(bound)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let lists = batches[0].column(0).as_list::<i32>();
+    let vals = lists.value(0);
+    assert_eq!(
+        vals.as_primitive::<Int64Type>().values().to_vec(),
+        vec![1, 1, 1, 1]
+    );
+}
+
+/// Dynamic log scale options (e.g., `base = 10` with `clamp` forced off) round-trip cleanly
+/// through `named_struct` and `ScaleUdf`.
+#[tokio::test]
+async fn dynamic_log_scale_with_options() {
+    let xs = [5.0, 50.0, 500.0, 5000.0, 10000.0, 0.5].map(Some);
+    let df = frame(vec![("x", floats(&xs))]);
+    let ctx = context();
+    let x_axis = RasterAxis::new(col("x"), Arc::new(LogScale), lit(4_i64))
+        .with_option("base", 10.0.into())
+        .with_option("clamp", true.into()) // must be forced off during binning
+        .with_domain(placeholder("$x_dom", f64_list_type()));
+    let plan = Rasterize::new(x_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(df.into_unoptimized_plan())
+        .unwrap();
+    let bound = plan
+        .with_param_values(params_map([(
+            "$x_dom",
+            list_f64_scalar(vec![1.0, 10000.0]),
+        )]))
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(bound)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let lists = batches[0].column(0).as_list::<i32>();
+    let vals = lists.value(0);
+    assert_eq!(
+        vals.as_primitive::<Int64Type>().values().to_vec(),
+        vec![1, 1, 1, 2]
+    );
+}
+
+/// When no explicit domain is supplied on a `RasterAxis`, the query auto-fits the domain to the
+/// input rows via `avenger-scales`'s `summary_expr` and `fit_expr`.
+#[tokio::test]
+async fn dynamic_axis_autofits_domain_when_omitted() {
+    let xs = [10.0, 15.0, 25.0, 35.0, 50.0].map(Some);
+    let df = frame(vec![("x", floats(&xs))]);
+    let ctx = context();
+    let x_axis = RasterAxis::new(col("x"), Arc::new(LinearScale), lit(4_i64));
+    let plan = Rasterize::new(x_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(df.into_unoptimized_plan())
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let lists = batches[0].column(0).as_list::<i32>();
+    let vals = lists.value(0);
+    // Domain auto-fit to [10, 50] -> bin width 10: [10,20)=2, [20,30)=1, [30,40)=1, [40,50]=1.
+    assert_eq!(
+        vals.as_primitive::<Int64Type>().values().to_vec(),
+        vec![2, 1, 1, 1]
+    );
+}
+
+/// `plan` preserves native Arrow element types (e.g. `Timestamp(Nanosecond)`, `Int64`) without
+/// casting to `Float64`.
+#[tokio::test]
+async fn plan_preserves_native_arrow_types() {
+    let timestamps = Arc::new(TimestampNanosecondArray::from(vec![
+        Some(1_000_i64),
+        Some(2_000),
+        Some(3_000),
+        Some(4_000),
+    ]));
+    let df = frame(vec![
+        ("x", floats(&[0.2, 0.8, 1.5, 1.2].map(Some))),
+        ("ts", timestamps),
+    ]);
+    let ctx = context();
+    let x_axis = RasterAxis::new(col("x"), Arc::new(LinearScale), lit(2_i64))
+        .with_domain(lit(list_f64_scalar(vec![0.0, 2.0])));
+    let plan = Rasterize::new(x_axis)
+        .aggregate(first_value(col("ts"), vec![col("x").sort(true, false)]).alias("first_ts"))
+        .aggregate(count(lit(1)).alias("n"))
+        .plan(df.into_unoptimized_plan())
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let ts_lists = batches[0].column(0).as_list::<i32>();
+    assert_eq!(
+        ts_lists.value_type(),
+        DataType::Timestamp(TimeUnit::Nanosecond, None)
+    );
+    let ts_vals = ts_lists.value(0);
+    assert_eq!(
+        ts_vals
+            .as_primitive::<TimestampNanosecondType>()
+            .values()
+            .to_vec(),
+        vec![1_000, 4_000]
+    );
+    let count_lists = batches[0].column(1).as_list::<i32>();
+    assert_eq!(count_lists.value_type(), DataType::Int64);
+}
+
+/// Zero dimensions emit empty lists `[]`, NULL dimensions emit NULL lists, negative dimensions
+/// fail, and exceeding `max_cells` fails.
+#[tokio::test]
+async fn dynamic_dimension_edge_cases() {
+    let xs = [0.5, 1.5].map(Some);
+    let kinds = Arc::new(StringArray::from(vec!["a", "b"]));
+    let ctx = context();
+
+    let build = |grouped: bool, max_cells: Option<usize>| {
+        let df = frame(vec![("x", floats(&xs)), ("kind", kinds.clone())]);
+        let x_axis = RasterAxis::new(
+            col("x"),
+            Arc::new(LinearScale),
+            placeholder("$w", DataType::Int64),
+        )
+        .with_domain(lit(list_f64_scalar(vec![0.0, 2.0])));
+        let mut query = Rasterize::new(x_axis).aggregate(count(lit(1)).alias("n"));
+        if grouped {
+            query = query.group_by(col("kind"));
+        }
+        if let Some(limit) = max_cells {
+            query = query.with_max_cells(limit);
+        }
+        query.plan(df.into_unoptimized_plan()).unwrap()
+    };
+
+    for grouped in [false, true] {
+        // width = 0 -> empty list []
+        let zero = build(grouped, None)
+            .with_param_values(params_map([("$w", ScalarValue::Int64(Some(0)))]))
+            .unwrap();
+        let batches = ctx
+            .execute_logical_plan(zero)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let col_idx = usize::from(grouped);
+        let lists = batches[0].column(col_idx).as_list::<i32>();
+        for row in 0..lists.len() {
+            assert!(!lists.is_null(row));
+            assert_eq!(lists.value(row).len(), 0);
+        }
+
+        // width = NULL -> NULL list
+        let null = build(grouped, None)
+            .with_param_values(params_map([("$w", ScalarValue::Int64(None))]))
+            .unwrap();
+        let batches = ctx
+            .execute_logical_plan(null)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let lists = batches[0].column(col_idx).as_list::<i32>();
+        for row in 0..lists.len() {
+            assert!(lists.is_null(row));
+        }
+    }
+
+    // Negative width -> execution error
+    let neg = build(false, None)
+        .with_param_values(params_map([("$w", ScalarValue::Int64(Some(-1)))]))
+        .unwrap();
+    let err = ctx
+        .execute_logical_plan(neg)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("non-negative"), "{err}");
+
+    // Exceeding max_cells -> execution error
+    let over = build(false, Some(4))
+        .with_param_values(params_map([("$w", ScalarValue::Int64(Some(5)))]))
+        .unwrap();
+    let err = ctx
+        .execute_logical_plan(over)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds maximum"), "{err}");
+}
+
+/// When all input rows are filtered out across partitions, ungrouped queries still emit a full
+/// `width * height` grid of empty-cell values (`0` for `count`, `NULL` for `avg`), and grouped
+/// queries emit 0 rows.
+#[tokio::test]
+async fn empty_input_emits_full_grid_ungrouped_and_zero_rows_grouped() {
+    let df = frame(vec![
+        ("x", floats(&[0.5, 1.5, 2.5].map(Some))),
+        ("v", floats(&[10.0, 20.0, 30.0].map(Some))),
+        ("kind", Arc::new(StringArray::from(vec!["a", "b", "c"]))),
+    ]);
+    let ctx = context();
+    let filtered = LogicalPlanBuilder::from(df.into_unoptimized_plan())
+        .filter(col("x").gt(lit(100.0)))
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let x_axis = RasterAxis::new(col("x"), Arc::new(LinearScale), lit(3_i64))
+        .with_domain(lit(list_f64_scalar(vec![0.0, 3.0])));
+    let y_axis = RasterAxis::new(col("x"), Arc::new(LinearScale), lit(2_i64))
+        .with_domain(lit(list_f64_scalar(vec![0.0, 3.0])));
+    let ungrouped = Rasterize::new(x_axis.clone())
+        .with_y(y_axis.clone())
+        .aggregate(count(lit(1)).alias("n"))
+        .aggregate(avg(col("v")).alias("mean"))
+        .plan(filtered.clone())
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(ungrouped)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let counts = batches[0].column(0).as_list::<i32>().value(0);
+    assert_eq!(
+        counts.as_primitive::<Int64Type>().values().to_vec(),
+        vec![0; 6]
+    );
+    let means = batches[0].column(1).as_list::<i32>().value(0);
+    assert_eq!(means.len(), 6);
+    assert_eq!(means.null_count(), 6);
+
+    let grouped = Rasterize::new(x_axis)
+        .with_y(y_axis)
+        .aggregate(count(lit(1)).alias("n"))
+        .group_by(col("kind"))
+        .plan(filtered)
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(grouped)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    assert_eq!(total_rows, 0);
+}
+
+/// Dimension expressions that depend on input columns are rejected.
+#[tokio::test]
+async fn column_dependent_dimensions_are_rejected() {
+    let df = frame(vec![
+        ("x", floats(&[0.5, 1.5].map(Some))),
+        ("w", Arc::new(Int64Array::from(vec![4, 4])) as ArrayRef),
+    ]);
+    let ctx = context();
+    let plan = Rasterize::new(
+        RasterAxis::new(col("x"), Arc::new(LinearScale), col("w"))
+            .with_domain(lit(list_f64_scalar(vec![0.0, 4.0]))),
+    )
+    .aggregate(count(lit(1)).alias("n"))
+    .plan(df.into_unoptimized_plan())
+    .unwrap();
+    let err = ctx
+        .execute_logical_plan(plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("must not depend on input columns"),
+        "{err}"
+    );
 }

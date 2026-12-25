@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Float64Array};
 use avenger_app::task::{BoxError, Cancel};
-use avenger_datafusion_rasterize::Rasterize;
+use avenger_datafusion_rasterize::{RasterAxis, Rasterize};
 use avenger_image::RgbaImage;
 use avenger_scales::scales::linear::LinearScale;
 use avenger_scales::scales::log::LogScale;
@@ -57,12 +57,24 @@ pub fn color_scale(max: f64) -> ConfiguredScale {
 /// Count `points` in each cell of a grid over `key`'s view, and shade the counts through
 /// [`color_scale`], with no color where no point lies.
 pub async fn heat(points: DataFrame, key: HeatKey, cancel: Cancel) -> Result<Heat, BoxError> {
-    let query = Rasterize::new(col("x"), &LinearScale::configured(key.x, (0.0, 1.0)), CELLS)
-        .with_y(col("y"), &LinearScale::configured(key.y, (0.0, 1.0)), CELLS)
-        .aggregate(count(lit(1)));
-    let batches = query.plan(points)?.collect().await?;
+    let query = Rasterize::new(RasterAxis::from_scale(
+        col("x"),
+        &LinearScale::configured(key.x, (0.0, 1.0)),
+        lit(CELLS as i64),
+    ))
+    .with_y(RasterAxis::from_scale(
+        col("y"),
+        &LinearScale::configured(key.y, (0.0, 1.0)),
+        lit(CELLS as i64),
+    ))
+    .aggregate(count(lit(1)));
+    let batches = query.plan_dataframe(points)?.collect().await?;
     cancel.yield_now().await?;
-    let counts = query.pack(&batches)?.remove(0).planes.remove(0);
+    let counts = query
+        .pack(&batches, CELLS, CELLS)?
+        .remove(0)
+        .planes
+        .remove(0);
     cancel.yield_now().await?;
     let max = counts.iter().flatten().fold(1.0, f64::max);
     let image = shade(&counts, &color_scale(max), [CELLS as u32; 2])?;
