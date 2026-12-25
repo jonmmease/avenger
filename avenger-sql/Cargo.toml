@@ -27,6 +27,7 @@ avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-color = { path = "../avenger-color" }
 avenger-datafusion-group-rows = { path = "../avenger-datafusion-group-rows" }
 avenger-datafusion-if = { path = "../avenger-datafusion-if" }
+avenger-datafusion-rasterize = { path = "../avenger-datafusion-rasterize" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
@@ -36,6 +37,7 @@ avenger-format-datetime-googlesql = { path = "../avenger-format-datetime-googles
 ] }
 avenger-format-locales-d3 = { path = "../avenger-format-locales-d3" }
 avenger-format-number-googlesql = { path = "../avenger-format-number-googlesql" }
+avenger-scales = { path = "../avenger-scales", features = ["datafusion"] }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
 avenger-sql-syntax = { path = "../avenger-sql-syntax" }
@@ -73,8 +75,6 @@ arrow = { workspace = true }
 datafusion = { workspace = true, features = ["sql"] }
 avenger-chart-eval = { path = "../avenger-chart-eval", features = ["geo"] }
 avenger-render-fixtures = { path = "../avenger-render-fixtures" }
-# The grids of the boxes of the pre-aggregation tests.
-avenger-scales = { path = "../avenger-scales" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-style = { path = "../avenger-style" }
 avenger-svg = { path = "../avenger-svg" }

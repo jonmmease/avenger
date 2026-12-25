@@ -60,6 +60,9 @@ pub fn tables(analysis: &Analysis, state: &LoadState, name: &str) -> Information
         rows.module(&module.members, Some(path), names, root);
     }
     for module in avenger_sql::library::standard::MODULES {
+        if module.internal {
+            continue;
+        }
         let analysis = module.analysis();
         let root = avenger_sql_syntax::parse_module(module.text).syntax();
         rows.module(&analysis.members, None, &module.names(), root);

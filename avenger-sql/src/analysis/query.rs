@@ -1373,6 +1373,7 @@ impl Pass<'_> {
                         groups: Some(&[]),
                         having_inputs: None,
                         marked: false,
+                        raster_cell: false,
                     };
                     self.place(on.syntax().text_range(), PlaceKind::Filter, &scope, None);
                     on.expr()
@@ -2661,6 +2662,11 @@ impl Pass<'_> {
         }
         if let Some(names) = ast::CallExpr::cast(node.clone()).and_then(|call| call.path()?.names())
         {
+            if matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize"))
+                && self.temp_function(&names).is_none()
+            {
+                return false;
+            }
             if matches!(names.as_slice(), [name] if crate::library::is_by(name))
                 && self.temp_function(&names).is_none()
             {
@@ -2914,6 +2920,7 @@ impl Pass<'_> {
             having_inputs: (!grouping).then_some(&inputs),
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
+        let saved_aggregate_input = std::mem::replace(&mut self.aggregate_input, rows.plan.clone());
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -2973,6 +2980,7 @@ impl Pass<'_> {
                 record,
             });
         }
+        self.aggregate_input = saved_aggregate_input;
         // Each subquery over `GROUP ROWS` reads a column of the node of the subqueries, which
         // joins the aggregate by the keys.
         let frame = self.end_group_rows();

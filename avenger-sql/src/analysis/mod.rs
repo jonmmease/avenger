@@ -3094,6 +3094,9 @@ pub(crate) struct Pass<'a> {
     /// The frames of the items of the pipe `AGGREGATE`s that the pass plans, innermost last,
     /// whose subqueries read `GROUP ROWS`.
     group_rows: Vec<group_rows::Frame>,
+    /// The input plan of the enclosing pipe `AGGREGATE` while planning its items, for `rasterize`
+    /// to auto-fit omitted axis domains against the pre-aggregate rows.
+    aggregate_input: Option<LogicalPlan>,
     /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
     caller_group_keys: Vec<String>,
     /// A hash of the text of the script, which the names of its pipe `CASE`s hold: the plan of a
@@ -3257,6 +3260,7 @@ impl<'a> Pass<'a> {
             recursions: Vec::new(),
             subqueries: 0,
             group_rows: Vec::new(),
+            aggregate_input: None,
             caller_group_keys: Vec::new(),
             if_references: Vec::new(),
             ended_vars: Vec::new(),
