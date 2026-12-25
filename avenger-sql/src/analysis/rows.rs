@@ -140,6 +140,9 @@ pub(crate) struct Rows {
     pub vars: Vec<RangeVar>,
     /// The keys of the order, expressions of columns of the plan.
     pub order: Vec<SortExpr>,
+    /// Hygienic hidden plan columns carried through row-preserving operators (e.g. captured
+    /// row inputs of `AGGREGATE<T>` parameters) without entering SQL scope or `*`.
+    pub hidden: Vec<Column>,
 }
 
 /// What a projection computes or carries.
@@ -197,6 +200,7 @@ impl Rows {
             columns,
             vars,
             order: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 
@@ -207,6 +211,7 @@ impl Rows {
             columns,
             vars,
             order: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 
@@ -383,11 +388,13 @@ pub(crate) fn project(
     }
     let windows = find_window_exprs(&exprs);
     let keep_order = order && windows.is_empty();
+    let kept_hidden = if vars { rows.hidden } else { Vec::new() };
     let vars = if vars { rows.vars } else { Vec::new() };
     let keys = if keep_order { rows.order } else { Vec::new() };
     let hidden = (vars.iter().flat_map(|var| var.columns.iter()))
         .map(|col| col.column.clone())
         .chain(vars.iter().filter_map(|var| var.value.clone()))
+        .chain(kept_hidden.iter().cloned())
         .chain(
             keys.iter()
                 .flat_map(|key| key.expr.column_refs().into_iter().cloned()),
@@ -407,6 +414,7 @@ pub(crate) fn project(
         columns,
         vars,
         order: keys,
+        hidden: kept_hidden,
     })
 }
 
@@ -515,6 +523,7 @@ pub(crate) fn order_by(
         columns: rows.columns,
         vars: rows.vars,
         order,
+        hidden: rows.hidden,
     })
 }
 

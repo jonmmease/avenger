@@ -250,6 +250,8 @@ pub(crate) enum ParamTy {
     Value(Ty),
     /// `ANY TYPE`, which takes the type of its argument.
     Any,
+    /// `AGGREGATE<T>` or `AGGREGATE<ANY TYPE>` on an aggregate function.
+    Aggregate(Box<ParamTy>),
     /// `ANY TABLE`, whose columns are bound through selectors.
     Table,
     Selector(Selector),
@@ -267,6 +269,8 @@ pub(crate) struct Param {
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
     /// `DEFAULT` gives.
     pub default: Option<Expr>,
+    /// The `DEFAULT` of an `AGGREGATE<T>` parameter (`NULL` or closed aggregate expression).
+    pub aggregate_default: Option<super::aggregate_params::AggregateDefault>,
     default_origin: super::pipe_if::Origin,
     default_syntax: Option<ast::Expr>,
     /// The values that an argument can take, in the parameter's type, which the `values` of its
@@ -2239,16 +2243,49 @@ impl Pass<'_> {
                     };
                     ParamTy::Value(resolved)
                 }
+                Some(ast::ParamType::AggregateType(agg_ty)) => {
+                    let inner = match agg_ty.ty() {
+                        Some(ty) => {
+                            let resolved = generics.pattern(self, &ty)?;
+                            if generic::has_chart(&resolved) || resolved.contains_open_struct() {
+                                self.error(
+                                    ty.range(),
+                                    "an AGGREGATE<T> parameter cannot hold a chart or open struct",
+                                );
+                                return None;
+                            }
+                            ParamTy::Value(resolved)
+                        }
+                        None => ParamTy::Any,
+                    };
+                    ParamTy::Aggregate(Box::new(inner))
+                }
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
                 Some(ast::ParamType::AnyTable(_)) => ParamTy::Table,
                 Some(ast::ParamType::StreamType(_)) => return None,
                 None => return None,
             };
+            let mut aggregate_default = None;
             let default = match parameter.expr() {
                 _ if matches!(ty, ParamTy::Selector(_) | ParamTy::OutputName(_)) => None,
-                Some(default) => match self.param_default(&default, &ty) {
-                    Some(default) => Some(default),
-                    None => return None,
+                Some(default) => match &ty {
+                    ParamTy::Aggregate(inner) => {
+                        let want = match inner.as_ref() {
+                            ParamTy::Value(t) => Some(t),
+                            _ => None,
+                        };
+                        match self.check_aggregate_default(&param_name, &default, want) {
+                            Some(def) => {
+                                aggregate_default = Some(def);
+                                None
+                            }
+                            None => return None,
+                        }
+                    }
+                    _ => match self.param_default(&default, &ty) {
+                        Some(default) => Some(default),
+                        None => return None,
+                    },
                 },
                 None => None,
             };
@@ -2310,6 +2347,7 @@ impl Pass<'_> {
                     .map(|expr| self.origin(&expr))
                     .unwrap_or(super::pipe_if::Origin::Runtime(None)),
                 default,
+                aggregate_default,
                 values,
             });
         }
@@ -2323,6 +2361,10 @@ impl Pass<'_> {
             self,
             params.iter().filter_map(|p| match &p.ty {
                 ParamTy::Value(t) => Some(t),
+                ParamTy::Aggregate(inner) => match inner.as_ref() {
+                    ParamTy::Value(t) => Some(t),
+                    _ => None,
+                },
                 ParamTy::Selector(s) => s.ty.as_ref(),
                 _ => None,
             }),
@@ -2779,6 +2821,14 @@ impl Pass<'_> {
                         (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.arrow())
                     }
                     ParamTy::Any => None,
+                    ParamTy::Aggregate(inner) => match inner.as_ref() {
+                        ParamTy::Value(ty)
+                            if !generic::symbolic(ty) && !ty.contains_open_struct() =>
+                        {
+                            Some(ty.arrow())
+                        }
+                        _ => None,
+                    },
                     ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
                 };
                 Some(super::model::Column {
@@ -2828,6 +2878,12 @@ impl Pass<'_> {
                 ParamTy::Value(ty) if !ty.contains_open_struct() => {
                     Some((param.name.clone(), ty.field("")))
                 }
+                ParamTy::Aggregate(inner) => match inner.as_ref() {
+                    ParamTy::Value(ty) if !generic::symbolic(ty) && !ty.contains_open_struct() => {
+                        Some((param.name.clone(), ty.field("")))
+                    }
+                    _ => None,
+                },
                 ParamTy::Value(_)
                 | ParamTy::Any
                 | ParamTy::Table
@@ -2914,21 +2970,50 @@ impl Pass<'_> {
                 Kind::Scalar | Kind::Aggregate => {
                     // A `NOT AGGREGATE` parameter is a placeholder, one value for the call, which
                     // a place that takes one, as the percentile of `PERCENTILE_CONT`, takes.
+                    let mut placeholder_aggs = Vec::new();
                     let args = (function.params.iter().zip(typed))
-                        .map(|(param, (name, ty))| match param.not_aggregate {
-                            true => {
-                                let id = format!("${name}");
-                                let field = Arc::new(ty.with_name(id.clone()));
-                                Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
+                        .map(|(param, (name, ty))| {
+                            if let ParamTy::Aggregate(inner) = &param.ty {
+                                let inner_ty = match inner.as_ref() {
+                                    ParamTy::Value(t) => Some(t),
+                                    _ => None,
+                                };
+                                placeholder_aggs.push(
+                                    super::aggregate_params::BoundAggregateParam {
+                                        name: name.clone(),
+                                        expr: Some(
+                                            super::aggregate_params::placeholder_aggregate_expr(
+                                                inner_ty,
+                                            ),
+                                        ),
+                                        hidden_cols: Vec::new(),
+                                        definition: function.definition.unwrap_or(range),
+                                    },
+                                );
+                                return crate::library::form::cast_to_field(
+                                    Expr::Literal(ScalarValue::Null, None),
+                                    &ty,
+                                );
                             }
-                            false => crate::library::form::cast_to_field(
-                                Expr::Literal(ScalarValue::Null, None),
-                                &ty,
-                            ),
+                            match param.not_aggregate {
+                                true => {
+                                    let id = format!("${name}");
+                                    let field = Arc::new(ty.with_name(id.clone()));
+                                    Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
+                                }
+                                false => crate::library::form::cast_to_field(
+                                    Expr::Literal(ScalarValue::Null, None),
+                                    &ty,
+                                ),
+                            }
                         })
                         .collect();
                     let saved = std::mem::replace(&mut self.defining, true);
-                    let planned = self.body(function, args, Vec::new(), Vec::new(), scope);
+                    let saved_aggs =
+                        std::mem::replace(&mut self.aggregate_params, placeholder_aggs);
+                    let planned =
+                        self.body(function, args, Vec::new(), Vec::new(), Vec::new(), scope);
+                    self.aggregate_params = saved_aggs;
                     self.defining = saved;
                     let Some(planned) = planned else {
                         return false;
@@ -2974,7 +3059,8 @@ impl Pass<'_> {
                     };
                     let saved = self.caller_window.replace(caller);
                     let defining = std::mem::replace(&mut self.defining, true);
-                    let planned = self.body(function, args, Vec::new(), Vec::new(), scope);
+                    let planned =
+                        self.body(function, args, Vec::new(), Vec::new(), Vec::new(), scope);
                     self.defining = defining;
                     self.caller_window = saved;
                     let Some(planned) = planned else {
@@ -3420,6 +3506,7 @@ impl Pass<'_> {
         &mut self,
         function: &TempFunction,
         args: Vec<Expr>,
+        hidden: Vec<(String, Expr)>,
         records: Vec<(String, usize)>,
         bounds: Vec<(String, Ty)>,
         scope: Scope,
@@ -3438,12 +3525,15 @@ impl Pass<'_> {
         let rows = match function.kind {
             Kind::Aggregate => {
                 let params = (function.params.iter().zip(&bindings))
-                    .filter(|(param, _)| !param.not_aggregate)
+                    .filter(|(param, _)| {
+                        !param.not_aggregate && !matches!(param.ty, ParamTy::Aggregate(_))
+                    })
                     .map(|(_, binding)| binding.clone())
                     .collect();
                 self.begin_body_rows(
                     self.reads_group_rows(function),
                     params,
+                    hidden,
                     scope,
                     Some(FUNCTION_BODY),
                 )
@@ -3615,7 +3705,10 @@ impl Pass<'_> {
             }
             ParamTy::Any => Some(value),
             // The validation pass reports the default of a table.
-            ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => None,
+            ParamTy::Table
+            | ParamTy::Selector(_)
+            | ParamTy::OutputName(_)
+            | ParamTy::Aggregate(_) => None,
         }
     }
 
@@ -3638,7 +3731,10 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
+            ParamTy::Table
+            | ParamTy::Selector(_)
+            | ParamTy::OutputName(_)
+            | ParamTy::Aggregate(_) => {
                 self.error(
                     at,
                     "Option values belongs to a parameter of a value, not of a table",
@@ -3886,6 +3982,13 @@ impl Pass<'_> {
             );
             return None;
         }
+        if function
+            .params
+            .iter()
+            .any(|p| matches!(p.ty, ParamTy::Aggregate(_)))
+        {
+            return self.call_with_aggregate_params(function, call, scope, range, over);
+        }
         let arg_scope = match function.kind {
             Kind::Aggregate => scope.arguments(),
             // The arguments of a window function are values of each row of the call, as the
@@ -4109,7 +4212,10 @@ impl Pass<'_> {
                     }
                     value
                 }
-                ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => {
+                ParamTy::Table
+                | ParamTy::Selector(_)
+                | ParamTy::OutputName(_)
+                | ParamTy::Aggregate(_) => {
                     self.error(at, format!("{} takes no table", function.name));
                     return None;
                 }
@@ -4268,7 +4374,14 @@ impl Pass<'_> {
         self.resolving.extend(member);
         let body = self.inlined(&prefix, range, |pass| {
             let saved = std::mem::replace(&mut pass.static_args, origins);
-            let result = pass.body(&function, values, records, param_bounds, body_scope);
+            let result = pass.body(
+                &function,
+                values,
+                Vec::new(),
+                records,
+                param_bounds,
+                body_scope,
+            );
             pass.static_args = saved;
             result
         });
@@ -4313,6 +4426,437 @@ impl Pass<'_> {
             let allowed = param.values.as_deref().unwrap_or_default();
             body = values_guard(arg, allowed, &param.name, body);
         }
+        let result = self
+            .type_of(&body, scope)
+            .map(|ty| types::googlesql_name(&ty))
+            .unwrap_or_default();
+        self.model.calls.push(CallForm {
+            range,
+            form: super::CallSignature::Bound {
+                name: function.name.clone(),
+                definition: function.definition,
+                module: function.module.clone(),
+                arguments: types,
+                result,
+                columns: Vec::new(),
+            },
+            index: None,
+        });
+        Some(body)
+    }
+
+    /// Plans a call of a `CREATE AGGREGATE FUNCTION` that declares one or more `AGGREGATE<T>`
+    /// parameters. Raw arguments are bound first so `AGGREGATE<T>` arguments can be planned in an
+    /// aggregate scope while ordinary parameters remain in row-argument scope.
+    fn call_with_aggregate_params(
+        &mut self,
+        function: TempFunction,
+        call: &ast::CallExpr,
+        scope: Scope,
+        range: TextRange,
+        over: Option<ast::OverClause>,
+    ) -> Option<Expr> {
+        let reads_rows = self.reads_group_rows(&function);
+        if let Some(over) = over.as_ref() {
+            if reads_rows {
+                self.report(
+                    over.syntax().text_range(),
+                    format!(
+                        "Function {} reads GROUP ROWS, so a call takes no OVER",
+                        function.name
+                    ),
+                )
+                .help("GROUP ROWS is the rows of the group of a call in the items of a pipe AGGREGATE, and a window is not a group");
+                return None;
+            }
+        }
+        let arg_scope = scope.arguments();
+        let agg_scope = Scope {
+            windows: false,
+            groups: None,
+            having_inputs: None,
+            marked: false,
+            raster_cell: true,
+            ..scope.aggregates()
+        };
+        if let Some(list) = call.arg_list() {
+            if let Some(receiver) = call.receiver() {
+                self.place(receiver.range(), PlaceKind::Argument, &arg_scope, None);
+            }
+            self.place(
+                list.syntax().text_range(),
+                PlaceKind::Argument,
+                &arg_scope,
+                None,
+            );
+        }
+        let mut raw_args: Vec<(Option<String>, ast::Expr, TextRange)> = Vec::new();
+        for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
+            let at = argument.syntax().text_range();
+            let (name, expr) = match &argument {
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(arg);
+                    return None;
+                }
+                ast::Argument::Arg(arg) if arg.replacement_path().is_some() => {
+                    self.error(
+                        at,
+                        "Argument aliases require the built-in REPLACE_FIELDS or ARRAY_ZIP function",
+                    );
+                    return None;
+                }
+                ast::Argument::Arg(arg) => (None, arg.expr()),
+                ast::Argument::NamedArg(arg) => (arg.name_ref().and_then(|n| n.text()), arg.expr()),
+                _ => {
+                    self.error(at, format!("{} takes no TABLE argument", function.name));
+                    return None;
+                }
+            };
+            raw_args.push((name, expr?, at));
+        }
+        let bound = self.bind(&function, raw_args, range)?;
+        let mut function = function;
+        let mut evidence = Evidence::default();
+        let mut made = Vec::new();
+        let mut records = Vec::new();
+        let mut param_bounds = Vec::new();
+        let mut hidden_columns: Vec<(String, Expr)> = Vec::new();
+        let mut bound_aggs: Vec<(
+            usize,
+            super::aggregate_params::BoundAggregateParam,
+            Option<Ty>,
+        )> = Vec::new();
+        let mut planned_regular: Vec<(usize, Expr, Option<ast::Expr>, TextRange, bool)> =
+            Vec::new();
+        let mut placeholder_values =
+            vec![Expr::Literal(ScalarValue::Null, None); function.params.len()];
+
+        let def_range = function.definition.unwrap_or(range);
+        for (index, (arg, param)) in bound.into_iter().zip(&function.params).enumerate() {
+            if let ParamTy::Aggregate(inner) = &param.ty {
+                let (want_ty, is_generic) = match inner.as_ref() {
+                    ParamTy::Value(t) => (Some(t), generic::symbolic(t)),
+                    _ => (None, false),
+                };
+                let (bound_agg, extracted, found_ty, ev_at) = if let Some((expr_ast, at)) = arg {
+                    let allow_null = matches!(
+                        param.aggregate_default,
+                        Some(super::aggregate_params::AggregateDefault::Null)
+                    );
+                    if reads_rows {
+                        let (b, ext, f) = self.bind_aggregate_arg(
+                            &param.name,
+                            index,
+                            def_range,
+                            &expr_ast,
+                            agg_scope,
+                            want_ty,
+                            is_generic,
+                            allow_null,
+                        )?;
+                        (b, ext, f, at)
+                    } else if allow_null
+                        && matches!(&expr_ast, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
+                    {
+                        (
+                            super::aggregate_params::BoundAggregateParam {
+                                name: param.name.clone(),
+                                expr: None,
+                                hidden_cols: Vec::new(),
+                                definition: def_range,
+                            },
+                            Vec::new(),
+                            None,
+                            at,
+                        )
+                    } else {
+                        let planned = self.expr(&expr_ast, agg_scope)?;
+                        if datafusion::logical_expr::utils::find_aggregate_exprs([&planned])
+                            .is_empty()
+                        {
+                            self.error(
+                                at,
+                                format!(
+                                    "`{}` expects an aggregate expression such as `COUNT(*)` or `AVG(x)`",
+                                    param.name
+                                ),
+                            );
+                            return None;
+                        }
+                        let found = self.observed_ty(&planned, agg_scope)?;
+                        let planned = match (want_ty, is_generic) {
+                            (Some(want), false) => {
+                                if coercion(&found, false, want).is_none() {
+                                    self.error(
+                                        at,
+                                        format!(
+                                            "`{}` expects AGGREGATE<{want}>, and the call gives {found}",
+                                            param.name
+                                        ),
+                                    );
+                                    return None;
+                                }
+                                if found != *want {
+                                    self.coerce_to(planned, want, agg_scope)?
+                                } else {
+                                    planned
+                                }
+                            }
+                            _ => planned,
+                        };
+                        (
+                            super::aggregate_params::BoundAggregateParam {
+                                name: param.name.clone(),
+                                expr: Some(planned),
+                                hidden_cols: Vec::new(),
+                                definition: def_range,
+                            },
+                            Vec::new(),
+                            Some(found),
+                            at,
+                        )
+                    }
+                } else {
+                    match &param.aggregate_default {
+                        Some(super::aggregate_params::AggregateDefault::Null) => (
+                            super::aggregate_params::BoundAggregateParam {
+                                name: param.name.clone(),
+                                expr: None,
+                                hidden_cols: Vec::new(),
+                                definition: def_range,
+                            },
+                            Vec::new(),
+                            None,
+                            range,
+                        ),
+                        Some(super::aggregate_params::AggregateDefault::Expr(def_ast)) => {
+                            let (b, f) = self.bind_aggregate_default_expr(
+                                &param.name,
+                                def_range,
+                                def_ast,
+                                want_ty,
+                                is_generic,
+                            )?;
+                            (b, Vec::new(), f, range)
+                        }
+                        None => return None,
+                    }
+                };
+                if let (Some(want), true, Some(found)) = (want_ty, is_generic, &found_ty) {
+                    evidence.observe(self, want, found, None, false, ev_at)?;
+                }
+                hidden_columns.extend(extracted);
+                bound_aggs.push((index, bound_agg, found_ty));
+                continue;
+            }
+            let (value, at, given, syntax) = if let Some((expr_ast, at)) = arg {
+                let planned = self.expr(&expr_ast, arg_scope)?;
+                let first = self.records.len();
+                let (value, record) =
+                    self.argument_record(&function.name, &expr_ast, planned, arg_scope)?;
+                made.extend((record >= first).then_some(record));
+                records.push((param.name.clone(), record));
+                (value, at, true, Some(expr_ast))
+            } else {
+                let default = param.default.clone().expect("a default");
+                if super::records::null_value(&default) {
+                    let record = self.null_record(&function.name, range);
+                    records.push((param.name.clone(), record));
+                }
+                (default, range, false, param.default_syntax.clone())
+            };
+            if let ParamTy::Value(t) = &param.ty {
+                if generic::symbolic(t) && given {
+                    let input = self.call_input(&value, syntax.as_ref(), arg_scope)?;
+                    evidence.add(self, t, input, at)?;
+                }
+            }
+            planned_regular.push((index, value, syntax, at, given));
+        }
+
+        if !function.generics.is_empty() {
+            let types = function.generics.resolve(self, &evidence, range)?;
+            for (p_index, bound_agg, found_ty) in &mut bound_aggs {
+                let ParamTy::Aggregate(inner) = &function.params[*p_index].ty else {
+                    continue;
+                };
+                let ParamTy::Value(pattern) = inner.as_ref() else {
+                    continue;
+                };
+                if !generic::symbolic(pattern) {
+                    continue;
+                }
+                let target = generic::concrete(self, pattern, &types, range)?;
+                if let Some(expr) = bound_agg.expr.take() {
+                    let coerced = if found_ty.as_ref() != Some(&target) {
+                        self.coerce_to(expr, &target, agg_scope)?
+                    } else {
+                        expr
+                    };
+                    bound_agg.expr = Some(coerced);
+                }
+            }
+            for param in &mut function.params {
+                match &mut param.ty {
+                    ParamTy::Value(t) => {
+                        *t = generic::concrete(self, t, &types, range)?;
+                    }
+                    ParamTy::Aggregate(inner) => {
+                        if let ParamTy::Value(t) = inner.as_mut() {
+                            *t = generic::concrete(self, t, &types, range)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(t) = &mut function.returns {
+                *t = generic::concrete(self, t, &types, range)?;
+            }
+            function.types = types;
+        }
+
+        let mut arg_types = Vec::with_capacity(function.params.len());
+        for (index, value, syntax, at, given) in planned_regular {
+            let param = &function.params[index];
+            let input = self.call_input(&value, syntax.as_ref(), arg_scope)?;
+            let found = input.ty.clone();
+            let coerced = match &param.ty {
+                ParamTy::Value(want) => {
+                    if input.cost(want).is_none() {
+                        self.error(
+                            at,
+                            format!(
+                                "No matching signature for function {}: unable to coerce type {found} to expected type {}",
+                                function.name,
+                                param.alias.clone().unwrap_or_else(|| want.to_string())
+                            ),
+                        );
+                        return None;
+                    }
+                    if want.contains_open_struct() {
+                        param_bounds.push((param.name.clone(), want.clone()));
+                        if found == Ty::Null {
+                            cast(value, want.open_null_arrow())
+                        } else {
+                            value
+                        }
+                    } else {
+                        let mut value = value;
+                        if let Some(s) = syntax {
+                            self.contextual_literal(s, &found, want, &mut value, at)?;
+                        }
+                        self.coerce_to(value, want, arg_scope)?
+                    }
+                }
+                ParamTy::Any => {
+                    if let Some(bound) = syntax.and_then(|s| self.expr_open_bound(&s, arg_scope)) {
+                        param_bounds.push((param.name.clone(), bound));
+                    }
+                    value
+                }
+                _ => value,
+            };
+            if param.not_aggregate && given && !one_value(&coerced) {
+                self.error(
+                    at,
+                    format!(
+                        "The argument {} of {} takes one value for the call: a literal, an array of literals, a variable, or a query parameter",
+                        param.name, function.name
+                    ),
+                );
+                return None;
+            }
+            placeholder_values[index] = coerced;
+            arg_types.push((
+                index,
+                super::CallArgument {
+                    slot: index,
+                    range: given.then_some(at),
+                    ty: match &param.ty {
+                        ParamTy::Value(t) => t.to_string(),
+                        _ => found.to_string(),
+                    },
+                },
+            ));
+        }
+        for (index, bound_agg, found_ty) in &bound_aggs {
+            let param = &function.params[*index];
+            let ty_str = match &param.ty {
+                ParamTy::Aggregate(inner) => match inner.as_ref() {
+                    ParamTy::Value(t) => format!("AGGREGATE<{t}>"),
+                    _ => found_ty.as_ref().map_or_else(
+                        || "AGGREGATE<ANY TYPE>".to_string(),
+                        |t| format!("AGGREGATE<{t}>"),
+                    ),
+                },
+                _ => unreachable!(),
+            };
+            arg_types.push((
+                *index,
+                super::CallArgument {
+                    slot: *index,
+                    range: None,
+                    ty: ty_str,
+                },
+            ));
+            let _ = bound_agg;
+        }
+        arg_types.sort_by_key(|(i, _)| *i);
+        let types: Vec<super::CallArgument> = arg_types.into_iter().map(|(_, t)| t).collect();
+
+        let has_visible_rows = function
+            .params
+            .iter()
+            .any(|p| !p.not_aggregate && !matches!(p.ty, ParamTy::Aggregate(_)));
+        if reads_rows && !has_visible_rows && hidden_columns.is_empty() {
+            hidden_columns.push((
+                "__agg_dummy".to_string(),
+                Expr::Literal(ScalarValue::Int64(Some(1)), None),
+            ));
+        }
+
+        let bound_aggs: Vec<super::aggregate_params::BoundAggregateParam> =
+            bound_aggs.into_iter().map(|(_, b, _)| b).collect();
+        let body_scope = Scope {
+            aggregates: true,
+            windows: false,
+            marked: false,
+            ..scope
+        };
+        if self.call_depth > 32 {
+            self.error(
+                range,
+                format!("The calls of {} recur too deeply", function.name),
+            );
+            return None;
+        }
+        let frames = std::mem::take(&mut self.match_recognize);
+        self.call_depth += 1;
+        let prefix = format!("In {}: ", function.name);
+        let member = self.member_index(&function);
+        self.resolving.extend(member);
+        let body = self.inlined(&prefix, range, |pass| {
+            let saved_aggs = std::mem::replace(&mut pass.aggregate_params, bound_aggs);
+            let saved_origins = std::mem::take(&mut pass.static_args);
+            let result = pass.body(
+                &function,
+                placeholder_values,
+                hidden_columns,
+                records,
+                param_bounds,
+                body_scope,
+            );
+            pass.static_args = saved_origins;
+            pass.aggregate_params = saved_aggs;
+            result
+        });
+        if member.is_some() {
+            self.resolving.pop();
+        }
+        self.call_depth -= 1;
+        self.match_recognize = frames;
+        let body = body?;
+        self.check_records(&made);
         let result = self
             .type_of(&body, scope)
             .map(|ty| types::googlesql_name(&ty))
@@ -4871,6 +5415,10 @@ impl Pass<'_> {
                                 .map_or_else(|| name.into(), |t| format!("{name}<{t}>"))
                         }
                         ParamTy::OutputName(_) => "COLUMN NAME".to_owned(),
+                        ParamTy::Aggregate(inner) => match inner.as_ref() {
+                            ParamTy::Value(t) => format!("AGGREGATE<{t}>"),
+                            _ => "AGGREGATE<ANY TYPE>".to_owned(),
+                        },
                     },
                 })
                 .collect();
@@ -5386,9 +5934,8 @@ impl Pass<'_> {
     ) -> Option<(String, Option<String>)> {
         let names = import.names.clone();
         if standard::is_internal(&names)
-            && !parent.is_some_and(|p| {
-                standard::is_key(&p.path) || p.path == super::module::STANDARD_KEY
-            })
+            && !parent
+                .is_some_and(|p| standard::is_key(&p.path) || p.path == super::module::STANDARD_KEY)
         {
             self.report(
                 import.range,

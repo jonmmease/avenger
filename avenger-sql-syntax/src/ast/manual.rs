@@ -383,19 +383,29 @@ impl ParamType {
     pub fn is_stream(&self) -> bool {
         matches!(self, ParamType::StreamType(_))
     }
+
+    /// Whether the type is `AGGREGATE<...>`.
+    pub fn is_aggregate(&self) -> bool {
+        matches!(self, ParamType::AggregateType(_))
+    }
 }
 
 impl Parameter {
+    /// Whether this parameter of a component or tool is an `AGGREGATE<...>` parameter.
+    pub fn is_aggregate_param(&self) -> bool {
+        self.param_type().is_some_and(|ty| ty.is_aggregate())
+    }
+
     /// Whether this parameter of a component or tool reads values from the caller's rows: an `IN`
-    /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`
-    /// or `STREAM`.
+    /// parameter (with or without explicit `IN`), without `NOT AGGREGATE`, and not a `SELECTION`,
+    /// `STREAM`, or `AGGREGATE<...>`.
     pub fn reads_rows(&self) -> bool {
         let is_in = self.mode().is_none_or(|token| token.kind() == IN_KW);
         is_in
             && self.not_kw().is_none()
             && !self
                 .param_type()
-                .is_some_and(|ty| ty.is_selection() || ty.is_stream())
+                .is_some_and(|ty| ty.is_selection() || ty.is_stream() || ty.is_aggregate())
     }
 }
 
