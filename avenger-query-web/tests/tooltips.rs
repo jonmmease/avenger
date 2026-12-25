@@ -27,11 +27,9 @@ fn details_table() -> Arc<MemTable> {
         .build()
         .unwrap();
     let chart_col = charts_to_arrow([Some(&atlas), Some(&cedar)]).unwrap();
-    let chart_field =
-        Field::new("chart", chart_col.data_type().clone(), true).with_metadata(HashMap::from([(
-            "ARROW:extension:name".to_string(),
-            EXTENSION_NAME.to_string(),
-        )]));
+    let chart_field = Field::new("chart", chart_col.data_type().clone(), true).with_metadata(
+        HashMap::from([("ARROW:extension:name".into(), EXTENSION_NAME.into())]),
+    );
     let schema = Arc::new(Schema::new(vec![
         Field::new("product", DataType::Utf8, false),
         chart_field,
@@ -47,6 +45,24 @@ fn details_table() -> Arc<MemTable> {
     Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap())
 }
 
+async fn run_tip(session: &GraphSession, product: &str) -> String {
+    let params: Vec<(String, ArrayRef)> = vec![(
+        "__tooltip_0_0".into(),
+        Arc::new(StringArray::from(vec![product])),
+    )];
+    let bytes = avenger_chart_web::tooltip::params_bytes(&params)
+        .unwrap()
+        .unwrap();
+    let chart_bytes = session
+        .tooltip(0, 0, Some(&bytes))
+        .unwrap()
+        .run()
+        .await
+        .unwrap()
+        .expect("tooltip chart");
+    format!("{:#?}", Chart::from_bytes(chart_bytes).unwrap())
+}
+
 #[tokio::test]
 async fn graph_session_runs_deferred_tooltip_and_recovers_from_unknown_slot() {
     let ctx = avenger_sql::bake::baked_session().unwrap();
@@ -57,18 +73,14 @@ async fn graph_session_runs_deferred_tooltip_and_recovers_from_unknown_slot() {
         budget: 0,
         max_result: 0,
     });
-
-    // Static host chart plan (reads no selections or variables).
     let chart_plan = LogicalPlanBuilder::scan("details", provider_as_source(table.clone()), None)
         .unwrap()
         .project(vec![col("product")])
         .unwrap()
         .build()
         .unwrap();
-
-    // Deferred tooltip filters `details` by `$__tooltip_0_0` and projects `chart`.
     let placeholder = Expr::Placeholder(Placeholder::new_with_field(
-        "$__tooltip_0_0".to_string(),
+        "$__tooltip_0_0".into(),
         Some(Arc::new(Field::new("$__tooltip_0_0", DataType::Utf8, true))),
     ));
     let tip_plan = LogicalPlanBuilder::scan("details", provider_as_source(table), None)
@@ -79,7 +91,6 @@ async fn graph_session_runs_deferred_tooltip_and_recovers_from_unknown_slot() {
         .unwrap()
         .build()
         .unwrap();
-
     let graph = ChartGraph::new(
         &store,
         &state,
@@ -93,69 +104,23 @@ async fn graph_session_runs_deferred_tooltip_and_recovers_from_unknown_slot() {
         chart: 0,
         slot: 0,
         plan: tip_plan,
-        params: vec!["__tooltip_0_0".to_string()],
+        params: vec!["__tooltip_0_0".into()],
     }])
     .unwrap();
-
-    let baked = graph.bake(&state).await.unwrap();
-    let encoded = baked.encode().await.unwrap();
+    let encoded = graph.bake(&state).await.unwrap().encode().await.unwrap();
     let session = GraphSession::new(&encoded.bytes).unwrap();
     assert!(session.has_tooltips());
 
-    let encode_param = |product: &str| {
-        let params: Vec<(String, ArrayRef)> = vec![(
-            "__tooltip_0_0".to_string(),
-            Arc::new(StringArray::from(vec![product])),
-        )];
-        avenger_chart_web::tooltip::params_bytes(&params)
-            .unwrap()
-            .unwrap()
-    };
-
-    let atlas_params = encode_param("Atlas");
-    let atlas_bytes = session
-        .tooltip(0, 0, Some(&atlas_params))
-        .unwrap()
-        .run()
-        .await
-        .unwrap()
-        .expect("expected Atlas tooltip chart bytes");
-    let atlas_chart = Chart::from_bytes(atlas_bytes).unwrap();
-    let atlas_debug = format!("{atlas_chart:#?}");
-    assert!(atlas_debug.contains("Atlas details"), "{atlas_debug}");
-    assert!(!atlas_debug.contains("Cedar details"), "{atlas_debug}");
-
-    let cedar_params = encode_param("Cedar");
-    let cedar_bytes = session
-        .tooltip(0, 0, Some(&cedar_params))
-        .unwrap()
-        .run()
-        .await
-        .unwrap()
-        .expect("expected Cedar tooltip chart bytes");
-    let cedar_chart = Chart::from_bytes(cedar_bytes).unwrap();
-    let cedar_debug = format!("{cedar_chart:#?}");
-    assert!(cedar_debug.contains("Cedar details"), "{cedar_debug}");
-
-    // Unknown tooltip slot fails recoverably without breaking subsequent calls.
-    let err = session
-        .tooltip(0, 99, None)
-        .unwrap()
-        .run()
-        .await
-        .unwrap_err();
+    let atlas = run_tip(&session, "Atlas").await;
     assert!(
-        matches!(err, RunError::Graph(_)),
-        "unexpected error: {err:?}"
+        atlas.contains("Atlas details") && !atlas.contains("Cedar details"),
+        "{atlas}"
     );
+    assert!(run_tip(&session, "Cedar").await.contains("Cedar details"));
 
-    let retry_bytes = session
-        .tooltip(0, 0, Some(&atlas_params))
-        .unwrap()
-        .run()
-        .await
-        .unwrap()
-        .expect("expected subsequent tooltip call to succeed");
-    let retry_chart = Chart::from_bytes(retry_bytes).unwrap();
-    assert!(format!("{retry_chart:#?}").contains("Atlas details"));
+    assert!(matches!(
+        session.tooltip(0, 99, None).unwrap().run().await,
+        Err(RunError::Graph(_))
+    ));
+    assert!(run_tip(&session, "Atlas").await.contains("Atlas details"));
 }

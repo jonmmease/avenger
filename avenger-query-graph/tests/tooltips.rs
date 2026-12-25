@@ -46,50 +46,36 @@ fn wide_table() -> Arc<MemTable> {
 
 fn build_graph() -> (SessionContext, ChartGraph) {
     let ctx = SessionContext::new();
-    ctx.register_table("history", wide_table()).unwrap();
-    let state = ctx.state();
+    let table = wide_table();
+    ctx.register_table("history", table.clone()).unwrap();
+    let source = datafusion::datasource::provider_as_source(table);
+    let scan = || LogicalPlanBuilder::scan("history", source.clone(), None).unwrap();
+
+    // Main chart reads only `product` (static); tooltip filters by param and projects `value` (2/6 cols).
+    let chart_plan = scan()
+        .aggregate(vec![col("product")], Vec::<Expr>::new())
+        .unwrap()
+        .build()
+        .unwrap();
+    let placeholder = Expr::Placeholder(Placeholder::new_with_field(
+        "$__tooltip_0_0".into(),
+        Some(Arc::new(Field::new("$__tooltip_0_0", DataType::Utf8, true))),
+    ));
+    let tip_plan = scan()
+        .filter(Expr::Column(Column::from_name("product")).eq(placeholder))
+        .unwrap()
+        .project(vec![col("value")])
+        .unwrap()
+        .build()
+        .unwrap();
+
     let store = ResultStore::new(StoreConfig {
         budget: 0,
         max_result: 0,
     });
-
-    // Main chart reads only `product` count (no selection, no variable => static chart plan).
-    let chart_plan = LogicalPlanBuilder::from(
-        datafusion::logical_expr::LogicalPlanBuilder::scan(
-            "history",
-            datafusion::datasource::provider_as_source(wide_table()),
-            None,
-        )
-        .unwrap()
-        .build()
-        .unwrap(),
-    )
-    .aggregate(vec![col("product")], Vec::<Expr>::new())
-    .unwrap()
-    .build()
-    .unwrap();
-
-    // Deferred tooltip filters `history` by `$__tooltip_0_0` and projects `value` (2 of 6 cols).
-    let placeholder = Expr::Placeholder(Placeholder::new_with_field(
-        "$__tooltip_0_0".to_string(),
-        Some(Arc::new(Field::new("$__tooltip_0_0", DataType::Utf8, true))),
-    ));
-    let tip_plan = LogicalPlanBuilder::scan(
-        "history",
-        datafusion::datasource::provider_as_source(wide_table()),
-        None,
-    )
-    .unwrap()
-    .filter(Expr::Column(Column::from_name("product")).eq(placeholder))
-    .unwrap()
-    .project(vec![col("value")])
-    .unwrap()
-    .build()
-    .unwrap();
-
     let graph = ChartGraph::new(
         &store,
-        &state,
+        &ctx.state(),
         vec![chart_plan],
         ParamValues::Map(Default::default()),
         vec![],
@@ -100,93 +86,74 @@ fn build_graph() -> (SessionContext, ChartGraph) {
         chart: 0,
         slot: 0,
         plan: tip_plan,
-        params: vec!["__tooltip_0_0".to_string()],
+        params: vec!["__tooltip_0_0".into()],
     }])
     .unwrap();
-
     (ctx, graph)
 }
 
 fn hit_params(product: &str) -> ParamValues {
     ParamValues::from(vec![(
         "__tooltip_0_0".to_string(),
-        ScalarValue::Utf8(Some(product.to_string())),
+        ScalarValue::Utf8(Some(product.into())),
     )])
 }
 
 fn values_of(batches: &[RecordBatch]) -> Vec<f64> {
-    let mut out = Vec::new();
-    for b in batches {
-        let arr = b.column(0).as_any().downcast_ref::<Float64Array>().unwrap();
-        for i in 0..arr.len() {
-            out.push(arr.value(i));
-        }
-    }
-    out.sort_by(|a, b| a.total_cmp(b));
+    let mut out: Vec<f64> = batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
     out
 }
 
 #[tokio::test]
-async fn live_and_baked_tooltip_runs_and_prunes_unused_columns() {
+async fn live_baked_concurrent_tooltip_runs_and_prunes_unused_columns() {
     let (ctx, graph) = build_graph();
     assert!(graph.has_tooltips());
-
     let empty = BTreeMap::new();
-    let atlas = graph
-        .run_tooltip(0, 0, hit_params("Atlas"), &empty)
-        .await
-        .unwrap();
-    let cedar = graph
-        .run_tooltip(0, 0, hit_params("Cedar"), &empty)
-        .await
-        .unwrap();
-    assert_eq!(values_of(&atlas), vec![5.0, 8.0]);
-    assert_eq!(values_of(&cedar), vec![3.0, 9.0]);
 
-    // Bake, encode, and decode.
-    let baked = graph.bake(&ctx.state()).await.unwrap();
-    let encoded = baked.encode().await.unwrap();
+    drop(graph.run_tooltip(0, 0, hit_params("Atlas"), &empty));
+    let (atlas, cedar) = tokio::join!(
+        graph.run_tooltip(0, 0, hit_params("Atlas"), &empty),
+        graph.run_tooltip(0, 0, hit_params("Cedar"), &empty),
+    );
+    assert_eq!(values_of(&atlas.unwrap()), vec![5.0, 8.0]);
+    assert_eq!(values_of(&cedar.unwrap()), vec![3.0, 9.0]);
+
+    let encoded = graph
+        .bake(&ctx.state())
+        .await
+        .unwrap()
+        .encode()
+        .await
+        .unwrap();
     assert_eq!(encoded.tooltips, 1);
-
     let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
-    assert_eq!(file.tooltips.len(), 1);
-    assert_eq!(file.tables.len(), 1);
+    assert_eq!((file.tooltips.len(), file.tables.len()), (1, 1));
     let kept_cols = &file.tables[0].result.as_ref().unwrap().columns;
     assert_eq!(
         kept_cols.len(),
         2,
-        "expected bake_live to prune 4 of 6 unused columns, kept indices: {kept_cols:?}"
+        "expected 4/6 unused columns pruned, kept: {kept_cols:?}"
     );
 
     let decoded = ChartGraph::decode(&encoded.bytes, &ctx.state()).unwrap();
     assert!(decoded.has_tooltips());
-    let d_atlas = decoded
-        .run_tooltip(0, 0, hit_params("Atlas"), &empty)
-        .await
-        .unwrap();
-    let d_cedar = decoded
-        .run_tooltip(0, 0, hit_params("Cedar"), &empty)
-        .await
-        .unwrap();
-    assert_eq!(values_of(&d_atlas), vec![5.0, 8.0]);
-    assert_eq!(values_of(&d_cedar), vec![3.0, 9.0]);
-}
-
-#[tokio::test]
-async fn concurrent_run_tooltip_reads_and_cancellation_do_not_block() {
-    let (_ctx, graph) = build_graph();
-    let empty = BTreeMap::new();
-
-    // Start and immediately drop a tooltip future to confirm cancellation is safe.
-    let fut = graph.run_tooltip(0, 0, hit_params("Atlas"), &empty);
-    drop(fut);
-
-    let g1 = graph.clone();
-    let g2 = graph.clone();
-    let (r1, r2) = tokio::join!(
-        g1.run_tooltip(0, 0, hit_params("Atlas"), &empty),
-        g2.run_tooltip(0, 0, hit_params("Cedar"), &empty),
-    );
-    assert_eq!(values_of(&r1.unwrap()), vec![5.0, 8.0]);
-    assert_eq!(values_of(&r2.unwrap()), vec![3.0, 9.0]);
+    for (product, expected) in [("Atlas", vec![5.0, 8.0]), ("Cedar", vec![3.0, 9.0])] {
+        let got = decoded
+            .run_tooltip(0, 0, hit_params(product), &empty)
+            .await
+            .unwrap();
+        assert_eq!(values_of(&got), expected);
+    }
 }

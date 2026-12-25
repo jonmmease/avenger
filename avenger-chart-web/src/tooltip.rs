@@ -40,28 +40,25 @@ mod tests {
     #[test]
     fn params_bytes_handles_empty_and_round_trips_typed_nulls() {
         assert_eq!(params_bytes(&[]).unwrap(), None);
-
         let params: Vec<(String, ArrayRef)> = vec![
             (
-                "__tooltip_0_0".to_string(),
+                "__tooltip_0_0".into(),
                 Arc::new(StringArray::from(vec![Some("Atlas")])),
             ),
             (
-                "__tooltip_0_1".to_string(),
+                "__tooltip_0_1".into(),
                 Arc::new(Int64Array::from(vec![Some(42)])),
             ),
             (
-                "__tooltip_0_2".to_string(),
+                "__tooltip_0_2".into(),
                 Arc::new(Float64Array::from(vec![None::<f64>])),
             ),
         ];
-
         let bytes = params_bytes(&params).unwrap().expect("expected IPC bytes");
         let mut reader = StreamReader::try_new(bytes.as_slice(), None).unwrap();
         let batch = reader.next().unwrap().unwrap();
         assert!(reader.next().is_none());
-        assert_eq!(batch.num_rows(), 1);
-        assert_eq!(batch.num_columns(), 3);
+        assert_eq!((batch.num_rows(), batch.num_columns()), (1, 3));
         assert_eq!(batch.schema().field(0).name(), "__tooltip_0_0");
         assert_eq!(batch.column(0).as_string::<i32>().value(0), "Atlas");
         assert_eq!(

@@ -803,14 +803,19 @@ test("a fault during startup is reported once even without later input", async t
   assert.deepEqual(p.errors, ["stream"]);
 });
 
-test("tooltip round-trip does not call setChart or mutate base chart state", async t => {
+async function openTooltip(t, tooltipOutput = 9) {
   const p = await page(t, { framed: false });
   p.options.hasTooltips = true;
-  p.options.tooltipOutput = 42;
+  p.options.tooltipOutput = tooltipOutput;
   const a = p.mount();
   await p.finish("init");
   await p.finish("open");
   p.calls.length = 0;
+  return { p, a, tip: (generation, ...bytes) => a.view.callbacks.onTooltipRequest({ generation, slot: 0, params: Uint8Array.of(...bytes) }) };
+}
+
+test("tooltip round-trip does not call setChart or mutate base chart state", async t => {
+  const { p, a } = await openTooltip(t, 42);
   const params = Uint8Array.of(10, 20);
   a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params });
   params[0] = 99;
@@ -820,41 +825,24 @@ test("tooltip round-trip does not call setChart or mutate base chart state", asy
   assert.deepEqual(Array.from(sent.params), [10, 20]);
   assert.deepEqual(p.calls, [["tooltip", 0, 0, [10, 20]]]);
   assert.deepEqual(a.view.charts, [1]);
-  assert.deepEqual(a.view.tooltipReplies, [
-    { generation: 1, slot: 0, chart: [42], error: undefined },
-  ]);
+  assert.deepEqual(a.view.tooltipReplies, [{ generation: 1, slot: 0, chart: [42], error: undefined }]);
 });
 
 test("tooltip requests coalesce latest-wins per view, discard stale replies, and cancel on null", async t => {
-  const p = await page(t, { framed: false });
-  p.options.hasTooltips = true;
-  const a = p.mount();
-  await p.finish("init");
-  await p.finish("open");
-  p.calls.length = 0;
-  // First request goes in flight immediately.
-  a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params: Uint8Array.of(1) });
+  const { p, a, tip } = await openTooltip(t, 11);
+  tip(1, 1);
   await turn();
-  // While gen 1 is in flight, gen 2 then gen 3 replace it (only gen 3 should run).
-  a.view.callbacks.onTooltipRequest({ generation: 2, slot: 0, params: Uint8Array.of(2) });
-  a.view.callbacks.onTooltipRequest({ generation: 3, slot: 0, params: Uint8Array.of(3) });
-  p.options.tooltipOutput = 11;
+  tip(2, 2);
+  tip(3, 3);
   await p.finish("tooltip");
-  // Gen 1 reply must be discarded because gen 3 is latest.
   assert.deepEqual(a.view.tooltipReplies, []);
   p.options.tooltipOutput = 33;
   await p.finish("tooltip");
-  assert.deepEqual(a.view.tooltipReplies, [
-    { generation: 3, slot: 0, chart: [33], error: undefined },
-  ]);
-  assert.deepEqual(p.calls, [
-    ["tooltip", 0, 0, [1]],
-    ["tooltip", 0, 0, [3]],
-  ]);
-  // Sending null cancels pending tooltip requests.
-  a.view.callbacks.onTooltipRequest({ generation: 4, slot: 0, params: Uint8Array.of(4) });
+  assert.deepEqual(a.view.tooltipReplies, [{ generation: 3, slot: 0, chart: [33], error: undefined }]);
+  assert.deepEqual(p.calls, [["tooltip", 0, 0, [1]], ["tooltip", 0, 0, [3]]]);
+  tip(4, 4);
   await turn();
-  a.view.callbacks.onTooltipRequest({ generation: 5, slot: 0, params: Uint8Array.of(5) });
+  tip(5, 5);
   a.view.callbacks.onTooltipRequest(null);
   await p.finish("tooltip");
   assert.equal(p.posts.length, 0);
@@ -862,68 +850,42 @@ test("tooltip requests coalesce latest-wins per view, discard stale replies, and
 });
 
 test("queued step dispatches before queued tooltip", async t => {
-  const p = await page(t, { framed: false });
-  p.options.hasTooltips = true;
-  const a = p.mount();
-  await p.finish("init");
-  await p.finish("open");
-  p.calls.length = 0;
-  // Hold the worker busy with tooltip gen 1.
-  a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params: Uint8Array.of(1) });
+  const { p, a, tip } = await openTooltip(t, 22);
+  tip(1, 1);
   await turn();
-  // Queue tooltip gen 2 first, then a change (step).
-  a.view.callbacks.onTooltipRequest({ generation: 2, slot: 0, params: Uint8Array.of(2) });
+  tip(2, 2);
   change(a, 7);
   await p.finish("tooltip");
-  // Step must dispatch before tooltip gen 2.
   assert.equal(p.posts[0].kind, "step");
   await p.finish("step");
   assert.equal(p.posts[0].kind, "tooltip");
-  p.options.tooltipOutput = 22;
   await p.finish("tooltip");
-  assert.deepEqual(a.view.tooltipReplies, [
-    { generation: 2, slot: 0, chart: [22], error: undefined },
-  ]);
+  assert.deepEqual(a.view.tooltipReplies, [{ generation: 2, slot: 0, chart: [22], error: undefined }]);
 });
 
 test("recoverable tooltip error keeps the graph session alive", async t => {
-  const p = await page(t, { framed: false });
-  p.options.hasTooltips = true;
-  const a = p.mount();
-  await p.finish("init");
-  await p.finish("open");
-  p.calls.length = 0;
+  const { p, a, tip } = await openTooltip(t);
   p.options.fail = "tooltip";
-  a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params: Uint8Array.of(1) });
+  tip(1, 1);
   await p.finish("tooltip");
-  assert.deepEqual(a.view.tooltipReplies, [
-    { generation: 1, slot: 0, chart: null, error: "tooltip query failed" },
-  ]);
+  assert.deepEqual(a.view.tooltipReplies, [{ generation: 1, slot: 0, chart: null, error: "tooltip query failed" }]);
   assert.ok(!p.calls.some(([name]) => name === "free"));
   assert.deepEqual(p.errors, []);
-  // Subsequent step and tooltip still succeed.
   p.options.fail = "";
   p.options.output = 5;
   change(a, 3);
   await p.finish("step");
   assert.deepEqual(a.view.charts, [1, 5]);
   p.options.tooltipOutput = 55;
-  a.view.callbacks.onTooltipRequest({ generation: 2, slot: 0, params: Uint8Array.of(2) });
+  tip(2, 2);
   await p.finish("tooltip");
-  assert.deepEqual(a.view.tooltipReplies[1], {
-    generation: 2, slot: 0, chart: [55], error: undefined,
-  });
+  assert.deepEqual(a.view.tooltipReplies[1], { generation: 2, slot: 0, chart: [55], error: undefined });
 });
 
 test("AvengerWasmError in tooltip closes the session and reports wasm", async t => {
-  const p = await page(t, { framed: false });
-  p.options.hasTooltips = true;
-  const a = p.mount();
-  await p.finish("init");
-  await p.finish("open");
-  p.calls.length = 0;
+  const { p, tip } = await openTooltip(t);
   p.options.fail = "tooltip-wasm";
-  a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params: Uint8Array.of(1) });
+  tip(1, 1);
   await p.finish("tooltip");
   assert.ok(p.calls.some(([name]) => name === "free"));
   assert.deepEqual(p.errors, ["wasm"]);
@@ -937,12 +899,9 @@ test("static host chart draws before open finishes and sends queued tooltip righ
   await p.finish("init");
   a.setChart(Uint8Array.of(9));
   await turn();
-  // View is already created from the inline host chart while open is still pending.
   assert.deepEqual(a.view.charts, [9]);
   a.view.callbacks.onTooltipRequest({ generation: 1, slot: 0, params: Uint8Array.of(8) });
   await p.finish("open");
   await p.finish("tooltip");
-  assert.deepEqual(a.view.tooltipReplies, [
-    { generation: 1, slot: 0, chart: [77], error: undefined },
-  ]);
+  assert.deepEqual(a.view.tooltipReplies, [{ generation: 1, slot: 0, chart: [77], error: undefined }]);
 });

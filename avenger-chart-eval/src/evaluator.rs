@@ -706,13 +706,10 @@ impl ChartEvaluator {
         };
         let mut evaluated = self.evaluate(&natural_host)?;
         if max_size[0] > 0.0 && evaluated.scene.width > max_size[0] {
-            let constrained_host = HostInputs {
+            evaluated = self.evaluate(&HostInputs {
                 width: Some(max_size[0]),
-                height: None,
-                preferences: host.preferences.clone(),
-                theme: host.theme.clone(),
-            };
-            evaluated = self.evaluate(&constrained_host)?;
+                ..natural_host
+            })?;
         }
         let width = evaluated.scene.width.min(max_size[0].max(1.0));
         let height = evaluated.scene.height.min(max_size[1].max(1.0));
@@ -737,19 +734,17 @@ impl ChartEvaluator {
         }
         let root_style = &self.styles.as_ref().expect("the styles are computed")[self.nodes.chart];
         let fill = style_color(root_style, Property::Background);
-        let has_border = root_style
-            .keyword(Property::BorderStyle)
-            .is_some_and(|line| line != "none");
-        let (stroke, stroke_width) = if has_border {
-            let width = style_number(root_style, Property::BorderWidth);
-            let color = root_style.color(Property::BorderColor).unwrap_or([0.0; 4]);
-            if width > 0.0 && color[3] > 0.0 {
-                (color, width)
-            } else {
-                ([0.0; 4], 0.0)
+        let (stroke, stroke_width) = match root_style.keyword(Property::BorderStyle) {
+            Some(line) if line != "none" => {
+                let w = style_number(root_style, Property::BorderWidth);
+                let c = root_style.color(Property::BorderColor).unwrap_or([0.0; 4]);
+                if w > 0.0 && c[3] > 0.0 {
+                    (c, w)
+                } else {
+                    ([0.0; 4], 0.0)
+                }
             }
-        } else {
-            ([0.0; 4], 0.0)
+            _ => ([0.0; 4], 0.0),
         };
         let corner_radius = style_number(root_style, Property::BorderRadius);
         Ok(EvaluatedTooltip {

@@ -10,7 +10,7 @@ use avenger_app::app::{AppBuild, AvengerApp, BuiltScene, Changes, Scene, Scenes}
 use avenger_app::error::AvengerAppError;
 use avenger_app_tools::tooltips::{
     InstanceTarget, TooltipAnchor, TooltipCard, TooltipField, TooltipHit, TooltipPresenter,
-    TooltipSurface, Tooltips,
+    TooltipStyle, TooltipSurface, Tooltips,
 };
 use avenger_common::time::Instant;
 use avenger_eventstream::manager::{EventStreamHandler, SceneTrees};
@@ -424,20 +424,13 @@ impl TooltipPresenter<()> for CountingPresenter {
         Ok(Some(TooltipCard {
             size: self.card_size,
             interior: Vec::new(),
-            surface: TooltipSurface {
-                fill: [0.1, 0.2, 0.3, 1.0],
-                stroke: [0.4, 0.5, 0.6, 1.0],
-                stroke_width: 1.0,
-                corner_radius: 4.0,
-                callout: 7.0,
-                callout_width: 12.0,
-                pointer_offset: [10.0, 10.0],
-            },
+            surface: TooltipSurface::from(&TooltipStyle::default()),
         }))
     }
 }
 
-/// Same-hit pointer motion under a data anchor skips presenting and emits no scene update.
+/// Blank moves and same-hit data-anchored motion skip re-presenting and keep the tooltip scene
+/// unchanged; custom presenter interiors draw inside the shared outline.
 #[test]
 fn same_hit_data_anchor_skips_presenter_and_scene_updates() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -445,19 +438,19 @@ fn same_hit_data_anchor_skips_presenter_and_scene_updates() {
         calls: calls.clone(),
         card_size: [40.0, 20.0],
     };
-    let tooltips = tips([InstanceTarget::exact().with_marks(["regions"])]).presenter(presenter);
-    let mut app = app(tooltips);
-    let first = hover(&mut app, [85.0, 65.0]);
-    assert_eq!(first.scenes, [1]);
+    let mut app = app(tips([InstanceTarget::exact().with_marks(["regions"])]).presenter(presenter));
+    assert!(hover(&mut app, [5.0, 5.0]).scenes.is_empty());
+    assert!(hover(&mut app, [8.0, 8.0]).scenes.is_empty());
+    assert_eq!(hover(&mut app, [85.0, 65.0]).scenes, [1]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(!named(&app, "tooltip_box").is_empty());
 
-    let second = hover(&mut app, [95.0, 70.0]);
-    assert!(second.scenes.is_empty(), "{:?}", second.scenes);
+    assert!(hover(&mut app, [95.0, 70.0]).scenes.is_empty());
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
 /// Same-hit pointer motion under a pointer anchor translates the retained card group in place
-/// without re-invoking the presenter, and emits no scene update when clamped at the edge.
+/// without re-invoking the presenter, and keeps the card inside the right edge when clamped.
 #[test]
 fn same_hit_pointer_anchor_moves_in_place_without_re_presenting() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -469,62 +462,21 @@ fn same_hit_pointer_anchor_moves_in_place_without_re_presenting() {
         .with_marks(["regions"])
         .with_anchor(TooltipAnchor::Pointer);
     let mut app = app(tips([target]).presenter(presenter));
+    let origin = |app: &AvengerApp<()>| match named(app, "tooltip").first().copied() {
+        Some(SceneMark::Group(g)) => g.origin,
+        other => panic!("expected tooltip group, got {other:?}"),
+    };
 
-    let first = hover(&mut app, [85.0, 65.0]);
-    assert_eq!(first.scenes, [1]);
+    assert_eq!(hover(&mut app, [85.0, 65.0]).scenes, [1]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let origin_1 = named(&app, "tooltip")
-        .into_iter()
-        .find_map(|m| match m {
-            SceneMark::Group(g) => Some(g.origin),
-            _ => None,
-        })
-        .unwrap();
+    let origin_1 = origin(&app);
 
-    let second = hover(&mut app, [95.0, 70.0]);
-    assert_eq!(second.scenes, [1]);
+    assert_eq!(hover(&mut app, [95.0, 70.0]).scenes, [1]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let origin_2 = named(&app, "tooltip")
-        .into_iter()
-        .find_map(|m| match m {
-            SceneMark::Group(g) => Some(g.origin),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(origin_2, [origin_1[0] + 10.0, origin_1[1] + 5.0]);
+    assert_eq!(origin(&app), [origin_1[0] + 10.0, origin_1[1] + 5.0]);
 
-    // Inside the right edge where the box stays clamped, consecutive clamped moves stay quiet.
     let _ = hover(&mut app, [125.0, 95.0]);
     let clamped = hover(&mut app, [127.0, 95.0]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert!(clamped.scenes.is_empty() || clamped.scenes == [1]);
-}
-
-/// Custom presenter interiors draw inside the shared rounded outline and callout shell.
-#[test]
-fn custom_presenter_renders_inside_shared_outline() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let presenter = CountingPresenter {
-        calls,
-        card_size: [48.0, 24.0],
-    };
-    let mut app = app(tips([InstanceTarget::exact().with_marks(["regions"])]).presenter(presenter));
-    hover(&mut app, [85.0, 65.0]);
-    assert!(!named(&app, "tooltip_box").is_empty());
-}
-
-/// Moving over empty space (no visible tooltip) or across the same data-anchored hit keeps the
-/// tooltip scene unchanged without reporting scene changes.
-#[test]
-fn blank_moves_and_same_data_hit_keep_tooltip_scene_unchanged() {
-    let mut app = app(tips([InstanceTarget::exact()]));
-    let miss_1 = hover(&mut app, [5.0, 5.0]);
-    let miss_2 = hover(&mut app, [8.0, 8.0]);
-    assert!(miss_1.scenes.is_empty(), "{miss_1:?}");
-    assert!(miss_2.scenes.is_empty(), "{miss_2:?}");
-
-    let enter = hover(&mut app, [31.0, 50.0]);
-    assert_eq!(enter.scenes, [1]);
-    let same_hit = hover(&mut app, [32.0, 51.0]);
-    assert!(same_hit.scenes.is_empty(), "{same_hit:?}");
 }

@@ -1191,90 +1191,70 @@ fn a_tooltip_takes_a_radius_and_a_metric_only_with_nearest() {
 
 #[test]
 fn a_tooltip_with_content_validates_captures_and_excludes_default_options() {
+    let content = |captures| Some(proto::TooltipContent { slot: 0, captures });
+    let capture = |column: &str, param: &str, internal| proto::TooltipCapture {
+        column: column.to_string(),
+        param: param.to_string(),
+        internal,
+    };
     read(with_tooltip(proto::Tooltip {
-        content: Some(proto::TooltipContent {
-            slot: 0,
-            captures: vec![proto::TooltipCapture {
-                column: "a".to_string(),
-                param: "$__tooltip_0_0".to_string(),
-                internal: true,
-            }],
-        }),
+        content: content(vec![capture("a", "$__tooltip_0_0", true)]),
         ..Default::default()
     }))
     .unwrap();
-    invalid(
-        with_tooltip(proto::Tooltip {
-            title: Some(proto::TooltipTitle {
-                column: "a".to_string(),
-                ..Default::default()
-            }),
-            content: Some(proto::TooltipContent {
-                slot: 0,
-                captures: vec![],
-            }),
-            ..Default::default()
-        }),
-        "root.plot.tools[0].tooltip.title",
-        "cannot also set `title`",
-    );
-    invalid(
-        with_tooltip(proto::Tooltip {
-            fields: vec![proto::TooltipField {
-                column: "a".to_string(),
-                ..Default::default()
-            }],
-            content: Some(proto::TooltipContent {
-                slot: 0,
-                captures: vec![],
-            }),
-            ..Default::default()
-        }),
-        "root.plot.tools[0].tooltip.fields",
-        "cannot also set `fields`",
-    );
-    invalid(
-        with_tooltip(proto::Tooltip {
-            hide_swatch: true,
-            content: Some(proto::TooltipContent {
-                slot: 0,
-                captures: vec![],
-            }),
-            ..Default::default()
-        }),
-        "root.plot.tools[0].tooltip.hide_swatch",
-        "cannot also set `hide_swatch`",
-    );
-    invalid(
-        with_tooltip(proto::Tooltip {
-            content: Some(proto::TooltipContent {
-                slot: 0,
-                captures: vec![proto::TooltipCapture {
-                    column: "missing".to_string(),
-                    param: "$__tooltip_0_0".to_string(),
-                    internal: false,
-                }],
-            }),
-            ..Default::default()
-        }),
-        "root.plot.tools[0].tooltip.content.captures[0].column",
-        "no table of the plot and no partition has a column `missing`",
-    );
-    invalid(
-        with_tooltip(proto::Tooltip {
-            content: Some(proto::TooltipContent {
-                slot: 0,
-                captures: vec![proto::TooltipCapture {
+    for (tip, path, msg) in [
+        (
+            proto::Tooltip {
+                title: Some(proto::TooltipTitle {
                     column: "a".to_string(),
-                    param: String::new(),
-                    internal: false,
+                    ..Default::default()
+                }),
+                content: content(vec![]),
+                ..Default::default()
+            },
+            "root.plot.tools[0].tooltip.title",
+            "cannot also set `title`",
+        ),
+        (
+            proto::Tooltip {
+                fields: vec![proto::TooltipField {
+                    column: "a".to_string(),
+                    ..Default::default()
                 }],
-            }),
-            ..Default::default()
-        }),
-        "root.plot.tools[0].tooltip.content.captures[0].param",
-        "required and not empty",
-    );
+                content: content(vec![]),
+                ..Default::default()
+            },
+            "root.plot.tools[0].tooltip.fields",
+            "cannot also set `fields`",
+        ),
+        (
+            proto::Tooltip {
+                hide_swatch: true,
+                content: content(vec![]),
+                ..Default::default()
+            },
+            "root.plot.tools[0].tooltip.hide_swatch",
+            "cannot also set `hide_swatch`",
+        ),
+        (
+            proto::Tooltip {
+                content: content(vec![capture("missing", "$__tooltip_0_0", false)]),
+                ..Default::default()
+            },
+            "root.plot.tools[0].tooltip.content.captures[0].column",
+            "no table of the plot and no partition has a column `missing`",
+        ),
+        (
+            proto::Tooltip {
+                content: content(vec![capture("a", "", false)]),
+                ..Default::default()
+            },
+            "root.plot.tools[0].tooltip.content.captures[0].param",
+            "required and not empty",
+        ),
+    ] {
+        invalid(with_tooltip(tip), path, msg);
+    }
 }
 
 #[test]

@@ -63,60 +63,50 @@ impl TooltipPresenter<ChartAppState> for ChartTooltipPresenter {
         state: &ChartAppState,
         hit: &TooltipHit<'_>,
     ) -> Result<Option<TooltipCard>, AvengerTooltipError> {
-        if let Some(tag) = hit.target.tag() {
-            let Some(spec) = state.custom_tooltips.get(tag) else {
-                return Ok(None);
-            };
-            let (emit, ready_chart) = {
-                let mut async_state = state
-                    .tooltip_async
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if async_state.active_key.as_ref() == Some(&hit.key) {
-                    if let Some(reply) = &async_state.ready {
-                        if reply.generation == async_state.generation {
-                            (None, Some(reply.result.clone()))
-                        } else {
-                            (None, None)
-                        }
-                    } else {
-                        (None, None)
-                    }
-                } else {
-                    async_state.generation += 1;
-                    let generation = async_state.generation;
-                    async_state.active_key = Some(hit.key.clone());
-                    async_state.ready = None;
-                    async_state.requested = true;
-                    let params = extract_captures(state, &spec.content, hit);
-                    (
-                        Some(TooltipRequest {
-                            generation,
-                            slot: spec.content.slot,
-                            params,
-                        }),
-                        None,
-                    )
-                }
-            };
-            if let Some(req) = emit {
-                if let Some(cb) = &state.on_tooltip_request {
-                    cb(Some(req));
-                }
-                return Ok(None);
-            }
-            return match ready_chart {
-                Some(Ok(Some(chart))) => evaluate_chart(state, chart, hit).map(Some),
-                Some(Ok(None)) => Ok(None),
-                Some(Err(err)) => Err(AvengerTooltipError::Presenter(err)),
-                None => Ok(None),
-            };
-        }
-        let content = hit.content()?;
-        let Some(chart) = default_chart(&content) else {
+        let Some(tag) = hit.target.tag() else {
+            return default_chart(&hit.content()?)
+                .map(|chart| evaluate_chart(state, chart, hit))
+                .transpose();
+        };
+        let Some(spec) = state.custom_tooltips.get(tag) else {
             return Ok(None);
         };
-        evaluate_chart(state, chart, hit).map(Some)
+        let (emit, ready_chart) = {
+            let mut async_state = state
+                .tooltip_async
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if async_state.active_key.as_ref() == Some(&hit.key) {
+                let result = async_state
+                    .ready
+                    .as_ref()
+                    .filter(|reply| reply.generation == async_state.generation)
+                    .map(|reply| reply.result.clone());
+                (None, result)
+            } else {
+                async_state.generation += 1;
+                async_state.active_key = Some(hit.key.clone());
+                async_state.ready = None;
+                async_state.requested = true;
+                let req = TooltipRequest {
+                    generation: async_state.generation,
+                    slot: spec.content.slot,
+                    params: extract_captures(state, &spec.content, hit),
+                };
+                (Some(req), None)
+            }
+        };
+        if let Some(req) = emit {
+            if let Some(cb) = &state.on_tooltip_request {
+                cb(Some(req));
+            }
+            return Ok(None);
+        }
+        match ready_chart {
+            Some(Ok(Some(chart))) => evaluate_chart(state, chart, hit).map(Some),
+            Some(Err(err)) => Err(AvengerTooltipError::Presenter(err)),
+            Some(Ok(None)) | None => Ok(None),
+        }
     }
 }
 
@@ -220,10 +210,7 @@ fn default_chart(content: &TooltipContent) -> Option<Chart> {
     }
     let mut children: Vec<NodeBuilder> = Vec::new();
     if let Some(title) = &content.title {
-        let mut header: Vec<NodeBuilder> = Vec::new();
-        if let Some(color) = content.swatch {
-            header.push(swatch_node(color));
-        }
+        let mut header: Vec<NodeBuilder> = content.swatch.into_iter().map(swatch_node).collect();
         header.push(text_node(title, "tooltip-title"));
         children.push(
             Layout::builder()
@@ -233,16 +220,15 @@ fn default_chart(content: &TooltipContent) -> Option<Chart> {
         );
     }
     if !content.rows.is_empty() {
-        let mut cells: Vec<NodeBuilder> = Vec::with_capacity(content.rows.len() * 2);
-        for (label, value) in &content.rows {
-            cells.push(
+        let cells = content.rows.iter().flat_map(|(label, value)| {
+            [
                 TextBox::new(label.as_str())
                     .syntax(TextSyntax::PlainLines)
                     .classes(["tooltip-label"])
                     .into(),
-            );
-            cells.push(text_node(value, "tooltip-value"));
-        }
+                text_node(value, "tooltip-value"),
+            ]
+        });
         children.push(
             Layout::builder()
                 .classes(["tooltip-rows"])

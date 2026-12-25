@@ -148,42 +148,31 @@ pub(crate) async fn run_tooltip_reply(
     clauses: &std::collections::BTreeMap<String, Vec<avenger_selection::Clause>>,
 ) -> avenger_chart_app::TooltipReply {
     use datafusion::common::{ParamValues, ScalarValue};
-    let mut params = Vec::with_capacity(req.params.len());
-    for (name, arr) in &req.params {
-        match ScalarValue::try_from_array(arr, 0) {
-            Ok(scalar) => params.push((name.clone(), scalar)),
-            Err(e) => {
-                return avenger_chart_app::TooltipReply {
-                    generation: req.generation,
-                    slot: req.slot,
-                    result: Err(e.to_string()),
-                };
-            }
-        }
+    let result = async {
+        let params: Vec<_> = req
+            .params
+            .iter()
+            .map(|(name, arr)| {
+                ScalarValue::try_from_array(arr, 0)
+                    .map(|s| (name.clone(), s))
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        let batches = graph
+            .run_tooltip(chart_idx, req.slot, ParamValues::from(params), clauses)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(batch) = batches
+            .first()
+            .filter(|b| b.num_rows() > 0 && b.num_columns() > 0)
+        else {
+            return Ok(None);
+        };
+        avenger_chart::charts_from_arrow(batch.column(0), avenger_chart::Decode::Auto)
+            .map(|mut charts| charts.pop().flatten())
+            .map_err(|e| e.to_string())
     }
-    let result = match graph
-        .run_tooltip(chart_idx, req.slot, ParamValues::from(params), clauses)
-        .await
-    {
-        Ok(batches) => {
-            if let Some(batch) = batches.first() {
-                if batch.num_rows() == 0 || batch.num_columns() == 0 {
-                    Ok(None)
-                } else {
-                    match avenger_chart::charts_from_arrow(
-                        batch.column(0),
-                        avenger_chart::Decode::Auto,
-                    ) {
-                        Ok(mut charts) => Ok(charts.pop().flatten()),
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-            } else {
-                Ok(None)
-            }
-        }
-        Err(e) => Err(e.to_string()),
-    };
+    .await;
     avenger_chart_app::TooltipReply {
         generation: req.generation,
         slot: req.slot,

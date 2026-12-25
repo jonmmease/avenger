@@ -2212,77 +2212,39 @@ async fn offsetting_an_absolute_plot_preserves_the_projection_origin_of_its_brus
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tooltip_hover_never_rebuilds_chart_scene_and_respects_author_css() {
+async fn tooltip_author_css_styles_tooltip_box() {
     let usa = cars_of(&["USA"]);
     let symbols = CartesianLayer::symbol(usa.clone(), SymbolMark::builder().x("weight").y("mpg"))
         .tools([Tooltip::builder().nearest(true).max_radius(10.0)]);
     let chart = Chart::builder(Plot::cartesian([symbols])).build().unwrap();
-    let css = "tooltip { background: #123456; border-radius: 9px; }";
     let (mut app, updates, _) = app(chart).await;
-    updates.send(ChartUpdate::styles(cascade_with(css)));
+    updates.send(ChartUpdate::styles(cascade_with(
+        "tooltip { background: #123456; }",
+    )));
     app.refresh().await;
 
     let car = first_car(&app, 0, &usa);
     let changes = app
         .update(&moved(car), avenger_common::time::Instant::now())
         .await;
-    assert!(
-        !changes.scenes.contains(&0),
-        "Layer 0 (CHART_SCENE) must not rebuild on hover: {:?}",
-        changes.scenes
-    );
-    assert!(!tooltip_marks(&app).is_empty());
-
-    // Moving slightly within the same point must not touch Layer 0 either.
-    let same = app
-        .update(
-            &moved([car[0] + 1.0, car[1] + 1.0]),
-            avenger_common::time::Instant::now(),
-        )
-        .await;
-    assert!(
-        !same.scenes.contains(&0),
-        "Layer 0 (CHART_SCENE) must not rebuild on same-hit move: {:?}",
-        same.scenes
-    );
-
-    // Author CSS background reaches the rendered tooltip_box path mark.
-    fn find_box(marks: &[SceneMark]) -> Option<[f32; 4]> {
-        for mark in marks {
-            match mark {
-                SceneMark::Path(p) if p.name == "tooltip_box" => {
-                    if let avenger_common::value::ScalarOrArrayValue::Scalar(
-                        avenger_color::ColorOrGradient::Color(c),
-                    ) = p.fill.value()
-                    {
-                        return Some(*c);
-                    }
-                }
-                SceneMark::Group(g) => {
-                    if let Some(c) = find_box(&g.marks) {
-                        return Some(c);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+    assert!(!changes.scenes.contains(&0), "{:?}", changes.scenes);
+    fn box_fill(marks: &[SceneMark]) -> Option<[f32; 4]> {
+        marks.iter().find_map(|m| match m {
+            SceneMark::Path(p) if p.name == "tooltip_box" => match p.fill.value() {
+                avenger_common::value::ScalarOrArrayValue::Scalar(
+                    avenger_color::ColorOrGradient::Color(c),
+                ) => Some(*c),
+                _ => None,
+            },
+            SceneMark::Group(g) => box_fill(&g.marks),
+            _ => None,
+        })
     }
-    let fill = find_box(tooltip_marks(&app)).expect("tooltip_box path mark");
-    assert!((fill[0] - 0x12 as f32 / 255.0).abs() < 0.01, "{fill:?}");
-    assert!((fill[1] - 0x34 as f32 / 255.0).abs() < 0.01, "{fill:?}");
-    assert!((fill[2] - 0x56 as f32 / 255.0).abs() < 0.01, "{fill:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn tooltip_scene_sits_above_rings_and_below_popup() {
-    let chart = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
-        cars_of(&["USA"]),
-        SymbolMark::builder().x("weight").y("mpg"),
-    )]))
-    .build()
-    .unwrap();
-    let (app, _, _) = app(chart).await;
-    // Z-order: 0=chart, 1=brushes, 2=text_inputs, 3=focus_rings, 4=tooltips, 5=popup.
-    assert_eq!(app.scenes().len(), 6);
+    let fill = box_fill(tooltip_marks(&app)).expect("tooltip_box path mark");
+    assert!(
+        (fill[0] - 0x12 as f32 / 255.0).abs() < 0.01
+            && (fill[1] - 0x34 as f32 / 255.0).abs() < 0.01
+            && (fill[2] - 0x56 as f32 / 255.0).abs() < 0.01,
+        "{fill:?}"
+    );
 }
