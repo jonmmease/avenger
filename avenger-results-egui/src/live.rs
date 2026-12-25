@@ -151,6 +151,7 @@ impl LiveChart {
         state: &RenderState,
         on_change: Option<OnChange>,
         on_focus: Option<OnFocus>,
+        on_tooltip_request: Option<crate::links::HostTooltipRequest>,
         events: &Events,
     ) -> Result<Self, String> {
         let dimensions = gpu::dimensions(egui::vec2(size[0], size[1]), ctx.pixels_per_point());
@@ -189,6 +190,13 @@ impl LiveChart {
                     held.store(focus.is_some(), Ordering::SeqCst);
                     on_focus(focus);
                 })
+            }
+            None => app,
+        };
+        let app = match on_tooltip_request {
+            Some(host) => {
+                let updates = updates.clone();
+                app.on_tooltip_request(move |req| host(id, req, updates.clone()))
             }
             None => app,
         };

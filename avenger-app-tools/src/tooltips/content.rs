@@ -136,12 +136,14 @@ pub struct TooltipContent {
 pub(crate) fn fields_of(
     fields: Option<&[TooltipField]>,
     titles: &HashMap<(String, String), String>,
+    excluded: &[String],
     mark: &str,
     datum: &Datum,
 ) -> Vec<TooltipField> {
     match fields {
         Some(fields) => fields.to_vec(),
         None => (datum.rows.schema().fields().iter())
+            .filter(|field| !excluded.iter().any(|ex| ex == field.name()))
             .map(|field| {
                 let column = TooltipField::new(field.name());
                 match titles.get(&(mark.to_string(), field.name().clone())) {

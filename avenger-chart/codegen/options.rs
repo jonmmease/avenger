@@ -30,7 +30,14 @@ use prost_types::{
 use super::{model::is_map_entry, Messages, PACKAGE};
 
 /// The messages where the tree stops.
-const STOPS: [&str; 5] = ["ValueRef", "TableRef", "Table", "Encoding", "GridTemplate"];
+const STOPS: [&str; 6] = [
+    "ValueRef",
+    "TableRef",
+    "Table",
+    "Encoding",
+    "GridTemplate",
+    "TooltipContent",
+];
 
 /// The composition nodes, each with its structural fields: its children, its partition, what a
 /// composition sets, such as the direction of a concat, and the widgets of a plot. Their other
@@ -174,6 +181,7 @@ pub(super) fn excluded(messages: &Messages) -> BTreeSet<(String, String)> {
         }
     }
     excluded.insert((format!("{PACKAGE}.Facet"), "column".to_string()));
+    excluded.insert((format!("{PACKAGE}.Tooltip"), "content".to_string()));
     if let Some((_, _, message)) = messages.get(&encoding) {
         let kind = (message.oneof_decl.iter()).position(|oneof| oneof.name() == "kind");
         for field in &message.field {

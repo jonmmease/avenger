@@ -369,18 +369,43 @@ pub(crate) fn tooltips() -> Tooltips<ChartAppState> {
         .style_of(style)
         .presenter(crate::tooltip::ChartTooltipPresenter)
         .suppress_when(|state| state.form.is_open() || state.popup.is_open())
+        .refresh_when(ChartAppState::tooltip_needs_refresh)
+        .on_clear(|state| state.clear_custom_tooltip())
         .targets(|state: &ChartAppState| {
             (state.declaring())
                 .flat_map(|declared| {
                     let marks = declared.marks.clone();
                     let titles = declared.titles.clone();
+                    let excluded: Vec<String> = declared
+                        .tools
+                        .iter()
+                        .filter_map(|tool| match &tool.kind {
+                            Some(tool::Kind::Tooltip(t)) => t.content.as_ref(),
+                            _ => None,
+                        })
+                        .flat_map(|content| {
+                            content
+                                .captures
+                                .iter()
+                                .filter(|c| c.internal)
+                                .map(|c| c.column.clone())
+                        })
+                        .collect();
                     (declared.tools.iter())
                         .filter_map(move |tool| match &tool.kind {
                             Some(tool::Kind::Tooltip(tooltip))
                                 if state.evaluator.is_active(&tooltip.modes) =>
                             {
-                                let target = target(tooltip).with_marks(marks.clone());
-                                Some(target.with_titles(titles.clone()))
+                                let mut target = target(tooltip).with_marks(marks.clone());
+                                target = target.with_titles(titles.clone());
+                                if let Some(content) = &tooltip.content {
+                                    if let Some(tag) = state.custom_tooltip_tag(content) {
+                                        target = target.with_tag(tag);
+                                    }
+                                } else if !excluded.is_empty() {
+                                    target = target.with_excluded_columns(excluded.clone());
+                                }
+                                Some(target)
                             }
                             _ => None,
                         })

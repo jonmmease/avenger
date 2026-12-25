@@ -525,11 +525,15 @@ async fn graph(
         return Ok(Library::Chart);
     }
     // The graph of the cells' charts, baked in the session of a page, as a file.
-    let mut javascript = queries
-        .iter()
-        .any(|q| avenger_sql_js_functions::contains_js(q.frame().logical_plan()).unwrap_or(true));
+    let mut javascript = queries.iter().any(|q| {
+        avenger_sql_js_functions::contains_js(q.frame().logical_plan()).unwrap_or(true)
+            || q.tooltip_plans()
+                .any(|plan| avenger_sql_js_functions::contains_js(plan).unwrap_or(true))
+    });
     let mut wasm = queries.iter().any(|q| {
         avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan()).unwrap_or(true)
+            || q.tooltip_plans()
+                .any(|plan| avenger_sql_wasm_functions::contains_wasm(plan).unwrap_or(true))
     });
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
@@ -574,6 +578,7 @@ async fn graph(
                 && modules.is_empty()
                 && encoded.plans == 0
                 && !encoded.has_writers
+                && encoded.tooltips == 0
             {
                 return Ok(Library::Chart);
             }

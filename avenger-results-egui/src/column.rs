@@ -207,6 +207,19 @@ impl ColumnView {
         self.links.set_on_focus(Arc::new(on_focus));
     }
 
+    /// Registers a callback invoked when a live chart in this column requests or clears a deferred
+    /// tooltip.
+    pub fn set_on_tooltip_request(
+        &mut self,
+        on_tooltip_request: impl Fn(egui::Id, Option<avenger_chart_app::TooltipRequest>, avenger_chart_app::ChartUpdates)
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.links
+            .set_on_tooltip_request(Arc::new(on_tooltip_request));
+    }
+
     /// Has `on_events` hear the events of the column's live charts, as
     /// [`ResultView::set_on_events`](crate::ResultView::set_on_events) describes: the rows of
     /// the charts of one frame of the window make one frame of events, in the order of the
@@ -560,6 +573,7 @@ impl ColumnView {
                     shared.state,
                     Some(self.links.on_change(id, ctx)),
                     self.links.on_focus(id),
+                    self.links.host_tooltip_request(),
                     self.links.events(),
                 );
                 match live {
@@ -740,6 +754,11 @@ impl ColumnView {
                                         table
                                             .view
                                             .set_on_focus(move |id, focus| on_focus(id, focus));
+                                    }
+                                    if let Some(on_tip) = links.host_tooltip_request() {
+                                        table.view.set_on_tooltip_request(
+                                            move |id, req, updates| on_tip(id, req, updates),
+                                        );
                                     }
                                     table.view.set_clauses(&links.all(), &links.managed);
                                     table.view.join_events(links.events());

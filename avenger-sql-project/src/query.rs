@@ -187,6 +187,11 @@ impl ChartQuery {
         &self.query.viewport_subscription
     }
 
+    /// Deferred tooltip plans referenced by charts in this query.
+    pub fn tooltip_plans(&self) -> impl Iterator<Item = &datafusion::logical_expr::LogicalPlan> {
+        self.query.tooltips.iter().map(|t| &t.plan)
+    }
+
     pub(crate) async fn new(
         query: PlannedQuery,
         ctx: &SessionContext,
@@ -514,7 +519,8 @@ impl ChartQuery {
 
         use avenger_query_graph::chart_graph::{
             ChartChanges, ChartGraph, ChartInsert, ChartSchedule, ChartSelection, ChartTable,
-            ChartValue, ChartWriter, DagStep, FirstDraw, NewEvents, Period, TableRows,
+            ChartTooltip, ChartValue, ChartWriter, DagStep, FirstDraw, NewEvents, Period,
+            TableRows,
         };
         use avenger_sql::{
             analysis::{
@@ -1106,7 +1112,8 @@ impl ChartQuery {
             position += 1;
         }
         let mut plans = Vec::with_capacity(queries.len());
-        for query in queries {
+        let mut chart_tooltips: Vec<ChartTooltip> = Vec::new();
+        for (chart_idx, query) in queries.iter().enumerate() {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
             let (bound, computed) = walk(&query.query.variables)?;
@@ -1131,6 +1138,24 @@ impl ChartQuery {
             let mut read = variable_placeholders(&plan);
             read.append(&mut inspected);
             join_read(&mut values, computed, read, &mut pending_steps)?;
+            if chart_idx < chart_count {
+                for tip in &query.query.tooltips {
+                    let tip_plan = bake_plan(tip.plan.clone(), &bound, &state)?;
+                    let tip_plan = held(tip_plan, None)?;
+                    check_files(&first.store, &tip_plan)?;
+                    let params: Vec<String> = tip
+                        .captures
+                        .iter()
+                        .map(|(_, p, _)| p.trim_start_matches('$').to_string())
+                        .collect();
+                    chart_tooltips.push(ChartTooltip {
+                        chart: chart_idx,
+                        slot: tip.slot,
+                        plan: tip_plan,
+                        params,
+                    });
+                }
+            }
             plans.push(plan);
         }
         flush_ready_streams(
@@ -1182,6 +1207,7 @@ impl ChartQuery {
         .with_inserts(chart_inserts)?
         .with_changes(chart_changes)?
         .with_writers(writers, first_draw)?
+        .with_tooltips(chart_tooltips)?
         .with_viewport_subscription(viewport_subscription);
         let mut dag_steps = Vec::with_capacity(pending_steps.len());
         for step in pending_steps {

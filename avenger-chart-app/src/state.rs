@@ -287,6 +287,27 @@ fn titles(position: usize, layer: &Layer) -> Vec<(usize, String, String)> {
     titles
 }
 
+fn collect_custom_tooltips(declarations: &[Declaration]) -> Vec<crate::tooltip::CustomTooltipSpec> {
+    let mut specs = Vec::new();
+    for decl in declarations {
+        for tool in &decl.tools {
+            if let Some(tool::Kind::Tooltip(tooltip)) = &tool.kind {
+                if let Some(content) = &tooltip.content {
+                    if !specs
+                        .iter()
+                        .any(|s: &crate::tooltip::CustomTooltipSpec| s.content == *content)
+                    {
+                        specs.push(crate::tooltip::CustomTooltipSpec {
+                            content: content.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    specs
+}
+
 /// The tools that the plots and the layers of `chart` declare, built once when the app installs
 /// the chart, so each tool finds its plots by a lookup.
 fn declarations(chart: &Chart) -> Vec<Declaration> {
@@ -409,6 +430,9 @@ pub struct ChartAppState {
     pub(crate) text_inputs: crate::text_input::TextInputs,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
     pub(crate) stops: Arc<[crate::focus::Stop]>,
+    pub(crate) on_tooltip_request: Option<crate::tooltip::OnTooltipRequest>,
+    pub(crate) custom_tooltips: Vec<crate::tooltip::CustomTooltipSpec>,
+    pub(crate) tooltip_async: Arc<std::sync::Mutex<crate::tooltip::TooltipAsyncState>>,
 }
 
 impl ChartAppState {
@@ -424,6 +448,7 @@ impl ChartAppState {
         on_focus: Option<OnFocus>,
     ) -> Result<Self, EvalError> {
         let declarations = declarations(&chart);
+        let custom_tooltips = collect_custom_tooltips(&declarations);
         let edit_revision = updates.initial_editors(&chart).revision();
         Ok(Self {
             interaction: Default::default(),
@@ -456,6 +481,9 @@ impl ChartAppState {
             form: Default::default(),
             text_inputs: Default::default(),
             stops: Arc::default(),
+            on_tooltip_request: None,
+            custom_tooltips,
+            tooltip_async: Arc::default(),
         })
     }
 
@@ -614,10 +642,58 @@ impl ChartAppState {
     pub(crate) fn install(&mut self, update: PreparedUpdate) -> Result<(), EvalError> {
         let PreparedUpdate { chart, options } = update;
         let declarations = declarations(chart.chart());
+        let custom_tooltips = collect_custom_tooltips(&declarations);
         self.evaluator.install(chart, &options)?;
         self.declarations = declarations;
+        self.custom_tooltips = custom_tooltips;
         self.moved.clear();
+        let mut async_state = self
+            .tooltip_async
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        async_state.data_revision += 1;
+        async_state.generation += 1;
+        async_state.active_key = None;
+        async_state.ready = None;
+        async_state.dirty = false;
+        async_state.requested = false;
         Ok(())
+    }
+
+    pub(crate) fn tooltip_needs_refresh(&self) -> bool {
+        let mut async_state = self
+            .tooltip_async
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut async_state.dirty)
+    }
+
+    pub(crate) fn clear_custom_tooltip(&self) {
+        let had_active = {
+            let mut async_state = self
+                .tooltip_async
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let had = async_state.active_key.take().is_some() || async_state.requested;
+            if had {
+                async_state.generation += 1;
+                async_state.ready = None;
+                async_state.dirty = false;
+                async_state.requested = false;
+            }
+            had
+        };
+        if had_active {
+            if let Some(cb) = &self.on_tooltip_request {
+                cb(None);
+            }
+        }
+    }
+
+    pub(crate) fn custom_tooltip_tag(&self, content: &proto::TooltipContent) -> Option<usize> {
+        self.custom_tooltips
+            .iter()
+            .position(|spec| spec.content == *content)
     }
 
     /// Refits the layout when the chart shows no view, as after a double click returned its last

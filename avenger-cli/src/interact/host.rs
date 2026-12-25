@@ -10,7 +10,7 @@ use avenger_app::app::AvengerApp;
 use avenger_chart::{events::frame, results::QueryResult, Chart};
 use avenger_chart_app::{
     viewport_oscillation_warning, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates,
-    Layout, MAX_SETTLE_PASSES,
+    Layout, TooltipRequest, MAX_SETTLE_PASSES,
 };
 use avenger_query_graph::ReplayClock;
 use avenger_scenegraph::scene_graph::SceneGraph;
@@ -81,6 +81,7 @@ impl Cell {
 struct Reports {
     changes: Vec<(u64, ChartChange)>,
     foci: Vec<(u64, Option<avenger_selection::Focus>)>,
+    tooltips: Vec<(usize, Option<TooltipRequest>)>,
 }
 
 pub(super) struct Host {
@@ -199,6 +200,8 @@ impl Host {
                     }
                     let changed = reports.clone();
                     let focused = reports.clone();
+                    let tip_reports = reports.clone();
+                    let cell_index = cells.len();
                     let time = clock.clone();
                     let app =
                         ChartApp::new(chart.clone(), cascade.clone(), renderer.engine.clone())
@@ -218,6 +221,9 @@ impl Host {
                                     .unwrap()
                                     .foci
                                     .push((index as u64, focus.and_then(|f| f.focus())))
+                            })
+                            .on_tooltip_request(move |req| {
+                                tip_reports.lock().unwrap().tooltips.push((cell_index, req))
                             })
                             .build()
                             .await
@@ -417,6 +423,34 @@ impl Host {
         for index in self.settle_viewports(now, start_pass).await? {
             if !changed.contains(&index) {
                 changed.push(index);
+            }
+        }
+        // Settle any deferred tooltip requests read-only without triggering normal graph ticks.
+        let mut tooltip_reqs = reports.tooltips;
+        tooltip_reqs.extend(std::mem::take(&mut self.reports.lock().unwrap().tooltips));
+        if !tooltip_reqs.is_empty() {
+            if let Some(graph) = self.session.graph().cloned() {
+                let clauses = self.session.clauses();
+                let mut latest: std::collections::BTreeMap<usize, Option<TooltipRequest>> =
+                    Default::default();
+                for (cell_idx, req) in tooltip_reqs {
+                    latest.insert(cell_idx, req);
+                }
+                for (cell_idx, req) in latest {
+                    let Some(req) = req else {
+                        continue;
+                    };
+                    let chart_idx = self
+                        .session
+                        .chart_index_for_unit(&self.cells[cell_idx].unit);
+                    let reply =
+                        crate::view::run_tooltip_reply(&graph, chart_idx, req, &clauses).await;
+                    self.cells[cell_idx].updates.send_tooltip(reply);
+                    self.cells[cell_idx].app.refresh_at(now).await;
+                    if !changed.contains(&cell_idx) {
+                        changed.push(cell_idx);
+                    }
+                }
             }
         }
         Ok(changed)

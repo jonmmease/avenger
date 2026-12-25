@@ -80,7 +80,8 @@ use crate::{
     graph::{Nodes, QueryGraph, QueryNode},
     proto::{
         self, ChartFile, ChartGraphFile, DagStepFile, InsertFile, OrderFile, ResultFile,
-        ScheduleFile, ScheduledTableFile, SelectionFile, StreamChangesFile, TableFile, ValueFile,
+        ScheduleFile, ScheduledTableFile, SelectionFile, StreamChangesFile, TableFile,
+        TooltipPlanFile, ValueFile,
     },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
@@ -420,7 +421,27 @@ pub struct Encoded {
     pub bytes: Vec<u8>,
     pub plans: usize,
     pub has_writers: bool,
+    pub tooltips: usize,
     pub warnings: Vec<String>,
+}
+
+/// A deferred tooltip content plan attached to a chart in a [`ChartGraph`].
+#[derive(Clone, Debug)]
+pub struct ChartTooltip {
+    pub chart: usize,
+    pub slot: u32,
+    pub plan: LogicalPlan,
+    /// Placeholder names (without `$`) bound from the hovered mark row at execution time.
+    pub params: Vec<String>,
+}
+
+#[derive(Clone)]
+struct TooltipPlan {
+    chart: usize,
+    slot: u32,
+    schema: SchemaRef,
+    params: Vec<String>,
+    graph: QueryGraph,
 }
 
 /// The columns that the tools of each of `selections` test, by its placeholder.
@@ -1023,6 +1044,7 @@ enum Source {
         scheduled: Vec<LogicalPlan>,
         inserts: Vec<LogicalPlan>,
         changes: Vec<LogicalPlan>,
+        tooltips: Vec<LogicalPlan>,
     },
     /// The graph's own tables `tables`, which its plans `plans` scan in `state`, the plans
     /// `values` of its values, one for each value, or none for a value without a plan, and the
@@ -1035,6 +1057,7 @@ enum Source {
         scheduled: Vec<Option<LogicalPlan>>,
         inserts: Vec<Option<LogicalPlan>>,
         changes: Vec<Option<LogicalPlan>>,
+        tooltips: Vec<LogicalPlan>,
     },
 }
 
@@ -1066,9 +1089,10 @@ struct Inspection {
 pub struct ChartGraph {
     wasm_owner: Option<avenger_sql_wasm_functions::Owner>,
     writers: Vec<Writer>,
-    serial: Arc<tokio::sync::Mutex<()>>,
+    serial: Arc<tokio::sync::RwLock<()>>,
     graph: Option<QueryGraph>,
     charts: Vec<Chart>,
+    tooltips: Vec<TooltipPlan>,
     selections: Vec<ChartSelection>,
     /// One execution plan per eligible multi-target SET, keyed by its first value.
     tuples: Arc<BTreeMap<usize, tuples::Tuple>>,
@@ -1235,7 +1259,9 @@ impl ChartGraph {
                 scheduled: Vec::new(),
                 inserts: Vec::new(),
                 changes: Vec::new(),
+                tooltips: Vec::new(),
             },
+            tooltips: Vec::new(),
             store: store.clone(),
             events,
             held: Arc::default(),
@@ -1886,6 +1912,11 @@ impl ChartGraph {
                     .iter()
                     .filter_map(|value| value.previous.as_ref()),
             )
+            .chain(
+                self.tooltips
+                    .iter()
+                    .flat_map(|tooltip| tooltip.params.iter()),
+            )
             .map(|placeholder| id(placeholder))
             .collect()
     }
@@ -1948,6 +1979,7 @@ impl ChartGraph {
             scheduled,
             inserts: insert_plans,
             changes: change_plans,
+            tooltips: tooltip_plans,
         } = &self.source
         else {
             return plan_err!("a fresh live graph requires live plans");
@@ -2115,6 +2147,22 @@ impl ChartGraph {
             })
             .collect::<Result<_>>()?;
         graph = graph.with_writers(writers, FirstDraw::default())?;
+        if !tooltip_plans.is_empty() {
+            let tooltips = self
+                .tooltips
+                .iter()
+                .zip(tooltip_plans)
+                .map(|(tooltip, plan)| {
+                    Ok(ChartTooltip {
+                        chart: tooltip.chart,
+                        slot: tooltip.slot,
+                        plan: over(plan)?,
+                        params: tooltip.params.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            graph = graph.with_tooltips(tooltips)?;
+        }
         graph = graph.with_dag_steps(self.steps.clone())?;
         Ok((graph, swaps))
     }
@@ -2145,6 +2193,7 @@ impl ChartGraph {
             scheduled,
             inserts: insert_plans,
             changes: change_plans,
+            tooltips: tooltip_plans,
         } = &self.source
         else {
             return internal_err!("the bake of a graph that is not live");
@@ -2221,10 +2270,12 @@ impl ChartGraph {
             .chain(scheduled)
             .chain(insert_plans)
             .chain(change_plans)
+            .chain(tooltip_plans)
             .cloned()
             .collect();
         let inserts_start = plans.len() + values.len() + scheduled.len();
         let changes_start = inserts_start + insert_plans.len();
+        let tooltips_start = changes_start + change_plans.len();
         let cut = store.compile_cut_scans(state, all)?;
         let inner = &cut.inner;
         let selections = &self.selections;
@@ -2260,17 +2311,21 @@ impl ChartGraph {
         for position in 0..change_plans.len() {
             follows[nodes.tops[changes_start + position]] = true;
         }
+        for position in 0..tooltip_plans.len() {
+            follows[nodes.tops[tooltips_start + position]] = true;
+        }
         // Writer, insert, and change-emitter plans travel lazily. Retain every
         // expression below them and snapshot only the fixed source scans.
+        // Tooltip plans stay non-deferred so unused source columns are pruned.
         let first_writer = writers.first().map_or(values.len(), |w| w.first_input);
         let lazy = if initialize {
             // The disposable graph already executed the schedules. Do not
             // evaluate the next tick (or a disabled writer) to build the file.
-            plans.len()..nodes.tops.len()
+            plans.len()..tooltips_start
         } else {
             plans.len() + first_writer..plans.len() + values.len()
         };
-        let extra_lazy = inserts_start..nodes.tops.len();
+        let extra_lazy = inserts_start..tooltips_start;
         let mut deferred = vec![false; count];
         for &top in &nodes.tops[lazy.clone()] {
             deferred[top] = true;
@@ -2386,17 +2441,22 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        // Skip evaluating lazy writer/insert/change tops during resolve.
-        let resolve_skip = if initialize {
-            plans.len()..nodes.tops.len()
-        } else if !extra_lazy.is_empty() && lazy.is_empty() {
-            extra_lazy.clone()
-        } else if !extra_lazy.is_empty() && lazy.end == inserts_start {
-            lazy.start..nodes.tops.len()
+        // Skip evaluating lazy writer/insert/change tops and deferred tooltips during resolve.
+        let mut resolve_skip = Vec::new();
+        if initialize {
+            resolve_skip.push(plans.len()..tooltips_start);
         } else {
-            lazy.clone()
-        };
-        let resolved = resolve(&cut, &inputs, &extra, resolve_skip, None).await?;
+            if !lazy.is_empty() {
+                resolve_skip.push(lazy.clone());
+            }
+            if !extra_lazy.is_empty() {
+                resolve_skip.push(extra_lazy.clone());
+            }
+        }
+        if tooltips_start < nodes.tops.len() {
+            resolve_skip.push(tooltips_start..nodes.tops.len());
+        }
+        let resolved = resolve(&cut, &inputs, &extra, &resolve_skip, None).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2411,9 +2471,15 @@ impl ChartGraph {
         let mut baked_scheduled = Vec::with_capacity(scheduled.len());
         let mut baked_inserts = Vec::with_capacity(insert_plans.len());
         let mut baked_changes = Vec::with_capacity(change_plans.len());
+        let mut baked_tooltips = Vec::with_capacity(tooltip_plans.len());
         let mut firsts = Vec::with_capacity(values.len());
         for (position, top) in nodes.tops.iter().enumerate() {
             let node = &nodes.nodes[*top];
+            if position >= tooltips_start {
+                let plan = with_params(bake.assemble(*top, &mut tables)?, constant(node), params)?;
+                baked_tooltips.push(plan);
+                continue;
+            }
             if lazy.contains(&position) || extra_lazy.contains(&position) {
                 let plan = with_params(bake.assemble(*top, &mut tables)?, constant(node), params)?;
                 if position < plans.len() + values.len() {
@@ -2497,6 +2563,7 @@ impl ChartGraph {
                 .chain(baked_scheduled.iter_mut().flatten())
                 .chain(baked_inserts.iter_mut().flatten())
                 .chain(baked_changes.iter_mut().flatten())
+                .chain(baked_tooltips.iter_mut())
             {
                 *plan = scans_replaced(plan.clone(), &swaps)?;
             }
@@ -2522,6 +2589,11 @@ impl ChartGraph {
             live_changes = cold.changes;
             log = cold.events;
         }
+        let tooltip_meta: Vec<(usize, u32, SchemaRef, Vec<String>)> = self
+            .tooltips
+            .iter()
+            .map(|t| (t.chart, t.slot, t.schema.clone(), t.params.clone()))
+            .collect();
         Self::baked(
             session,
             tables.tables,
@@ -2537,6 +2609,8 @@ impl ChartGraph {
             baked_inserts,
             live_changes,
             baked_changes,
+            tooltip_meta,
+            baked_tooltips,
             baked_steps,
             writers,
             log,
@@ -2565,6 +2639,8 @@ impl ChartGraph {
         insert_plans: Vec<Option<LogicalPlan>>,
         mut changes: Vec<StreamChanges>,
         change_plans: Vec<Option<LogicalPlan>>,
+        tooltip_meta: Vec<(usize, u32, SchemaRef, Vec<String>)>,
+        tooltip_plans: Vec<LogicalPlan>,
         steps: Vec<DagStep>,
         writers: Vec<Writer>,
         log: Option<EventQueue>,
@@ -2597,10 +2673,22 @@ impl ChartGraph {
         for (ch, plan) in changes.iter_mut().zip(&change_plans) {
             ch.graph = plan.as_ref().map(compile).transpose()?;
         }
+        let mut tooltips = Vec::with_capacity(tooltip_meta.len());
+        for ((chart, slot, schema, params), plan) in tooltip_meta.into_iter().zip(&tooltip_plans) {
+            let graph = compile(plan)?;
+            tooltips.push(TooltipPlan {
+                chart,
+                slot,
+                schema,
+                params,
+                graph,
+            });
+        }
         let mut graph = ChartGraph {
             wasm_owner,
             graph,
             charts,
+            tooltips,
             selections,
             empty: Arc::new(empty::compile(&values)),
             tuples: Arc::new(tuples::compile(&values, &store, state)?),
@@ -2619,6 +2707,7 @@ impl ChartGraph {
                 scheduled: scheduled_plans,
                 inserts: insert_plans,
                 changes: change_plans,
+                tooltips: tooltip_plans,
             },
             store,
             events: None,
@@ -2720,6 +2809,7 @@ impl ChartGraph {
             scheduled: scheduled_plans,
             inserts: insert_plans,
             changes: change_plans,
+            tooltips: tooltip_plans,
         } = &self.source
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
@@ -2730,7 +2820,8 @@ impl ChartGraph {
                 .chain(value_plans.iter().flatten())
                 .chain(scheduled_plans.iter().flatten())
                 .chain(insert_plans.iter().flatten())
-                .chain(change_plans.iter().flatten()),
+                .chain(change_plans.iter().flatten())
+                .chain(tooltip_plans.iter()),
         )?;
         if !wasm_modules.is_empty()
             && !state
@@ -2746,7 +2837,8 @@ impl ChartGraph {
                 .chain(value_plans.iter().flatten())
                 .chain(scheduled_plans.iter().flatten())
                 .chain(insert_plans.iter().flatten())
-                .chain(change_plans.iter().flatten()),
+                .chain(change_plans.iter().flatten())
+                .chain(tooltip_plans.iter()),
         )?;
         if !modules.is_empty()
             && !state
@@ -2967,6 +3059,27 @@ impl ChartGraph {
             }
             encoded_changes.push(file);
         }
+        let mut encoded_tooltips = Vec::with_capacity(self.tooltips.len());
+        for (tooltip, plan) in self.tooltips.iter().zip(tooltip_plans) {
+            match travel.of(plan, &used, true).await {
+                Ok((bytes, with_tip)) => {
+                    used = with_tip;
+                    encoded_tooltips.push(TooltipPlanFile {
+                        chart: tooltip.chart as u32,
+                        slot: tooltip.slot,
+                        schema: schema_bytes(&tooltip.schema)?,
+                        plan: bytes,
+                        params: tooltip.params.clone(),
+                    });
+                }
+                Err(error) => {
+                    warnings.push(format!(
+                        "tooltip slot {} on chart {} does not follow from the graph's file: {error}",
+                        tooltip.slot, tooltip.chart
+                    ));
+                }
+            }
+        }
         let encoded_steps = self
             .steps
             .iter()
@@ -3039,12 +3152,14 @@ impl ChartGraph {
             steps: encoded_steps,
             viewport_all,
             viewport_ids,
+            tooltips: encoded_tooltips,
         };
         Ok(Encoded {
             has_writers: self.has_writers(),
             plans: (file.charts.iter())
                 .filter(|chart| chart.plan.is_some())
                 .count(),
+            tooltips: file.tooltips.len(),
             bytes: file.encode_to_vec(),
             warnings,
         })
@@ -3394,13 +3509,25 @@ impl ChartGraph {
             &scheduled,
             &selections,
         )?;
+        let mut tooltip_meta = Vec::with_capacity(file.tooltips.len());
+        let mut tooltip_plans = Vec::with_capacity(file.tooltips.len());
+        for tip in &file.tooltips {
+            tooltip_meta.push((
+                tip.chart as usize,
+                tip.slot,
+                schema_of(&tip.schema)?,
+                tip.params.clone(),
+            ));
+            tooltip_plans.push(codec.decode(&tip.plan, &context)?);
+        }
         let modules = wasm::inventory(
             plans
                 .iter()
                 .chain(value_plans.iter().flatten())
                 .chain(scheduled_plans.iter().flatten())
                 .chain(insert_plans.iter().flatten())
-                .chain(change_plans.iter().flatten()),
+                .chain(change_plans.iter().flatten())
+                .chain(tooltip_plans.iter()),
         )?;
         if !modules.keys().eq(file.wasm.iter()) {
             return plan_err!("Wasm inventory mismatch");
@@ -3411,7 +3538,8 @@ impl ChartGraph {
                 .chain(value_plans.iter().flatten())
                 .chain(scheduled_plans.iter().flatten())
                 .chain(insert_plans.iter().flatten())
-                .chain(change_plans.iter().flatten()),
+                .chain(change_plans.iter().flatten())
+                .chain(tooltip_plans.iter()),
         )?;
         if !modules.keys().eq(file.javascript.iter()) {
             return plan_err!("JavaScript inventory mismatch");
@@ -3438,6 +3566,8 @@ impl ChartGraph {
             insert_plans,
             decoded_changes,
             change_plans,
+            tooltip_meta,
+            tooltip_plans,
             decoded_steps,
             writers,
             log,
@@ -5068,7 +5198,7 @@ impl ChartGraph {
         input: bool,
         clauses: &BTreeMap<String, Vec<Clause>>,
     ) -> Result<bool> {
-        let lane = self.serial.clone().lock_owned().await;
+        let lane = self.serial.clone().write_owned().await;
         let graph = self.clone();
         let clauses = clauses.clone();
         task::detached(async move {
@@ -5293,7 +5423,7 @@ impl ChartGraph {
         plan: LogicalPlan,
         clauses: &BTreeMap<String, Vec<Clause>>,
     ) -> Result<Vec<RecordBatch>> {
-        let _lane = self.serial.lock().await;
+        let _lane = self.serial.read().await;
         let params = self
             .inspection
             .as_ref()
@@ -5316,7 +5446,7 @@ impl ChartGraph {
     /// Save the committed model, timer periods and sequence numbers at a
     /// delivery boundary. Each new graph starts with fresh subscriptions.
     pub async fn scheduled(&self) -> Scheduled {
-        let _lane = self.serial.lock().await;
+        let _lane = self.serial.read().await;
         let (enabled, starts, lengths, inputs, open_popups) = {
             let held = self.held();
             (
@@ -5423,7 +5553,7 @@ impl ChartGraph {
     /// Timers keep their deadlines. Stream readers start at the new boundary
     /// so that no unread input or partial gesture crosses the edit.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
-        let _lane = self.serial.lock().await;
+        let _lane = self.serial.write().await;
         {
             let mut held = self.held();
             held.tick_id = held.tick_id.max(kept.tick_id);
@@ -5681,21 +5811,30 @@ impl ChartGraph {
     async fn draw_lane(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        let lane = self.serial.clone().lock_owned().await;
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+        let lane = self.serial.clone().read_owned().await;
         if self.held().pending.is_some() {
             return plan_err!("input evaluation is unfinished. Retry the update before drawing");
         }
         if self.held().started || !self.needs_start() {
             return Ok(lane);
         }
-        let graph = self.clone();
-        let clauses = clauses.clone();
-        task::detached(async move {
-            graph.start(&clauses, None).await?;
-            Ok(lane)
-        })
-        .await?
+        drop(lane);
+        let write_lane = self.serial.clone().write_owned().await;
+        if self.held().pending.is_some() {
+            return plan_err!("input evaluation is unfinished. Retry the update before drawing");
+        }
+        if !self.held().started && self.needs_start() {
+            let graph = self.clone();
+            let clauses = clauses.clone();
+            task::detached(async move {
+                graph.start(&clauses, None).await?;
+                Ok::<_, DataFusionError>(())
+            })
+            .await??;
+        }
+        drop(write_lane);
+        Ok(self.serial.clone().read_owned().await)
     }
 
     async fn render(
@@ -5752,6 +5891,83 @@ impl ChartGraph {
 }
 
 impl ChartGraph {
+    /// Registers deferred tooltip plans evaluated read-only by [`Self::run_tooltip`].
+    pub fn with_tooltips(mut self, tooltips: Vec<ChartTooltip>) -> Result<Self> {
+        let Source::Live {
+            store,
+            state,
+            tooltips: live_plans,
+            ..
+        } = &mut self.source
+        else {
+            return internal_err!("tooltips can only be added to a live graph");
+        };
+        for tip in tooltips {
+            if tip.chart >= self.charts.len() {
+                return plan_err!("tooltip chart index {} out of range", tip.chart);
+            }
+            let (graph, plan) = compiled(store, state, tip.plan)?;
+            let schema: SchemaRef = Arc::new(plan.schema().as_arrow().clone());
+            self.tooltips.push(TooltipPlan {
+                chart: tip.chart,
+                slot: tip.slot,
+                schema,
+                params: tip.params,
+                graph,
+            });
+            live_plans.push(plan);
+        }
+        Ok(self)
+    }
+
+    /// Whether this graph holds any deferred tooltip plans.
+    pub fn has_tooltips(&self) -> bool {
+        !self.tooltips.is_empty()
+    }
+
+    /// Evaluates a deferred tooltip plan read-only and cancellably without mutating chart
+    /// outputs, writers, DAG steps, or undo history.
+    pub async fn run_tooltip(
+        &self,
+        chart: usize,
+        slot: u32,
+        hit_params: ParamValues,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+    ) -> Result<Vec<RecordBatch>> {
+        let _lane = self.serial.read().await;
+        let Some(tooltip) = self
+            .tooltips
+            .iter()
+            .find(|t| t.chart == chart && t.slot == slot)
+        else {
+            return plan_err!("no tooltip plan for chart {chart} slot {slot}");
+        };
+        let mut done = Walked::default();
+        let mut delivery = Delivery::default();
+        let tick_id = self.held().tick_id;
+        let mut inputs = self
+            .walk(clauses, Pass::Hold, &mut done, &mut delivery, tick_id)
+            .await?;
+        let mut merged = match inputs.params {
+            ParamValues::Map(map) => map,
+            ParamValues::List(_) => HashMap::new(),
+        };
+        match hit_params {
+            ParamValues::Map(extra) => {
+                merged.extend(extra);
+            }
+            ParamValues::List(values) => {
+                for (name, value) in tooltip.params.iter().zip(values) {
+                    merged.insert(id(name), value);
+                }
+            }
+        }
+        inputs.params = ParamValues::Map(merged);
+        inputs.focus = None;
+        let mut run = tooltip.graph.run(&inputs).await?;
+        Ok(run.batches.remove(0))
+    }
+
     /// Speculative focus updates must never execute project code.
     pub fn has_javascript(&self) -> bool {
         self.any_plan(|p| avenger_sql_js_functions::contains_js(p).unwrap_or(true))
@@ -5775,6 +5991,7 @@ impl ChartGraph {
                 scheduled,
                 inserts,
                 changes,
+                tooltips,
                 ..
             } => plans
                 .iter()
@@ -5782,6 +5999,7 @@ impl ChartGraph {
                 .chain(scheduled)
                 .chain(inserts)
                 .chain(changes)
+                .chain(tooltips)
                 .any(has),
             Source::Baked {
                 plans,
@@ -5789,6 +6007,7 @@ impl ChartGraph {
                 scheduled,
                 inserts,
                 changes,
+                tooltips,
                 ..
             } => plans
                 .iter()
@@ -5796,6 +6015,7 @@ impl ChartGraph {
                 .chain(scheduled.iter().flatten())
                 .chain(inserts.iter().flatten())
                 .chain(changes.iter().flatten())
+                .chain(tooltips)
                 .any(has),
         }
     }

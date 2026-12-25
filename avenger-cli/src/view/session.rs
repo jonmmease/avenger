@@ -552,6 +552,15 @@ impl Session {
         effective
     }
 
+    /// The chart index in the active `ChartGraph` for `unit` (defaults to `0` for single-chart
+    /// sessions).
+    pub(crate) fn chart_index_for_unit(&self, unit: &str) -> usize {
+        match &self.column {
+            Some(shown) => shown.charts.iter().position(|c| c.key == unit).unwrap_or(0),
+            None => 0,
+        }
+    }
+
     /// Whether the graph of the last run reads the events of its charts, so the window captures
     /// them and gives their frames to [`Session::pushed`]. A table without charts has no graph,
     /// so it follows no event.

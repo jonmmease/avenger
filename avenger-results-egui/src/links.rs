@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow::array::RecordBatch;
 use avenger_chart::events::{Event, ViewportSubscription};
-use avenger_chart_app::{ChartChange, SelectionFocus};
+use avenger_chart_app::{ChartChange, ChartUpdates, SelectionFocus, TooltipRequest};
 use avenger_selection::{Clause, Focus};
 use eframe::egui;
 
@@ -20,6 +20,10 @@ use crate::live::{LiveChart, OnChange, OnFocus};
 /// the selection that is about to move there, as a runner of queries takes it, or `None` when
 /// none is.
 pub(crate) type HostFocus = Arc<dyn Fn(egui::Id, Option<Focus>) + Send + Sync>;
+
+/// A host's callback that hears custom tooltip requests for each live chart.
+pub(crate) type HostTooltipRequest =
+    Arc<dyn Fn(egui::Id, Option<TooltipRequest>, ChartUpdates) + Send + Sync>;
 
 /// A host's callback that hears the events of the live charts of a view: a frame of
 /// `avenger_chart::events`, with the rows of one frame of the window.
@@ -100,6 +104,8 @@ pub(crate) struct Links {
     changes: (Sender<Reported>, Receiver<Reported>),
     /// The host's callback of the focus of the live charts that build from now on.
     on_focus: Option<HostFocus>,
+    /// The host's callback for deferred tooltip requests.
+    on_tooltip_request: Option<HostTooltipRequest>,
     /// The events of the live charts.
     events: Events,
 }
@@ -111,6 +117,7 @@ impl Default for Links {
             managed: Vec::new(),
             changes: channel(),
             on_focus: None,
+            on_tooltip_request: None,
             events: Events::default(),
         }
     }
@@ -139,6 +146,14 @@ impl Links {
     /// Has `on_focus` hear the focus of the live charts that build from now on.
     pub(crate) fn set_on_focus(&mut self, on_focus: HostFocus) {
         self.on_focus = Some(on_focus);
+    }
+
+    pub(crate) fn set_on_tooltip_request(&mut self, on_tooltip_request: HostTooltipRequest) {
+        self.on_tooltip_request = Some(on_tooltip_request);
+    }
+
+    pub(crate) fn host_tooltip_request(&self) -> Option<HostTooltipRequest> {
+        self.on_tooltip_request.clone()
     }
 
     /// The events of the live charts, which each chart that builds writes to.

@@ -96,6 +96,8 @@ pub struct Tooltips<State> {
     style: Style<State>,
     presenter: Arc<dyn TooltipPresenter<State>>,
     suppressed: fn(&State) -> bool,
+    refresh_when: fn(&State) -> bool,
+    on_clear: Option<Arc<dyn Fn(&State) + Send + Sync>>,
 }
 
 /// The style of the tooltips from the app's state.
@@ -110,6 +112,8 @@ impl<State> Clone for Tooltips<State> {
             style: self.style.clone(),
             presenter: self.presenter.clone(),
             suppressed: self.suppressed,
+            refresh_when: self.refresh_when,
+            on_clear: self.on_clear.clone(),
         }
     }
 }
@@ -141,6 +145,8 @@ impl<State: 'static> Tooltips<State> {
             style: Arc::new(|_| TooltipStyle::default()),
             presenter: Arc::new(DefaultTablePresenter),
             suppressed: |_| false,
+            refresh_when: |_| false,
+            on_clear: None,
         }
     }
 
@@ -171,6 +177,19 @@ impl<State: 'static> Tooltips<State> {
     /// A fresh pointer move resumes targeting once the surface closes.
     pub fn suppress_when(mut self, suppressed: fn(&State) -> bool) -> Self {
         self.suppressed = suppressed;
+        self
+    }
+
+    /// Re-run the tooltip presenter when `refresh_when` returns true (for example when an async
+    /// tooltip reply arrives).
+    pub fn refresh_when(mut self, refresh_when: fn(&State) -> bool) -> Self {
+        self.refresh_when = refresh_when;
+        self
+    }
+
+    /// Called whenever the tooltip is cleared (pointer left, missed, or suppressed).
+    pub fn on_clear(mut self, on_clear: impl Fn(&State) + Send + Sync + 'static) -> Self {
+        self.on_clear = Some(Arc::new(on_clear));
         self
     }
 
@@ -205,6 +224,7 @@ impl<State: 'static> Tooltips<State> {
     ) -> Result<(), AvengerAppError> {
         enum Action {
             None,
+            Hide,
             Clear,
             Move([f32; 2]),
             Set(RetainedTooltip, SceneGraph),
@@ -258,10 +278,10 @@ impl<State: 'static> Tooltips<State> {
                     };
                     let card = match self.presenter.present(app, &hit) {
                         Ok(Some(card)) => card,
-                        Ok(None) => break 'pick Action::Clear,
+                        Ok(None) => break 'pick Action::Hide,
                         Err(e) => {
                             log::warn!("Failed to draw a tooltip: {e}");
-                            break 'pick Action::Clear;
+                            break 'pick Action::Hide;
                         }
                     };
                     let placement = match target.anchor {
@@ -308,9 +328,18 @@ impl<State: 'static> Tooltips<State> {
         };
         match action {
             Action::None => Ok(()),
+            Action::Hide => {
+                if own.retained.take().is_some() || must_clear {
+                    scenes.clear(&self.scene)?;
+                }
+                Ok(())
+            }
             Action::Clear => {
                 if own.retained.take().is_some() || must_clear {
                     scenes.clear(&self.scene)?;
+                }
+                if let Some(cb) = &self.on_clear {
+                    cb(app);
                 }
                 Ok(())
             }
@@ -352,13 +381,19 @@ fn content(
         Some(field) => Some(value(datum, field, target.values.as_ref(), engine)?),
         None => None,
     };
-    let rows = fields_of(target.fields.as_deref(), &target.titles, mark, datum)
-        .iter()
-        .map(|field| {
-            let text = value(datum, field, target.values.as_ref(), engine)?;
-            Ok((field.title().to_string(), text))
-        })
-        .collect::<Result<_, AvengerTooltipError>>()?;
+    let rows = fields_of(
+        target.fields.as_deref(),
+        &target.titles,
+        &target.excluded_columns,
+        mark,
+        datum,
+    )
+    .iter()
+    .map(|field| {
+        let text = value(datum, field, target.values.as_ref(), engine)?;
+        Ok((field.title().to_string(), text))
+    })
+    .collect::<Result<_, AvengerTooltipError>>()?;
     Ok(TooltipContent {
         title,
         swatch,
@@ -396,8 +431,12 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
             if own.pointer.take().is_some() || own.retained.take().is_some() {
                 scenes.clear(&self.scene)?;
             }
+            if let Some(cb) = &self.on_clear {
+                cb(app);
+            }
             return Ok(());
         }
+        let refresh = (self.refresh_when)(app);
         let below_changed = scenes.below(&self.scene).enumerate().any(|(i, below)| {
             below.changed()
                 && (!below.tree().data().is_empty()
@@ -406,13 +445,14 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
                         .as_ref()
                         .is_some_and(|r| r.key.scene_index == i))
         });
-        if !scenes.requested(&self.scene) && !below_changed {
+        if !scenes.requested(&self.scene) && !below_changed && !refresh {
             return Ok(());
         }
         let style = (self.style)(app);
         let [width, height] = scenes.size();
         let had_visible = own.retained.is_some();
         if below_changed
+            || refresh
             || own
                 .retained
                 .as_ref()
@@ -420,10 +460,13 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
         {
             own.retained = None;
         }
-        let must_clear = had_visible || scenes.requested(&self.scene);
+        let must_clear = had_visible || scenes.requested(&self.scene) || refresh;
         let Some(pointer) = own.pointer else {
             if own.retained.take().is_some() || must_clear {
                 scenes.clear(&self.scene)?;
+            }
+            if let Some(cb) = &self.on_clear {
+                cb(app);
             }
             return Ok(());
         };

@@ -790,6 +790,35 @@ impl Checker<'_> {
             tooltip.max_radius.map(f64::from),
             &format!("{path}.max_radius"),
         )?;
+        if let Some(content) = &tooltip.content {
+            if tooltip.title.is_some() {
+                return Err(fail(
+                    format!("{path}.title"),
+                    "a tooltip with `content` cannot also set `title`",
+                ));
+            }
+            if !tooltip.fields.is_empty() {
+                return Err(fail(
+                    format!("{path}.fields"),
+                    "a tooltip with `content` cannot also set `fields`",
+                ));
+            }
+            if tooltip.hide_swatch {
+                return Err(fail(
+                    format!("{path}.hide_swatch"),
+                    "a tooltip with `content` cannot also set `hide_swatch`",
+                ));
+            }
+            for (index, capture) in content.captures.iter().enumerate() {
+                let cap_path = format!("{path}.content.captures[{index}]");
+                column_type(
+                    &capture.column,
+                    tables,
+                    scope,
+                    &format!("{cap_path}.column"),
+                )?;
+            }
+        }
         if let Some(title) = &tooltip.title {
             let path = format!("{path}.title");
             let data_type = column_type(&title.column, tables, scope, &format!("{path}.column"))?;

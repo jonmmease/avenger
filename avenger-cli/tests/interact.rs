@@ -3922,3 +3922,82 @@ fn viewport_oscillation_warns_after_max_settle_passes() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+fn component_tooltip_sparkline_replays_atlas_cedar_blank_leave() {
+    let dir = project();
+    let target = dir.path().join("tooltip.av.sql");
+    fs::write(
+        &target,
+        "IMPORT MODULE avenger.tools;
+CREATE COMPONENT product_details(p STRING NOT AGGREGATE)
+BEGIN
+    FROM UNNEST([
+        STRUCT('Atlas' AS product, 1.0 AS day, 10.0 AS val),
+        STRUCT('Atlas' AS product, 2.0 AS day, 40.0 AS val),
+        STRUCT('Cedar' AS product, 1.0 AS day, 30.0 AS val),
+        STRUCT('Cedar' AS product, 2.0 AS day, 15.0 AS val)
+    ]) AS h
+    |> WHERE h.product = p
+    |> AGGREGATE mark_line(x => h.day, y => h.val, width => 120, height => 60) AS chart;
+END;
+FROM UNNEST([
+    STRUCT('Atlas' AS product, 10.0 AS x, 50.0 AS y),
+    STRUCT('Cedar' AS product, 90.0 AS x, 50.0 AS y)
+]) AS d
+|> AGGREGATE mark_symbol(
+    x => d.x,
+    y => d.y,
+    size => 250,
+    tools => [tools.tooltip(nearest => TRUE, max_radius => 60, content => hit -> product_details(hit.data.product))],
+) AS chart;",
+    )
+    .unwrap();
+    let out_dir = dir.path().join("shots");
+    fs::create_dir_all(&out_dir).unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        format!(
+            "move 75 34
+shot {}
+move 355 34
+shot {}
+move 200 200
+shot {}
+leave
+shot {}",
+            out_dir.join("atlas.svg").display(),
+            out_dir.join("cedar.svg").display(),
+            out_dir.join("blank.svg").display(),
+            out_dir.join("leave.svg").display(),
+        ),
+    )
+    .unwrap();
+    let out = interact()
+        .arg(&target)
+        .args(["--size", "400x300", "--script"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let atlas = fs::read_to_string(out_dir.join("atlas.svg")).unwrap();
+    let cedar = fs::read_to_string(out_dir.join("cedar.svg")).unwrap();
+    let blank = fs::read_to_string(out_dir.join("blank.svg")).unwrap();
+    let leave = fs::read_to_string(out_dir.join("leave.svg")).unwrap();
+    assert!(atlas.contains("<svg"), "expected valid atlas svg");
+    assert!(cedar.contains("<svg"), "expected valid cedar svg");
+    assert!(blank.contains("<svg"), "expected valid blank svg");
+    assert_ne!(atlas, blank, "atlas hover should render tooltip sparkline");
+    assert_ne!(cedar, blank, "cedar hover should render tooltip sparkline");
+    assert_ne!(
+        atlas, cedar,
+        "cedar tooltip should differ from atlas tooltip"
+    );
+    assert_eq!(blank, leave, "leave should stay cleared like blank");
+}
