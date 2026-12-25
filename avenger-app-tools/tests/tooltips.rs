@@ -512,3 +512,19 @@ fn custom_presenter_renders_inside_shared_outline() {
     hover(&mut app, [85.0, 65.0]);
     assert!(!named(&app, "tooltip_box").is_empty());
 }
+
+/// Moving over empty space (no visible tooltip) or across the same data-anchored hit keeps the
+/// tooltip scene unchanged without reporting scene changes.
+#[test]
+fn blank_moves_and_same_data_hit_keep_tooltip_scene_unchanged() {
+    let mut app = app(tips([InstanceTarget::exact()]));
+    let miss_1 = hover(&mut app, [5.0, 5.0]);
+    let miss_2 = hover(&mut app, [8.0, 8.0]);
+    assert!(miss_1.scenes.is_empty(), "{miss_1:?}");
+    assert!(miss_2.scenes.is_empty(), "{miss_2:?}");
+
+    let enter = hover(&mut app, [31.0, 50.0]);
+    assert_eq!(enter.scenes, [1]);
+    let same_hit = hover(&mut app, [32.0, 51.0]);
+    assert!(same_hit.scenes.is_empty(), "{same_hit:?}");
+}

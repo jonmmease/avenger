@@ -327,16 +327,25 @@ impl<State: 'static> Tooltips<State> {
             Action::Clear
         };
         match action {
-            Action::None => Ok(()),
+            Action::None => {
+                if scenes.requested(&self.scene) {
+                    scenes.keep(&self.scene);
+                }
+                Ok(())
+            }
             Action::Hide => {
                 if own.retained.take().is_some() || must_clear {
                     scenes.clear(&self.scene)?;
+                } else if scenes.requested(&self.scene) {
+                    scenes.keep(&self.scene);
                 }
                 Ok(())
             }
             Action::Clear => {
                 if own.retained.take().is_some() || must_clear {
                     scenes.clear(&self.scene)?;
+                } else if scenes.requested(&self.scene) {
+                    scenes.keep(&self.scene);
                 }
                 if let Some(cb) = &self.on_clear {
                     cb(app);
@@ -430,6 +439,8 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
         if (self.suppressed)(app) {
             if own.pointer.take().is_some() || own.retained.take().is_some() {
                 scenes.clear(&self.scene)?;
+            } else if scenes.requested(&self.scene) {
+                scenes.keep(&self.scene);
             }
             if let Some(cb) = &self.on_clear {
                 cb(app);
@@ -460,10 +471,12 @@ impl<State: Send + Sync + 'static> Tool<State> for Tooltips<State> {
         {
             own.retained = None;
         }
-        let must_clear = had_visible || scenes.requested(&self.scene) || refresh;
+        let must_clear = had_visible || scenes.requested_tree(&self.scene);
         let Some(pointer) = own.pointer else {
             if own.retained.take().is_some() || must_clear {
                 scenes.clear(&self.scene)?;
+            } else if scenes.requested(&self.scene) {
+                scenes.keep(&self.scene);
             }
             if let Some(cb) = &self.on_clear {
                 cb(app);
