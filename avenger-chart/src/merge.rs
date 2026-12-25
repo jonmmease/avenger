@@ -28,6 +28,19 @@ pub(crate) trait MergeFields {
     fn merge_fields(&mut self, other: &Self, same: &SameValue, path: &str) -> Merged;
 }
 
+/// A message whose fields can be overridden field by field, with `other` winning where set.
+#[cfg_attr(not(feature = "functions"), allow(dead_code))]
+pub(crate) trait OverrideFields {
+    fn override_fields(&mut self, other: &Self);
+}
+
+#[cfg_attr(not(feature = "functions"), allow(dead_code))]
+fn override_plain<T: Default + PartialEq + Copy>(dst: &mut T, src: &T) {
+    if *src != T::default() {
+        *dst = *src;
+    }
+}
+
 fn differ(field: &str) -> Disagreement {
     format!(
         "set `{}` to different values",
@@ -330,4 +343,85 @@ fn merge_domain(merged: &mut Option<Domain>, other: Option<&Domain>, same: &Same
         (false, false) => Err(differ("domain")),
         _ => Err("set an explicit or a selection domain and a summary or a data domain, which is a conflict".to_string()),
     }
+}
+
+/// Overrides `base` with any fields set on `over`. When `over` sets an explicit domain (or a
+/// selection domain with an explicit fallback), default interval fit fields on `base` are cleared
+/// before applying `over`'s fit fields so validation never sees both.
+#[cfg_attr(not(feature = "functions"), allow(dead_code))]
+pub(crate) fn override_scale(base: &mut proto::Scale, over: &proto::Scale) {
+    use proto::selection_domain::Fallback;
+    use scale::Type;
+    match (&mut base.r#type, &over.r#type) {
+        (_, None) => {}
+        (Some(Type::Custom(a)), Some(Type::Custom(b))) if a.name == b.name => {
+            for (k, v) in &b.options {
+                a.options.insert(k.clone(), v.clone());
+            }
+        }
+        (Some(Type::Linear(a)), Some(Type::Linear(b))) => a.override_fields(b),
+        (Some(Type::Log(a)), Some(Type::Log(b))) => a.override_fields(b),
+        (Some(Type::Pow(a)), Some(Type::Pow(b))) => a.override_fields(b),
+        (Some(Type::Symlog(a)), Some(Type::Symlog(b))) => a.override_fields(b),
+        (Some(Type::Time(a)), Some(Type::Time(b))) => a.override_fields(b),
+        (Some(Type::Band(a)), Some(Type::Band(b))) => a.override_fields(b),
+        (Some(Type::Point(a)), Some(Type::Point(b))) => a.override_fields(b),
+        (Some(Type::NestedBand(a)), Some(Type::NestedBand(b))) => a.override_fields(b),
+        (Some(Type::Ordinal(a)), Some(Type::Ordinal(b))) => a.override_fields(b),
+        (Some(Type::Quantile(a)), Some(Type::Quantile(b))) => a.override_fields(b),
+        (Some(Type::Quantize(a)), Some(Type::Quantize(b))) => a.override_fields(b),
+        (Some(Type::Threshold(a)), Some(Type::Threshold(b))) => a.override_fields(b),
+        (slot, Some(over_ty)) => *slot = Some(over_ty.clone()),
+    }
+    if let Some(dom) = &over.domain {
+        let is_explicit = matches!(
+            dom,
+            Domain::Explicit(_)
+                | Domain::Selection(proto::SelectionDomain {
+                    fallback: Some(Fallback::Explicit(_)),
+                    ..
+                })
+        );
+        if is_explicit {
+            base.zero = None;
+            base.nice = None;
+            base.pin = None;
+            base.domain_empty = None;
+        }
+        base.domain = Some(dom.clone());
+    }
+    if over.zero.is_some() {
+        base.zero = over.zero;
+    }
+    if over.nice.is_some() {
+        base.nice = over.nice;
+    }
+    match (&mut base.pin, &over.pin) {
+        (_, None) => {}
+        (slot @ None, Some(p)) => *slot = Some(p.clone()),
+        (Some(a), Some(b)) => a.override_fields(b),
+    }
+    if over.domain_empty.is_some() {
+        base.domain_empty = over.domain_empty;
+    }
+    if over.sort.is_some() {
+        base.sort = over.sort.clone();
+    }
+    if over.range.is_some() {
+        base.range = over.range.clone();
+    }
+    base.reverse |= over.reverse;
+    if over.navigation.is_some() {
+        base.navigation = over.navigation.clone();
+    }
+}
+
+#[cfg_attr(not(feature = "functions"), allow(dead_code))]
+pub(crate) fn override_axis(base: &mut proto::Axis, over: &proto::Axis) {
+    base.override_fields(over);
+}
+
+#[cfg_attr(not(feature = "functions"), allow(dead_code))]
+pub(crate) fn override_legend(base: &mut proto::Legend, over: &proto::Legend) {
+    base.override_fields(over);
 }

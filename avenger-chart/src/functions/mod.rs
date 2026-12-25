@@ -134,6 +134,71 @@ impl Constructor {
     }
 }
 
+/// Overrides fields of a `Scale`, `Axis`, or `Legend` fragment with fields set on `over`.
+pub fn override_fragment(
+    default: &proto::Fragment,
+    over: &proto::Fragment,
+) -> Result<proto::Fragment, ArgError> {
+    use crate::builder::{from_fragment, to_fragment, Build, Builder};
+    if default.r#type != over.r#type {
+        return Err(ArgError::invalid(crate::ChartError::invalid(
+            "",
+            format!(
+                "cannot merge fragment `{}` with `{}`",
+                default.r#type, over.r#type
+            ),
+        )));
+    }
+    macro_rules! merge_msg {
+        ($ty:ty, $func:path) => {{
+            let (mut base, mut parts) = from_fragment::<$ty>(default)
+                .map_err(ArgError::invalid)?
+                .into_parts();
+            let (over_msg, over_parts) = from_fragment::<$ty>(over)
+                .map_err(ArgError::invalid)?
+                .into_parts();
+            let over_msg = parts.adopt("", over_msg, over_parts);
+            $func(&mut base, &over_msg);
+            to_fragment(Builder {
+                message: base,
+                parts,
+            })
+            .map_err(ArgError::invalid)
+        }};
+    }
+    match default.r#type.as_str() {
+        "avenger.chart.v1.Scale" => merge_msg!(proto::Scale, crate::merge::override_scale),
+        "avenger.chart.v1.Axis" => merge_msg!(proto::Axis, crate::merge::override_axis),
+        "avenger.chart.v1.Legend" => merge_msg!(proto::Legend, crate::merge::override_legend),
+        other => Err(ArgError::invalid(crate::ChartError::invalid(
+            "",
+            format!("unsupported option fragment `{other}` for override merge"),
+        ))),
+    }
+}
+
+/// Decodes a `Scale` fragment, also extracting its explicit `domain` list elements when present.
+pub fn decode_scale_fragment(
+    fragment: &proto::Fragment,
+) -> Result<(proto::Scale, Option<arrow::array::ArrayRef>), ArgError> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::DataType;
+    let (scale, values) =
+        crate::builder::fragment_parts::<proto::Scale>(fragment).map_err(ArgError::invalid)?;
+    let explicit_domain = match &scale.domain {
+        Some(proto::scale::Domain::Explicit(vref)) => {
+            values
+                .get(vref.index as usize)
+                .and_then(|arr| match arr.data_type() {
+                    DataType::List(_) => Some(arr.as_list::<i32>().value(0)),
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
+    Ok((scale, explicit_domain))
+}
+
 impl std::fmt::Debug for Constructor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Constructor")

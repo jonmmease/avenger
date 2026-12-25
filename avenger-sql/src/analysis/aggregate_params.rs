@@ -204,11 +204,12 @@ impl Pass<'_> {
     }
 
     /// Validates and binds one caller argument or default for a `MEASURE<T>` parameter,
-    /// returning the bound parameter, any extracted hidden `(name, expr)` columns, and its return
-    /// type.
+    /// returning the bound parameter, any extracted hidden `(name, expr)` columns, its return
+    /// type, and any `(record_index, newly_made)` created from the caller's argument.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_aggregate_param(
         &mut self,
+        function_name: &str,
         param_name: &str,
         param_index: usize,
         arg: Option<&ast::Expr>,
@@ -217,7 +218,12 @@ impl Pass<'_> {
         want: Option<&Ty>,
         is_generic: bool,
         capture: bool,
-    ) -> Option<(BoundAggregateParam, Vec<(String, Expr)>, Option<Ty>)> {
+    ) -> Option<(
+        BoundAggregateParam,
+        Vec<(String, Expr)>,
+        Option<Ty>,
+        Option<(usize, bool)>,
+    )> {
         let allow_null = matches!(default, Some(AggregateDefault::Null));
         let empty = DFSchema::empty();
         let (expr_ast, scope, from_default) = match (arg, default) {
@@ -229,6 +235,7 @@ impl Pass<'_> {
                         hidden_cols: Vec::new(),
                     },
                     Vec::new(),
+                    None,
                     None,
                 ));
             }
@@ -242,6 +249,7 @@ impl Pass<'_> {
                     },
                     Vec::new(),
                     None,
+                    None,
                 ));
             }
             (None, Some(AggregateDefault::Expr(def_ast))) => {
@@ -251,6 +259,14 @@ impl Pass<'_> {
         };
         let at = expr_ast.syntax().text_range();
         let planned = self.expr(expr_ast, scope)?;
+        let (planned, arg_record) = if !from_default {
+            let first = self.records.len();
+            let (unwrapped, record) =
+                self.argument_record(function_name, expr_ast, planned, scope)?;
+            (unwrapped, Some((record, record >= first)))
+        } else {
+            (planned, None)
+        };
         if !from_default {
             if find_aggregate_exprs([&planned]).is_empty() {
                 self.error(
@@ -312,6 +328,7 @@ impl Pass<'_> {
             },
             hidden_columns,
             Some(found),
+            arg_record,
         ))
     }
 

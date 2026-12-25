@@ -577,10 +577,90 @@ impl Pass<'_> {
             .map(|(_, record)| *record)
     }
 
+    /// The value of option `name` (such as `"scale"`) carried by `record`, if any.
+    pub(super) fn record_option(&self, record: usize, name: &str) -> Option<&Expr> {
+        self.records.get(record).and_then(|r| {
+            r.options
+                .iter()
+                .find(|opt| opt.name.eq_ignore_ascii_case(name))
+                .map(|opt| &opt.value)
+        })
+    }
+
+    /// Marks `record` and its roots as consumed so `check_records` does not report unused options.
+    pub(super) fn mark_record_taken(&mut self, record: usize) {
+        for root in self.roots(record) {
+            self.records[root].taken = true;
+        }
+    }
+
+    /// Captures the carried `(x, y)` axis records of a `rasterize(...)` call so later
+    /// `r.x_domain` / `r.y_domain` references inherit the same title and scale options.
+    pub(super) fn raster_axes_of(
+        &mut self,
+        node: &ast::Expr,
+        scope: Scope,
+    ) -> Option<(Option<usize>, Option<usize>)> {
+        let ast::Expr::CallExpr(call) = node else {
+            return None;
+        };
+        let names = call.path()?.names()?;
+        if !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("rasterize"))
+            || self.temp_function(&names).is_some()
+        {
+            return None;
+        }
+        let mut x_rec = None;
+        let mut y_rec = None;
+        for arg in call.arg_list()?.arguments() {
+            if let ast::Argument::NamedArg(named) = arg {
+                let Some(arg_name) = named.name_ref().and_then(|n| n.text()) else {
+                    continue;
+                };
+                let Some(expr) = named.expr() else {
+                    continue;
+                };
+                if arg_name.eq_ignore_ascii_case("x") {
+                    x_rec = self.record_of(&expr, scope);
+                } else if arg_name.eq_ignore_ascii_case("y") {
+                    y_rec = self.record_of(&expr, scope);
+                }
+            }
+        }
+        (x_rec.is_some() || y_rec.is_some()).then_some((x_rec, y_rec))
+    }
+
+    fn raster_axis_record(&self, col_name: &str, field_name: &str, scope: Scope) -> Option<usize> {
+        let is_x = field_name.eq_ignore_ascii_case("x_domain");
+        let is_y = field_name.eq_ignore_ascii_case("y_domain");
+        if !is_x && !is_y {
+            return None;
+        }
+        let col = scope.columns.iter().find(|col| col.named(col_name))?;
+        let &(x_rec, y_rec) = self.raster_axis_records.get(&col.column)?;
+        if is_x {
+            x_rec
+        } else {
+            y_rec
+        }
+    }
+
     /// The record that the value `node` carries in `scope`, as the module describes.
     pub(super) fn record_of(&mut self, node: &ast::Expr, scope: Scope) -> Option<usize> {
         match node {
             ast::Expr::ParenExpr(paren) => self.record_of(&paren.expr()?, scope),
+            ast::Expr::CastExpr(cast) => self.record_of(&cast.expr()?, scope),
+            ast::Expr::FieldExpr(field) => {
+                let field_name = field.name_ref()?.text()?;
+                let ast::Expr::PathExpr(base) = field.expr()? else {
+                    return None;
+                };
+                let names = base.path()?.names()?;
+                let [col_name] = names.as_slice() else {
+                    return None;
+                };
+                self.raster_axis_record(col_name, &field_name, scope)
+            }
             ast::Expr::PathExpr(path) => {
                 let names = path.path()?.names()?;
                 // A parameter, before a column, as `path` resolves a name.
@@ -590,7 +670,7 @@ impl Pass<'_> {
                         _ => None,
                     };
                 }
-                let columns = match names.as_slice() {
+                let column = match names.as_slice() {
                     [name] => (scope.columns.iter()).find(|col| col.named(name)),
                     [var, name] => (scope.vars.iter())
                         .find(|range_var| range_var.name.eq_ignore_ascii_case(var))
@@ -599,7 +679,18 @@ impl Pass<'_> {
                         }),
                     _ => None,
                 };
-                columns?.record
+                if let Some(col) = column {
+                    return col.record;
+                }
+                if let [col_name, field_name] = names.as_slice() {
+                    if let Some(rec) = self.raster_axis_record(col_name, field_name, scope) {
+                        return Some(rec);
+                    }
+                }
+                if names.len() == 1 && self.aggregate_param(&names[0]).is_some() {
+                    return self.param_record(&names[0]);
+                }
+                None
             }
             ast::Expr::CallExpr(call) => {
                 let names = call.path()?.names()?;
@@ -755,7 +846,22 @@ impl Pass<'_> {
             for option in &record.options {
                 match (function.options.iter()).position(|own| own.name == option.name) {
                     Some(at) => {
-                        options[at].get_or_insert_with(|| option.value.clone());
+                        if option.origin == Origin::Argument
+                            && matches!(option.name, "scale" | "axis" | "legend")
+                        {
+                            match options[at].take() {
+                                Some(default_expr) => {
+                                    options[at] = Some(merge_option_call(
+                                        option.name,
+                                        default_expr,
+                                        option.value.clone(),
+                                    ));
+                                }
+                                None => options[at] = Some(option.value.clone()),
+                            }
+                        } else {
+                            options[at].get_or_insert_with(|| option.value.clone());
+                        }
                     }
                     // A mark's channel skips a column's option that it does not take.
                     None if option.origin == Origin::Column => {}
@@ -860,6 +966,17 @@ pub(super) fn planned_selection_field(planned: &Expr) -> Option<String> {
         Expr::Literal(ScalarValue::Utf8(Some(field)), _) => Some(field.clone()),
         _ => None,
     }
+}
+
+fn merge_option_call(name: &str, default: Expr, over: Expr) -> Expr {
+    let spec = avenger_chart::functions::constructor(name)
+        .expect("scale, axis, and legend are constructors");
+    Expr::ScalarFunction(ScalarFunction {
+        func: Arc::new(ScalarUDF::new_from_impl(
+            crate::functions::constructor::MergeOptionFunction::new(spec),
+        )),
+        args: vec![default, over],
+    })
 }
 
 /// The channel function `function` of `value` with `options`, in the order of its options, up to
