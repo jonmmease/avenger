@@ -416,6 +416,7 @@ class AvengerChart extends HTMLElement {
     this.group?.elements.delete(this);
     if (this.group?.url && !this.group.elements.size) this.group.session.setActive(false);
     // Clearing focus can dispatch immediately. Stop the last view's ticks first.
+    this.group?.session?.tooltip(this, this.output(), null);
     this.group?.focus(this);
     this.focusKey = undefined;
     this.group = undefined;
@@ -586,6 +587,12 @@ class AvengerChart extends HTMLElement {
         onEvents: group?.session && group.session.readsEvents !== false ? (frame) => {
           if (current()) group.session.push(frame);
         } : undefined,
+        onTooltipRequest: group?.session ? (request) => {
+          if (!current()) return;
+          group.session.tooltip(this, this.output(), request, (generation, slot, chart, error) => {
+            if (current() && this.view) this.view.setTooltipReply(generation, slot, chart, error);
+          });
+        } : undefined,
       });
     } catch (error) {
       canvas.remove();
@@ -653,6 +660,7 @@ class AvengerChart extends HTMLElement {
     this.view.free();
     this.view = undefined;
     // A view that went away holds no focus.
+    this.group?.session?.tooltip(this, this.output(), null);
     this.group?.focus(this);
     this.canvas?.remove();
     this.canvas = undefined;
