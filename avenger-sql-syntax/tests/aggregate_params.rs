@@ -20,7 +20,7 @@ END;
     let parsed = parse(sql);
     assert!(
         parsed.diagnostics().is_empty(),
-        "unexpected diagnostics: {:?}",
+        "{:?}",
         parsed.diagnostics()
     );
     let formatted = format::format(sql, Role::Script);
@@ -31,13 +31,10 @@ END;
     let reparsed = parse(&formatted);
     assert!(
         reparsed.diagnostics().is_empty(),
-        "reparsed diagnostics: {:?}",
+        "{:?}",
         reparsed.diagnostics()
     );
-}
 
-#[test]
-fn allows_aggregate_params_on_aggregate_functions_and_tools() {
     let module = "\
 MODULE m;
 CREATE PUBLIC AGGREGATE FUNCTION my_metric<T>(agg AGGREGATE<T>) RETURNS T AS (agg);
@@ -46,17 +43,17 @@ BEGIN
     FROM GROUP ROWS |> AGGREGATE agg AS chart;
 END;
 ";
-    let parsed = parse_module(module);
+    let parsed_mod = parse_module(module);
     assert!(
-        parsed.diagnostics().is_empty(),
-        "unexpected diagnostics: {:?}",
-        parsed.diagnostics()
+        parsed_mod.diagnostics().is_empty(),
+        "{:?}",
+        parsed_mod.diagnostics()
     );
 }
 
 #[test]
 fn rejects_invalid_aggregate_param_positions() {
-    let cases = [
+    for (sql, expected) in [
         (
             "CREATE COMPONENT c(OUT agg AGGREGATE<INT64>) BEGIN FROM GROUP ROWS |> AGGREGATE agg AS chart; END;",
             "must be IN",
@@ -81,8 +78,7 @@ fn rejects_invalid_aggregate_param_positions() {
             "CREATE AGGREGATE FUNCTION f(agg AGGREGATE<INT64> NOT AGGREGATE) RETURNS INT64 AS (agg);",
             "NOT AGGREGATE",
         ),
-    ];
-    for (sql, expected) in cases {
+    ] {
         let parsed = parse(sql);
         assert!(
             parsed

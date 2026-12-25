@@ -3376,7 +3376,6 @@ impl super::Pass<'_> {
                     expr: is_present
                         .then(|| super::aggregate_params::placeholder_aggregate_expr(None)),
                     hidden_cols: Vec::new(),
-                    definition: param.definition,
                 }
             })
             .collect();
@@ -4396,48 +4395,17 @@ impl super::Pass<'_> {
                     Some(f) => Ty::of_field(f),
                     None => param.pattern.clone(),
                 };
-                let (bound_agg, extracted, found_ty, ev_at) = if let Some((value, _)) = arg {
-                    let allow_null = matches!(
-                        param.aggregate_default,
-                        Some(super::aggregate_params::AggregateDefault::Null)
-                    );
-                    let (b, ext, f) = self.bind_aggregate_arg(
-                        &param.name,
-                        index,
-                        param.definition,
-                        value,
-                        agg_scope,
-                        want_ty.as_ref(),
-                        param.pattern.is_some(),
-                        allow_null,
-                    )?;
-                    (b, ext, f, value.range())
-                } else {
-                    match &param.aggregate_default {
-                        Some(super::aggregate_params::AggregateDefault::Null) => (
-                            super::aggregate_params::BoundAggregateParam {
-                                name: param.name.clone(),
-                                expr: None,
-                                hidden_cols: Vec::new(),
-                                definition: param.definition,
-                            },
-                            Vec::new(),
-                            None,
-                            range,
-                        ),
-                        Some(super::aggregate_params::AggregateDefault::Expr(def_ast)) => {
-                            let (b, f) = self.bind_aggregate_default_expr(
-                                &param.name,
-                                param.definition,
-                                def_ast,
-                                want_ty.as_ref(),
-                                param.pattern.is_some(),
-                            )?;
-                            (b, Vec::new(), f, range)
-                        }
-                        None => return None,
-                    }
-                };
+                let (bound_agg, extracted, found_ty) = self.bind_aggregate_param(
+                    &param.name,
+                    index,
+                    arg.as_ref().map(|(v, _)| v),
+                    param.aggregate_default.as_ref(),
+                    agg_scope,
+                    want_ty.as_ref(),
+                    param.pattern.is_some(),
+                    true,
+                )?;
+                let ev_at = arg.as_ref().map_or(range, |(v, _)| v.range());
                 if let (Some(pattern), Some(found)) = (&param.pattern, &found_ty) {
                     evidence.observe(self, pattern, found, None, false, ev_at)?;
                 }

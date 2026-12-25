@@ -6,10 +6,7 @@
 //! on `GROUP ROWS`, and the parameter expands to the rewritten aggregate expression inside an
 //! aggregate scope (including `rasterize(agg, ...)`).
 
-use avenger_sql_syntax::{
-    ast::{self, AstNode},
-    TextRange,
-};
+use avenger_sql_syntax::ast::{self, AstNode};
 use datafusion::{
     common::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
@@ -43,9 +40,17 @@ pub(super) struct BoundAggregateParam {
     pub expr: Option<Expr>,
     /// Unqualified synthetic hidden column names (`__agg_<p>_<i>`) referenced by `expr`.
     pub hidden_cols: Vec<String>,
-    /// Definition range for diagnostics.
-    #[allow(dead_code)]
-    pub definition: TextRange,
+}
+
+fn default_agg_scope(empty: &DFSchema) -> Scope<'_> {
+    Scope {
+        windows: false,
+        groups: None,
+        having_inputs: None,
+        marked: false,
+        raster_cell: false,
+        ..Scope::constant(empty, "a DEFAULT of an AGGREGATE parameter").aggregates()
+    }
 }
 
 /// Builds a placeholder aggregate expression returning `ty` (or `INT64` for `ANY TYPE` /
@@ -72,6 +77,10 @@ pub(super) fn placeholder_aggregate_expr(ty: Option<&Ty>) -> Expr {
         Vec::new(),
         None,
     ))
+}
+
+fn is_null_literal(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
 }
 
 /// Returns `true` if `expr` references a row column outside any `AggregateFunction` subtree.
@@ -142,14 +151,7 @@ impl Pass<'_> {
             return Some(AggregateDefault::Null);
         }
         let empty = DFSchema::empty();
-        let scope = Scope {
-            windows: false,
-            groups: None,
-            having_inputs: None,
-            marked: false,
-            raster_cell: false,
-            ..Scope::constant(&empty, "a DEFAULT of an AGGREGATE parameter").aggregates()
-        };
+        let scope = default_agg_scope(&empty);
         let planned = self.expr(default, scope)?;
         let at = default.syntax().text_range();
         if find_aggregate_exprs([&planned]).is_empty() {
@@ -190,67 +192,85 @@ impl Pass<'_> {
         Some(AggregateDefault::Expr(default.clone()))
     }
 
-    /// Validates and binds one caller argument (or default expression) for an `AGGREGATE<T>`
-    /// parameter, returning the bound parameter plus any extracted hidden `(name, expr)` columns.
+    /// Validates and binds one caller argument or default for an `AGGREGATE<T>` parameter,
+    /// returning the bound parameter, any extracted hidden `(name, expr)` columns, and its return
+    /// type.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn bind_aggregate_arg(
+    pub(super) fn bind_aggregate_param(
         &mut self,
         param_name: &str,
         param_index: usize,
-        definition: TextRange,
-        arg_ast: &ast::Expr,
+        arg: Option<&ast::Expr>,
+        default: Option<&AggregateDefault>,
         agg_scope: Scope,
         want: Option<&Ty>,
         is_generic: bool,
-        allow_null: bool,
+        capture: bool,
     ) -> Option<(BoundAggregateParam, Vec<(String, Expr)>, Option<Ty>)> {
-        let at = arg_ast.syntax().text_range();
-        if allow_null
-            && matches!(arg_ast, ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null))
-        {
-            return Some((
-                BoundAggregateParam {
-                    name: param_name.to_string(),
-                    expr: None,
-                    hidden_cols: Vec::new(),
-                    definition,
-                },
-                Vec::new(),
-                None,
-            ));
+        let allow_null = matches!(default, Some(AggregateDefault::Null));
+        let empty = DFSchema::empty();
+        let (expr_ast, scope, from_default) = match (arg, default) {
+            (Some(expr), _) if allow_null && is_null_literal(expr) => {
+                return Some((
+                    BoundAggregateParam {
+                        name: param_name.to_string(),
+                        expr: None,
+                        hidden_cols: Vec::new(),
+                    },
+                    Vec::new(),
+                    None,
+                ));
+            }
+            (Some(expr), _) => (expr, agg_scope, false),
+            (None, Some(AggregateDefault::Null)) => {
+                return Some((
+                    BoundAggregateParam {
+                        name: param_name.to_string(),
+                        expr: None,
+                        hidden_cols: Vec::new(),
+                    },
+                    Vec::new(),
+                    None,
+                ));
+            }
+            (None, Some(AggregateDefault::Expr(def_ast))) => {
+                (def_ast, default_agg_scope(&empty), true)
+            }
+            (None, None) => return None,
+        };
+        let at = expr_ast.syntax().text_range();
+        let planned = self.expr(expr_ast, scope)?;
+        if !from_default {
+            if find_aggregate_exprs([&planned]).is_empty() {
+                self.error(
+                    at,
+                    format!(
+                        "`{param_name}` expects an aggregate expression such as `COUNT(*)` or `AVG(x)`"
+                    ),
+                );
+                return None;
+            }
+            if !find_window_exprs([&planned]).is_empty() {
+                self.error(
+                    at,
+                    format!("`{param_name}` cannot contain a window function"),
+                );
+                return None;
+            }
+            if capture && has_bare_column_outside_aggregate(&planned) {
+                self.error(
+                    at,
+                    format!(
+                        "`{param_name}` cannot reference row columns outside an aggregate function"
+                    ),
+                );
+                return None;
+            }
         }
-        let planned = self.expr(arg_ast, agg_scope)?;
-        if find_aggregate_exprs([&planned]).is_empty() {
-            self.error(
-                at,
-                format!(
-                    "`{param_name}` expects an aggregate expression such as `COUNT(*)` or `AVG(x)`"
-                ),
-            );
-            return None;
-        }
-        if !find_window_exprs([&planned]).is_empty() {
-            self.error(
-                at,
-                format!("`{param_name}` cannot contain a window function"),
-            );
-            return None;
-        }
-        if has_bare_column_outside_aggregate(&planned) {
-            self.error(
-                at,
-                format!(
-                    "`{param_name}` cannot reference row columns outside an aggregate function"
-                ),
-            );
-            return None;
-        }
-        let found = self.observed_ty(&planned, agg_scope)?;
-        let planned = if let Some(want) = want {
-            if is_generic {
-                planned
-            } else {
-                if crate::library::form::coercion(&found, false, want).is_none() {
+        let found = self.observed_ty(&planned, scope)?;
+        let planned = match (want, is_generic) {
+            (Some(want), false) => {
+                if !from_default && crate::library::form::coercion(&found, false, want).is_none() {
                     self.error(
                         at,
                         format!(
@@ -260,64 +280,25 @@ impl Pass<'_> {
                     return None;
                 }
                 if found != *want {
-                    self.coerce_to(planned, want, agg_scope)?
+                    self.coerce_to(planned, want, scope)?
                 } else {
                     planned
                 }
             }
-        } else {
-            planned
+            _ => planned,
         };
-        let (rewritten, hidden_columns, hidden_cols) =
-            capture_aggregate_inputs(planned, param_index);
+        let (rewritten, hidden_columns, hidden_cols) = if capture && !from_default {
+            capture_aggregate_inputs(planned, param_index)
+        } else {
+            (planned, Vec::new(), Vec::new())
+        };
         Some((
             BoundAggregateParam {
                 name: param_name.to_string(),
                 expr: Some(rewritten),
                 hidden_cols,
-                definition,
             },
             hidden_columns,
-            Some(found),
-        ))
-    }
-
-    /// Evaluates a closed `DEFAULT` aggregate expression (such as `COUNT(*)`) at call time.
-    pub(super) fn bind_aggregate_default_expr(
-        &mut self,
-        param_name: &str,
-        definition: TextRange,
-        default_ast: &ast::Expr,
-        want: Option<&Ty>,
-        is_generic: bool,
-    ) -> Option<(BoundAggregateParam, Option<Ty>)> {
-        let empty = DFSchema::empty();
-        let scope = Scope {
-            windows: false,
-            groups: None,
-            having_inputs: None,
-            marked: false,
-            raster_cell: false,
-            ..Scope::constant(&empty, "a DEFAULT of an AGGREGATE parameter").aggregates()
-        };
-        let planned = self.expr(default_ast, scope)?;
-        let found = self.observed_ty(&planned, scope)?;
-        let planned = if let Some(want) = want {
-            if is_generic || found == *want {
-                planned
-            } else {
-                self.coerce_to(planned, want, scope)?
-            }
-        } else {
-            planned
-        };
-        Some((
-            BoundAggregateParam {
-                name: param_name.to_string(),
-                expr: Some(planned),
-                hidden_cols: Vec::new(),
-                definition,
-            },
             Some(found),
         ))
     }
@@ -349,7 +330,7 @@ impl Pass<'_> {
     pub(super) fn resolve_aggregate_param(
         &mut self,
         name: &str,
-        at: TextRange,
+        at: avenger_sql_syntax::TextRange,
         scope: Scope,
     ) -> Option<Expr> {
         let param = self.aggregate_param(name)?.clone();
