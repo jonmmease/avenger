@@ -118,13 +118,23 @@ pub(crate) fn owner_path<'a, T>(nodes: &HashMap<String, T>, path: &'a str) -> &'
 /// The style tree of `chart`, whose plots are Cartesian or polar, with its nodes and a warning for each
 /// style field whose text is not a value of its property. `kinds` holds the kind of fit of each
 /// scale group, by its position in `Resolved::scales`.
+#[cfg(test)]
 pub(crate) fn build(
     chart: &Chart,
     resolved: &Resolved,
     kinds: &[FitKind],
 ) -> (StyleTree, StyleNodes, Vec<EvalWarning>) {
+    build_with_root(Element::Chart, chart, resolved, kinds)
+}
+
+pub(crate) fn build_with_root(
+    root: Element,
+    chart: &Chart,
+    resolved: &Resolved,
+    kinds: &[FitKind],
+) -> (StyleTree, StyleNodes, Vec<EvalWarning>) {
     let mut tree = Styled {
-        tree: StyleTree::new(Element::Chart),
+        tree: StyleTree::new(root),
         warnings: Vec::new(),
     };
     let chart_node = tree.root();

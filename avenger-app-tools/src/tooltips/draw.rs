@@ -17,7 +17,7 @@ use avenger_typst_label::{escape_text, LabelEngine, TextBounds};
 use lyon_path::geom::point;
 use lyon_path::Path;
 
-use super::content::Text;
+use super::content::{TooltipContent, TooltipText};
 use super::error::AvengerTooltipError;
 
 /// How a tooltip looks.
@@ -92,13 +92,38 @@ impl Default for TooltipStyle {
     }
 }
 
-/// What a tooltip shows: its title, beside a swatch of its instance's color, and its rows'
-/// titles and values.
+/// The rounded surface and callout styling drawn around a [`TooltipCard`].
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Content {
-    pub(crate) title: Option<Text>,
-    pub(crate) swatch: Option<[f32; 4]>,
-    pub(crate) rows: Vec<(String, Text)>,
+pub struct TooltipSurface {
+    pub fill: [f32; 4],
+    pub stroke: [f32; 4],
+    pub stroke_width: f32,
+    pub corner_radius: f32,
+    pub callout: f32,
+    pub callout_width: f32,
+    pub pointer_offset: [f32; 2],
+}
+
+impl From<&TooltipStyle> for TooltipSurface {
+    fn from(style: &TooltipStyle) -> Self {
+        Self {
+            fill: style.fill,
+            stroke: style.stroke,
+            stroke_width: style.stroke_width,
+            corner_radius: style.corner_radius,
+            callout: style.callout,
+            callout_width: style.callout_width,
+            pointer_offset: style.pointer_offset,
+        }
+    }
+}
+
+/// A measured tooltip body and the surface shell that surrounds it.
+#[derive(Debug, Clone)]
+pub struct TooltipCard {
+    pub size: [f32; 2],
+    pub interior: Vec<SceneMark>,
+    pub surface: TooltipSurface,
 }
 
 /// Where a tooltip's box stands.
@@ -123,51 +148,66 @@ enum Side {
 /// The sides that a data-anchored box tries, in order.
 const SIDES: [Side; 4] = [Side::Right, Side::Left, Side::Above, Side::Below];
 
-/// The tooltip's box with `content`, placed by `placement` inside `bounds`, `[x, y, width,
-/// height]`, as a group at the box's top left corner.
-pub(crate) fn tooltip(
-    content: &Content,
-    placement: Placement,
-    bounds: [f32; 4],
+/// Lay out a default table tooltip card using `style` and `engine`.
+pub(crate) fn lay_out_card(
+    content: &TooltipContent,
     style: &TooltipStyle,
     engine: &LabelEngine,
-) -> Result<SceneGroup, AvengerTooltipError> {
-    let (size, text) = lay_out(content, style, engine)?;
+) -> Result<TooltipCard, AvengerTooltipError> {
+    let (size, interior) = lay_out(content, style, engine)?;
+    Ok(TooltipCard {
+        size,
+        interior,
+        surface: TooltipSurface::from(style),
+    })
+}
+
+/// Place `card` according to `placement` inside `bounds`, wrapping its interior marks with the
+/// shared rounded outline and optional data-anchor callout. Returns the positioned group and its
+/// top-left origin.
+pub(crate) fn place_card(
+    card: &TooltipCard,
+    placement: Placement,
+    bounds: [f32; 4],
+) -> (SceneGroup, [f32; 2]) {
     let (origin, callout) = match placement {
         Placement::Beside(envelope) => {
-            let (side, origin, tip) = beside(envelope, size, bounds, style.callout);
+            let (side, origin, tip) = beside(envelope, card.size, bounds, card.surface.callout);
             (
                 origin,
                 Some((side, [tip[0] - origin[0], tip[1] - origin[1]])),
             )
         }
         Placement::AtPointer(pointer) => (
-            at_pointer(pointer, size, bounds, style.pointer_offset),
+            at_pointer(pointer, card.size, bounds, card.surface.pointer_offset),
             None,
         ),
     };
     let outline = ScenePathMark {
         name: "tooltip_box".to_string(),
-        path: outline(size, style, callout).into(),
-        fill: ColorOrGradient::Color(style.fill).into(),
-        stroke: ColorOrGradient::Color(style.stroke).into(),
-        stroke_width: ScalarOrArray::new_scalar(style.stroke_width),
+        path: outline(card.size, &card.surface, callout).into(),
+        fill: ColorOrGradient::Color(card.surface.fill).into(),
+        stroke: ColorOrGradient::Color(card.surface.stroke).into(),
+        stroke_width: ScalarOrArray::new_scalar(card.surface.stroke_width),
         ..Default::default()
     };
     let mut marks = vec![outline.into()];
-    marks.extend(text);
-    Ok(SceneGroup {
-        name: "tooltip".to_string(),
+    marks.extend(card.interior.iter().cloned());
+    (
+        SceneGroup {
+            name: "tooltip".to_string(),
+            origin,
+            marks,
+            ..Default::default()
+        },
         origin,
-        marks,
-        ..Default::default()
-    })
+    )
 }
 
 /// The box's size, and its swatch and text with the box's top left corner at 0: the title, then
 /// each row's title on the left and its value on the right.
 fn lay_out(
-    content: &Content,
+    content: &TooltipContent,
     style: &TooltipStyle,
     engine: &LabelEngine,
 ) -> Result<([f32; 2], Vec<SceneMark>), AvengerTooltipError> {
@@ -287,7 +327,9 @@ fn lay_out(
 
 /// Each line's text, and how the column reads: as markup when any line is markup, with the plain
 /// lines escaped, and otherwise as plain text.
-fn column<'a>(lines: impl Iterator<Item = &'a Text> + Clone) -> (Vec<String>, TextSyntaxMode) {
+fn column<'a>(
+    lines: impl Iterator<Item = &'a TooltipText> + Clone,
+) -> (Vec<String>, TextSyntaxMode) {
     let markup = lines
         .clone()
         .any(|line| line.syntax == TextSyntaxMode::TypstMarkup);
@@ -353,7 +395,12 @@ fn beside(
 
 /// The top left corner of a box of `size` below and right of `pointer`, `offset` away, or on the
 /// pointer's other side across or down where the box would leave `bounds`, moved inside them.
-fn at_pointer(pointer: [f32; 2], size: [f32; 2], bounds: [f32; 4], offset: [f32; 2]) -> [f32; 2] {
+pub(crate) fn at_pointer(
+    pointer: [f32; 2],
+    size: [f32; 2],
+    bounds: [f32; 4],
+    offset: [f32; 2],
+) -> [f32; 2] {
     let [x, y] = pointer;
     let [width, height] = size;
     let [left, top, bounds_width, bounds_height] = bounds;
@@ -393,7 +440,7 @@ fn inside(origin: [f32; 2], size: [f32; 2], bounds: [f32; 4]) -> [f32; 2] {
 
 /// The box's rounded outline, with a callout from the edge facing `callout`'s side to its tip, in
 /// the box's frame.
-fn outline(size: [f32; 2], style: &TooltipStyle, callout: Option<(Side, [f32; 2])>) -> Path {
+fn outline(size: [f32; 2], style: &TooltipSurface, callout: Option<(Side, [f32; 2])>) -> Path {
     let side = callout.map(|(side, _)| side);
     let tip = callout.map_or([0.0; 2], |(_, tip)| tip);
     let [width, height] = size;

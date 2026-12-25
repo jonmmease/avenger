@@ -38,6 +38,7 @@ mod state;
 mod surface;
 mod text_input;
 mod tools;
+mod tooltip;
 mod updates;
 
 pub use app::ChartApp;
@@ -54,7 +55,7 @@ pub const CHART_SCENE: &str = "chart";
 /// The scene of the boxes and the lassos of selections, above the chart.
 pub const BRUSH_SCENE: &str = "brushes";
 
-/// The scene of the tooltips, above the brushes.
+/// The scene of the tooltips, above the focus rings and below popups.
 pub const TOOLTIP_SCENE: &str = "tooltips";
 
 /// The scene of the focus rings of the instances of components, above the text inputs.

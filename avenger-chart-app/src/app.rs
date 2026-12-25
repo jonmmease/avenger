@@ -178,9 +178,9 @@ impl ChartApp {
         #[cfg(feature = "geo")]
         let builder = builder.tool(tools::geo_navigation());
         let mut app = builder
+            .tool(selections::Focus)
             .tool(selections::brushes())
             .tool(tools::tooltips())
-            .tool(selections::Focus)
             .tool(crate::text_input::TextInputTool)
             .tool(rings::Rings)
             .tool(crate::surface::PopupTool)

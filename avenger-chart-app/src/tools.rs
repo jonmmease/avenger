@@ -365,8 +365,9 @@ pub(crate) fn tooltips() -> Tooltips<ChartAppState> {
         ColorScheme::Light => TooltipStyle::default(),
         ColorScheme::Dark => TooltipStyle::dark(),
     };
-    Tooltips::new(TOOLTIP_SCENE, 2)
+    Tooltips::new(TOOLTIP_SCENE, 6)
         .style_of(style)
+        .presenter(crate::tooltip::ChartTooltipPresenter)
         .suppress_when(|state| state.form.is_open() || state.popup.is_open())
         .targets(|state: &ChartAppState| {
             (state.declaring())

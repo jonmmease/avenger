@@ -101,25 +101,34 @@ impl std::fmt::Debug for FieldValues {
 
 /// A line of a tooltip's text, and how it reads.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Text {
-    pub(crate) text: String,
-    pub(crate) syntax: TextSyntaxMode,
+pub struct TooltipText {
+    pub text: String,
+    pub syntax: TextSyntaxMode,
 }
 
-impl Text {
-    pub(crate) fn plain(text: impl Into<String>) -> Self {
+impl TooltipText {
+    pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             syntax: TextSyntaxMode::Plain,
         }
     }
 
-    fn markup(text: String) -> Self {
+    pub fn markup(text: String) -> Self {
         Self {
             text,
             syntax: TextSyntaxMode::TypstMarkup,
         }
     }
+}
+
+/// What a tooltip shows: its title, beside a swatch of its instance's color, and its rows'
+/// titles and values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TooltipContent {
+    pub title: Option<TooltipText>,
+    pub swatch: Option<[f32; 4]>,
+    pub rows: Vec<(String, TooltipText)>,
 }
 
 /// The fields that a tooltip of `datum`, a row of the mark `mark`, shows: `fields`, or else every
@@ -151,11 +160,11 @@ pub(crate) fn value(
     field: &TooltipField,
     values: Option<&FieldValues>,
     engine: &LabelEngine,
-) -> Result<Text, AvengerTooltipError> {
+) -> Result<TooltipText, AvengerTooltipError> {
     let column = (datum.rows.column_by_name(&field.column))
         .ok_or_else(|| AvengerTooltipError::MissingColumn(field.column.clone()))?;
     if column.is_null(datum.row) {
-        return Ok(Text::plain(""));
+        return Ok(TooltipText::plain(""));
     }
     let given = match values {
         Some(values) => (values.0)(column, datum.row, &field.label_format, engine)?,
@@ -163,12 +172,12 @@ pub(crate) fn value(
     };
     if let Some(mut given) = given {
         return Ok(match &field.label {
-            Some(label) => Text::markup(bind(label, &given)?),
+            Some(label) => TooltipText::markup(bind(label, &given)?),
             None => match given.shift_remove("value") {
-                Some(LabelValue::Str(text)) => Text::plain(text),
-                Some(LabelValue::Markup(markup)) => Text::markup(markup),
-                Some(LabelValue::None) | None => Text::plain(""),
-                Some(value) => Text::markup(bind(
+                Some(LabelValue::Str(text)) => TooltipText::plain(text),
+                Some(LabelValue::Markup(markup)) => TooltipText::markup(markup),
+                Some(LabelValue::None) | None => TooltipText::plain(""),
+                Some(value) => TooltipText::markup(bind(
                     "#value",
                     &LabelValues::from([("value".to_string(), value)]),
                 )?),
@@ -182,9 +191,9 @@ pub(crate) fn value(
         bind(template, &LabelValues::from([("value".to_string(), value)]))
     };
     Ok(match (&field.label, formatted) {
-        (Some(label), value) => Text::markup(bound(label, value)?),
-        (None, LabelValue::Str(text)) => Text::plain(text),
-        (None, LabelValue::Markup(markup)) => Text::markup(markup),
-        (None, value) => Text::markup(bound("#value", value)?),
+        (Some(label), value) => TooltipText::markup(bound(label, value)?),
+        (None, LabelValue::Str(text)) => TooltipText::plain(text),
+        (None, LabelValue::Markup(markup)) => TooltipText::markup(markup),
+        (None, value) => TooltipText::markup(bound("#value", value)?),
     })
 }

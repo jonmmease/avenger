@@ -440,3 +440,97 @@ fn a_saved_domain_survives_a_hidden_layout() {
         );
     }
 }
+
+#[test]
+fn tooltip_evaluator_extracts_css_surface_skips_backdrop_and_keeps_plots_compact() {
+    use avenger_chart::proto::{Layout, TextBox, TextSyntax};
+    use avenger_scenegraph::marks::mark::SceneMark;
+
+    let body = Chart::builder(Layout::builder().children([NodeBuilder::from(
+        TextBox::new("Hello").syntax(TextSyntax::PlainLines),
+    )]))
+    .build()
+    .unwrap();
+    let styles = cascade_with(
+        "tooltip { background: #123456; border: 2px solid #abcdef; border-radius: 9px; padding: 6px; }",
+    );
+    let mut eval =
+        ChartEvaluator::new_tooltip(body, styles.clone(), engine(), Registry::new()).unwrap();
+    let tip = eval
+        .evaluate_tooltip(&HostInputs::default(), [300.0, 200.0])
+        .unwrap();
+    assert!((tip.fill[0] - 0x12 as f32 / 255.0).abs() < 0.01);
+    assert!((tip.fill[1] - 0x34 as f32 / 255.0).abs() < 0.01);
+    assert!((tip.fill[2] - 0x56 as f32 / 255.0).abs() < 0.01);
+    assert!((tip.stroke_width - 2.0).abs() < 0.01);
+    assert!((tip.corner_radius - 9.0).abs() < 0.01);
+    // No duplicate root "background" rect mark inside the tooltip interior.
+    assert!(!tip
+        .marks
+        .iter()
+        .any(|m| matches!(m, SceneMark::Rect(r) if r.name == "background")));
+
+    // Bare plot inside a tooltip stays compact (does not trigger standalone 300px height).
+    let mut plot_eval = ChartEvaluator::new_tooltip(
+        scatter(&[1.0, 2.0, 3.0]),
+        cascade(),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let plot_tip = plot_eval
+        .evaluate_tooltip(&HostInputs::default(), [400.0, 300.0])
+        .unwrap();
+    assert!(plot_tip.size[1] < 200.0, "got {:?}", plot_tip.size);
+
+    // Every emitted mark is strictly passive.
+    fn assert_passive(marks: &[SceneMark]) {
+        for mark in marks {
+            match mark {
+                SceneMark::Group(g) => {
+                    assert_eq!(g.interactive, Some(false), "{}", g.name);
+                    assert_passive(&g.marks);
+                }
+                SceneMark::Rect(m) => assert_eq!(m.interactive, Some(false)),
+                SceneMark::Symbol(m) => assert_eq!(m.interactive, Some(false)),
+                SceneMark::Path(m) => assert_eq!(m.interactive, Some(false)),
+                SceneMark::Line(m) => assert_eq!(m.interactive, Some(false)),
+                SceneMark::Rule(m) => assert_eq!(m.interactive, Some(false)),
+                SceneMark::Text(m) => assert_eq!(m.interactive, Some(false)),
+                _ => {}
+            }
+        }
+    }
+    assert_passive(&plot_tip.marks);
+}
+
+#[test]
+fn tooltip_evaluator_constrains_and_clips_overflow() {
+    use avenger_chart::proto::{Layout, TextBox, TextSyntax};
+    use avenger_scenegraph::marks::{group::Clip, mark::SceneMark};
+
+    let body = Chart::builder(
+        Layout::builder().children([NodeBuilder::from(
+            TextBox::new("A very long label that exceeds the tooltip width budget")
+                .syntax(TextSyntax::PlainLines),
+        )]),
+    )
+    .build()
+    .unwrap();
+    let mut eval = ChartEvaluator::new_tooltip(body, cascade(), engine(), Registry::new()).unwrap();
+    let tip = eval
+        .evaluate_tooltip(&HostInputs::default(), [60.0, 12.0])
+        .unwrap();
+    assert!(
+        tip.size[0] <= 60.01 && tip.size[1] <= 12.01,
+        "{:?}",
+        tip.size
+    );
+    let Some(SceneMark::Group(clip)) = tip.marks.first() else {
+        panic!("expected clipping group");
+    };
+    assert_eq!(clip.name, "tooltip_clip");
+    assert!(
+        matches!(clip.clip, Clip::Rect { width, height, .. } if width <= 60.01 && height <= 12.01)
+    );
+}
