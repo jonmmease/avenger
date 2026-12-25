@@ -283,7 +283,10 @@ pub(super) fn written_ids(
                 // alias (`widgets.listbox`, `widgets.text_field`).
                 Some([_, name])
                     if allow_internal_widgets
-                        && matches!(name.to_ascii_lowercase().as_str(), "listbox" | "text_field") =>
+                        && matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "listbox" | "text_field"
+                        ) =>
                 {
                     Some(Part::Mark)
                 }
@@ -470,6 +473,12 @@ impl Pass<'_> {
             keys
         };
         // A layout exposes its keys without offering plot coordinates.
+        let is_raster = function.eq_ignore_ascii_case("mark_raster");
+        let raster_transpose = is_raster
+            && matches!(
+                named(list, "transpose"),
+                Some(ast::Expr::Literal(lit)) if lit.kind() == Some(ast::LiteralKind::True)
+            );
         let positions = avenger_chart::functions::mark(function)
             .into_iter()
             .flat_map(|mark| positions(mark.coord).map(|channel| (mark.coord, channel)))
@@ -479,7 +488,42 @@ impl Pass<'_> {
                 }
                 let column = (written.iter())
                     .find(|value| value.channel == channel)
-                    .and_then(|value| self.type_of(&value.value, scope));
+                    .and_then(|value| self.type_of(&value.value, scope))
+                    .map(|ty| {
+                        if is_raster {
+                            if let DataType::List(elem) = ty {
+                                return elem.data_type().clone();
+                            }
+                        }
+                        ty
+                    })
+                    .or_else(|| {
+                        if !is_raster {
+                            return None;
+                        }
+                        let field_name = if (channel == "x") != raster_transpose {
+                            "x_domain"
+                        } else {
+                            "y_domain"
+                        };
+                        ["raster", "fill", "color", "opacity"]
+                            .into_iter()
+                            .find_map(|src| {
+                                let v = written.iter().find(|v| v.channel == src)?;
+                                let ty = self.type_of(&v.value, scope)?;
+                                if !avenger_chart::raster::is_raster_2d(&ty) {
+                                    return None;
+                                }
+                                let DataType::Struct(fields) = ty else {
+                                    return None;
+                                };
+                                let (_, dom_field) = fields.find(field_name)?;
+                                match dom_field.data_type() {
+                                    DataType::List(elem) => Some(elem.data_type().clone()),
+                                    _ => None,
+                                }
+                            })
+                    });
                 (channel.to_string(), position_type(column))
             })
             .collect();

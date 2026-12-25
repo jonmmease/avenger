@@ -67,6 +67,8 @@ pub(super) fn holds_variable(expr: &Expr) -> bool {
 }
 
 /// The argument of the constant `value`, or `None` for `NULL`.
-fn arg(value: &datafusion::common::ScalarValue) -> datafusion::common::Result<Option<Arg>> {
+pub(crate) fn arg(
+    value: &datafusion::common::ScalarValue,
+) -> datafusion::common::Result<Option<Arg>> {
     Ok(Arg::from_array(value.to_array_of_size(1)?.as_ref(), 0))
 }

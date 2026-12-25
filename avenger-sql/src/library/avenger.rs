@@ -1461,6 +1461,7 @@ fn rasterize() -> Function {
     )
     .without_where()
     .without_window()
+    .keeps_scale()
     .description(
         "Computes a single aggregate over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \
          `width`, `y`, `height`) grid inside `|> AGGREGATE`, composing directly with `GROUP BY`, \
