@@ -168,6 +168,10 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.interaction.dirty || state.interaction.recheck
     }
 
+    fn cursor(&self, state: &ChartAppState) -> Option<avenger_common::cursor::CursorIcon> {
+        state.interaction.cursor()
+    }
+
     fn advance(&self, state: &mut ChartAppState, instant: avenger_common::time::Instant) {
         state.now = instant;
     }

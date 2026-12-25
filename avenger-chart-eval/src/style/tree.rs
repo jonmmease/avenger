@@ -223,6 +223,7 @@ pub(crate) fn build(
                 inline::geo_mark(&mut tree, node, mark);
             }
         }
+        inline::cursor(&mut tree, node, layer.layer.cursor());
         marks.push(node);
         let reads_lumps = layer
             .mark

@@ -375,6 +375,49 @@ impl InteractionScene {
         self.current.as_ref()?.common[node].color(Property::OutlineColor)
     }
 
+    pub fn cursor(&self, hover: Option<&Hit>) -> Option<avenger_common::cursor::CursorIcon> {
+        use avenger_common::cursor::CursorIcon as C;
+        let keyword = self.base[hover?.node].keyword(Property::Cursor)?;
+        Some(match keyword {
+            "auto" => return None,
+            "default" => C::Default,
+            "context-menu" => C::ContextMenu,
+            "help" => C::Help,
+            "pointer" => C::Pointer,
+            "progress" => C::Progress,
+            "wait" => C::Wait,
+            "cell" => C::Cell,
+            "crosshair" => C::Crosshair,
+            "text" => C::Text,
+            "vertical-text" => C::VerticalText,
+            "alias" => C::Alias,
+            "copy" => C::Copy,
+            "move" => C::Move,
+            "no-drop" => C::NoDrop,
+            "not-allowed" => C::NotAllowed,
+            "grab" => C::Grab,
+            "grabbing" => C::Grabbing,
+            "all-scroll" => C::AllScroll,
+            "zoom-in" => C::ZoomIn,
+            "zoom-out" => C::ZoomOut,
+            "e-resize" => C::EResize,
+            "n-resize" => C::NResize,
+            "ne-resize" => C::NeResize,
+            "nw-resize" => C::NwResize,
+            "s-resize" => C::SResize,
+            "se-resize" => C::SeResize,
+            "sw-resize" => C::SwResize,
+            "w-resize" => C::WResize,
+            "ew-resize" => C::EwResize,
+            "ns-resize" => C::NsResize,
+            "nesw-resize" => C::NeswResize,
+            "nwse-resize" => C::NwseResize,
+            "col-resize" => C::ColResize,
+            "row-resize" => C::RowResize,
+            _ => return None,
+        })
+    }
+
     fn path(&self, mut node: NodeId) -> Vec<NodeId> {
         let mut path = vec![node];
         while let Some(parent) = self.tree.parent(node) {

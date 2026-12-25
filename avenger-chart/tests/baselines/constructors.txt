@@ -439,7 +439,7 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area, background, border_color, border_width, border_radius)
+layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area, background, border_color, border_width, border_radius, cursor)
   display: one of flex, none, grid
   flex_direction: one of row, column
   flex_wrap: one of nowrap, wrap
@@ -473,6 +473,7 @@ layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padd
   border_color: string
   border_width: number
   border_radius: number
+  cursor: one of auto, default, context_menu, help, pointer, progress, wait, cell, crosshair, text, vertical_text, alias, copy, move, no_drop, not_allowed, grab, grabbing, all_scroll, zoom_in, zoom_out, e_resize, n_resize, ne_resize, nw_resize, s_resize, se_resize, sw_resize, w_resize, ew_resize, ns_resize, nesw_resize, nwse_resize, col_resize, row_resize
 facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)

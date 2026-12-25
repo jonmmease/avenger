@@ -1416,6 +1416,54 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
             _ => None,
         },
     );
+    cursor(tree, node, p.cursor());
+}
+
+pub(crate) fn cursor(tree: &mut Styled, node: NodeId, cursor: proto::Cursor) {
+    use proto::Cursor as C;
+    keyword(
+        tree,
+        node,
+        Property::Cursor,
+        match cursor {
+            C::Unspecified => None,
+            C::Auto => Some("auto"),
+            C::Default => Some("default"),
+            C::ContextMenu => Some("context-menu"),
+            C::Help => Some("help"),
+            C::Pointer => Some("pointer"),
+            C::Progress => Some("progress"),
+            C::Wait => Some("wait"),
+            C::Cell => Some("cell"),
+            C::Crosshair => Some("crosshair"),
+            C::Text => Some("text"),
+            C::VerticalText => Some("vertical-text"),
+            C::Alias => Some("alias"),
+            C::Copy => Some("copy"),
+            C::Move => Some("move"),
+            C::NoDrop => Some("no-drop"),
+            C::NotAllowed => Some("not-allowed"),
+            C::Grab => Some("grab"),
+            C::Grabbing => Some("grabbing"),
+            C::AllScroll => Some("all-scroll"),
+            C::ZoomIn => Some("zoom-in"),
+            C::ZoomOut => Some("zoom-out"),
+            C::EResize => Some("e-resize"),
+            C::NResize => Some("n-resize"),
+            C::NeResize => Some("ne-resize"),
+            C::NwResize => Some("nw-resize"),
+            C::SResize => Some("s-resize"),
+            C::SeResize => Some("se-resize"),
+            C::SwResize => Some("sw-resize"),
+            C::WResize => Some("w-resize"),
+            C::EwResize => Some("ew-resize"),
+            C::NsResize => Some("ns-resize"),
+            C::NeswResize => Some("nesw-resize"),
+            C::NwseResize => Some("nwse-resize"),
+            C::ColResize => Some("col-resize"),
+            C::RowResize => Some("row-resize"),
+        },
+    );
 }
 
 pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {

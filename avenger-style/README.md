@@ -400,6 +400,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `outline-color` | `auto \| <color>` | `auto` | no | `component`, `tool`, `layout` |
 | `outline-offset` | `<length>` | `2` | no | `component`, `tool`, `layout` |
 | `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `component`, `plot`, `layout`, `text-box`, `hconcat`, `vconcat`, `wrap`, `facet-row`, `facet-column`, `facet-wrap`, `chart`, `tool`, `title`, `subtitle`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `empty` |
+| `cursor` | `auto \| default \| context-menu \| help \| pointer \| progress \| wait \| cell \| crosshair \| text \| vertical-text \| alias \| copy \| move \| no-drop \| not-allowed \| grab \| grabbing \| all-scroll \| zoom-in \| zoom-out \| e-resize \| n-resize \| ne-resize \| nw-resize \| s-resize \| se-resize \| sw-resize \| w-resize \| ew-resize \| ns-resize \| nesw-resize \| nwse-resize \| col-resize \| row-resize` | `auto` | yes | every node |
 | `forced-color-adjust` | `auto \| none` | `auto` | yes | every node |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |

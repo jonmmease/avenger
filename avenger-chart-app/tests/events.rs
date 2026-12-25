@@ -2135,3 +2135,68 @@ async fn css_hover_paints_one_whole_line_and_restores_its_scaled_color() {
         0
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn css_cursor_pointer_applies_to_hovered_mark_without_hover_rule() {
+    use avenger_chart_app::ChartUpdate;
+    use avenger_common::cursor::CursorIcon;
+
+    let table = cars();
+    let chart = Chart::builder(Plot::cartesian([points(table.clone())]))
+        .build()
+        .unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark#points { cursor: pointer; }",
+    )));
+    a.refresh().await;
+    assert_eq!(a.cursor(), CursorIcon::Default);
+
+    let p = car(&a, 0, &table, 2);
+    send(&mut a, [moved(p)]).await;
+    assert_eq!(a.cursor(), CursorIcon::Pointer);
+
+    send(&mut a, [WindowEvent::CursorLeft]).await;
+    assert_eq!(a.cursor(), CursorIcon::Default);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_cursor_on_layer_and_layout_overrides_stylesheet() {
+    use avenger_chart::proto::{Cursor, Layout, TextBox};
+    use avenger_chart_app::ChartUpdate;
+    use avenger_common::cursor::CursorIcon;
+
+    let table = cars();
+    let chart = Chart::builder(Plot::cartesian(
+        [points(table.clone()).cursor(Cursor::Grab)],
+    ))
+    .build()
+    .unwrap();
+    let (mut a, updates, _) = app(chart).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "mark#points { cursor: pointer; }",
+    )));
+    a.refresh().await;
+    let p = car(&a, 0, &table, 2);
+    send(&mut a, [moved(p)]).await;
+    assert_eq!(a.cursor(), CursorIcon::Grab);
+
+    let layout_chart = Chart::builder(
+        Layout::builder()
+            .id("btn")
+            .interactive(true)
+            .cursor(Cursor::Pointer)
+            .children([TextBox::new("Click").min_width(80.)]),
+    )
+    .build()
+    .unwrap();
+    let (mut lapp, lupdates, _) = app(layout_chart).await;
+    lupdates.send(ChartUpdate::styles(cascade_with(
+        "layout#btn { cursor: crosshair; }",
+    )));
+    lapp.refresh().await;
+    send(&mut lapp, [moved([30.0, 15.0])]).await;
+    assert_eq!(lapp.cursor(), CursorIcon::Pointer);
+    send(&mut lapp, [WindowEvent::CursorLeft]).await;
+    assert_eq!(lapp.cursor(), CursorIcon::Default);
+}
