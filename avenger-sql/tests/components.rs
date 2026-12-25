@@ -5287,3 +5287,69 @@ async fn listbox_clear_label_highlights_clear_row_when_value_is_null() {
     assert_eq!(lb.options[0].label, "All");
     assert_eq!(lb.selected.as_deref(), Some(lb.options[0].token.as_str()));
 }
+
+#[tokio::test]
+async fn optional_inout_selection_default_null() {
+    // Omitting an optional INOUT SELECTION binds a private selection; passing &picked writes it.
+    let omitted = "CREATE COMPONENT filter_tag(
+            k STRING COLUMN,
+            INOUT sel SELECTION DEFAULT NULL
+        ) BEGIN
+            SET sel = k = 'a';
+            FROM GROUP ROWS |> AGGREGATE mark_text(text => k) AS chart;
+        END;
+        FROM UNNEST(['a', 'b']) AS item
+        |> AGGREGATE filter_tag(item, id => 'f1') AS chart";
+    let analysis = pass::analysis(omitted);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let _ = chart(omitted).await;
+
+    // Passing &picked narrows downstream queries reading picked.
+    let bound = "DECLARE picked SELECTION;
+        CREATE COMPONENT filter_tag(
+            k STRING COLUMN,
+            INOUT sel SELECTION DEFAULT NULL
+        ) BEGIN
+            SET sel = k = 'a';
+            FROM GROUP ROWS |> AGGREGATE mark_text(text => k) AS chart;
+        END;
+        FROM UNNEST(['a', 'b']) AS item
+        |> AGGREGATE filter_tag(item, &picked, id => 'f1') AS chart;
+        FROM UNNEST(['a', 'b']) AS item |> WHERE picked |> SELECT item";
+    let bound_analysis = pass::analysis(bound);
+    assert!(
+        bound_analysis.diagnostics.is_empty(),
+        "{:?}",
+        bound_analysis.diagnostics
+    );
+
+    // Non-NULL DEFAULT on a SELECTION parameter is rejected.
+    let bad_default = "CREATE COMPONENT bad_sel(INOUT sel SELECTION DEFAULT TRUE) BEGIN
+            FROM one_row |> SELECT text_box('x') AS chart;
+        END;
+        FROM one_row |> SELECT bad_sel() AS chart";
+    let bad_errors = pass::errors(bad_default);
+    assert!(
+        bad_errors
+            .iter()
+            .any(|(m, _)| m.contains("Selection parameters only accept DEFAULT NULL")),
+        "{bad_errors:?}"
+    );
+
+    // Required INOUT SELECTION (no DEFAULT NULL) still errors when omitted.
+    let required = "CREATE COMPONENT req_sel(INOUT sel SELECTION) BEGIN
+            FROM one_row |> SELECT text_box('x') AS chart;
+        END;
+        FROM one_row |> SELECT req_sel() AS chart";
+    let req_errors = pass::errors(required);
+    assert!(
+        req_errors
+            .iter()
+            .any(|(m, _)| m.contains("reads and writes its target `sel`")),
+        "{req_errors:?}"
+    );
+}
