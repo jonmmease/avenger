@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 avenger-scales = { path = "../avenger-scales", features = ["datafusion"] }
 arrow = { workspace = true }
-datafusion = { workspace = true }
+datafusion = { workspace = true, features = ["nested_expressions"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
