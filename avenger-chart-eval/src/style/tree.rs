@@ -663,7 +663,12 @@ fn guide_nodes(
         other: lumps.then(|| tree.add(label, Element::Other)),
         null: null.then(|| tree.add(label, Element::Null)),
     };
-    match guide_kind(group, kind)? {
+    let all_raster = !group.members.is_empty()
+        && group.members.iter().all(|member| {
+            resolved.tree.layers[member.layer].mark.mark_type()
+                == avenger_chart::layer::MarkType::Raster
+        });
+    match guide_kind(group, kind, all_raster)? {
         GuideKind::PolarAxis => {
             let axis = tree.add(owner, Element::Axis);
             attributes(tree, axis);
@@ -838,9 +843,24 @@ pub(crate) fn values_type(
     let member = group.lead();
     let layer = &resolved.tree.layers[member.layer];
     let from_encoding = match layer.mark.encoding(member.channel)?.kind.as_ref()? {
-        encoding::Kind::ScaledField(name) => Some(avenger_chart::span::values_type(
-            layer.table.column_by_name(name)?.data_type(),
-        )),
+        encoding::Kind::ScaledField(name) => {
+            let ty =
+                avenger_chart::span::values_type(layer.table.column_by_name(name)?.data_type());
+            if layer.mark.mark_type() == avenger_chart::layer::MarkType::Raster {
+                let transpose = matches!(
+                    layer.layer,
+                    avenger_chart::layer::LayerRef::Cartesian(proto::CartesianLayer {
+                        mark: Some(proto::cartesian_layer::Mark::Raster(spec)),
+                        ..
+                    }) if avenger_chart::raster::is_transposed(spec)
+                );
+                let effective =
+                    avenger_chart::raster::effective_axis_channel(member.channel, transpose);
+                Some(avenger_chart::raster::channel_values_type(&ty, effective))
+            } else {
+                Some(ty)
+            }
+        }
         encoding::Kind::ScaledValue(value) => Some(chart.value(value).data_type().clone()),
         encoding::Kind::DirectField(_) | encoding::Kind::DirectValue(_) => None,
     };

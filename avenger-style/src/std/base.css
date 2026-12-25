@@ -117,6 +117,7 @@ mark[type=bar] { bin-spacing: 1; }
 mark[type=trail] { size: 2; }
 mark[type=text] { max-lines: none; }
 mark[type=image] { width: 50; height: 50; }
+mark[type=raster] { image-rendering: pixelated; }
 mark[type=shape] { stroke: env(background, white); stroke-width: 0.5; }
 
 /* The median of a box plot, white across its box. */
@@ -263,6 +264,7 @@ scale[channel=shape] {
 }
 scale[channel=stroke_dasharray] { range: 1 0, 4 2, 2 1, 1 1, 1 2 4 2; }
 scale[channel=opacity] { range: 0.3, 0.8; }
+scale[channel=opacity][marks="raster"] { range: 0.157, 1; }
 scale[channel=fill_opacity], scale[channel=stroke_opacity] { range: 0.3, 0.8; }
 scale[channel=stroke_width] { range: 1, 4; }
 scale[channel=angle] { range: 0, 360; }

@@ -212,6 +212,7 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
         &[Element::Mark],
         &["align", "baseline", "object_fit", "image_rendering"],
     ),
+    ("RasterMark", &[Element::Mark], &["image_rendering"]),
     ("PolarSymbolMark", &[Element::Mark], &["filled"]),
     ("PolarBarMark", &[Element::Mark], &["corner_radius"]),
     (
@@ -750,6 +751,7 @@ pub(crate) fn mark(tree: &mut Styled, node: NodeId, mark: &cartesian_layer::Mark
         }
         Mark::Text(text) => text_mark(tree, node, text),
         Mark::Image(image) => image_mark(tree, node, image),
+        Mark::Raster(raster) => image_rendering_field(tree, node, raster.image_rendering),
         Mark::Line(_) | Mark::Trail(_) | Mark::Area(_) | Mark::Rule(_) | Mark::Path(_) => {}
     }
 }
@@ -823,6 +825,10 @@ fn image_fields(
         proto::ObjectFit::Fill => Some("fill"),
     };
     keyword(tree, node, Property::ObjectFit, fit);
+    image_rendering_field(tree, node, image_rendering);
+}
+
+fn image_rendering_field(tree: &mut Styled, node: NodeId, image_rendering: i32) {
     let rendering = match proto::ImageRendering::try_from(image_rendering).unwrap_or_default() {
         proto::ImageRendering::Unspecified => None,
         proto::ImageRendering::Auto => Some("auto"),

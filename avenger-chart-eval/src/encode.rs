@@ -224,6 +224,26 @@ impl<'a> LayerRows<'a> {
             Source::Column(name) | Source::ScaledColumn(name) => {
                 let column = (self.column(name))
                     .expect("a valid layer's table or partition has its columns");
+                if self.mark.mark_type() == avenger_chart::layer::MarkType::Raster
+                    && matches!(channel, Channel::X | Channel::X2 | Channel::Y | Channel::Y2)
+                {
+                    let transpose = matches!(
+                        self.layer,
+                        LayerRef::Cartesian(layer)
+                            if matches!(
+                                layer.mark.as_ref(),
+                                Some(proto::cartesian_layer::Mark::Raster(spec))
+                                    if avenger_chart::raster::is_transposed(spec)
+                            )
+                    );
+                    let effective =
+                        avenger_chart::raster::effective_axis_channel(channel, transpose);
+                    if let Some(domain_vals) =
+                        avenger_chart::raster::domain_values(&column, effective)
+                    {
+                        return Ok(domain_vals);
+                    }
+                }
                 Ok(crate::lumps::channel_values(&column, channel))
             }
             Source::Constant(value) | Source::Scaled(value) => Ok(self.chart.value(value).clone()),

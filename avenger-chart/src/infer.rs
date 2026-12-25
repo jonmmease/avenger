@@ -7,7 +7,7 @@ use crate::{
     layer::{MarkMessage, MarkType},
     lump,
     proto::{self, conditional_value, encoding, node::Node, plot::Coord, scale, Channel},
-    span,
+    raster, span,
     validate::{dictionary_values, scaled, takes_scale},
 };
 
@@ -70,6 +70,28 @@ fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[Array
     if kind != crate::CoordKind::Canvas {
         spans(mark, table);
     }
+    infer_channel_scales(mark, table, values, mark_type, kind, false);
+}
+
+fn infer_raster_mark(
+    mark: &mut dyn MarkMessage,
+    transpose: bool,
+    table: Option<&RecordBatch>,
+    values: &[ArrayRef],
+) {
+    raster_defaults(mark, table, transpose);
+    let kind = mark.kind();
+    infer_channel_scales(mark, table, values, MarkType::Raster, kind, transpose);
+}
+
+fn infer_channel_scales(
+    mark: &mut dyn MarkMessage,
+    table: Option<&RecordBatch>,
+    values: &[ArrayRef],
+    mark_type: MarkType,
+    kind: crate::CoordKind,
+    raster_transpose: bool,
+) {
     for channel in mark.channels() {
         let Some(encoding) = mark.encoding_mut(*channel) else {
             continue;
@@ -77,10 +99,22 @@ fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[Array
         if kind.direct_position(*channel) || !takes_scale(*channel) || !scaled(encoding) {
             continue;
         }
+        let effective = if mark_type == MarkType::Raster {
+            raster::effective_axis_channel(*channel, raster_transpose)
+        } else {
+            *channel
+        };
         let column_type = |name: &str| {
             table
                 .and_then(|table| table.schema().field_with_name(name).ok().cloned())
-                .map(|field| span::values_type(field.data_type()))
+                .map(|field| {
+                    let ty = span::values_type(field.data_type());
+                    if mark_type == MarkType::Raster {
+                        raster::channel_values_type(&ty, effective)
+                    } else {
+                        ty
+                    }
+                })
         };
         let value_type = |value: &proto::ValueRef| {
             (values.get(value.index as usize)).map(|value| value.data_type().clone())
@@ -109,6 +143,120 @@ fn mark(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, values: &[Array
         if spec.r#type.is_none() {
             spec.r#type =
                 data_type.and_then(|data_type| scale_type(&data_type, *channel, mark_type));
+        }
+    }
+}
+
+fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, transpose: bool) {
+    let Some(table) = table else { return };
+    let source = raster::grid_source_field(mark, table);
+    if let Some(source_name) = &source {
+        let source_col = table.column_by_name(source_name).cloned();
+        let make_field = |scale_type: Option<scale::Type>| proto::Encoding {
+            kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+            scale: scale_type.map(|t| proto::Scale {
+                r#type: Some(t),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let x_scale = source_col
+            .as_ref()
+            .and_then(|col| raster::axis_scale_from_column(col, transpose));
+        let y_scale = source_col
+            .as_ref()
+            .and_then(|col| raster::axis_scale_from_column(col, !transpose));
+
+        for (first, partner, inferred_scale) in [
+            (Channel::X, Channel::X2, x_scale),
+            (Channel::Y, Channel::Y2, y_scale),
+        ] {
+            if mark.encoding(first).is_none() {
+                if let Some(slot @ None) = mark.encoding_slot(first) {
+                    *slot = Some(make_field(inferred_scale));
+                }
+                if let Some(slot @ None) = mark.encoding_slot(partner) {
+                    *slot = Some(proto::Encoding {
+                        kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                        ..Default::default()
+                    });
+                }
+            } else {
+                // If user passed e.g. `x => x(n.x_domain, axis => ...)` or `x => x(n, ...)`,
+                // synthesize missing `x2` and fill scale type from `x_scale` when unset.
+                let needs_partner = mark.encoding(partner).is_none()
+                    && mark
+                        .encoding(first)
+                        .and_then(raster::field_name)
+                        .and_then(|name| table.column_by_name(name))
+                        .is_some_and(|col| {
+                            raster::is_raster_2d(col.data_type())
+                                || raster::is_domain_pair(col.data_type())
+                        });
+                if needs_partner {
+                    let kind = mark.encoding(first).and_then(|e| e.kind.clone());
+                    if let Some(slot @ None) = mark.encoding_slot(partner) {
+                        *slot = Some(proto::Encoding {
+                            kind,
+                            ..Default::default()
+                        });
+                    }
+                }
+                if let Some(inferred) = inferred_scale {
+                    if let Some(enc) = mark.encoding_mut(first) {
+                        if scaled(enc) {
+                            let spec = enc.scale.get_or_insert_with(proto::Scale::default);
+                            if spec.r#type.is_none() {
+                                spec.r#type = Some(inferred);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Default `fill` to the raster column if neither `fill` nor `color` is set.
+        if mark.encoding(Channel::Fill).is_none() && mark.encoding(Channel::Color).is_none() {
+            if let Some(slot @ None) = mark.encoding_slot(Channel::Fill) {
+                *slot = Some(proto::Encoding {
+                    kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                    ..Default::default()
+                });
+            }
+        } else if mark.encoding(Channel::Opacity).is_none() {
+            // If `fill`/`color` is scalar (or constant value), default `opacity` to the raster
+            // column for categorical / single-color density shading.
+            let color_is_grid = raster::color_channel(mark)
+                .and_then(|ch| mark.encoding(ch))
+                .is_some_and(|enc| raster::encoding_is_grid(enc, table));
+            if !color_is_grid {
+                if let Some(slot @ None) = mark.encoding_slot(Channel::Opacity) {
+                    *slot = Some(proto::Encoding {
+                        kind: Some(encoding::Kind::ScaledField(source_name.clone())),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    } else {
+        // Without a Raster2D source, still synthesize `x2`/`y2` from domain pair lists.
+        for (first, partner) in [(Channel::X, Channel::X2), (Channel::Y, Channel::Y2)] {
+            if mark.encoding(partner).is_some() {
+                continue;
+            }
+            let pair_kind = mark.encoding(first).and_then(|enc| {
+                let name = raster::field_name(enc)?;
+                let col = table.column_by_name(name)?;
+                raster::is_domain_pair(col.data_type()).then(|| enc.kind.clone())
+            });
+            if let Some(kind) = pair_kind {
+                if let Some(slot @ None) = mark.encoding_slot(partner) {
+                    *slot = Some(proto::Encoding {
+                        kind,
+                        ..Default::default()
+                    });
+                }
+            }
         }
     }
 }
@@ -210,7 +358,12 @@ fn infer_plot(plot: &mut proto::Plot, tables: &[RecordBatch], values: &[ArrayRef
                     .table
                     .and_then(|table| tables.get(table.index as usize));
                 if let Some(mark) = layer.mark.as_mut() {
-                    self::mark(mark, table, values);
+                    if let proto::cartesian_layer::Mark::Raster(spec) = mark {
+                        let transpose = raster::is_transposed(spec);
+                        infer_raster_mark(mark, transpose, table, values);
+                    } else {
+                        self::mark(mark, table, values);
+                    }
                 }
             }
         }

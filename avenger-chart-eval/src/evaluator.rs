@@ -2139,6 +2139,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         }
         member_values(
             chart,
+            layers[member.layer].layer,
             layers[member.layer].mark,
             member.channel,
             &drawn[member.layer],
@@ -2395,6 +2396,7 @@ fn outer_level(mark: &dyn MarkMessage, channel: Channel, values: &ArrayRef) -> b
 /// constant whose selected rows take the scale of a column.
 fn member_values(
     chart: &Chart,
+    layer: avenger_chart::layer::LayerRef,
     mark: &dyn MarkMessage,
     channel: Channel,
     table: &RecordBatch,
@@ -2403,6 +2405,13 @@ fn member_values(
     let Some(encoding) = mark.encoding(channel) else {
         return Ok(None);
     };
+    if let avenger_chart::layer::LayerRef::Cartesian(cartesian) = layer {
+        if let Some(avenger_chart::proto::cartesian_layer::Mark::Raster(raster_spec)) =
+            cartesian.mark.as_ref()
+        {
+            return raster_member_values(chart, raster_spec, mark, channel, encoding, table);
+        }
+    }
     let base = match encoding.kind.as_ref() {
         Some(encoding::Kind::ScaledField(name)) => (table.column_by_name(name))
             .map(|column| avenger_chart::span::channel_values(column, channel)),
@@ -2432,6 +2441,217 @@ fn member_values(
     let sources: Vec<&dyn arrow::array::Array> =
         sources.iter().map(|source| source.as_ref()).collect();
     Ok(Some(arrow::compute::concat(&sources)?))
+}
+
+/// Extracts scale-fitting values for a `RasterMark`:
+/// - `x`/`x2`/`y`/`y2`: unpacks `Raster2D` domain endpoints (or 2-element domain lists), swapping
+///   `x`↔`y` when `transpose` is true.
+/// - `fill`/`color` when array-valued: flattens cell values across non-null rows, dropping `0.0`
+///   when `zero_transparent` is true.
+/// - `opacity` when array-valued: in categorical mode (scalar `fill`/`color`), sums positive
+///   finite weights per pixel within each grid and returns positive totals; otherwise flattens
+///   positive finite cell values across rows.
+#[inline(never)]
+fn raster_member_values(
+    chart: &Chart,
+    spec: &avenger_chart::proto::RasterMark,
+    mark: &dyn MarkMessage,
+    channel: Channel,
+    encoding: &avenger_chart::proto::Encoding,
+    table: &RecordBatch,
+) -> Result<Option<ArrayRef>> {
+    use arrow::array::{Array, Float64Array};
+    use avenger_chart::raster;
+    let transpose = raster::is_transposed(spec);
+    match channel {
+        Channel::X | Channel::X2 | Channel::Y | Channel::Y2 => {
+            if let Some(name) = raster::field_name(encoding) {
+                if let Some(col) = table.column_by_name(name) {
+                    let effective = raster::effective_axis_channel(channel, transpose);
+                    if let Some(vals) = raster::domain_values(col, effective) {
+                        return Ok(Some(vals));
+                    }
+                }
+            }
+        }
+        Channel::Fill | Channel::Color => {
+            if let Some(name) = raster::field_name(encoding) {
+                if let Some(col) = table.column_by_name(name) {
+                    if let Some(list_col) = raster::values_list(col) {
+                        let Some(flat) = raster::flatten_list(&list_col) else {
+                            return Ok(None);
+                        };
+                        let is_log = matches!(
+                            encoding.scale.as_ref().and_then(|s| s.r#type.as_ref()),
+                            Some(avenger_chart::proto::scale::Type::Log(_))
+                        );
+                        if (spec.zero_transparent == Some(true) || is_log)
+                            && flat.data_type().is_numeric()
+                        {
+                            let casted = arrow::compute::cast(&flat, &DataType::Float64)?;
+                            let arr = casted
+                                .as_any()
+                                .downcast_ref::<Float64Array>()
+                                .expect("cast to Float64");
+                            let filtered: Vec<f64> = arr
+                                .iter()
+                                .flatten()
+                                .filter(|v| {
+                                    v.is_finite() && if is_log { *v > 0.0 } else { *v != 0.0 }
+                                })
+                                .collect();
+                            return Ok(Some(Arc::new(Float64Array::from(filtered))));
+                        }
+                        return Ok(Some(flat));
+                    }
+                }
+            }
+        }
+        Channel::Opacity => {
+            if let Some(name) = raster::field_name(encoding) {
+                if let Some(col) = table.column_by_name(name) {
+                    if let Some(list_col) = raster::values_list(col) {
+                        if raster::is_categorical_mode(mark, table) {
+                            let totals = raster_categorical_totals(spec, mark, table, &list_col)?;
+                            return Ok(Some(Arc::new(Float64Array::from(totals))));
+                        }
+                        let Some(flat) = raster::flatten_list(&list_col) else {
+                            return Ok(None);
+                        };
+                        if flat.data_type().is_numeric() {
+                            let casted = arrow::compute::cast(&flat, &DataType::Float64)?;
+                            let arr = casted
+                                .as_any()
+                                .downcast_ref::<Float64Array>()
+                                .expect("cast to Float64");
+                            let positive: Vec<f64> = arr
+                                .iter()
+                                .flatten()
+                                .filter(|v| v.is_finite() && *v > 0.0)
+                                .collect();
+                            return Ok(Some(Arc::new(Float64Array::from(positive))));
+                        }
+                        return Ok(Some(flat));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    // Fallback for scalar encodings (e.g., categorical `fill`/`color` or scalar `x`/`x2`).
+    let base = match encoding.kind.as_ref() {
+        Some(encoding::Kind::ScaledField(name)) => table
+            .column_by_name(name)
+            .map(|col| avenger_chart::span::channel_values(col, channel)),
+        Some(encoding::Kind::ScaledValue(value)) => Some(chart.value(value).clone()),
+        Some(encoding::Kind::DirectField(_) | encoding::Kind::DirectValue(_)) | None => None,
+    };
+    Ok(base)
+}
+
+/// Groups categorical raster rows by their grid geometry `(x, x2, y, y2, width, height)` and
+/// returns all strictly positive summed pixel weights across rows in each grid.
+fn raster_categorical_totals(
+    spec: &avenger_chart::proto::RasterMark,
+    mark: &dyn MarkMessage,
+    table: &RecordBatch,
+    list_col: &ArrayRef,
+) -> Result<Vec<f64>> {
+    use arrow::array::{Array, Float64Array};
+    use avenger_chart::raster;
+    let transpose = raster::is_transposed(spec);
+    let num_rows = table.num_rows();
+
+    let extract_f64_dim = |ch: Channel| -> Option<Vec<Option<i64>>> {
+        let enc = mark.encoding(ch)?;
+        let name = raster::field_name(enc)?;
+        let col = table.column_by_name(name)?;
+        let casted = arrow::compute::cast(col, &DataType::Int64).ok()?;
+        let arr = casted.as_any().downcast_ref::<arrow::array::Int64Array>()?;
+        Some(arr.iter().collect())
+    };
+    let (widths, heights) = match (
+        extract_f64_dim(Channel::Width),
+        extract_f64_dim(Channel::Height),
+    ) {
+        (Some(w), Some(h)) => (w, h),
+        _ => {
+            let Some(src) = raster::grid_source_field(mark, table) else {
+                return Ok(Vec::new());
+            };
+            let Some(col) = table.column_by_name(&src) else {
+                return Ok(Vec::new());
+            };
+            let Some(dims) = raster::dimensions(col) else {
+                return Ok(Vec::new());
+            };
+            dims
+        }
+    };
+
+    let bound_key = |ch: Channel, row: usize| -> Option<u64> {
+        let enc = mark.encoding(ch)?;
+        let name = raster::field_name(enc)?;
+        let col = table.column_by_name(name)?;
+        let effective = raster::effective_axis_channel(ch, transpose);
+        let vals = raster::domain_values(col, effective).unwrap_or_else(|| col.clone());
+        let casted = arrow::compute::cast(&vals, &DataType::Float64).ok()?;
+        let arr = casted.as_any().downcast_ref::<Float64Array>()?;
+        (!arr.is_null(row)).then(|| arr.value(row).to_bits())
+    };
+
+    let mut groups: std::collections::BTreeMap<(u64, u64, u64, u64, usize, usize), Vec<f64>> =
+        std::collections::BTreeMap::new();
+    for row in 0..num_rows {
+        let (Some(w), Some(h)) = (
+            widths.get(row).copied().flatten(),
+            heights.get(row).copied().flatten(),
+        ) else {
+            continue;
+        };
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        let (w, h) = (w as usize, h as usize);
+        let Some(slice) = raster::list_row(list_col, row) else {
+            continue;
+        };
+        if slice.len() != w * h || !slice.data_type().is_numeric() {
+            continue;
+        }
+        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+            bound_key(Channel::X, row),
+            bound_key(Channel::X2, row),
+            bound_key(Channel::Y, row),
+            bound_key(Channel::Y2, row),
+        ) else {
+            continue;
+        };
+        let casted = arrow::compute::cast(&slice, &DataType::Float64)?;
+        let arr = casted
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .expect("cast to Float64");
+        let entry = groups
+            .entry((x0, x1, y0, y1, w, h))
+            .or_insert_with(|| vec![0.0; w * h]);
+        for (idx, val) in arr.iter().enumerate() {
+            if let Some(v) = val {
+                if v.is_finite() && v > 0.0 {
+                    entry[idx] += v;
+                }
+            }
+        }
+    }
+    let mut totals = Vec::new();
+    for group in groups.into_values() {
+        for v in group {
+            if v > 0.0 {
+                totals.push(v);
+            }
+        }
+    }
+    Ok(totals)
 }
 
 /// The scales of the channels of the layer `layer`: the position scales of `positions` and the
