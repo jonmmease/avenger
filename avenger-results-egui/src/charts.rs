@@ -150,11 +150,21 @@ impl Surface {
         self.color_scheme.preferences()
     }
 
-    /// The cascade of the base stylesheet, `std:base.css`, and the author stylesheets `sheets`
-    /// after it, such as a project's entry stylesheet, on the surface's background.
-    pub fn cascade<'a>(&self, sheets: impl IntoIterator<Item = &'a Sheet>) -> Arc<Cascade> {
+    /// The cascade of the base stylesheet, `std:base.css`, the component stylesheets `components`,
+    /// and the author stylesheets `sheets` after them, such as a project's entry stylesheet, on
+    /// the surface's background.
+    pub fn cascade<'a>(
+        &self,
+        components: impl IntoIterator<Item = &'a Sheet>,
+        sheets: impl IntoIterator<Item = &'a Sheet>,
+    ) -> Arc<Cascade> {
         let [r, g, b, _] = self.background.to_array();
-        avenger_style::chart_cascade(&format!("#{r:02x}{g:02x}{b:02x}"), false, sheets)
+        avenger_style::chart_cascade(
+            &format!("#{r:02x}{g:02x}{b:02x}"),
+            false,
+            components,
+            sheets,
+        )
     }
 }
 

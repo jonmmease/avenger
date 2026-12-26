@@ -31,6 +31,9 @@ pub struct StandardModule {
     pub internal: bool,
     /// The text of the module.
     pub text: &'static str,
+    /// Embedded CSS files belonging to this module and its components, keyed by their path
+    /// relative to the module directory (as written in `OPTIONS (stylesheet = '...')`).
+    pub stylesheets: &'static [(&'static str, &'static str)],
 }
 
 impl StandardModule {
@@ -58,36 +61,82 @@ pub const MODULES: &[StandardModule] = &[
         family: None,
         internal: false,
         text: include_str!("avenger/prelude.av.sql"),
+        stylesheets: &[],
     },
     StandardModule {
         path: &["avenger", "stack"],
         family: Some(Family::Transform),
         internal: false,
         text: include_str!("avenger/stack.av.sql"),
+        stylesheets: &[],
     },
     StandardModule {
         path: &["avenger", "distribution"],
         family: Some(Family::Mark),
         internal: false,
         text: include_str!("avenger/distribution.av.sql"),
+        stylesheets: &[],
     },
     StandardModule {
         path: &["avenger", "tools"],
         family: Some(Family::Tool),
         internal: false,
         text: include_str!("avenger/tools.av.sql"),
+        stylesheets: &[(
+            "tools/crosshair.css",
+            include_str!("avenger/tools/crosshair.css"),
+        )],
     },
     StandardModule {
         path: &["avenger", "controls"],
         family: Some(Family::Component),
         internal: false,
         text: include_str!("avenger/controls.av.sql"),
+        stylesheets: &[
+            (
+                "controls/common.css",
+                include_str!("avenger/controls/common.css"),
+            ),
+            (
+                "controls/checkbox.css",
+                include_str!("avenger/controls/checkbox.css"),
+            ),
+            (
+                "controls/checkboxes.css",
+                include_str!("avenger/controls/checkboxes.css"),
+            ),
+            (
+                "controls/radio.css",
+                include_str!("avenger/controls/radio.css"),
+            ),
+            (
+                "controls/slider.css",
+                include_str!("avenger/controls/slider.css"),
+            ),
+            (
+                "controls/range_slider.css",
+                include_str!("avenger/controls/range_slider.css"),
+            ),
+            (
+                "controls/playback.css",
+                include_str!("avenger/controls/playback.css"),
+            ),
+            (
+                "controls/color_picker.css",
+                include_str!("avenger/controls/color_picker.css"),
+            ),
+            (
+                "controls/text_input.css",
+                include_str!("avenger/controls/text_input.css"),
+            ),
+        ],
     },
     StandardModule {
         path: &["avenger", "internal", "widgets"],
         family: None,
         internal: true,
         text: include_str!("avenger/internal/widgets.av.sql"),
+        stylesheets: &[],
     },
 ];
 
@@ -198,6 +247,29 @@ pub fn module(names: &[String]) -> Option<&'static StandardModule> {
 /// The text of the standard module at the path `names`.
 pub fn text(names: &[String]) -> Option<String> {
     module(names).map(|module| module.text.to_string())
+}
+
+/// The embedded CSS text of `path` within the standard module at `names`.
+pub fn stylesheet(names: &[String], path: &str) -> Option<&'static str> {
+    if path.starts_with('/') || path.contains('\\') || path.contains(':') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    let normalized = parts.join("/");
+    module(names)?
+        .stylesheets
+        .iter()
+        .find(|(known, _)| *known == normalized)
+        .map(|(_, text)| *text)
 }
 
 /// The start of the key of each standard module among the modules of a pass. No key of a

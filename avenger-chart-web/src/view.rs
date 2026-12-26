@@ -20,7 +20,7 @@ use avenger_eventstream::scene::ModifiersState;
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
 use avenger_image::{ImageCache, ImageCacheOptions};
 use avenger_selection::Clause;
-use avenger_style::{ColorScheme, Sheet};
+use avenger_style::ColorScheme;
 use avenger_typst_label::{LabelEngine, RegisteredFont};
 use avenger_wgpu::{
     canvas::CanvasConfig,
@@ -41,7 +41,7 @@ use crate::{
     events::frame_bytes,
     fonts::{label_engine, read_fonts},
     input::{self, Touches, Wheel},
-    styles::{cascade, load, ProjectStyles},
+    styles::{cascade, load, LoadedStyles, ProjectStyles},
     tooltip::params_bytes,
 };
 
@@ -172,11 +172,19 @@ export interface UpdateOptions {
   layout?: "hold" | "refit";
 }
 
-/** A project's stylesheets: the path of the entry stylesheet, and the text of each stylesheet
- * by its path relative to the project's root, which the entry stylesheet imports by paths
- * relative to itself. */
+/** A module-level or component-level default stylesheet carried in `ProjectStyles`. */
+export interface ComponentStyle {
+  module: string | null;
+  component: string | null;
+  isTool?: boolean;
+  entry: string;
+}
+
+/** A project's stylesheets: the path of the entry stylesheet, optional component default
+ * stylesheets, and the text of each stylesheet by its path relative to the project's root. */
 export interface ProjectStyles {
   entry: string;
+  components?: ComponentStyle[];
   files: Record<string, string>;
 }
 
@@ -500,7 +508,7 @@ struct View {
     state: RefCell<State>,
     /// The project's stylesheet, loaded once, the color scheme, and whether the view is
     /// transparent, which a change of the stylesheet or of the scheme styles the chart with again.
-    sheet: RefCell<Option<Sheet>>,
+    sheet: RefCell<Option<LoadedStyles>>,
     scheme: Cell<ColorScheme>,
     transparent: bool,
     /// The app and its canvas, which the driver takes while it awaits the app, and which

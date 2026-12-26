@@ -119,11 +119,11 @@ fn load_tree(
     chain: &mut Vec<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Sheet {
-    let (stylesheet, parsed) = Stylesheet::parse(text, source, options);
+    let (stylesheet, parsed) = Stylesheet::parse(text, source, options.clone());
     diagnostics.extend(parsed);
     let imports = (stylesheet.imports.iter())
         .map(
-            |import| match load_import(import, url, loader, chain, diagnostics) {
+            |import| match load_import(import, url, &options, loader, chain, diagnostics) {
                 Ok(sheet) => sheet,
                 Err(problem) => {
                     diagnostics.push(problem.at(import.span));
@@ -141,6 +141,7 @@ fn load_tree(
 fn load_import(
     import: &Import,
     importer: Option<&str>,
+    options: &ParseOptions,
     loader: &mut impl Loader,
     chain: &mut Vec<String>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -176,6 +177,7 @@ fn load_import(
     chain.push(loaded.url.clone());
     let options = ParseOptions {
         allow_import: true,
+        scope: options.scope.clone(),
         ..Default::default()
     };
     let sheet = load_tree(
@@ -196,6 +198,8 @@ fn load_import(
 pub enum Origin {
     /// The base stylesheet, which a stylesheet of any origin imports as `std:base.css`.
     UserAgent,
+    /// Module-level and component-level default stylesheets.
+    Component,
     /// The host theme.
     User,
     /// The stylesheets of a document.
@@ -225,6 +229,16 @@ impl StyleTable {
         StyleTable::default()
     }
 
+    /// Adds a module or component stylesheet after the others in the component origin.
+    pub fn with_component(mut self, sheet: impl Into<Sheet>, env: Env) -> Self {
+        self.entries.push(Entry {
+            origin: Origin::Component,
+            sheet: sheet.into(),
+            env,
+        });
+        self
+    }
+
     /// Adds an author stylesheet after the others.
     pub fn with_author(mut self, sheet: impl Into<Sheet>, env: Env) -> Self {
         self.entries.push(Entry {
@@ -250,6 +264,8 @@ pub const STD_VEGALITE: SourceId = SourceId(u32::MAX - 2);
 /// stylesheet, and the rule of a transparent chart.
 pub const CHART_BASE: SourceId = SourceId(u32::MAX - 3);
 pub const CHART_TRANSPARENT: SourceId = SourceId(u32::MAX - 4);
+/// The source id of an embedded standard-library module or component stylesheet.
+pub const STD_COMPONENT: SourceId = SourceId(u32::MAX - 6);
 
 /// The text of `std:base.css`.
 pub const BASE_CSS: &str = include_str!("std/base.css");

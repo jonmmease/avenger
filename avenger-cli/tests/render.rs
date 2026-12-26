@@ -923,3 +923,87 @@ fn wgpu_png_exports_a_chart_and_a_batch() {
         image::open(root.join(path)).unwrap();
     }
 }
+
+#[test]
+fn component_default_css_renders_and_missing_module_css_reports_on_module() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("modules/team")).unwrap();
+    std::fs::write(
+        root.join("modules/team/common.css"),
+        ":root { --badge-fill: #00aa55; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("modules/team/badge.css"),
+        "mark { fill: var(--badge-fill); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("modules/team/ui.av.sql"),
+        "MODULE team.ui OPTIONS (stylesheet = './common.css');
+         CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = './badge.css') BEGIN
+             FROM UNNEST([STRUCT(1 AS x, 2 AS y)]) |> AGGREGATE mark_bar(x => x, y => y) AS chart;
+         END;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("charts/use_badge.av.sql"),
+        "IMPORT MODULE team.ui; FROM one_row |> SELECT ui.badge() AS chart;\n",
+    )
+    .unwrap();
+    let (status, stdout, stderr) =
+        avenger(&root, &["render", "charts/use_badge.av.sql", "-o", "badge.svg"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let svg = std::fs::read_to_string(root.join("badge.svg")).unwrap();
+    assert!(svg.contains("#00aa55") || svg.contains("00aa55"), "{svg}");
+
+    // Author CSS overrides component default CSS.
+    std::fs::write(root.join("styles/override.css"), "mark { fill: #cc0000; }\n").unwrap();
+    std::fs::write(
+        root.join("charts/use_badge_override.av.sql"),
+        "IMPORT STYLESHEET 'override.css'; IMPORT MODULE team.ui; FROM one_row |> SELECT ui.badge() AS chart;\n",
+    )
+    .unwrap();
+    let (status, stdout, stderr) = avenger(
+        &root,
+        &[
+            "render",
+            "charts/use_badge_override.av.sql",
+            "-o",
+            "override.svg",
+        ],
+    );
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let svg = std::fs::read_to_string(root.join("override.svg")).unwrap();
+    assert!(svg.contains("#cc0000") || svg.contains("cc0000"), "{svg}");
+
+    // Missing module stylesheet is reported on the module file, not duplicated at chart line 1.
+    std::fs::write(
+        root.join("modules/team/ui.av.sql"),
+        "MODULE team.ui OPTIONS (stylesheet = './missing.css');
+         CREATE PUBLIC COMPONENT badge() BEGIN
+             FROM UNNEST([STRUCT(1 AS x, 2 AS y)]) |> AGGREGATE mark_bar(x => x, y => y) AS chart;
+         END;\n",
+    )
+    .unwrap();
+    let (status, stdout, stderr) = avenger(&root, &["check", "--json"]);
+    assert_eq!(status, 1, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    let module_hits: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| {
+            d["path"] == "modules/team/ui.av.sql"
+                && d["message"].as_str().unwrap().contains("missing.css")
+        })
+        .collect();
+    assert_eq!(module_hits.len(), 1, "{stdout}");
+    let chart_hits: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| {
+            d["path"] == "charts/use_badge.av.sql"
+                && d["message"].as_str().unwrap().contains("missing.css")
+        })
+        .collect();
+    assert!(chart_hits.is_empty(), "{stdout}");
+}

@@ -221,6 +221,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &[],
     },
     FileOption {
+        name: "stylesheet",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::Module, OptionPlace::Component],
+        formats: &Format::ALL,
+        meaning: "The path of a module-level or component-level default stylesheet (`./` or `../` relative to the declaring file, otherwise under the project styles root).",
+        values: &[],
+    },
+    FileOption {
         name: "title",
         ty: OptionType::ChannelOption,
         required: false,
@@ -1096,6 +1105,30 @@ pub(crate) fn description(
         reader.read(options.syntax(), what);
     }
     reader.description().map(|(text, _)| text)
+}
+
+/// The options of a `MODULE` statement.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModuleOptions {
+    pub description: Option<String>,
+}
+
+/// Reads `description` and validates `stylesheet` from `OPTIONS (...)` of a `MODULE` statement.
+pub(crate) fn module_options(
+    options: Option<&ast::Options>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ModuleOptions {
+    let mut reader = Reader::new(diagnostics);
+    if let Some(options) = options {
+        reader.read(options.syntax(), "a module");
+    }
+    let description = reader.description().map(|(text, _)| text);
+    if let Some((text, range)) = reader.string("stylesheet") {
+        if text.is_empty() {
+            reader.error(range, "the `stylesheet` path cannot be empty");
+        }
+    }
+    ModuleOptions { description }
 }
 
 /// The options that the `OPTIONS (...)` of a column set, as its syntax writes them: each is

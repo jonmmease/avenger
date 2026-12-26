@@ -1166,24 +1166,44 @@ impl Session {
         let mut data = Vec::new();
         let mut changes = Vec::new();
         let mut reading = Vec::new();
+        let component_keys = |doc: Option<&avenger_sql_language::Document>| {
+            doc.and_then(|doc| doc.analysis())
+                .map(|a| {
+                    a.component_stylesheets
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.module.clone(),
+                                s.component.clone(),
+                                s.is_tool,
+                                s.path.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         for path in paths {
             if *path == self.target.file {
-                let before = self
+                let doc_before = self
                     .target
                     .analysis
                     .project()
-                    .document(&self.target.script)
-                    .and_then(|doc| style_edit(doc.parse()));
+                    .document(&self.target.script);
+                let before = doc_before.and_then(|doc| style_edit(doc.parse()));
+                let before_components = component_keys(doc_before);
                 if let Err(error) = self.own_text_changed(path) {
                     return vec![Outcome::Failed(vec![error])];
                 }
-                let after = self
+                let doc_after = self
                     .target
                     .analysis
                     .project()
-                    .document(&self.target.script)
-                    .and_then(|doc| style_edit(doc.parse()));
+                    .document(&self.target.script);
+                let after = doc_after.and_then(|doc| style_edit(doc.parse()));
+                let after_components = component_keys(doc_after);
                 restyle |= self.target.stylesheet.script_entry.is_some()
+                    || before_components != after_components
                     || before
                         .iter()
                         .chain(&after)
@@ -1234,11 +1254,18 @@ impl Session {
                                 return self.reopen().await;
                             };
                             let target = &mut self.target;
+                            let before_components = component_keys(
+                                target.analysis.project().document(&target.script),
+                            );
                             match target.loader.reload(&relative, text.clone()).await {
                                 Ok((tables, state)) => {
                                     target.analysis.project_mut().set_texts([(relative, text)]);
                                     target.analysis.apply(&state);
                                     changes.extend(tables);
+                                    let after_components = component_keys(
+                                        target.analysis.project().document(&target.script),
+                                    );
+                                    restyle |= before_components != after_components;
                                 }
                                 // A new module, which the loader lacks, changes the
                                 // project's files.
@@ -1285,14 +1312,11 @@ impl Session {
         let mut outcomes = Vec::new();
         if restyle {
             let styles = match target.analysis.project().document(&target.script) {
-                Some(doc) => {
-                    let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
-                    target
-                        .files
-                        .check_styles(imports)
-                        .await
-                        .and_then(avenger_sql_project::CheckedStyles::for_render)
-                }
+                Some(_) => target
+                    .files
+                    .load_document_styles(&target.script, &target.analysis)
+                    .await
+                    .and_then(avenger_sql_project::CheckedStyles::for_render),
                 None => target.files.load_script_styles(&target.text).await,
             };
             match styles {

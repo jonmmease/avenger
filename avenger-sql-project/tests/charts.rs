@@ -31,7 +31,7 @@ fn bar_color(scheme: ColorScheme, sheets: &[&Sheet]) -> String {
         preferences: scheme.preferences(),
         ..HostInputs::default()
     };
-    let cascade = chart_cascade(scheme.background(), false, sheets.iter().copied());
+    let cascade = chart_cascade(scheme.background(), false, [], sheets.iter().copied());
     let computed = cascade.compute(&tree, &host);
     let color = computed[bar].color(Property::Color).expect("a color");
     let [r, g, b] = [0, 1, 2].map(|channel| (color[channel] * 255.0).round() as u8);

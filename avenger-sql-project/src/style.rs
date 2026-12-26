@@ -2,9 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use avenger_sql::analysis::ComponentStylesheet;
+use avenger_sql::catalog::same_path;
 use avenger_sql_syntax::TextRange;
 use avenger_style::{
-    resolve_import, Diagnostic, Loaded, ParseOptions, Sheet, SourceId, Stylesheet,
+    resolve_import, resolve_sql_stylesheet, Diagnostic, Loaded, ParseOptions, Sheet, SourceId,
+    Stylesheet, StylesheetScope, STD_COMPONENT,
 };
 
 use crate::{
@@ -12,12 +15,32 @@ use crate::{
     project::{ProjectError, ProjectFiles},
 };
 
+/// A loaded module-level or component-level default stylesheet and its cascade identity.
+#[derive(Clone, Debug)]
+pub struct LoadedComponentSheet {
+    /// Defining module path in ASCII lowercase, or `None` for script-local definitions.
+    pub module: Option<String>,
+    /// Lowercase component or tool declaration name, or `None` for module-level sheets.
+    pub component: Option<String>,
+    /// Whether `component` is a `CREATE TOOL` definition.
+    pub is_tool: bool,
+    /// Project-relative `.css` path, or an embedded stdlib identifier such as
+    /// `"std:avenger.controls/controls/common.css"`.
+    pub entry: String,
+    /// Embedded CSS text when this sheet belongs to a standard-library module.
+    pub embedded: Option<String>,
+    /// The parsed stylesheet with its `@import` tree.
+    pub sheet: Sheet,
+}
+
 /// The entry stylesheet of a project, loaded with its imports.
 #[derive(Clone, Debug)]
 pub struct ProjectStylesheet {
     /// The generated entry point when a script adds imports. The web reader
     /// loads this same CSS and follows the same relative imports.
     pub script_entry: Option<(String, String)>,
+    /// Module-level and component-level default stylesheets, in `Origin::Component` cascade order.
+    pub component_sheets: Vec<LoadedComponentSheet>,
     /// The entry stylesheet and the stylesheets that it imports, or `None` when the manifest
     /// names no entry stylesheet and the project has no file at its default path, and so no
     /// stylesheet of its own.
@@ -64,6 +87,11 @@ impl ProjectStylesheet {
     pub fn path(&self, source: SourceId) -> Option<&str> {
         self.sources.get(source.0 as usize).map(String::as_str)
     }
+
+    /// The parsed module and component sheets in `Origin::Component` cascade order.
+    pub fn components(&self) -> impl Iterator<Item = &Sheet> {
+        self.component_sheets.iter().map(|entry| &entry.sheet)
+    }
 }
 
 impl ProjectFiles {
@@ -80,21 +108,48 @@ impl ProjectFiles {
         Ok(self.check_styles(vec![]).await?.stylesheet)
     }
 
-    /// CSS files outside the union of the default and every script's import tree.
+    /// CSS files outside the union of the default, every script's import tree, and every
+    /// module or component stylesheet declared in the project.
     /// Callers that publish one page use that script's `unreached` list instead.
     pub async fn unreached_stylesheets(
         &self,
         analysis: &crate::Analysis,
     ) -> Result<Vec<String>, ProjectError> {
         let mut seen = BTreeSet::new();
-        let imports = analysis
+        let imports: Vec<_> = analysis
             .project()
             .files()
-            .filter_map(|path| analysis.project().document(path))
-            .flat_map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
-            .filter(|(url, _)| seen.insert(url.clone()))
+            .filter_map(|path| Some((path, analysis.project().document(path)?)))
+            .flat_map(|(path, doc)| {
+                avenger_sql::analysis::stylesheet_imports(&doc.root())
+                    .into_iter()
+                    .map(move |(url, range)| (Some(path.to_string()), url, range))
+            })
+            .filter(|(path, url, _)| seen.insert((path.clone(), url.clone())))
             .collect();
-        Ok(self.check_styles(imports).await?.stylesheet.unreached)
+        let mut components = Vec::new();
+        let mut seen_components = BTreeSet::new();
+        for path in analysis.project().files() {
+            let Some(doc) = analysis.project().document(path) else {
+                continue;
+            };
+            for (decl_path, entry) in self.declared_component_stylesheets(path, &doc.root()) {
+                let key = (
+                    entry.module.clone(),
+                    entry.component.clone(),
+                    entry.is_tool,
+                    entry.path.clone(),
+                );
+                if seen_components.insert(key) {
+                    components.push((decl_path, entry));
+                }
+            }
+        }
+        Ok(self
+            .check_styles_with_components(imports, components)
+            .await?
+            .stylesheet
+            .unreached)
     }
 
     /// Loads only the sheets of this document. The default comes first.
@@ -107,11 +162,112 @@ impl ProjectFiles {
         self.check_styles(imports).await?.for_render()
     }
 
+    /// Collects module-level and component/tool-level stylesheets declared in the syntax tree of
+    /// `path`, with their SQL option ranges for diagnostics.
+    pub fn declared_component_stylesheets(
+        &self,
+        path: &str,
+        root: &avenger_sql_syntax::SyntaxNode,
+    ) -> Vec<(Option<String>, ComponentStylesheet)> {
+        let mut components = Vec::new();
+        let module_names = self
+            .modules()
+            .iter()
+            .find(|m| m.path == path)
+            .map(|m| m.names.join(".").to_ascii_lowercase());
+        if let (Some(mod_name), Some((css_path, range))) = (
+            module_names.as_ref(),
+            avenger_sql::analysis::module_stylesheet(root),
+        ) {
+            components.push((
+                Some(path.to_string()),
+                ComponentStylesheet {
+                    module: Some(mod_name.clone()),
+                    component: None,
+                    is_tool: false,
+                    path: css_path,
+                    range: Some(range),
+                },
+            ));
+        }
+        for (name, is_tool, css_path, range) in
+            avenger_sql::analysis::declared_component_stylesheets(root)
+        {
+            components.push((
+                Some(path.to_string()),
+                ComponentStylesheet {
+                    module: module_names.clone(),
+                    component: Some(name.to_ascii_lowercase()),
+                    is_tool,
+                    path: css_path,
+                    range: Some(range),
+                },
+            ));
+        }
+        components
+    }
+
+    /// Loads and checks the module-level and component/tool-level stylesheets declared in `path`.
+    pub async fn load_declared_styles(
+        &self,
+        path: &str,
+        analysis: &crate::Analysis,
+    ) -> Result<CheckedStyles, ProjectError> {
+        let Some(doc) = analysis.project().document(path) else {
+            return self.check_styles_with_components(Vec::new(), Vec::new()).await;
+        };
+        let components = self.declared_component_stylesheets(path, &doc.root());
+        self.check_styles_with_components(Vec::new(), components)
+            .await
+    }
+
+    /// Loads the author imports and used module/component default stylesheets for `path`.
+    pub async fn load_document_styles(
+        &self,
+        path: &str,
+        analysis: &crate::Analysis,
+    ) -> Result<CheckedStyles, ProjectError> {
+        let Some(doc) = analysis.project().document(path) else {
+            return self.check_styles(Vec::new()).await;
+        };
+        let imports = avenger_sql::analysis::stylesheet_imports(&doc.root())
+            .into_iter()
+            .map(|(url, range)| (Some(path.to_string()), url, range))
+            .collect();
+        let components = doc
+            .analysis()
+            .map(|a| {
+                a.component_stylesheets
+                    .iter()
+                    .cloned()
+                    .map(|entry| (Some(path.to_string()), entry))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.check_styles_with_components(imports, components).await
+    }
+
     /// Check all imports in document order, retaining repeats in the cascade.
     /// Invalid imports are reported alongside diagnostics in reachable CSS.
     pub async fn check_styles(
         &self,
         imports: Vec<(String, TextRange)>,
+    ) -> Result<CheckedStyles, ProjectError> {
+        let imports = imports
+            .into_iter()
+            .map(|(url, range)| (None, url, range))
+            .collect();
+        self.check_styles_with_components(imports, Vec::new()).await
+    }
+
+    /// Check author imports together with module-level and component-level default stylesheets.
+    /// Each author import pairs an optional declaring project-relative path with `(url, range)`.
+    /// Each component entry pairs an optional declaring project-relative path (used for
+    /// script-local component sheets) with its `ComponentStylesheet`.
+    pub async fn check_styles_with_components(
+        &self,
+        imports: Vec<(Option<String>, String, TextRange)>,
+        components: Vec<(Option<String>, ComponentStylesheet)>,
     ) -> Result<CheckedStyles, ProjectError> {
         let mut import_errors = vec![];
         let mut origins = BTreeMap::new();
@@ -129,14 +285,32 @@ impl ProjectFiles {
         }
         let (entry_path, entry_index, entry_text, script_entry) = if imports.is_empty() {
             let Some(i) = index else {
+                let mut reached = BTreeSet::new();
+                let mut component_diagnostics = Vec::new();
+                let component_sheets = self
+                    .load_component_sheets(
+                        &sources,
+                        components,
+                        &mut reached,
+                        &mut component_diagnostics,
+                        &mut import_errors,
+                        &mut origins,
+                    )
+                    .await;
+                let unreached = sources
+                    .iter()
+                    .filter(|path| !reached.contains(*path))
+                    .cloned()
+                    .collect();
                 return Ok(CheckedStyles {
                     import_errors,
                     origins,
                     stylesheet: ProjectStylesheet {
                         script_entry: None,
+                        component_sheets,
                         sheet: None,
-                        diagnostics: vec![],
-                        unreached: sources.clone(),
+                        diagnostics: component_diagnostics,
+                        unreached,
                         sources,
                     },
                 });
@@ -150,17 +324,19 @@ impl ProjectFiles {
             if index.is_some() {
                 paths.push((default, None))
             }
-            for (url, range) in imports {
-                let path = avenger_style::stylesheet_path(&url).and_then(|relative| {
-                    if relative.starts_with("std:") {
-                        return Ok(relative);
-                    }
-                    let path = crate::path::join_root(&style.root, &relative);
-                    if path.chars().any(char::is_control) || !sources.contains(&path) {
-                        return Err("file missing under the styles root".into());
-                    }
-                    Ok(path)
-                });
+            for (declaring_file, url, range) in imports {
+                let base = declaring_file.as_deref().unwrap_or("entry.css");
+                let path = resolve_sql_stylesheet(&url, base, &style.root, true).and_then(
+                    |resolved| {
+                        if resolved.starts_with("std:") {
+                            return Ok(resolved);
+                        }
+                        if resolved.chars().any(char::is_control) || !sources.contains(&resolved) {
+                            return Err("file missing in the project".into());
+                        }
+                        Ok(resolved)
+                    },
+                );
                 match path {
                     Ok(path) => {
                         origins.entry(path.clone()).or_insert(range);
@@ -199,52 +375,28 @@ impl ProjectFiles {
         let indices: BTreeMap<&str, usize> = (sources.iter().enumerate())
             .map(|(index, path)| (path.as_str(), index))
             .collect();
-        // The text of each stylesheet that the entry stylesheet reaches through its imports, or
-        // why it does not read, by path, read before the load, whose loader does not await.
-        let mut texts = BTreeMap::from([(entry.clone(), Ok(entry_text.clone()))]);
-        let mut pending = vec![(entry.clone(), entry_text.clone())];
-        while let Some((path, text)) = pending.pop() {
-            let (stylesheet, _) = Stylesheet::parse(&text, SourceId(0), options);
-            for import in &stylesheet.imports {
-                let Ok(import) = resolve_import(&import.url, &path) else {
-                    continue;
-                };
-                if let Some(&range) = origins.get(&path) {
-                    origins.entry(import.clone()).or_insert(range);
-                }
-                if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
-                    continue;
-                }
-                let text = self.source().read_text(&import).await;
-                let text = text.map_err(|error| error.to_string());
-                if let Ok(text) = &text {
-                    pending.push((import.clone(), text.clone()));
-                }
-                texts.insert(import, text);
-            }
-        }
         let mut reached = BTreeSet::new();
-        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
-            let path = resolve_import(url, base.unwrap_or(entry))?;
-            let index = (indices.get(path.as_str()))
-                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
-            let text = (texts.get(&path))
-                .ok_or_else(|| format!("the stylesheet '{path}' was not read"))?
-                .clone()?;
-            reached.insert(path.clone());
-            Ok(Loaded {
-                url: path,
-                source: SourceId(*index as u32),
-                text,
-            })
-        };
-        let (sheet, mut diagnostics) = Sheet::load(
-            &entry_text,
-            Some(entry),
-            SourceId(entry_index as u32),
-            options,
-            &mut loader,
-        );
+        let (sheet, mut diagnostics) = self
+            .load_sheet_tree(
+                entry,
+                entry_index,
+                &entry_text,
+                options,
+                &indices,
+                &mut reached,
+                &mut origins,
+            )
+            .await;
+        let component_sheets = self
+            .load_component_sheets(
+                &sources,
+                components,
+                &mut reached,
+                &mut diagnostics,
+                &mut import_errors,
+                &mut origins,
+            )
+            .await;
         let unreached = (sources.iter())
             .filter(|path| *path != entry && !reached.contains(*path))
             .cloned()
@@ -270,11 +422,213 @@ impl ProjectFiles {
             origins,
             stylesheet: ProjectStylesheet {
                 script_entry,
+                component_sheets,
                 sheet: Some(sheet),
                 diagnostics,
                 sources,
                 unreached,
             },
         })
+    }
+
+    async fn load_component_sheets(
+        &self,
+        sources: &[String],
+        components: Vec<(Option<String>, ComponentStylesheet)>,
+        reached: &mut BTreeSet<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+        import_errors: &mut Vec<(TextRange, String)>,
+        origins: &mut BTreeMap<String, TextRange>,
+    ) -> Vec<LoadedComponentSheet> {
+        let indices: BTreeMap<&str, usize> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.as_str(), index))
+            .collect();
+        let mut loaded = Vec::new();
+        for (script_path, entry) in components {
+            let scope = match &entry.component {
+                None => StylesheetScope::Module {
+                    module: entry.module.clone().expect("module sheet has a module name"),
+                },
+                Some(type_name) => StylesheetScope::Component {
+                    is_tool: entry.is_tool,
+                    module: entry.module.clone(),
+                    type_name: type_name.clone(),
+                },
+            };
+            let options = ParseOptions {
+                allow_import: true,
+                scope: Some(scope),
+                ..Default::default()
+            };
+            // Standard-library module and component stylesheets are embedded in avenger-sql.
+            if let Some(mod_name) = &entry.module {
+                let names: Vec<String> = mod_name.split('.').map(str::to_string).collect();
+                if avenger_sql::library::standard::is_standard(&names) {
+                    let Some(text) =
+                        avenger_sql::library::standard::stylesheet(&names, &entry.path)
+                    else {
+                        let range = entry.range.unwrap_or_default();
+                        import_errors.push((
+                            range,
+                            format!(
+                                "Standard stylesheet '{}' not found in module '{mod_name}'",
+                                entry.path
+                            ),
+                        ));
+                        continue;
+                    };
+                    let mut no_files =
+                        |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
+                    let (sheet, diags) =
+                        Sheet::load(text, None, STD_COMPONENT, options, &mut no_files);
+                    debug_assert!(diags.is_empty(), "{diags:#?}");
+                    let std_entry = format!(
+                        "std:{mod_name}/{}",
+                        entry.path.trim_start_matches("./")
+                    );
+                    loaded.push(LoadedComponentSheet {
+                        module: entry.module,
+                        component: entry.component,
+                        is_tool: entry.is_tool,
+                        entry: std_entry,
+                        embedded: Some(text.to_string()),
+                        sheet,
+                    });
+                    continue;
+                }
+            }
+            // Project module or script-local stylesheet: resolve relative to the declaring file.
+            let base = match &entry.module {
+                Some(mod_name) => {
+                    let names: Vec<String> = mod_name.split('.').map(str::to_string).collect();
+                    self.modules()
+                        .iter()
+                        .find(|m| same_path(&m.names, &names))
+                        .map(|m| m.path.as_str())
+                }
+                None => script_path.as_deref(),
+            };
+            let Some(base) = base else {
+                continue;
+            };
+            let resolved = match resolve_sql_stylesheet(
+                &entry.path,
+                base,
+                &self.manifest().style.root,
+                false,
+            ) {
+                Ok(path) => path,
+                Err(why) => {
+                    let range = entry.range.unwrap_or_default();
+                    import_errors.push((
+                        range,
+                        format!("stylesheet '{}': {why}", entry.path),
+                    ));
+                    continue;
+                }
+            };
+            let Some(&entry_index) = indices.get(resolved.as_str()) else {
+                let range = entry.range.unwrap_or_default();
+                import_errors.push((
+                    range,
+                    format!("stylesheet '{resolved}' not found in the project"),
+                ));
+                continue;
+            };
+            let entry_text = match self.source().read_text(&resolved).await {
+                Ok(text) => text,
+                Err(error) => {
+                    let range = entry.range.unwrap_or_default();
+                    import_errors.push((range, format!("stylesheet '{resolved}': {error}")));
+                    continue;
+                }
+            };
+            if let Some(range) = entry.range {
+                origins.entry(resolved.clone()).or_insert(range);
+            }
+            reached.insert(resolved.clone());
+            let (sheet, diags) = self
+                .load_sheet_tree(
+                    &resolved,
+                    entry_index,
+                    &entry_text,
+                    options,
+                    &indices,
+                    reached,
+                    origins,
+                )
+                .await;
+            diagnostics.extend(diags);
+            loaded.push(LoadedComponentSheet {
+                module: entry.module,
+                component: entry.component,
+                is_tool: entry.is_tool,
+                entry: resolved,
+                embedded: None,
+                sheet,
+            });
+        }
+        loaded
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn load_sheet_tree(
+        &self,
+        entry: &str,
+        entry_index: usize,
+        entry_text: &str,
+        options: ParseOptions,
+        indices: &BTreeMap<&str, usize>,
+        reached: &mut BTreeSet<String>,
+        origins: &mut BTreeMap<String, TextRange>,
+    ) -> (Sheet, Vec<Diagnostic>) {
+        let mut texts = BTreeMap::from([(entry.to_string(), Ok(entry_text.to_string()))]);
+        let mut pending = vec![(entry.to_string(), entry_text.to_string())];
+        while let Some((path, text)) = pending.pop() {
+            let (stylesheet, _) = Stylesheet::parse(&text, SourceId(0), options.clone());
+            for import in &stylesheet.imports {
+                let Ok(import) = resolve_import(&import.url, &path) else {
+                    continue;
+                };
+                if let Some(&range) = origins.get(&path) {
+                    origins.entry(import.clone()).or_insert(range);
+                }
+                if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
+                    continue;
+                }
+                let text = self
+                    .source()
+                    .read_text(&import)
+                    .await
+                    .map_err(|error| error.to_string());
+                if let Ok(text) = &text {
+                    pending.push((import.clone(), text.clone()));
+                }
+                texts.insert(import, text);
+            }
+        }
+        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
+            let path = resolve_import(url, base.unwrap_or(entry))?;
+            let index = (indices.get(path.as_str()))
+                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
+            let text = (texts.get(&path))
+                .ok_or_else(|| format!("the stylesheet '{path}' was not read"))?
+                .clone()?;
+            reached.insert(path.clone());
+            Ok(Loaded {
+                url: path,
+                source: SourceId(*index as u32),
+                text,
+            })
+        };
+        Sheet::load(
+            entry_text,
+            Some(entry),
+            SourceId(entry_index as u32),
+            options,
+            &mut loader,
+        )
     }
 }

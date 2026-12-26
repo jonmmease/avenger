@@ -899,8 +899,24 @@ impl Server {
         // The language service can resolve names without I/O. Check transitive
         // CSS imports against the same file source that renders this document.
         if let Some(doc) = project.document(path) {
-            let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
-            if let Some((_, first)) = imports.first().cloned() {
+            let root = doc.root();
+            let imports = avenger_sql::analysis::stylesheet_imports(&root);
+            let declared = state.files.declared_component_stylesheets(path, &root);
+            let used_components = doc
+                .analysis()
+                .is_some_and(|a| !a.component_stylesheets.is_empty());
+            let first = imports
+                .first()
+                .map(|(_, r)| *r)
+                .or_else(|| declared.iter().find_map(|(_, c)| c.range))
+                .or_else(|| {
+                    used_components.then(|| {
+                        doc.analysis()
+                            .and_then(|a| a.component_stylesheets.iter().find_map(|c| c.range))
+                            .unwrap_or_default()
+                    })
+                });
+            if let Some(first) = first {
                 let mut report = |range, message, direct: bool| {
                     if !reports
                         .iter()
@@ -917,23 +933,38 @@ impl Server {
                         });
                     }
                 };
-                match self.runtime.block_on(state.files.check_styles(imports)) {
-                    Err(error) => report(first, error.to_string(), true),
-                    Ok(styles) => {
-                        for d in styles
-                            .stylesheet
-                            .diagnostics
-                            .iter()
-                            .filter(|d| d.is_error())
-                        {
-                            if let Some(css) = styles.stylesheet.path(d.span.source) {
-                                if let Some(&range) = styles.origins.get(css) {
-                                    report(range, format!("{css}: {}", d.message), false);
+                let mut checks = Vec::new();
+                if !imports.is_empty() || used_components {
+                    checks.push(
+                        self.runtime
+                            .block_on(state.files.load_document_styles(path, &state.analysis)),
+                    );
+                }
+                if !declared.is_empty() {
+                    checks.push(
+                        self.runtime
+                            .block_on(state.files.load_declared_styles(path, &state.analysis)),
+                    );
+                }
+                for result in checks {
+                    match result {
+                        Err(error) => report(first, error.to_string(), true),
+                        Ok(styles) => {
+                            for d in styles
+                                .stylesheet
+                                .diagnostics
+                                .iter()
+                                .filter(|d| d.is_error())
+                            {
+                                if let Some(css) = styles.stylesheet.path(d.span.source) {
+                                    if let Some(&range) = styles.origins.get(css) {
+                                        report(range, format!("{css}: {}", d.message), false);
+                                    }
                                 }
                             }
-                        }
-                        for (range, message) in styles.import_errors {
-                            report(range, message, true);
+                            for (range, message) in styles.import_errors {
+                                report(range, message, true);
+                            }
                         }
                     }
                 }

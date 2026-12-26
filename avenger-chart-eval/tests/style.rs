@@ -1933,8 +1933,8 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
         "a hosted guide keeps its background and suppresses its frame"
     );
 
-    // Wide canvas: base.css caps playback at 480 pixels and centers it.
-    let wide_default = eval_at("", 800.0);
+    // Wide canvas: playback CSS caps playback at 480 pixels and centers it.
+    let wide_default = eval_at("plot[role=playback] > plot-area { max-width: 480; }", 800.0);
     let [hx, _, hw, _] = wide_default.plots[0].rect;
     let [gx, _, gw, _] = wide_default.plots[1].rect;
     assert!(hw > 500.0, "host plot should be wider than 480: {hw}");
@@ -1945,7 +1945,7 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
     );
 
     // Narrow canvas: guide shrinks to match the host plot's width.
-    let narrow = eval_at("", 280.0);
+    let narrow = eval_at("plot[role=playback] > plot-area { max-width: 480; }", 280.0);
     let [nhx, _, nhw, _] = narrow.plots[0].rect;
     let [ngx, _, ngw, _] = narrow.plots[1].rect;
     assert!(nhw < 480.0);

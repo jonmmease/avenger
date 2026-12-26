@@ -171,6 +171,8 @@ pub(crate) struct Component {
     pub public: bool,
     /// The `description` of its `OPTIONS`.
     pub description: Option<String>,
+    /// Optional default stylesheet path and literal range from `OPTIONS (stylesheet = '...')`.
+    pub stylesheet: Option<(String, TextRange)>,
 }
 
 impl super::script::ScopeItem for Component {
@@ -991,6 +993,7 @@ impl super::Pass<'_> {
         let mut activation_at = None;
         let mut alternatives = None;
         let mut focus_ring: Option<(bool, TextRange)> = None;
+        let mut stylesheet: Option<(String, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
@@ -1134,6 +1137,33 @@ impl super::Pass<'_> {
                         Some(side) => orient = Some(side),
                         None => {
                             self.error(entry.syntax().text_range(), ORIENT_SIDES);
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("stylesheet") {
+                    if stylesheet.is_some() {
+                        self.error(
+                            entry.syntax().text_range(),
+                            "The definition gives `stylesheet` twice",
+                        );
+                        continue;
+                    }
+                    let expr = entry.expr();
+                    let value = expr.as_ref().and_then(super::expr::literal_string);
+                    match value.filter(|path| !path.is_empty()) {
+                        Some(path) => {
+                            let range = expr
+                                .map(|e| e.syntax().text_range())
+                                .unwrap_or_else(|| entry.syntax().text_range());
+                            stylesheet = Some((path, range));
+                        }
+                        None => {
+                            self.error(
+                                entry.syntax().text_range(),
+                                format!("the `stylesheet` of a {noun} is a non-empty string literal"),
+                            );
                             return;
                         }
                     }
@@ -1607,6 +1637,7 @@ impl super::Pass<'_> {
                 "a component",
                 &mut Vec::new(),
             ),
+            stylesheet,
         };
         if !component.conditional_types() && self.component_inputs(&mut component, true).is_none() {
             return;
@@ -4097,13 +4128,47 @@ impl super::Pass<'_> {
         self.in_guide = saved_guide;
         // Read the declaration itself. An import key, alias or re-export
         // does not identify the defining module.
-        let module = definition
+        let module_node = definition
             .body
             .syntax()
             .ancestors()
-            .find_map(ast::Module::cast)
+            .find_map(ast::Module::cast);
+        let module = module_node
+            .as_ref()
             .and_then(|module| module.module_stmt()?.path()?.names())
             .map(|path| path.join(".").to_ascii_lowercase());
+        let type_name = definition.name.to_ascii_lowercase();
+        if let (Some(module_name), Some(mod_node)) = (&module, &module_node) {
+            if let Some((path, _)) = super::module_stylesheet(mod_node.syntax()) {
+                if !(self.module_stylesheets.iter())
+                    .any(|entry| entry.module.as_deref() == Some(module_name.as_str()))
+                {
+                    self.module_stylesheets.push(super::ComponentStylesheet {
+                        module: Some(module_name.clone()),
+                        component: None,
+                        is_tool: false,
+                        path,
+                        range: None,
+                    });
+                }
+            }
+        }
+        if let Some((path, opt_range)) = &definition.stylesheet {
+            let exists = (self.component_stylesheets.iter()).any(|entry| {
+                entry.module == module
+                    && entry.component.as_deref() == Some(type_name.as_str())
+                    && entry.is_tool == definition.is_tool
+            });
+            if !exists {
+                self.component_stylesheets.push(super::ComponentStylesheet {
+                    module: module.clone(),
+                    component: Some(type_name.clone()),
+                    is_tool: definition.is_tool,
+                    path: path.clone(),
+                    range: module.is_none().then_some(*opt_range),
+                });
+            }
+        }
         use avenger_chart::proto::{Scope, ScopeKind};
         let kind = if definition.is_tool {
             ScopeKind::Tool
@@ -4116,7 +4181,7 @@ impl super::Pass<'_> {
                 id: local,
                 focus: definition.focus as i32,
                 activation_keys: definition.activation_keys.clone(),
-                type_name: definition.name.to_ascii_lowercase(),
+                type_name,
                 module,
                 classes: options.classes,
                 panel_columns,

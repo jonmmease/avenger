@@ -1109,7 +1109,7 @@ async fn style_imports_resolve_relative_to_the_root_across_documents() {
         ("styles/print.css", "@import 'shared.css';"),
         ("styles/report.css", ""),
         ("styles/spare.css", ""),
-        ("a.av.sql", "IMPORT STYLESHEET './print.css'; FROM one_row"),
+        ("a.av.sql", "IMPORT STYLESHEET 'print.css'; FROM one_row"),
         (
             "report.av.qmd",
             "```{avenger-sql}\nIMPORT STYLESHEET 'report.css';\nFROM one_row\n```\n",
@@ -1131,4 +1131,92 @@ async fn style_imports_resolve_relative_to_the_root_across_documents() {
         .await
         .unwrap();
     assert!(one.unreached.contains(&"styles/report.css".into()));
+}
+
+#[tokio::test]
+async fn module_and_component_stylesheets_cascade_and_track_reachability() {
+    use avenger_style::{chart_cascade, Element, HostInputs, Property, StyleTree};
+    let files = project(&[
+        ("avenger.toml", ""),
+        (
+            "modules/team/ui.av.sql",
+            "MODULE team.ui OPTIONS (stylesheet = './common.css');
+             CREATE PUBLIC COMPONENT badge(label STRING NOT AGGREGATE)
+             OPTIONS (stylesheet = './badge.css')
+             BEGIN
+               FROM one_row |> SELECT layout(text_box(label, syntax => 'plain')) AS chart;
+             END;",
+        ),
+        (
+            "modules/team/common.css",
+            ":root { --badge-bg: #112233; --badge-fg: #eeeeee; }
+             layout { background: var(--badge-bg); color: var(--badge-fg); }",
+        ),
+        (
+            "modules/team/badge.css",
+            "text-box { color: #aabbcc; }",
+        ),
+        ("modules/team/unused.css", "layout { background: red; }"),
+        ("styles/main.css", ":root { --badge-bg: #00aa00; }"),
+        ("charts/local.css", "text-box { color: #123456; }"),
+        (
+            "charts/a.av.sql",
+            "IMPORT MODULE team.ui;
+             IMPORT STYLESHEET './local.css';
+             FROM one_row |> SELECT ui.badge('hi') AS chart",
+        ),
+    ])
+    .await
+    .unwrap();
+    let analysis = avenger_sql_project::Analysis::new(&files).await.unwrap();
+    assert_eq!(analysis.project().diagnostics("charts/a.av.sql"), []);
+    assert_eq!(analysis.project().diagnostics("modules/team/ui.av.sql"), []);
+    let unreached = files.unreached_stylesheets(&analysis).await.unwrap();
+    assert!(
+        unreached.contains(&"modules/team/unused.css".to_string()),
+        "{unreached:?}"
+    );
+    assert!(
+        !unreached.contains(&"modules/team/common.css".to_string()),
+        "{unreached:?}"
+    );
+    assert!(
+        !unreached.contains(&"modules/team/badge.css".to_string()),
+        "{unreached:?}"
+    );
+    assert!(
+        !unreached.contains(&"charts/local.css".to_string()),
+        "{unreached:?}"
+    );
+
+    let checked = files
+        .load_document_styles("charts/a.av.sql", &analysis)
+        .await
+        .unwrap();
+    assert!(checked.import_errors.is_empty(), "{:?}", checked.import_errors);
+    let stylesheet = checked.for_render().unwrap();
+    assert_eq!(stylesheet.component_sheets.len(), 2);
+
+    let cascade = chart_cascade(
+        "#ffffff",
+        false,
+        stylesheet.components(),
+        stylesheet.sheet.iter(),
+    );
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let layout = tree.add(comp, Element::Layout);
+    let text = tree.add(layout, Element::TextBox);
+    let computed = cascade.compute(&tree, &HostInputs::default());
+    // User :root token overrides module :root token; script-relative author CSS overrides component CSS.
+    assert_eq!(
+        computed[layout].color(Property::Background),
+        Some([0.0, 0xaa as f32 / 255.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        computed[text].color(Property::Color),
+        Some([0x12 as f32 / 255.0, 0x34 as f32 / 255.0, 0x56 as f32 / 255.0, 1.0])
+    );
 }

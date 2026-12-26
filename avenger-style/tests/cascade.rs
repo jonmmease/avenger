@@ -1641,3 +1641,290 @@ fn cursor_property_inherits_and_activates_interactions() {
     assert_eq!(pointed[btn].keyword(Property::Cursor), Some("pointer"));
     assert_eq!(pointed[label].keyword(Property::Cursor), Some("pointer"));
 }
+
+#[test]
+fn component_origin_ranks_between_base_and_user_and_inline() {
+    use avenger_style::{Sheet, StylesheetScope};
+    let mut tree = StyleTree::new(Element::Chart);
+    let root = tree.root();
+    let comp = tree.add(root, Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let plot = tree.add(comp, Element::Plot);
+    tree.set_attribute(plot, "type", "cartesian");
+    let mark = tree.add(plot, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "rect", "rect");
+    tree.set_attribute(mark, "role", "face");
+
+    let parse_scoped = |css: &str, scope: StylesheetScope| -> Sheet {
+        let (sheet, diagnostics) = Stylesheet::parse(
+            css,
+            SourceId(10),
+            ParseOptions {
+                scope: Some(scope),
+                ..Default::default()
+            },
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        sheet.into()
+    };
+    let module_sheet = parse_scoped(
+        ":root { --accent: #112233; --border: #445566; }
+         mark[role=face] { fill: var(--accent); stroke: var(--border); }",
+        StylesheetScope::Module {
+            module: "team.ui".into(),
+        },
+    );
+    let component_sheet = parse_scoped(
+        "mark[role=face] { stroke: #778899; }",
+        StylesheetScope::Component {
+            is_tool: false,
+            module: Some("team.ui".into()),
+            type_name: "badge".into(),
+        },
+    );
+    let base_table = StyleTable::new()
+        .with_author(
+            Sheet::load(
+                "@import 'std:base.css';",
+                None,
+                SourceId(1),
+                ParseOptions {
+                    allow_import: true,
+                    ..Default::default()
+                },
+                &mut |url: &str, _: Option<&str>| Err(url.to_string()),
+            )
+            .0,
+            Env::new(),
+        )
+        .with_component(module_sheet, Env::new())
+        .with_component(component_sheet, Env::new());
+
+    // Component rule overrides module rule; both read :root token.
+    let s = styles(&base_table, &tree, &HostInputs::default());
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#112233");
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#778899");
+
+    // Host theme (Origin::User) beats component defaults.
+    let theme_host = HostInputs {
+        theme: Some(Arc::new(HostTheme {
+            sheet: sheet("mark { stroke: #aa0000; }").into(),
+            env: Env::new(),
+        })),
+        ..Default::default()
+    };
+    let s = styles(&base_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#aa0000");
+
+    // Author stylesheet overrides :root custom property AND wins over high-specificity component rule.
+    let author_table = base_table
+        .clone()
+        .with_author(sheet(":root { --accent: #00aa00; } mark { stroke: #0000aa; }"), Env::new());
+    let s = styles(&author_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#00aa00");
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#0000aa");
+
+    // Inline style beats normal author rules.
+    tree.set_inline(
+        mark,
+        Property::Stroke,
+        Property::Stroke.parse_value("#ff00ff").unwrap(),
+    );
+    let s = styles(&author_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#ff00ff");
+
+    // std:reset.css in Author clears normal component defaults.
+    let reset_table = base_table.clone().with_author(table::reset().clone(), Env::new());
+    let s = styles(&reset_table, &tree, &HostInputs::default());
+    assert_eq!(s[mark].keyword(Property::Fill), Some("auto"));
+}
+
+#[test]
+fn component_forced_colors_important_and_adjust_none() {
+    use avenger_style::StylesheetScope;
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let plot = tree.add(comp, Element::Plot);
+    tree.set_attribute(plot, "type", "cartesian");
+    let mark = tree.add(plot, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "rect", "rect");
+    tree.set_attribute(mark, "role", "face");
+
+    let (comp_sheet, diagnostics) = Stylesheet::parse(
+        "mark[role=face] { fill: #123456; }
+         @media (forced-colors: active) {
+           mark[role=face] { fill: Highlight !important; }
+         }",
+        SourceId(10),
+        ParseOptions {
+            scope: Some(StylesheetScope::Component {
+                is_tool: false,
+                module: Some("team.ui".into()),
+                type_name: "badge".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+    let table = StyleTable::new()
+        .with_component(comp_sheet, Env::new())
+        .with_author(sheet("mark[role=face] { fill: #cc0000 !important; }"), Env::new());
+
+    let forced_host = HostInputs {
+        preferences: Preferences {
+            forced_colors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let s = styles(&table, &tree, &forced_host);
+    // Component !important wins over Author !important in forced-colors mode.
+    assert_eq!(
+        s[mark].color(Property::Fill),
+        Some(
+            forced_host
+                .preferences
+                .system_color(avenger_style::values::SystemColor::Highlight)
+        )
+    );
+
+    // forced-color-adjust: none suppresses Component! forced-colors declarations.
+    let mut unadjusted_tree = tree.clone();
+    unadjusted_tree.set_inline(
+        mark,
+        Property::ForcedColorAdjust,
+        Property::ForcedColorAdjust.parse_value("none").unwrap(),
+    );
+    let s = styles(&table, &unadjusted_tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#cc0000");
+
+    // forced-color-adjust: none also suppresses Component! forced-colors custom properties.
+    let (mod_custom, custom_diags) = Stylesheet::parse(
+        "mark { --accent: #112233; fill: var(--accent); }
+         @media (forced-colors: active) { mark { --accent: #ffee00 !important; } }",
+        SourceId(20),
+        ParseOptions {
+            scope: Some(StylesheetScope::Module {
+                module: "team.ui".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(custom_diags.is_empty(), "{custom_diags:#?}");
+    let custom_table = StyleTable::new().with_component(mod_custom, Env::new());
+    let s = styles(&custom_table, &tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#ffee00");
+    let s = styles(&custom_table, &unadjusted_tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#112233");
+}
+
+#[test]
+fn component_and_module_scope_isolation_tools_local_and_import_propagation() {
+    use avenger_style::{Loaded, Sheet, StylesheetScope};
+
+    let parse_scoped = |css: &str, scope: StylesheetScope, id: u32| {
+        let (sheet, diags) = Stylesheet::parse(
+            css,
+            SourceId(id),
+            ParseOptions {
+                allow_import: true,
+                scope: Some(scope),
+                ..Default::default()
+            },
+        );
+        assert!(diags.is_empty(), "{diags:#?}");
+        sheet
+    };
+
+    // Imported sheet inherits module scope via Sheet::load.
+    let mut loader = |url: &str, _base: Option<&str>| -> Result<Loaded, String> {
+        if url == "shared.css" {
+            Ok(Loaded {
+                url: "shared.css".into(),
+                source: SourceId(31),
+                text: "mark { fill: #00aa00; }".into(),
+            })
+        } else {
+            Err(format!("missing {url}"))
+        }
+    };
+    let (mod_a, diags) = Sheet::load(
+        "@import 'shared.css';",
+        Some("mod_a.css"),
+        SourceId(30),
+        ParseOptions {
+            allow_import: true,
+            scope: Some(StylesheetScope::Module {
+                module: "mod.a".into(),
+            }),
+            ..Default::default()
+        },
+        &mut loader,
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    // Script-local component stylesheet (module: None) and tool stylesheet (is_tool: true).
+    let local_comp = parse_scoped(
+        "mark { fill: #aa00aa; }",
+        StylesheetScope::Component {
+            is_tool: false,
+            module: None,
+            type_name: "local_card".into(),
+        },
+        32,
+    );
+    let tool_sheet = parse_scoped(
+        "mark { stroke: #ff5500; }",
+        StylesheetScope::Component {
+            is_tool: true,
+            module: Some("mod.a".into()),
+            type_name: "cross".into(),
+        },
+        33,
+    );
+
+    let table = StyleTable::new()
+        .with_component(mod_a, Env::new())
+        .with_component(local_comp, Env::new())
+        .with_component(tool_sheet, Env::new());
+
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp_a = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_a, "module", "mod.a");
+    tree.set_attribute(comp_a, "type", "card");
+    let plot_a = tree.add(comp_a, Element::Plot);
+    tree.set_attribute(plot_a, "type", "cartesian");
+    let mark_a = tree.add(plot_a, Element::Mark);
+    tree.set_attribute_forms(mark_a, "type", "rect", "rect");
+    let comp_b = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_b, "module", "mod.b");
+    tree.set_attribute(comp_b, "type", "card");
+    let plot_b = tree.add(comp_b, Element::Plot);
+    tree.set_attribute(plot_b, "type", "cartesian");
+    let mark_b = tree.add(plot_b, Element::Mark);
+    tree.set_attribute_forms(mark_b, "type", "rect", "rect");
+    let comp_local = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_local, "type", "local_card");
+    let plot_local = tree.add(comp_local, Element::Plot);
+    tree.set_attribute(plot_local, "type", "cartesian");
+    let mark_local = tree.add(plot_local, Element::Mark);
+    tree.set_attribute_forms(mark_local, "type", "rect", "rect");
+    let tool = tree.add(plot_a, Element::Tool);
+    tree.set_attribute(tool, "module", "mod.a");
+    tree.set_attribute(tool, "type", "cross");
+    let tool_mark = tree.add(tool, Element::Mark);
+    tree.set_attribute_forms(tool_mark, "type", "line", "line");
+
+    let s = styles(&table, &tree, &HostInputs::sized(400.0, 300.0));
+    // Cross-module isolation: mod.a matches mod.a, not mod.b.
+    assert_eq!(hex(s[mark_a].color(Property::Fill)), "#00aa00");
+    assert_ne!(s[mark_b].color(Property::Fill), s[mark_a].color(Property::Fill));
+    // Script-local component stylesheet matches only when [module] is absent.
+    assert_eq!(hex(s[mark_local].color(Property::Fill)), "#aa00aa");
+    // Tool stylesheet targets tool[module="mod.a"][type="cross"].
+    assert_eq!(hex(s[tool_mark].color(Property::Stroke)), "#ff5500");
+}

@@ -206,15 +206,21 @@ impl Cascade {
 fn rank(origin: Origin, important: bool) -> u8 {
     match (origin, important) {
         (Origin::UserAgent, false) => 0,
-        (Origin::User, false) => 1,
-        (Origin::Author, false) => 2,
-        (Origin::Author, true) => 4,
-        (Origin::User, true) => 5,
-        (Origin::UserAgent, true) => 6,
+        (Origin::Component, false) => 1,
+        (Origin::User, false) => 2,
+        (Origin::Author, false) => 3,
+        (Origin::Author, true) => 5,
+        (Origin::User, true) => 6,
+        (Origin::Component, true) => 7,
+        (Origin::UserAgent, true) => 8,
     }
 }
 
-const INLINE: u8 = 3;
+const INLINE: u8 = 4;
+
+fn is_forced_origin_important(rank_value: u8) -> bool {
+    rank_value >= rank(Origin::Component, true)
+}
 
 /// The URL of the base stylesheet.
 const BASE_URL: &str = "std:base.css";
@@ -241,7 +247,7 @@ enum Source<'a> {
 fn compare(a: &Matched, b: &Matched) -> Ordering {
     a.rank
         .cmp(&b.rank)
-        .then_with(|| match a.rank >= 4 {
+        .then_with(|| match a.rank > INLINE {
             false => a.layer.cmp(b.layer),
             true => b.layer.cmp(a.layer),
         })
@@ -611,6 +617,36 @@ fn computation_order() -> &'static [Property] {
     })
 }
 
+fn resolve_customs(
+    custom_winners: &BTreeMap<&str, Source<'_>>,
+    parent_customs: Option<&Arc<BTreeMap<String, String>>>,
+    envs: &[&Env],
+) -> Arc<BTreeMap<String, String>> {
+    match (custom_winners.is_empty(), parent_customs) {
+        (true, Some(customs)) => customs.clone(),
+        (_, parent_customs) => {
+            let mut inherited = parent_customs
+                .map(|customs| (**customs).clone())
+                .unwrap_or_default();
+            let mut specified: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+            for (name, source) in custom_winners {
+                if let Source::Sheet(declaration, env) = source {
+                    match &declaration.value {
+                        Declared::Tokens(text) => {
+                            specified.insert(name, (text.as_str(), *env));
+                        }
+                        Declared::Wide(Wide::Initial) => {
+                            inherited.remove(*name);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Arc::new(custom_properties(&specified, inherited, envs))
+        }
+    }
+}
+
 impl Computer<'_> {
     fn node(&mut self, node: NodeId, matched: &[Matched]) {
         let data = self.tree.node(node);
@@ -620,29 +656,7 @@ impl Computer<'_> {
         // `inherit` and `unset` keep the parent's value, and `initial` removes it. A node without
         // declarations of custom properties shares its parent's.
         let parent_customs = parent.map(|parent| self.customs[parent].clone());
-        let customs = match (custom_winners.is_empty(), parent_customs) {
-            (true, Some(customs)) => customs,
-            (_, parent_customs) => {
-                let mut inherited = parent_customs
-                    .map(|customs| (*customs).clone())
-                    .unwrap_or_default();
-                let mut specified: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
-                for (name, source) in &custom_winners {
-                    if let Source::Sheet(declaration, env) = source {
-                        match &declaration.value {
-                            Declared::Tokens(text) => {
-                                specified.insert(name, (text.as_str(), *env));
-                            }
-                            Declared::Wide(Wide::Initial) => {
-                                inherited.remove(*name);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Arc::new(custom_properties(&specified, inherited, self.envs))
-            }
-        };
+        let mut customs = resolve_customs(&custom_winners, parent_customs.as_ref(), self.envs);
 
         let mut style = ComputedStyle {
             important: Vec::new(),
@@ -666,8 +680,26 @@ impl Computer<'_> {
             if *property == Property::Color {
                 // Forced colors apply to a node whose `forced-color-adjust` is `auto`.
                 if style.keyword(Property::ForcedColorAdjust) == Some("none") {
-                    let unforced = matched.iter().filter(|declaration| declaration.rank != 6);
-                    properties = winners(unforced).0;
+                    let unforced = matched
+                        .iter()
+                        .filter(|declaration| !is_forced_origin_important(declaration.rank));
+                    let (unforced_props, unforced_customs) = winners(unforced);
+                    properties = unforced_props;
+                    if matched.iter().any(|declaration| {
+                        is_forced_origin_important(declaration.rank)
+                            && matches!(
+                                declaration.source,
+                                Source::Sheet(
+                                    Declaration {
+                                        name: Name::Custom(_),
+                                        ..
+                                    },
+                                    _
+                                )
+                            )
+                    }) {
+                        customs = resolve_customs(&unforced_customs, parent_customs.as_ref(), self.envs);
+                    }
                 }
             }
             if matches!(properties[*property as usize],Some(Source::Sheet(d,_)) if d.important) {

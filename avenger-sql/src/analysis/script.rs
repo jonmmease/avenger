@@ -5462,7 +5462,7 @@ impl Pass<'_> {
         if declared {
             let options = module.module_stmt().and_then(|stmt| stmt.options());
             let description =
-                crate::data::description(options.as_ref(), "a module", &mut Vec::new());
+                crate::data::module_options(options.as_ref(), &mut Vec::new()).description;
             return Some((key, description));
         }
         let context = InModule {
@@ -5571,7 +5571,7 @@ impl Pass<'_> {
         let key = &context.path;
         let options = module.module_stmt().and_then(|stmt| stmt.options());
         let description =
-            crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
+            crate::data::module_options(options.as_ref(), &mut self.diagnostics).description;
         let module_name = (module.module_stmt())
             .and_then(|stmt| stmt.path())
             .and_then(|path| path.names())

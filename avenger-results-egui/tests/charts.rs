@@ -29,7 +29,7 @@ async fn a_static_chart_draws_at_its_size() {
     let chart = result.chart(0, 0).unwrap().clone();
     let mut chart = StaticChart::new(
         chart,
-        surface.cascade([]),
+        surface.cascade([], []),
         surface.preferences(),
         label_engine(),
     )
@@ -50,7 +50,7 @@ async fn a_chart_s_background_is_the_panel_s_color_in_both_color_schemes() {
         let surface = Surface::of(&visuals);
         let mut static_chart = StaticChart::new(
             chart.clone(),
-            surface.cascade([]),
+            surface.cascade([], []),
             surface.preferences(),
             label_engine(),
         )

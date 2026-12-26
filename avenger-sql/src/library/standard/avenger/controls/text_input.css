@@ -1,0 +1,12 @@
+layout#editor {
+  background: var(--control-bg);
+  border: 1px solid color-mix(in srgb, var(--control-fg) 40%, var(--control-bg));
+  border-radius: 4px;
+  padding: 5px 9px;
+}
+&:hover layout#editor { border-color: var(--control-accent); }
+&:active layout#editor { border-color: var(--control-fg); }
+
+@media (forced-colors: active) {
+  layout#editor { background: Canvas !important; border-color: CanvasText !important; color: CanvasText !important; }
+}

@@ -5353,3 +5353,148 @@ async fn optional_inout_selection_default_null() {
         "{req_errors:?}"
     );
 }
+
+#[test]
+fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
+    use avenger_sql::library::standard;
+    use avenger_style::{ParseOptions, SourceId, Stylesheet, StylesheetScope};
+
+    // Every embedded standard module and component CSS parses with zero diagnostics.
+    for module in standard::MODULES {
+        let mod_name = module.path.join(".").to_ascii_lowercase();
+        let parsed = avenger_sql_syntax::parse_module(module.text);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{mod_name}: {:?}",
+            parsed.diagnostics()
+        );
+        let root = parsed.syntax();
+        if let Some((path, _)) = avenger_sql::analysis::module_stylesheet(&root) {
+            let css = standard::stylesheet(&module.names(), &path)
+                .unwrap_or_else(|| panic!("missing embedded stylesheet {path} in {mod_name}"));
+            let (_, diags) = Stylesheet::parse(
+                css,
+                SourceId(1),
+                ParseOptions {
+                    allow_import: true,
+                    scope: Some(StylesheetScope::Module {
+                        module: mod_name.clone(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert!(diags.is_empty(), "{mod_name} {path}: {diags:#?}");
+        }
+        for (name, is_tool, path, _) in
+            avenger_sql::analysis::declared_component_stylesheets(&root)
+        {
+            let css = standard::stylesheet(&module.names(), &path)
+                .unwrap_or_else(|| panic!("missing embedded stylesheet {path} in {mod_name}"));
+            let (_, diags) = Stylesheet::parse(
+                css,
+                SourceId(1),
+                ParseOptions {
+                    allow_import: true,
+                    scope: Some(StylesheetScope::Component {
+                        is_tool,
+                        module: Some(mod_name.clone()),
+                        type_name: name.to_ascii_lowercase(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert!(diags.is_empty(), "{mod_name}.{name} {path}: {diags:#?}");
+        }
+    }
+
+    // Standard control usage collects module sheet once before component sheets (including aliases).
+    let script = "
+        IMPORT MODULE avenger.controls.checkbox AS cb;
+        IMPORT MODULE avenger.controls.slider;
+        IMPORT MODULE avenger.tools.crosshair;
+        CREATE COMPONENT wrapper() OPTIONS (stylesheet = './local/wrapper.css') BEGIN
+            DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
+            FROM one_row |> SELECT cb(flag, &flag) AS chart;
+        END;
+        DECLARE b BOOL DEFAULT FALSE WITH STREAM;
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;
+        FROM one_row |> AGGREGATE hconcat(wrapper(), slider(n, &n, domain => [0, 10]), cb(b, &b, id => 'c2')) AS chart
+    ";
+    let analysis = pass::analysis(script);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    let summary: Vec<_> = analysis
+        .component_stylesheets
+        .iter()
+        .map(|s| {
+            (
+                s.module.as_deref(),
+                s.component.as_deref(),
+                s.is_tool,
+                s.path.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (Some("avenger.controls"), None, false, "./controls/common.css"),
+            (
+                Some("avenger.controls"),
+                Some("checkbox"),
+                false,
+                "./controls/checkbox.css"
+            ),
+            (None, Some("wrapper"), false, "./local/wrapper.css"),
+            (
+                Some("avenger.controls"),
+                Some("slider"),
+                false,
+                "./controls/slider.css"
+            ),
+        ]
+    );
+
+    // Invalid and duplicate stylesheet options produce diagnostics (components, tools, and modules).
+    let empty_err = pass::errors(
+        "CREATE COMPONENT bad() OPTIONS (stylesheet = '') BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;",
+    );
+    assert!(
+        empty_err
+            .iter()
+            .any(|(m, _)| m.contains("non-empty string literal")),
+        "{empty_err:?}"
+    );
+    let dup_err = pass::errors(
+        "CREATE COMPONENT dup() OPTIONS (stylesheet = 'a.css', stylesheet = 'b.css') BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;",
+    );
+    assert!(
+        dup_err.iter().any(|(m, _)| m.contains("twice")),
+        "{dup_err:?}"
+    );
+    let bad_mod_cat = pass::catalog().with_module(
+        &["team", "bad"],
+        "MODULE team.bad OPTIONS (stylesheet = '');",
+    );
+    let mod_empty = pass::analysis_in(&bad_mod_cat, "IMPORT MODULE team.bad;");
+    assert!(
+        mod_empty
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("cannot be empty")),
+        "{:?}",
+        mod_empty.diagnostics
+    );
+    let dup_mod_cat = pass::catalog().with_module(
+        &["team", "dup"],
+        "MODULE team.dup OPTIONS (stylesheet = 'a.css', stylesheet = 'b.css');",
+    );
+    let mod_dup = pass::analysis_in(&dup_mod_cat, "IMPORT MODULE team.dup;");
+    assert!(
+        mod_dup
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("twice")),
+        "{:?}",
+        mod_dup.diagnostics
+    );
+}

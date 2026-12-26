@@ -8,7 +8,8 @@ use crate::{
     Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable,
 };
 
-/// The cascade of a chart: the base stylesheet, `std:base.css`, then, for a `transparent` chart,
+/// The cascade of a chart: the base stylesheet, `std:base.css`, then the module and component
+/// stylesheets `components` in the component origin, then, for a `transparent` chart,
 /// `chart { background: transparent; }`, which leaves the chart's own background to the surface
 /// around it, then the author stylesheets `sheets`, in order, each with `background`, a CSS color,
 /// as its `env(background)`, so a chart and the surface around it are one. The base stylesheet
@@ -17,11 +18,15 @@ use crate::{
 pub fn chart_cascade<'a>(
     background: &str,
     transparent: bool,
+    components: impl IntoIterator<Item = &'a Sheet>,
     sheets: impl IntoIterator<Item = &'a Sheet>,
 ) -> Arc<Cascade> {
     let env = Env::from([("background".to_string(), background.to_string())]);
     let mut table =
         StyleTable::new().with_author(builtin("@import 'std:base.css';", CHART_BASE), env.clone());
+    table = (components.into_iter()).fold(table, |table, sheet| {
+        table.with_component(sheet.clone(), env.clone())
+    });
     if transparent {
         let rule = builtin("chart { background: transparent; }", CHART_TRANSPARENT);
         table = table.with_author(rule, env.clone());

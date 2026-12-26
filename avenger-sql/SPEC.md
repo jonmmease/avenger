@@ -134,7 +134,7 @@ A view expands in its module's scope when a query reads it. The first successful
 
 ## Stylesheets
 
-`IMPORT STYLESHEET 'brand.css';` adds a sheet from the styles root. `IMPORT STYLESHEET 'std:base.css';` adds a standard sheet. The default comes first. Imports follow in statement order, including repeated imports. Command-line overrides follow the imports. Mark options take precedence. An `@import` inside CSS resolves relative to its containing file.
+`IMPORT STYLESHEET 'brand.css';` adds a sheet from the styles root, and `./` or `../` paths resolve relative to the declaring `.av.sql` file (the same rule used by `OPTIONS (stylesheet = '...')` on modules, components, and tools). `IMPORT STYLESHEET 'std:base.css';` adds a standard sheet. The default comes first. Imports follow in statement order, including repeated imports. Command-line overrides follow the imports. Mark options take precedence. An `@import` inside CSS resolves relative to its containing file.
 
 The statement takes a string literal in a script or a Quarto cell. All cells of one document share the cascade, so an import in the last cell can style the first chart. A module or component cannot import a stylesheet.
 
