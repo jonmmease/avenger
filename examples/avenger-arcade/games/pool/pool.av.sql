@@ -19,9 +19,29 @@ IMPORT MODULE physics;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
-CREATE TYPE GameState AS STRUCT<phase STRING, shots INT64, fouls INT64, note STRING>;
-CREATE TYPE TurnState AS STRUCT<active BOOL, target INT64, first INT64, scratch BOOL, nine BOOL, made INT64,>;
-CREATE TYPE ShotCmd AS STRUCT<fire BOOL, vel types.Vec2>;
+CREATE TYPE PoolPhase AS 'playing' | 'won' | 'lost';
+CREATE TYPE GameState AS STRUCT<phase PoolPhase, shots INT64, fouls INT64, note STRING>;
+
+CREATE TYPE TurnIdle AS STRUCT<kind 'idle'>;
+CREATE TYPE TurnActive AS STRUCT<
+    kind 'active',
+    target INT64,
+    first INT64,
+    scratch BOOL,
+    nine BOOL,
+    made INT64,
+>;
+CREATE TYPE TurnState AS TurnIdle | TurnActive;
+
+CREATE TYPE NoShot AS STRUCT<kind 'none'>;
+CREATE TYPE FireShot AS STRUCT<kind 'fire', vel types.Vec2>;
+CREATE TYPE ShotCmd AS NoShot | FireShot;
+
+CREATE TYPE NoFoul AS STRUCT<kind 'none'>;
+CREATE TYPE FoulScratch AS STRUCT<kind 'scratch'>;
+CREATE TYPE FoulNoContact AS STRUCT<kind 'no_contact'>;
+CREATE TYPE FoulWrongBall AS STRUCT<kind 'wrong_ball', first INT64, target INT64>;
+CREATE TYPE Foul AS NoFoul | FoulScratch | FoulNoContact | FoulWrongBall;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -170,27 +190,54 @@ CREATE STREAM intents AS (
     |> SELECT action, drag_id, from_x, from_y, to_x, to_y
 );
 
-DECLARE drag types.DragState DEFAULT NEW types.DragState {
-    pressed: FALSE,
-    released: FALSE,
-    origin: NEW types.Vec2 { x: 0.0, y: 0.0 },
-    pos: NEW types.Vec2 { x: 0.0, y: 0.0 },
-};
+DECLARE drag types.DragState DEFAULT NEW types.DragIdle {};
 SET drag = stream_reduce(
     intents,
-    replace_fields(avenger.previous.drag, FALSE AS released),
+    CASE
+        WHEN avenger.previous.drag IS types.DragPulling THEN avenger.previous.drag
+        ELSE NEW types.DragIdle {}
+    END,
     (s, e) ->
-        replace_fields(
-            s,
-            e.action IN ('press', 'move') AS pressed,
-            s.released OR e.action = 'release' AS released,
-            if(
-                e.from_x IS NOT NULL,
-                NEW types.Vec2 { x: e.from_x, y: e.from_y },
-                s.origin,
-            ) AS origin,
-            if(e.to_x IS NOT NULL, NEW types.Vec2 { x: e.to_x, y: e.to_y }, s.pos) AS pos,
-        ),
+        CASE
+            WHEN s IS types.DragReleased THEN s
+            WHEN e.action IN ('press', 'move') THEN NEW types.DragPulling {
+                origin: if(
+                    e.from_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.from_x, y: e.from_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.origin
+                    END,
+                ),
+                pos: if(
+                    e.to_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.to_x, y: e.to_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.pos
+                    END,
+                ),
+            }
+            WHEN e.action = 'release' THEN NEW types.DragReleased {
+                origin: if(
+                    e.from_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.from_x, y: e.from_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.origin
+                    END,
+                ),
+                pos: if(
+                    e.to_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.to_x, y: e.to_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.pos
+                    END,
+                ),
+            }
+            ELSE NEW types.DragIdle {}
+        END,
 ) OPTIONS (every = 'frame');
 
 -- ============================================================================
@@ -216,15 +263,21 @@ SET cue_present = tick.now IS NOT NULL
         );
 
 DECLARE ended BOOL DEFAULT FALSE;
-SET ended = tick.now IS NOT NULL AND avenger.previous.turn.active AND still;
+SET ended = tick.now IS NOT NULL AND avenger.previous.turn IS TurnActive AND still;
 
-DECLARE foul STRING DEFAULT '';
+DECLARE foul Foul DEFAULT NEW NoFoul {};
 SET foul = CASE
-    WHEN NOT ended THEN ''
-    WHEN avenger.previous.turn.scratch THEN 'scratch'
-    WHEN avenger.previous.turn.first = 0 THEN 'none'
-    WHEN avenger.previous.turn.first != avenger.previous.turn.target THEN 'wrong'
-    ELSE ''
+    WHEN NOT ended THEN NEW NoFoul {}
+    WHEN avenger.previous.turn IS TurnActive THEN CASE
+        WHEN avenger.previous.turn.scratch THEN NEW FoulScratch {}
+        WHEN avenger.previous.turn.first = 0 THEN NEW FoulNoContact {}
+        WHEN avenger.previous.turn.first != avenger.previous.turn.target THEN NEW FoulWrongBall {
+            first: avenger.previous.turn.first,
+            target: avenger.previous.turn.target,
+        }
+        ELSE NEW NoFoul {}
+    END
+    ELSE NEW NoFoul {}
 END;
 
 DECLARE fresh BOOL DEFAULT FALSE;
@@ -234,39 +287,31 @@ SET fresh = (tick.now IS NOT NULL
             FROM avenger.previous.balls
             |> AGGREGATE count(*)
         ))
-    OR (avenger.previous.game.phase != 'playing' AND drag.released);
+    OR (avenger.previous.game.phase != 'playing' AND drag IS types.DragReleased);
 
-DECLARE shot ShotCmd DEFAULT NEW ShotCmd {
-    fire: FALSE,
-    vel: NEW types.Vec2 { x: 0.0, y: 0.0 },
-};
-SET shot = (
-    FROM one_row
-    |> EXTEND
-        sqrt(math.dist_sq(drag.origin, drag.pos)) AS raw_pull,
-        math.pull_length(drag.origin, drag.pos, most_pull) AS pull,
-    |> SELECT NEW ShotCmd {
-        fire: drag.released
-            AND still
-            AND NOT ended
-            AND cue_present
-            AND avenger.previous.game.phase = 'playing'
-            AND NOT fresh
-            AND raw_pull >= least_pull,
-        vel: NEW types.Vec2 {
-            x: if(
+DECLARE shot ShotCmd DEFAULT NEW NoShot {};
+SET shot = CASE
+    WHEN drag IS types.DragReleased
+        AND still
+        AND NOT ended
+        AND cue_present
+        AND avenger.previous.game.phase = 'playing'
+        AND NOT fresh THEN WITH(
+            raw_pull AS sqrt(math.dist_sq(drag.origin, drag.pos)),
+            pull AS math.pull_length(drag.origin, drag.pos, most_pull),
+            if(
                 raw_pull >= least_pull,
-                power * pull * (drag.origin.x - drag.pos.x) / raw_pull,
-                0.0,
-            ),
-            y: if(
-                raw_pull >= least_pull,
-                power * pull * (drag.origin.y - drag.pos.y) / raw_pull,
-                0.0,
-            ),
-        },
-       }
-);
+                NEW FireShot {
+                    vel: NEW types.Vec2 {
+                        x: power * pull * (drag.origin.x - drag.pos.x) / raw_pull,
+                        y: power * pull * (drag.origin.y - drag.pos.y) / raw_pull,
+                    },
+                },
+                NEW NoShot {},
+            )
+        )
+    ELSE NEW NoShot {}
+END;
 
 -- Unscheduled continuous ball-ball collision detection.
 CREATE TABLE pairs AS (
@@ -331,7 +376,7 @@ CREATE TABLE rolled AS (
     |> EXTEND if(met AND energy_out > energy_in, sqrt(energy_in / energy_out), 1.0) AS calm
     |> EXTEND
         if(
-            ball = 0 AND shot.fire,
+            ball = 0 AND shot IS FireShot,
             shot.vel,
             NEW types.Vec2 { x: (old_vel.x + kick_x) * calm, y: (old_vel.y + kick_y) * calm },
         ) AS vel,
@@ -375,29 +420,35 @@ SET game = (
     |> EXTEND
         CASE
             WHEN fresh THEN 0
-            WHEN ended AND foul != '' THEN old.fouls + 1
-            WHEN ended THEN greatest(old.fouls - avenger.previous.turn.made, 0)
+            WHEN ended AND NOT (foul IS NoFoul) THEN old.fouls + 1
+            WHEN ended AND avenger.previous.turn IS TurnActive THEN greatest(
+                old.fouls - avenger.previous.turn.made,
+                0,
+            )
             ELSE old.fouls
         END AS next_fouls,
     |> SELECT replace_fields(
         old,
         CASE
             WHEN fresh THEN 'playing'
-            WHEN ended AND foul = '' AND avenger.previous.turn.nine THEN 'won'
+            WHEN ended
+                AND foul IS NoFoul
+                AND avenger.previous.turn IS TurnActive
+                AND avenger.previous.turn.nine THEN 'won'
             WHEN ended AND next_fouls >= 3 THEN 'lost'
             ELSE old.phase
         END AS phase,
-        CASE WHEN fresh THEN 0 WHEN shot.fire THEN old.shots + 1 ELSE old.shots END AS shots,
+        CASE WHEN fresh THEN 0 WHEN shot IS FireShot THEN old.shots + 1 ELSE old.shots END AS shots,
         next_fouls AS fouls,
         CASE
             WHEN fresh THEN ''
-            WHEN foul = 'scratch' THEN 'Foul: the cue ball went in a pocket'
-            WHEN foul = 'none' THEN 'Foul: the cue ball touched no ball'
-            WHEN foul = 'wrong' THEN concat(
+            WHEN foul IS FoulScratch THEN 'Foul: the cue ball went in a pocket'
+            WHEN foul IS FoulNoContact THEN 'Foul: the cue ball touched no ball'
+            WHEN foul IS FoulWrongBall THEN concat(
                 'Foul: the cue ball touched the ',
-                CAST(avenger.previous.turn.first AS STRING),
+                CAST(foul.first AS STRING),
                 ' before the ',
-                CAST(avenger.previous.turn.target AS STRING),
+                CAST(foul.target AS STRING),
             )
             WHEN ended THEN ''
             ELSE old.note
@@ -406,7 +457,11 @@ SET game = (
 );
 
 DECLARE respot BOOL DEFAULT FALSE;
-SET respot = ended AND foul != '' AND avenger.previous.turn.nine AND game.phase = 'playing';
+SET respot = ended
+    AND NOT (foul IS NoFoul)
+    AND avenger.previous.turn IS TurnActive
+    AND avenger.previous.turn.nine
+    AND game.phase = 'playing';
 
 -- ============================================================================
 -- 5. Entity Systems (Swept Cushion Bounce, Respotting, Lifecycle, Aim)
@@ -530,63 +585,73 @@ CREATE TABLE lowest_ball AS (
     |> SELECT low.id, low.pos
 );
 
-DECLARE turn TurnState DEFAULT NEW TurnState {
-    active: FALSE,
-    target: 1,
-    first: 0,
-    scratch: FALSE,
-    nine: FALSE,
-    made: 0,
-};
+DECLARE turn TurnState DEFAULT NEW TurnIdle {};
 SET turn = (
     FROM pocketed
     |> AGGREGATE
         countif(id = 0) > 0 AS cue_gone,
         countif(id = 9) > 0 AS nine_gone,
         countif(id > 0) AS sunk,
-    |> EXTEND avenger.previous.turn AS old, shot.fire OR fresh AS reset
-    |> SELECT replace_fields(
-        old,
-        CASE WHEN fresh OR ended THEN FALSE WHEN shot.fire THEN TRUE ELSE old.active END AS active,
-        if(
-            shot.fire,
-            ifnull(
+    |> EXTEND avenger.previous.turn AS old
+    |> SELECT CASE
+        WHEN fresh OR ended THEN NEW TurnIdle {}
+        WHEN shot IS FireShot THEN NEW TurnActive {
+            target: ifnull(
                 (
                     FROM lowest_ball
                     |> SELECT id
                 ),
                 9,
             ),
-            old.target,
-        ) AS target,
-        CASE
-            WHEN reset THEN 0
-            WHEN old.active AND old.first = 0 THEN ifnull(
-                (
-                    FROM pairs
-                    |> WHERE ball = 0 AND closing < 0
-                    |> AGGREGATE any_value(other HAVING MIN touch_time)
+            first: 0,
+            scratch: FALSE,
+            nine: FALSE,
+            made: 0,
+        }
+        WHEN old IS TurnActive THEN replace_fields(
+            old,
+            if(
+                old.first = 0,
+                ifnull(
+                    (
+                        FROM pairs
+                        |> WHERE ball = 0 AND closing < 0
+                        |> AGGREGATE any_value(other HAVING MIN touch_time)
+                    ),
+                    0,
                 ),
-                0,
-            )
-            ELSE old.first
-        END AS first,
-        NOT reset AND (old.scratch OR (old.active AND cue_gone)) AS scratch,
-        NOT reset AND (old.nine OR (old.active AND nine_gone)) AS nine,
-        if(reset, 0, old.made + if(old.active, sunk, 0)) AS made,
-       )
+                old.first,
+            ) AS first,
+            old.scratch OR cue_gone AS scratch,
+            old.nine OR nine_gone AS nine,
+            old.made + sunk AS made,
+        )
+        ELSE old
+    END
 );
 
 CREATE TABLE aim AS (
     FROM balls AS cue
-    |> WHERE cue.id = 0 AND drag.pressed AND still AND NOT ended AND game.phase = 'playing'
+    |> WHERE cue.id = 0 AND still AND NOT ended AND game.phase = 'playing'
+    |> CASE
+        WHEN drag IS types.DragPulling THEN (
+            |> EXTEND drag.origin AS drag_origin, drag.pos AS drag_pos
+        )
+        ELSE (
+            |> WHERE FALSE
+            |> EXTEND
+                NEW types.Vec2 { x: 0.0, y: 0.0 } AS drag_origin,
+                NEW types.Vec2 { x: 0.0, y: 0.0 } AS drag_pos,
+        )
+    END
+    |> AS cue
     |> EXTEND
-        sqrt(math.dist_sq(drag.origin, drag.pos)) AS reach,
-        math.pull_length(drag.origin, drag.pos, most_pull) AS pull,
+        sqrt(math.dist_sq(drag_origin, drag_pos)) AS reach,
+        math.pull_length(drag_origin, drag_pos, most_pull) AS pull,
     |> WHERE reach >= least_pull
     |> EXTEND
-        (drag.origin.x - drag.pos.x) / reach AS ux,
-        (drag.origin.y - drag.pos.y) / reach AS uy,
+        (drag_origin.x - drag_pos.x) / reach AS ux,
+        (drag_origin.y - drag_pos.y) / reach AS uy,
     |> EXTEND
         st_point(cue.pos.x, cue.pos.y) AS start,
         st_makeline(

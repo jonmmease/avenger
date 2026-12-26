@@ -19,9 +19,12 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Components
 -- ============================================================================
 
+CREATE TYPE DriftPhase AS 'playing' | 'over';
+CREATE TYPE BurstKind AS 'hit' | 'crash';
+
 CREATE TYPE Controls AS STRUCT<turn_left BOOL, turn_right BOOL, thrust BOOL, restart BOOL, shots INT64,>;
 
-CREATE TYPE GameState AS STRUCT<types.GameBase.* EXCEPT (best), lives INT64, wave INT64>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<DriftPhase>.* EXCEPT (best), lives INT64, wave INT64>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -544,7 +547,7 @@ CREATE TABLE rocks (
 );
 
 -- System 4: Expanding impact rings subscribed to both domain event streams (no CSS in streams).
-CREATE TABLE bursts (pos types.Body, age FLOAT64, kind STRING) AS (
+CREATE TABLE bursts (pos types.Body, age FLOAT64, kind BurstKind) AS (
     FROM avenger.previous.bursts
     |> WHERE NOT restarted
     |> CALL fx.age_and_prune(burst_life, tick.dt)
@@ -666,10 +669,16 @@ BEGIN
                 field_width,
                 field_height,
             ) AS hud,
-            ui.state_overlay(
-                game.phase = 'over',
-                'Game over',
-                'Press Enter to play again',
+            ui.render_overlay(
+                if(
+                    game.phase = 'over',
+                    NEW ui.OverlayBanner {
+                        title: 'Game over',
+                        subtitle: 'Press Enter to play again',
+                        backdrop: FALSE,
+                    },
+                    NEW ui.OverlayHidden {},
+                ),
                 field_width,
                 field_height,
             ) AS overlay,

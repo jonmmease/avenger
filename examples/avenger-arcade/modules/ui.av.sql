@@ -1,5 +1,23 @@
 MODULE ui;
 
+-- Discriminated union for game state overlays (eliminates parallel `CASE game.phase` switches
+-- and dummy `''` strings when hidden).
+CREATE PUBLIC TYPE OverlayHidden AS STRUCT<kind 'hidden'>;
+CREATE PUBLIC TYPE OverlayCard AS STRUCT<
+    kind 'card',
+    title STRING,
+    subtitle STRING,
+    hint STRING,
+    accent STRING,
+>;
+CREATE PUBLIC TYPE OverlayBanner AS STRUCT<
+    kind 'banner',
+    title STRING,
+    subtitle STRING,
+    backdrop BOOL,
+>;
+CREATE PUBLIC TYPE Overlay AS OverlayHidden | OverlayCard | OverlayBanner;
+
 -- Shared top 3-column HUD strip plot (composes directly inside `layer(...)`).
 CREATE PUBLIC FUNCTION hud_strip(
     left_text STRING,
@@ -47,126 +65,125 @@ CREATE PUBLIC FUNCTION hud_strip(
        )
 ));
 
--- Shared centered state overlay plot (ready, paused, game over, victory).
-CREATE PUBLIC FUNCTION state_overlay(
-    shown BOOL,
-    title STRING,
-    subtitle STRING,
+-- Unified overlay renderer accepting an `Overlay` discriminated union (`OverlayHidden`,
+-- `OverlayCard`, or `OverlayBanner`) using pipe CASE narrowing.
+CREATE PUBLIC FUNCTION render_overlay(
+    overlay Overlay,
     width FLOAT64,
     height FLOAT64,
+    card_w FLOAT64 DEFAULT 280.0,
+    card_h FLOAT64 DEFAULT 116.0,
+    backdrop_opacity FLOAT64 DEFAULT 0.55,
     title_size FLOAT64 DEFAULT 22.0,
     sub_size FLOAT64 DEFAULT 11.0,
     title_fill STRING DEFAULT '#d9fff6',
     sub_fill STRING DEFAULT '#d9fff6',
-    backdrop BOOL DEFAULT FALSE,
 ) AS ((
     FROM one_row
-    |> WHERE shown
-    |> AGGREGATE
-        layer(
-            mark_canvas_rect(
-                x => 0,
-                y => 0,
-                width => if(backdrop, width, 0.0),
-                height => if(backdrop, height, 0.0),
-                fill => '#000000',
-                opacity => if(backdrop, 0.45, 0.0),
-                interactive => FALSE,
-                coord => canvas(view_box => [width, height]),
-            ),
-            mark_canvas_text(
-                x => width / 2,
-                y => height / 2 - 10,
-                text => title,
-                size => title_size,
-                fill => title_fill,
-                font_weight => 'bold',
-                align => 'center',
-                interactive => FALSE,
-            ),
-            mark_canvas_text(
-                x => width / 2,
-                y => height / 2 + 14,
-                text => subtitle,
-                size => sub_size,
-                fill => sub_fill,
-                align => 'center',
-                interactive => FALSE,
-            ),
-        ) AS _plot,
-        count(*) AS _n,
-    |> WHERE _n > 0
-    |> SELECT _plot
-));
-
--- Shared centered modal overlay card (dimmed backdrop, dark rounded card, accent border).
-CREATE PUBLIC FUNCTION overlay_card(
-    shown BOOL,
-    title STRING,
-    subtitle STRING,
-    hint STRING,
-    width FLOAT64,
-    height FLOAT64,
-    accent STRING DEFAULT '#38bdf8',
-    card_w FLOAT64 DEFAULT 280.0,
-    card_h FLOAT64 DEFAULT 116.0,
-    backdrop_opacity FLOAT64 DEFAULT 0.55,
-) AS ((
-    FROM one_row
-    |> WHERE shown
-    |> AGGREGATE
-        layer(
-            mark_canvas_rect(
-                x => 0.0,
-                y => 0.0,
-                width => width,
-                height => height,
-                fill => '#050814',
-                opacity => backdrop_opacity,
-                interactive => FALSE,
-                coord => canvas(view_box => [width, height]),
-            ),
-            mark_canvas_rect(
-                x => (width - card_w) / 2.0,
-                y => (height - card_h) / 2.0,
-                width => card_w,
-                height => card_h,
-                corner_radius => 10.0,
-                fill => '#0f172a',
-                stroke => accent,
-                stroke_width => 2.0,
-                interactive => FALSE,
-            ),
-            mark_canvas_text(
-                x => width / 2.0,
-                y => height / 2.0 - 24.0,
-                text => title,
-                size => 22.0,
-                fill => accent,
-                font_weight => 'bold',
-                align => 'center',
-                interactive => FALSE,
-            ),
-            mark_canvas_text(
-                x => width / 2.0,
-                y => height / 2.0 + 4.0,
-                text => subtitle,
-                size => 12.0,
-                fill => '#e2e8f0',
-                align => 'center',
-                interactive => FALSE,
-            ),
-            mark_canvas_text(
-                x => width / 2.0,
-                y => height / 2.0 + 28.0,
-                text => hint,
-                size => 10.5,
-                fill => '#94a3b8',
-                align => 'center',
-                interactive => FALSE,
-            ),
-        ) AS _plot,
-        count(*) AS _n,
-    |> WHERE _n > 0
+    |> CASE
+        WHEN overlay IS OverlayCard THEN (
+            |> AGGREGATE
+                layer(
+                    mark_canvas_rect(
+                        x => 0.0,
+                        y => 0.0,
+                        width => width,
+                        height => height,
+                        fill => '#050814',
+                        opacity => backdrop_opacity,
+                        interactive => FALSE,
+                        coord => canvas(view_box => [width, height]),
+                    ),
+                    mark_canvas_rect(
+                        x => (width - card_w) / 2.0,
+                        y => (height - card_h) / 2.0,
+                        width => card_w,
+                        height => card_h,
+                        corner_radius => 10.0,
+                        fill => '#0f172a',
+                        stroke => ifnull(overlay.accent, '#38bdf8'),
+                        stroke_width => 2.0,
+                        interactive => FALSE,
+                    ),
+                    mark_canvas_text(
+                        x => width / 2.0,
+                        y => height / 2.0 - 24.0,
+                        text => ifnull(overlay.title, ''),
+                        size => 22.0,
+                        fill => ifnull(overlay.accent, '#38bdf8'),
+                        font_weight => 'bold',
+                        align => 'center',
+                        interactive => FALSE,
+                    ),
+                    mark_canvas_text(
+                        x => width / 2.0,
+                        y => height / 2.0 + 4.0,
+                        text => ifnull(overlay.subtitle, ''),
+                        size => 12.0,
+                        fill => '#e2e8f0',
+                        align => 'center',
+                        interactive => FALSE,
+                    ),
+                    mark_canvas_text(
+                        x => width / 2.0,
+                        y => height / 2.0 + 28.0,
+                        text => ifnull(overlay.hint, ''),
+                        size => 10.5,
+                        fill => '#94a3b8',
+                        align => 'center',
+                        interactive => FALSE,
+                    ),
+                ) AS _plot
+        )
+        WHEN overlay IS OverlayBanner THEN (
+            |> AGGREGATE
+                layer(
+                    mark_canvas_rect(
+                        x => 0.0,
+                        y => 0.0,
+                        width => if(ifnull(overlay.backdrop, FALSE), width, 0.0),
+                        height => if(ifnull(overlay.backdrop, FALSE), height, 0.0),
+                        fill => '#000000',
+                        opacity => if(ifnull(overlay.backdrop, FALSE), 0.45, 0.0),
+                        interactive => FALSE,
+                        coord => canvas(view_box => [width, height]),
+                    ),
+                    mark_canvas_text(
+                        x => width / 2.0,
+                        y => height / 2.0 - 10.0,
+                        text => ifnull(overlay.title, ''),
+                        size => title_size,
+                        fill => title_fill,
+                        font_weight => 'bold',
+                        align => 'center',
+                        interactive => FALSE,
+                    ),
+                    mark_canvas_text(
+                        x => width / 2.0,
+                        y => height / 2.0 + 14.0,
+                        text => ifnull(overlay.subtitle, ''),
+                        size => sub_size,
+                        fill => sub_fill,
+                        align => 'center',
+                        interactive => FALSE,
+                    ),
+                ) AS _plot
+        )
+        ELSE (
+            |> WHERE FALSE
+            |> AGGREGATE
+                mark_canvas_rect(
+                    x => 0.0,
+                    y => 0.0,
+                    width => 0.0,
+                    height => 0.0,
+                    interactive => FALSE,
+                    coord => canvas(view_box => [width, height]),
+                ) AS _plot,
+                count(*) AS _n,
+            |> WHERE _n > 0
+            |> SELECT _plot
+        )
+    END
     |> SELECT _plot
 ));

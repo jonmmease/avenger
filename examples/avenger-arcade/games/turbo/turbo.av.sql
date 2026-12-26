@@ -19,6 +19,9 @@ IMPORT MODULE fx;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE TurboPhase AS 'ready' | 'playing' | 'paused' | 'won' | 'over';
+CREATE TYPE VehicleKind AS 'truck' | 'coupe' | 'sedan';
+
 CREATE TYPE Controls AS STRUCT<left_held BOOL, right_held BOOL, gas_held BOOL, brake_held BOOL, boost_press BOOL, pause_press BOOL, start_press BOOL, click_press BOOL,>;
 
 CREATE TYPE PlayerState AS STRUCT<x FLOAT64, vx FLOAT64, speed FLOAT64, boost_t FLOAT64, nitro FLOAT64, safe_t FLOAT64, steer FLOAT64, offroad BOOL,>;
@@ -27,7 +30,7 @@ CREATE TYPE RoadState AS STRUCT<dist FLOAT64, curve FLOAT64, target_curve FLOAT6
 
 CREATE TYPE StagePalette AS STRUCT<name STRING, sky_top STRING, sky_mid STRING, sky_bot STRING, sun STRING, mtn STRING, grass STRING, road STRING, edge STRING, lane STRING, prop_fill STRING, prop_hi STRING,>;
 
-CREATE TYPE GameState AS STRUCT<types.GameBase.*, bonus INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, streak INT64, stage_clean BOOL, hit_flash FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<TurboPhase>.*, bonus INT64, stage INT64, time_left FLOAT64, next_goal FLOAT64, passed INT64, streak INT64, stage_clean BOOL, hit_flash FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 520.0;
@@ -701,7 +704,7 @@ CREATE TABLE traffic (
     lane_x FLOAT64,
     z FLOAT64,
     speed FLOAT64,
-    kind STRING,
+    kind VehicleKind,
     fill STRING,
     hi STRING,
     missed BOOL,

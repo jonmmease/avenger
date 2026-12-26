@@ -12,9 +12,17 @@ CREATE PUBLIC TYPE Particle AS STRUCT<pos Vec2, vel Vec2, size FLOAT64, age FLOA
 CREATE PUBLIC TYPE Callout AS STRUCT<label STRING, pos Vec2, vel Vec2, age FLOAT64, max_age FLOAT64,>;
 CREATE PUBLIC TYPE RingBurst AS STRUCT<pos Body, age FLOAT64>;
 
--- Shared pointer/drag gesture state.
-CREATE PUBLIC TYPE DragState AS STRUCT<pressed BOOL, released BOOL, origin Vec2, pos Vec2,>;
+-- Shared pointer/drag gesture state (closed discriminated union; idle carries no coordinates).
+CREATE PUBLIC TYPE DragIdle AS STRUCT<kind 'idle'>;
+CREATE PUBLIC TYPE DragPulling AS STRUCT<kind 'pulling', origin Vec2, pos Vec2>;
+CREATE PUBLIC TYPE DragReleased AS STRUCT<kind 'released', origin Vec2, pos Vec2>;
+CREATE PUBLIC TYPE DragState AS DragIdle | DragPulling | DragReleased;
 
--- Shared base fields for GameState reducers and single frame clock.
-CREATE PUBLIC TYPE GameBase AS STRUCT<phase STRING, score INT64, best INT64>;
+-- Shared base fields for GameState reducers (parameterized Phase: string enum or tagged union)
+-- and single frame clock.
+CREATE PUBLIC TYPE GameBase<Phase = 'ready' | 'playing' | 'over'> AS STRUCT<
+    phase Phase,
+    score INT64,
+    best INT64,
+>;
 CREATE PUBLIC TYPE FrameTick AS STRUCT<now TIMESTAMP, dt FLOAT64>;

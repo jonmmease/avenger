@@ -19,8 +19,18 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
-CREATE TYPE GameState AS STRUCT<phase STRING, field INT64, score INT64, rest FLOAT64, bonus INT64,>;
-CREATE TYPE LaunchCmd AS STRUCT<fire BOOL, pos types.Vec2, vel types.Vec2, radius FLOAT64, color STRING,>;
+CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
+CREATE TYPE PhaseCleared AS STRUCT<kind 'cleared', rest FLOAT64, bonus INT64>;
+CREATE TYPE PhaseLost AS STRUCT<kind 'lost'>;
+CREATE TYPE CraterPhase AS PhasePlaying | PhaseCleared | PhaseLost;
+
+CREATE TYPE RockKind AS 'small' | 'medium' | 'heavy';
+
+CREATE TYPE GameState AS STRUCT<phase CraterPhase, field INT64, score INT64>;
+
+CREATE TYPE NoLaunch AS STRUCT<kind 'none'>;
+CREATE TYPE FireLaunch AS STRUCT<kind 'fire', pos types.Vec2, vel types.Vec2, radius FLOAT64, color STRING,>;
+CREATE TYPE LaunchCmd AS NoLaunch | FireLaunch;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -51,16 +61,16 @@ CREATE FUNCTION target_box(x FLOAT64, y FLOAT64) RETURNS GEOMETRY AS (st_makeenv
 ));
 
 CREATE TABLE rock_types (
-    kind INT64,
+    kind RockKind,
     name STRING,
     radius FLOAT64,
     color STRING,
 ) AS (
     FROM UNNEST(
         [
-            STRUCT(0 AS kind, 'Small' AS name, 2.8 AS radius, '#f1f5f9' AS color),
-            STRUCT(1, 'Medium', 3.6, '#cbd5e1'),
-            STRUCT(2, 'Heavy', 4.6, '#94a3b8'),
+            STRUCT('small' AS kind, 'Small' AS name, 2.8 AS radius, '#f1f5f9' AS color),
+            STRUCT('medium', 'Medium', 3.6, '#cbd5e1'),
+            STRUCT('heavy', 'Heavy', 4.6, '#94a3b8'),
         ],
     ) AS rt
     |> SELECT rt.kind, rt.name, rt.radius, rt.color
@@ -158,27 +168,54 @@ CREATE STREAM intents AS (
     |> SELECT action, drag_id, from_x, from_y, to_x, to_y
 );
 
-DECLARE drag types.DragState DEFAULT NEW types.DragState {
-    pressed: FALSE,
-    released: FALSE,
-    origin: NEW types.Vec2 { x: 0.0, y: 0.0 },
-    pos: NEW types.Vec2 { x: 0.0, y: 0.0 },
-};
+DECLARE drag types.DragState DEFAULT NEW types.DragIdle {};
 SET drag = stream_reduce(
     intents,
-    replace_fields(avenger.previous.drag, FALSE AS released),
+    CASE
+        WHEN avenger.previous.drag IS types.DragPulling THEN avenger.previous.drag
+        ELSE NEW types.DragIdle {}
+    END,
     (s, e) ->
-        replace_fields(
-            s,
-            e.action IN ('press', 'move') AS pressed,
-            s.released OR e.action = 'release' AS released,
-            if(
-                e.from_x IS NOT NULL,
-                NEW types.Vec2 { x: e.from_x, y: e.from_y },
-                s.origin,
-            ) AS origin,
-            if(e.to_x IS NOT NULL, NEW types.Vec2 { x: e.to_x, y: e.to_y }, s.pos) AS pos,
-        ),
+        CASE
+            WHEN s IS types.DragReleased THEN s
+            WHEN e.action IN ('press', 'move') THEN NEW types.DragPulling {
+                origin: if(
+                    e.from_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.from_x, y: e.from_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.origin
+                    END,
+                ),
+                pos: if(
+                    e.to_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.to_x, y: e.to_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.pos
+                    END,
+                ),
+            }
+            WHEN e.action = 'release' THEN NEW types.DragReleased {
+                origin: if(
+                    e.from_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.from_x, y: e.from_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.origin
+                    END,
+                ),
+                pos: if(
+                    e.to_x IS NOT NULL,
+                    NEW types.Vec2 { x: e.to_x, y: e.to_y },
+                    CASE
+                        WHEN s IS types.DragIdle THEN NEW types.Vec2 { x: 0.0, y: 0.0 }
+                        ELSE s.pos
+                    END,
+                ),
+            }
+            ELSE NEW types.DragIdle {}
+        END,
 ) OPTIONS (every = 'frame');
 
 -- ============================================================================
@@ -186,7 +223,7 @@ SET drag = stream_reduce(
 -- ============================================================================
 
 DECLARE restarted BOOL DEFAULT FALSE;
-SET restarted = avenger.previous.game.phase = 'lost' AND drag.released;
+SET restarted = avenger.previous.game.phase IS PhaseLost AND drag IS types.DragReleased;
 
 DECLARE new_field BOOL DEFAULT FALSE;
 SET new_field = restarted
@@ -196,49 +233,47 @@ SET new_field = restarted
                 FROM avenger.previous.ground
                 |> AGGREGATE count(*)
             ))
-    OR (avenger.previous.game.phase = 'cleared'
-        AND (avenger.previous.game.rest + tick.dt >= rest_time OR drag.released));
+    OR (avenger.previous.game.phase IS PhaseCleared
+        AND (avenger.previous.game.phase.rest + tick.dt >= rest_time
+            OR drag IS types.DragReleased));
 
-DECLARE launch LaunchCmd DEFAULT NEW LaunchCmd {
-    fire: FALSE,
-    pos: NEW types.Vec2 { x: 62.0, y: 134.0 },
-    vel: NEW types.Vec2 { x: 0.0, y: 0.0 },
-    radius: 3.6,
-    color: '#cbd5e1',
-};
-SET launch = (
-    FROM one_row
-    |> LEFT JOIN (
-        FROM avenger.previous.ammo AS a
-        |> JOIN rock_types AS rt ON rt.kind = a.kind
-        |> AGGREGATE min_by(STRUCT(rt.radius, rt.color), a.ord) AS loaded
-       ) ON TRUE
-    |> EXTEND
-        sqrt(math.dist_sq(drag.origin, drag.pos)) AS raw_pull,
-        math.pull_length(drag.origin, drag.pos, most_pull) AS pull,
-    |> EXTEND
-        if(raw_pull > 1e-6, (drag.origin.x - drag.pos.x) / raw_pull, 1.0) AS ux,
-        if(raw_pull > 1e-6, (drag.origin.y - drag.pos.y) / raw_pull, 0.0) AS uy,
-        ifnull(loaded.radius, ref_radius) AS r,
-        (
-            FROM avenger.previous.shells
-            |> AGGREGATE count(*)
-        ) AS in_flight,
-    |> EXTEND power * pull * (ref_radius / r) AS speed
-    |> SELECT NEW LaunchCmd {
-        fire: drag.released
-            AND NOT restarted
-            AND NOT new_field
-            AND avenger.previous.game.phase = 'playing'
-            AND loaded IS NOT NULL
-            AND in_flight < most_shells
-            AND raw_pull >= least_pull,
-        pos: NEW types.Vec2 { x: pivot_x - pull * ux * 0.55, y: pivot_y - pull * uy * 0.55 },
-        vel: NEW types.Vec2 { x: speed * ux, y: speed * uy },
-        radius: r,
-        color: ifnull(loaded.color, '#cbd5e1'),
-       }
-);
+DECLARE launch LaunchCmd DEFAULT NEW NoLaunch {};
+SET launch = CASE
+    WHEN drag IS types.DragReleased
+        AND NOT restarted
+        AND NOT new_field
+        AND avenger.previous.game.phase IS PhasePlaying THEN WITH(
+            loaded AS (
+                FROM avenger.previous.ammo AS a
+                |> JOIN rock_types AS rt ON rt.kind = a.kind
+                |> AGGREGATE min_by(STRUCT(rt.radius, rt.color), a.ord)
+            ),
+            in_flight AS (
+                FROM avenger.previous.shells
+                |> AGGREGATE count(*)
+            ),
+            raw_pull AS sqrt(math.dist_sq(drag.origin, drag.pos)),
+            pull AS math.pull_length(drag.origin, drag.pos, most_pull),
+            ux AS if(raw_pull > 1e-6, (drag.origin.x - drag.pos.x) / raw_pull, 1.0),
+            uy AS if(raw_pull > 1e-6, (drag.origin.y - drag.pos.y) / raw_pull, 0.0),
+            r AS ifnull(loaded.radius, ref_radius),
+            speed AS power * pull * (ref_radius / r),
+            if(
+                loaded IS NOT NULL AND in_flight < most_shells AND raw_pull >= least_pull,
+                NEW FireLaunch {
+                    pos: NEW types.Vec2 {
+                        x: pivot_x - pull * ux * 0.55,
+                        y: pivot_y - pull * uy * 0.55,
+                    },
+                    vel: NEW types.Vec2 { x: speed * ux, y: speed * uy },
+                    radius: r,
+                    color: ifnull(loaded.color, '#cbd5e1'),
+                },
+                NEW NoLaunch {},
+            )
+        )
+    ELSE NEW NoLaunch {}
+END;
 
 -- Unscheduled swept shell collisions.
 CREATE TABLE hits AS (
@@ -474,10 +509,10 @@ CREATE TABLE targets (id INT64, pos types.Vec2, vel types.Vec2, buried BOOL) AS 
        )
 );
 
-CREATE TABLE ammo (ord INT64, kind INT64) AS (
+CREATE TABLE ammo (ord INT64, kind RockKind) AS (
     FROM avenger.previous.ammo AS a
     |> WHERE NOT new_field
-        AND (NOT launch.fire
+        AND (NOT (launch IS FireLaunch)
             OR a.ord
                 > (
                     FROM avenger.previous.ammo
@@ -496,7 +531,19 @@ CREATE TABLE ammo (ord INT64, kind INT64) AS (
         |> WHERE ord <= budget
         |> SELECT
             ord,
-            [1, 2, 0, 1, 2, 0, 2, 1, 0, 2, 1][offset(mod(ord - 1 + next_field - 1, 11))] AS kind,
+            ARRAY<RockKind>[
+                'medium',
+                'heavy',
+                'small',
+                'medium',
+                'heavy',
+                'small',
+                'heavy',
+                'medium',
+                'small',
+                'heavy',
+                'medium',
+            ][offset(mod(ord - 1 + next_field - 1, 11))] AS kind,
        )
 );
 
@@ -521,17 +568,30 @@ CREATE TABLE shells (
     |> CALL physics.apply_gravity(gravity, tick.dt)
     |> UNION ALL (
         FROM one_row
-        |> WHERE launch.fire
-        |> SELECT
-            unix_micros(tick.now) AS id,
-            launch.pos AS prev_pos,
-            NEW types.Vec2 {
-                x: launch.pos.x + launch.vel.x * tick.dt,
-                y: launch.pos.y + launch.vel.y * tick.dt,
-            } AS pos,
-            launch.vel AS vel,
-            launch.radius,
-            launch.color,
+        |> CASE
+            WHEN launch IS FireLaunch THEN (
+                |> SELECT
+                    unix_micros(tick.now) AS id,
+                    launch.pos AS prev_pos,
+                    NEW types.Vec2 {
+                        x: launch.pos.x + launch.vel.x * tick.dt,
+                        y: launch.pos.y + launch.vel.y * tick.dt,
+                    } AS pos,
+                    launch.vel AS vel,
+                    launch.radius,
+                    launch.color,
+            )
+            ELSE (
+                |> WHERE FALSE
+                |> SELECT
+                    CAST(NULL AS INT64) AS id,
+                    NEW types.Vec2 { x: 0.0, y: 0.0 } AS prev_pos,
+                    NEW types.Vec2 { x: 0.0, y: 0.0 } AS pos,
+                    NEW types.Vec2 { x: 0.0, y: 0.0 } AS vel,
+                    0.0 AS radius,
+                    '' AS color,
+            )
+        END
        )
 );
 
@@ -551,11 +611,9 @@ CREATE TABLE flashes (pos types.Body, age FLOAT64) AS (
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: 'playing',
+    phase: NEW PhasePlaying {},
     field: 0,
     score: 0,
-    rest: 0.0,
-    bonus: 0,
 };
 SET game = (
     FROM one_row
@@ -584,18 +642,25 @@ SET game = (
             |> AGGREGATE count(*)
         ) AS flying_shells,
     |> EXTEND
-        NOT new_field AND old.phase = 'playing' AND remaining_targets = 0 AS just_cleared,
+        NOT new_field AND old.phase IS PhasePlaying AND remaining_targets = 0 AS just_cleared,
         NOT new_field
-            AND old.phase = 'playing'
+            AND old.phase IS PhasePlaying
             AND remaining_targets > 0
             AND remaining_ammo = 0
             AND flying_shells = 0 AS just_lost,
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN new_field THEN 'playing'
-            WHEN just_cleared THEN 'cleared'
-            WHEN just_lost THEN 'lost'
+            WHEN new_field THEN NEW PhasePlaying {}
+            WHEN just_cleared THEN NEW PhaseCleared {
+                rest: tick.dt,
+                bonus: remaining_ammo * 100,
+            }
+            WHEN just_lost THEN NEW PhaseLost {}
+            WHEN old.phase IS PhaseCleared THEN replace_fields(
+                old.phase,
+                old.phase.rest + tick.dt AS rest,
+            )
             ELSE old.phase
         END AS phase,
         next_field AS field,
@@ -604,16 +669,6 @@ SET game = (
             WHEN just_cleared THEN old.score + target_points + remaining_ammo * 100
             ELSE old.score + target_points
         END AS score,
-        CASE
-            WHEN new_field THEN 0.0
-            WHEN old.phase = 'cleared' OR just_cleared THEN old.rest + tick.dt
-            ELSE 0.0
-        END AS rest,
-        CASE
-            WHEN new_field THEN 0
-            WHEN just_cleared THEN remaining_ammo * 100
-            ELSE old.bonus
-        END AS bonus,
        )
 );
 
@@ -706,16 +761,24 @@ FROM (
 ) CROSS JOIN (
     FROM ammo AS a
     |> JOIN rock_types AS rt ON rt.kind = a.kind
-    |> WHERE game.phase = 'playing'
+    |> WHERE game.phase IS PhasePlaying
     |> AGGREGATE min_by(STRUCT(rt.radius, rt.color), a.ord) AS loaded
     |> WHERE loaded IS NOT NULL
     |> CROSS JOIN shapes
     |> EXTEND
-        if(drag.pressed, sqrt(math.dist_sq(drag.origin, drag.pos)), 0.0) AS raw_pull,
-        if(drag.pressed, math.pull_length(drag.origin, drag.pos, most_pull), 0.0) AS pull,
+        if(drag IS types.DragPulling, sqrt(math.dist_sq(drag.origin, drag.pos)), 0.0) AS raw_pull,
+        if(drag IS types.DragPulling, math.pull_length(drag.origin, drag.pos, most_pull), 0.0) AS pull,
     |> EXTEND
-        if(raw_pull > 1e-6, (drag.origin.x - drag.pos.x) / raw_pull, 1.0) AS ux,
-        if(raw_pull > 1e-6, (drag.origin.y - drag.pos.y) / raw_pull, 0.0) AS uy,
+        if(
+            drag IS types.DragPulling AND raw_pull > 1e-6,
+            (drag.origin.x - drag.pos.x) / raw_pull,
+            1.0,
+        ) AS ux,
+        if(
+            drag IS types.DragPulling AND raw_pull > 1e-6,
+            (drag.origin.y - drag.pos.y) / raw_pull,
+            0.0,
+        ) AS uy,
         power * pull * (ref_radius / loaded.radius) AS speed,
     |> EXTEND
         pivot_x - pull * ux * 0.55 AS ball_x,
@@ -723,7 +786,7 @@ FROM (
         speed * ux AS vx,
         speed * uy AS vy,
     |> CROSS JOIN UNNEST(
-        generate_array(0, if(drag.pressed AND raw_pull >= least_pull, 14, 0)),
+        generate_array(0, if(drag IS types.DragPulling AND raw_pull >= least_pull, 14, 0)),
        ) AS step
     |> EXTEND step * 0.036 AS t
     |> AGGREGATE
@@ -830,7 +893,7 @@ FROM (
                 CAST(ifnull(ammo_hud.rocks_left, 0) AS STRING),
             ),
             if(
-                game.phase = 'playing' AND ammo_hud.rock_name IS NOT NULL,
+                game.phase IS PhasePlaying AND ammo_hud.rock_name IS NOT NULL,
                 concat('Loaded: ', ammo_hud.rock_name, ' rock  ·  Drag back to sling'),
                 NULL,
             ),
@@ -842,39 +905,43 @@ FROM (
             11.0,
             10.0,
             if(
-                ifnull(ammo_hud.rocks_left, 0) <= 1 AND game.phase = 'playing',
+                ifnull(ammo_hud.rocks_left, 0) <= 1 AND game.phase IS PhasePlaying,
                 '#fca5a5',
                 '#f4f1ff',
             ),
             '#cbd5e1',
         ) AS hud,
-        ui.state_overlay(
-            game.phase IN ('cleared', 'lost'),
-            CASE game.phase
-                WHEN 'cleared' THEN concat('Field ', CAST(game.field AS STRING), ' cleared!')
-                ELSE 'Out of rocks'
-            END,
-            CASE game.phase
-                WHEN 'cleared' THEN if(
-                    game.bonus > 0,
-                    concat('Spare rocks bonus +', CAST(game.bonus AS STRING)),
-                    'Next field...',
-                )
-                ELSE concat(
-                    'Score ',
-                    CAST(game.score AS STRING),
-                    ' across ',
-                    CAST(game.field AS STRING),
-                    if(game.field = 1, ' field', ' fields'),
-                    '  ·  Click to play again',
-                )
+        ui.render_overlay(
+            CASE
+                WHEN game.phase IS PhaseCleared THEN NEW ui.OverlayBanner {
+                    title: concat('Field ', CAST(game.field AS STRING), ' cleared!'),
+                    subtitle: if(
+                        game.phase.bonus > 0,
+                        concat('Spare rocks bonus +', CAST(game.phase.bonus AS STRING)),
+                        'Next field...',
+                    ),
+                    backdrop: FALSE,
+                }
+                WHEN game.phase IS PhaseLost THEN NEW ui.OverlayBanner {
+                    title: 'Out of rocks',
+                    subtitle: concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        ' across ',
+                        CAST(game.field AS STRING),
+                        if(game.field = 1, ' field', ' fields'),
+                        '  ·  Click to play again',
+                    ),
+                    backdrop: FALSE,
+                }
+                ELSE NEW ui.OverlayHidden {}
             END,
             field_width,
             field_height,
-            20.0,
-            10.0,
-            '#ffffff',
-            '#e2e8f0',
+            title_size => 20.0,
+            sub_size => 10.0,
+            title_fill => '#ffffff',
+            sub_fill => '#e2e8f0',
         ) AS overlay,
 )
 |> SELECT layer(

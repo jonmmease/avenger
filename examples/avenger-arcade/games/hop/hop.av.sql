@@ -18,11 +18,18 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
+CREATE TYPE PhaseCleared AS STRUCT<kind 'cleared', rest FLOAT64>;
+CREATE TYPE PhaseWon AS STRUCT<kind 'won'>;
+CREATE TYPE HopPhase AS PhasePlaying | PhaseCleared | PhaseWon;
+
+CREATE TYPE PieceKind AS 'rock' | 'plank' | 'spring' | 'thorn';
+
 CREATE TYPE Controls AS STRUCT<run_left BOOL, run_right BOOL, jump_held BOOL, jump_pressed BOOL, reset_level BOOL, restart BOOL,>;
 
 CREATE TYPE RunnerTimers AS STRUCT<coyote FLOAT64, jump_buf FLOAT64>;
 
-CREATE TYPE GameState AS STRUCT<phase STRING, level INT64, falls INT64, timer FLOAT64, best_time FLOAT64, rest FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<phase HopPhase, level INT64, falls INT64, timer FLOAT64, best_time FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -129,7 +136,7 @@ CREATE TABLE levels (
     |> SELECT l.level, l.name, l.start_x, l.start_y, l.flag_x, l.flag_y
 );
 
-CREATE TABLE level_pieces (level INT64, kind STRING, shape GEOMETRY) AS (
+CREATE TABLE level_pieces (level INT64, kind PieceKind, shape GEOMETRY) AS (
     FROM UNNEST(
         [
             STRUCT(
@@ -380,20 +387,20 @@ SET restart_run = (tick.now IS NOT NULL
             FROM avenger.previous.runner
             |> AGGREGATE count(*)
         ))
-    OR (avenger.previous.game.phase = 'won' AND controls.restart);
+    OR (avenger.previous.game.phase IS PhaseWon AND controls.restart);
 
 DECLARE load_level BOOL DEFAULT FALSE;
 SET load_level = restart_run
-    OR (avenger.previous.game.phase = 'playing' AND controls.reset_level)
-    OR (avenger.previous.game.phase = 'cleared'
-        AND (avenger.previous.game.rest + tick.dt >= clear_pause
+    OR (avenger.previous.game.phase IS PhasePlaying AND controls.reset_level)
+    OR (avenger.previous.game.phase IS PhaseCleared
+        AND (avenger.previous.game.phase.rest + tick.dt >= clear_pause
             OR controls.jump_pressed
             OR controls.restart));
 
 DECLARE next_level INT64 DEFAULT 1;
 SET next_level = CASE
     WHEN restart_run THEN 1
-    WHEN avenger.previous.game.phase = 'cleared' AND load_level THEN avenger.previous.game.level + 1
+    WHEN avenger.previous.game.phase IS PhaseCleared AND load_level THEN avenger.previous.game.level + 1
     ELSE avenger.previous.game.level
 END;
 
@@ -446,7 +453,7 @@ CREATE TABLE runner (
     |> LEFT JOIN lifts AS riding ON riding.id = old.lift_id
     |> EXTEND
         if(
-            avenger.previous.game.phase = 'playing',
+            avenger.previous.game.phase IS PhasePlaying,
             run_speed * (if(controls.run_right, 1.0, 0.0) - if(controls.run_left, 1.0, 0.0)),
             0.0,
         ) AS wanted,
@@ -476,7 +483,7 @@ CREATE TABLE runner (
         if(aim_x = old.pos.x OR wall_x IS NULL, aim_x, wall_x - side * half_width) AS next_x,
         if(aim_x = old.pos.x OR wall_x IS NULL, run, 0.0) AS next_vx,
     |> EXTEND
-        next_buf > 0 AND next_coyote > 0 AND avenger.previous.game.phase = 'playing' AS did_jump,
+        next_buf > 0 AND next_coyote > 0 AND avenger.previous.game.phase IS PhasePlaying AS did_jump,
     |> EXTEND CASE
         WHEN did_jump THEN -jump_speed
         WHEN old.vel.y < -60.0 AND NOT controls.jump_held AND NOT old.sprung THEN least(
@@ -578,7 +585,7 @@ CREATE TABLE runner (
         lift_floor,
         ground_y,
         static_hurt,
-    |> EXTEND avenger.previous.game.phase = 'playing' AND (static_hurt OR saw_hurt) AS did_hurt
+    |> EXTEND avenger.previous.game.phase IS PhasePlaying AND (static_hurt OR saw_hurt) AS did_hurt
     |> SELECT
         NEW types.Vec2 {
             x: if(did_hurt, start_x, next_x),
@@ -651,12 +658,11 @@ CREATE TABLE coins (id INT64, pos types.Vec2, taken BOOL) AS (
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: 'playing',
+    phase: NEW PhasePlaying {},
     level: 1,
     falls: 0,
     timer: 0.0,
     best_time: NULL,
-    rest: 0.0,
 };
 SET game = (
     FROM one_row
@@ -685,14 +691,17 @@ SET game = (
             FALSE,
         ) AS fell,
     |> EXTEND
-        NOT load_level AND old.phase = 'playing' AND coins_left = 0 AND at_flag AS just_cleared,
-        if(restart_run, 0.0, old.timer + if(old.phase = 'playing', tick.dt, 0.0)) AS next_timer,
+        NOT load_level AND old.phase IS PhasePlaying AND coins_left = 0 AND at_flag AS just_cleared,
+        if(restart_run, 0.0, old.timer + if(old.phase IS PhasePlaying, tick.dt, 0.0)) AS next_timer,
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN load_level THEN 'playing'
-            WHEN just_cleared AND next_level >= total_levels THEN 'won'
-            WHEN just_cleared THEN 'cleared'
+            WHEN load_level THEN NEW PhasePlaying {}
+            WHEN just_cleared AND next_level >= total_levels THEN NEW PhaseWon {}
+            WHEN just_cleared THEN NEW PhaseCleared { rest: tick.dt }
+            WHEN old.phase IS PhaseCleared THEN NEW PhaseCleared {
+                rest: old.phase.rest + tick.dt,
+            }
             ELSE old.phase
         END AS phase,
         next_level AS level,
@@ -703,11 +712,6 @@ SET game = (
             if(old.best_time IS NULL, next_timer, least(old.best_time, next_timer)),
             old.best_time,
         ) AS best_time,
-        CASE
-            WHEN load_level THEN 0.0
-            WHEN old.phase = 'cleared' OR just_cleared THEN old.rest + tick.dt
-            ELSE 0.0
-        END AS rest,
        )
 );
 
@@ -886,7 +890,7 @@ BEGIN
                 STRUCT(
                     'center',
                     CASE
-                        WHEN game.phase != 'playing' THEN ''
+                        WHEN NOT (game.phase IS PhasePlaying) THEN ''
                         WHEN have = all_coins THEN 'Flag unlocked!'
                         ELSE 'Collect all coins to unlock the flag'
                     END,
@@ -929,35 +933,37 @@ BEGIN
            ) AS words
     ) CROSS JOIN (
         FROM one_row
-        |> SELECT ui.state_overlay(
-            game.phase IN ('cleared', 'won'),
-            if(
-                game.phase = 'cleared',
-                concat('Level ', CAST(game.level AS STRING), ' cleared!'),
-                'Course complete!',
-            ),
-            if(
-                game.phase = 'cleared',
-                'Next level...',
-                concat(
-                    'Time ',
-                    CAST(round(game.timer, 1) AS STRING),
-                    's  ·  Falls ',
-                    CAST(game.falls AS STRING),
-                    if(
-                        game.best_time IS NOT NULL,
-                        concat('  ·  Best ', CAST(round(game.best_time, 1) AS STRING), 's'),
-                        '',
+        |> SELECT ui.render_overlay(
+            CASE
+                WHEN game.phase IS PhaseCleared THEN NEW ui.OverlayBanner {
+                    title: concat('Level ', CAST(game.level AS STRING), ' cleared!'),
+                    subtitle: 'Next level...',
+                    backdrop: FALSE,
+                }
+                WHEN game.phase IS PhaseWon THEN NEW ui.OverlayBanner {
+                    title: 'Course complete!',
+                    subtitle: concat(
+                        'Time ',
+                        CAST(round(game.timer, 1) AS STRING),
+                        's  ·  Falls ',
+                        CAST(game.falls AS STRING),
+                        if(
+                            game.best_time IS NOT NULL,
+                            concat('  ·  Best ', CAST(round(game.best_time, 1) AS STRING), 's'),
+                            '',
+                        ),
+                        '  ·  Press Enter to play again',
                     ),
-                    '  ·  Press Enter to play again',
-                ),
-            ),
+                    backdrop: FALSE,
+                }
+                ELSE NEW ui.OverlayHidden {}
+            END,
             field_width,
             field_height,
-            22.0,
-            10.0,
-            '#ffffff',
-            '#e0e1dd',
+            title_size => 22.0,
+            sub_size => 10.0,
+            title_fill => '#ffffff',
+            sub_fill => '#e0e1dd',
            ) AS overlay
     )
     |> SELECT layer(

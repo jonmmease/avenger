@@ -21,11 +21,14 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE BricksPhase AS 'ready' | 'serving' | 'playing' | 'paused' | 'over';
+CREATE TYPE PowerupKind AS 'W' | 'F' | 'M';
+
 CREATE TYPE Controls AS STRUCT<left_held BOOL, right_held BOOL, pointer_x FLOAT64, has_pointer BOOL, launch_press BOOL, pause_press BOOL, start_press BOOL,>;
 
 CREATE TYPE PaddleState AS STRUCT<x FLOAT64, w FLOAT64, vx FLOAT64>;
 
-CREATE TYPE GameState AS STRUCT<types.GameBase.*, level INT64, lives INT64, combo INT64, expand_t FLOAT64, pierce_t FLOAT64, bricks_left INT64, hit_flash FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<BricksPhase>.*, level INT64, lives INT64, combo INT64, expand_t FLOAT64, pierce_t FLOAT64, bricks_left INT64, hit_flash FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 520.0;
@@ -715,7 +718,7 @@ SET game = (
 -- 5. Entity Systems (Unscheduled Stateful Archetype Tables)
 -- ============================================================================
 
-CREATE TABLE powerups (id INT64, kind STRING, pos types.Vec2, vel types.Vec2) AS (
+CREATE TABLE powerups (id INT64, kind PowerupKind, pos types.Vec2, vel types.Vec2) AS (
     FROM powerup_steps
     |> WHERE NOT level_cleared AND alive
     |> SELECT id, kind, pos, vel
@@ -1040,38 +1043,38 @@ BEGIN
            ) AS hud_text
     ) CROSS JOIN (
         FROM one_row
-        |> SELECT ui.overlay_card(
-            game.phase IN ('ready', 'paused', 'over'),
+        |> SELECT ui.render_overlay(
             CASE game.phase
-                WHEN 'ready' THEN 'BRICKS'
-                WHEN 'paused' THEN 'PAUSED'
-                ELSE 'GAME OVER'
-            END,
-            CASE game.phase
-                WHEN 'ready' THEN 'Click or Space to play'
-                WHEN 'paused' THEN 'Press P to resume'
-                ELSE concat(
-                    'Score ',
-                    CAST(game.score AS STRING),
-                    '  ·  Level ',
-                    CAST(game.level AS STRING),
-                )
-            END,
-            CASE game.phase
-                WHEN 'ready' THEN 'Mouse or ←/→ move · P pause'
-                WHEN 'paused' THEN 'Press Enter or R to restart'
-                ELSE 'Press Enter or R to play again'
+                WHEN 'ready' THEN NEW ui.OverlayCard {
+                    title: 'BRICKS',
+                    subtitle: 'Click or Space to play',
+                    hint: 'Mouse or ←/→ move · P pause',
+                    accent: '#38bdf8',
+                }
+                WHEN 'paused' THEN NEW ui.OverlayCard {
+                    title: 'PAUSED',
+                    subtitle: 'Press P to resume',
+                    hint: 'Press Enter or R to restart',
+                    accent: '#facc15',
+                }
+                WHEN 'over' THEN NEW ui.OverlayCard {
+                    title: 'GAME OVER',
+                    subtitle: concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  Level ',
+                        CAST(game.level AS STRING),
+                    ),
+                    hint: 'Press Enter or R to play again',
+                    accent: '#f87171',
+                }
+                ELSE NEW ui.OverlayHidden {}
             END,
             field_width,
             field_height,
-            CASE game.phase
-                WHEN 'over' THEN '#f87171'
-                WHEN 'paused' THEN '#facc15'
-                ELSE '#38bdf8'
-            END,
-            248.0,
-            118.0,
-            0.35,
+            card_w => 248.0,
+            card_h => 118.0,
+            backdrop_opacity => 0.35,
            ) AS overlay
     )
     |> SELECT layer(

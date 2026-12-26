@@ -19,9 +19,15 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
+CREATE TYPE PhaseOver AS STRUCT<kind 'over', reason 'bomb' | 'missed'>;
+CREATE TYPE SlicePhase AS PhasePlaying | PhaseOver;
+
+CREATE TYPE PieceKind AS 'orange' | 'melon' | 'lemon' | 'berry' | 'bomb';
+
 CREATE TYPE PointerState AS STRUCT<pressed BOOL, released BOOL, stroke INT64, pos types.Vec2, moved BOOL,>;
 
-CREATE TYPE GameState AS STRUCT<types.GameBase.*, lives INT64, reason STRING, combo_stroke INT64, combo_count INT64, combo_shown INT64, combo_age FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<SlicePhase>.*, lives INT64, combo_stroke INT64, combo_count INT64, combo_shown INT64, combo_age FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -39,7 +45,7 @@ DECLARE combo_life FLOAT64 DEFAULT 1.1;
 DECLARE starting_lives INT64 DEFAULT 3;
 
 CREATE TABLE outlines (
-    kind INT64,
+    kind PieceKind,
     outline GEOMETRY,
     flesh STRING,
     skin STRING,
@@ -48,21 +54,21 @@ CREATE TABLE outlines (
     FROM UNNEST(
         [
             STRUCT(
-                0 AS kind,
+                'orange' AS kind,
                 st_buffer(st_point(0.0, 0.0), 23.0, 6) AS drawn,
                 '#f08a3c' AS flesh,
                 '#ffd9a8' AS skin,
                 FALSE AS is_bomb,
             ),
             STRUCT(
-                1,
+                'melon',
                 st_scale(st_buffer(st_point(0.0, 0.0), 19.0, 6), 1.45, 0.8),
                 '#7cc04b',
                 '#dff5c6',
                 FALSE,
             ),
             STRUCT(
-                2,
+                'lemon',
                 st_difference(
                     st_buffer(st_point(0.0, 0.0), 28.0, 6),
                     st_buffer(st_point(15.0, 0.0), 24.0, 6),
@@ -72,7 +78,7 @@ CREATE TABLE outlines (
                 FALSE,
             ),
             STRUCT(
-                3,
+                'berry',
                 st_geomfromtext(
                     'POLYGON ((0 -25, 8 -8, 25 -6, 12 7, 15 24, 0 15, -15 24, -12 7, -25 -6, -8 -8, 0 -25))',
                 ),
@@ -81,7 +87,7 @@ CREATE TABLE outlines (
                 FALSE,
             ),
             STRUCT(
-                4,
+                'bomb',
                 st_geomfromtext(
                     'POLYGON ((0 -22, 5 -13, 15 -15, 13 -5, 22 0, 13 5, 15 15, 5 13, 0 22, -5 13, -15 15, -13 5, -22 0, -13 -5, -15 -15, -5 -13, 0 -22))',
                 ),
@@ -168,20 +174,20 @@ SET pointer = stream_reduce(
 -- ============================================================================
 
 DECLARE restarted BOOL DEFAULT FALSE;
-SET restarted = avenger.previous.game.phase = 'over' AND pointer.released;
+SET restarted = avenger.previous.game.phase IS PhaseOver AND pointer.released;
 
 CREATE TABLE trail (stroke INT64, seq INT64, pos types.Vec2, seen TIMESTAMP) AS (
     FROM avenger.previous.trail AS old
     |> WHERE tick.now IS NOT NULL
         AND NOT restarted
-        AND avenger.previous.game.phase = 'playing'
+        AND avenger.previous.game.phase IS PhasePlaying
         AND old.stroke = pointer.stroke
         AND timestamp_diff(tick.now, old.seen, MILLISECOND) < blade_life * 1000
     |> SELECT old.stroke, old.seq, old.pos, old.seen
     |> UNION ALL (
         FROM stream_new(intents)
         |> WHERE NOT restarted
-            AND avenger.previous.game.phase = 'playing'
+            AND avenger.previous.game.phase IS PhasePlaying
             AND action IN ('press', 'move')
             AND x IS NOT NULL
             AND pointer.pressed
@@ -191,7 +197,7 @@ CREATE TABLE trail (stroke INT64, seq INT64, pos types.Vec2, seen TIMESTAMP) AS 
     |> UNION ALL (
         FROM one_row
         |> WHERE NOT restarted
-            AND avenger.previous.game.phase = 'playing'
+            AND avenger.previous.game.phase IS PhasePlaying
             AND pointer.pressed
             AND NOT pointer.moved
             AND pointer.pos.x IS NOT NULL
@@ -235,7 +241,7 @@ CREATE TABLE sweeps AS (
 
 DECLARE bombed BOOL DEFAULT FALSE;
 SET bombed = tick.now IS NOT NULL
-    AND avenger.previous.game.phase = 'playing'
+    AND avenger.previous.game.phase IS PhasePlaying
     AND NOT restarted
     AND 0
         < (
@@ -252,7 +258,7 @@ CREATE TABLE cuts AS (
     |> WHERE tick.now IS NOT NULL
         AND NOT bombed
         AND NOT restarted
-        AND avenger.previous.game.phase = 'playing'
+        AND avenger.previous.game.phase IS PhasePlaying
     |> JOIN outlines ON outlines.kind = piece.kind
     |> WHERE NOT outlines.is_bomb
     |> JOIN sweeps AS blade ON blade.piece = piece.id
@@ -281,7 +287,7 @@ CREATE TABLE cuts AS (
 );
 
 -- Domain event stream for slice splashes & bomb detonations (no CSS colors in stream).
-CREATE STREAM slice_bursts (pos types.Body, kind STRING);
+CREATE STREAM slice_bursts (pos types.Body, kind PieceKind);
 
 INSERT INTO slice_bursts
 FROM cuts
@@ -289,7 +295,7 @@ FROM cuts
 |> AGGREGATE avg(pos.x) AS x, avg(pos.y) AS y, any_value(kind) AS kind GROUP BY parent
 |> SELECT
     NEW types.Body { x: x, y: y, radius: 22.0 } AS pos,
-    concat('fruit_', CAST(kind AS STRING)) AS kind,;
+    kind,;
 
 INSERT INTO slice_bursts
 FROM avenger.previous.pieces AS piece
@@ -304,11 +310,10 @@ FROM avenger.previous.pieces AS piece
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: 'playing',
+    phase: NEW PhasePlaying {},
     score: 0,
     best: 0,
     lives: 3,
-    reason: '',
     combo_stroke: -1,
     combo_count: 0,
     combo_shown: 0,
@@ -327,7 +332,7 @@ SET game = (
             0,
         ) AS sliced_whole,
         if(
-            old.phase = 'playing',
+            old.phase IS PhasePlaying,
             ifnull(
                 (
                     FROM avenger.previous.pieces AS p
@@ -355,19 +360,16 @@ SET game = (
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN restarted THEN 'playing'
-            WHEN old.phase = 'playing' AND (bombed OR next_lives <= 0) THEN 'over'
+            WHEN restarted THEN NEW PhasePlaying {}
+            WHEN old.phase IS PhasePlaying AND bombed THEN NEW PhaseOver { reason: 'bomb' }
+            WHEN old.phase IS PhasePlaying AND next_lives <= 0 THEN NEW PhaseOver {
+                reason: 'missed',
+            }
             ELSE old.phase
         END AS phase,
         next_score AS score,
         greatest(old.best, next_score) AS best,
         if(restarted, starting_lives, next_lives) AS lives,
-        CASE
-            WHEN restarted THEN ''
-            WHEN old.phase = 'playing' AND bombed THEN 'Sliced a bomb!'
-            WHEN old.phase = 'playing' AND next_lives <= 0 THEN 'Missed 3 fruits'
-            ELSE old.reason
-        END AS reason,
         CASE
             WHEN restarted THEN -1
             WHEN sliced_whole > 0 THEN pointer.stroke
@@ -397,7 +399,7 @@ SET game = (
 
 CREATE TABLE pieces (
     id STRING,
-    kind INT64,
+    kind PieceKind,
     outline GEOMETRY,
     pos types.Pose,
     vel types.Vec2,
@@ -428,7 +430,7 @@ CREATE TABLE pieces (
                 |> WHERE whole
                 |> AGGREGATE count(*)
             ) AS in_air,
-        |> WHERE game.phase = 'playing'
+        |> WHERE game.phase IS PhasePlaying
             AND in_air < most_whole
             AND rand() < least(base_toss_rate + game.score * 0.006, 1.3) * tick.dt
         |> EXTEND
@@ -451,8 +453,10 @@ CREATE TABLE pieces (
             140.0 + rand() * 80.0 AS rise,
             if(
                 has_bomb AND (volley_size = 1 OR slot = bomb_slot),
-                4,
-                CAST(floor(rand() * 4) AS INT64),
+                'bomb',
+                ARRAY<PieceKind>['orange', 'melon', 'lemon', 'berry'][
+                    offset(CAST(floor(rand() * 4) AS INT64))
+                ],
             ) AS pick,
         |> JOIN outlines ON outlines.kind = pick
         |> SELECT
@@ -474,7 +478,7 @@ CREATE TABLE pieces (
        )
 );
 
-CREATE TABLE flashes (pos types.Body, age FLOAT64, kind STRING) AS (
+CREATE TABLE flashes (pos types.Body, age FLOAT64, kind PieceKind) AS (
     FROM avenger.previous.flashes
     |> WHERE NOT restarted
     |> CALL fx.age_and_prune(flash_life, tick.dt)
@@ -503,9 +507,9 @@ FROM (
     FROM flashes
     |> EXTEND CASE kind
         WHEN 'bomb' THEN '#ef4444'
-        WHEN 'fruit_0' THEN '#f08a3c'
-        WHEN 'fruit_1' THEN '#7cc04b'
-        WHEN 'fruit_2' THEN '#f2d544'
+        WHEN 'orange' THEN '#f08a3c'
+        WHEN 'melon' THEN '#7cc04b'
+        WHEN 'lemon' THEN '#f2d544'
         ELSE '#d9486e'
        END AS color
     |> AGGREGATE fx.render_rings(pos, age, color, flash_life, field_width, field_height) AS splash
@@ -562,25 +566,30 @@ FROM (
             '#f4f1ff',
             '#f4f1ff',
         ) AS hud,
-        ui.state_overlay(
-            game.phase = 'over',
-            'Game Over',
-            concat(
-                game.reason,
-                '  ·  Score ',
-                CAST(game.score AS STRING),
-                '  ·  Click to play again',
-            ),
+        ui.render_overlay(
+            CASE
+                WHEN game.phase IS PhaseOver THEN NEW ui.OverlayBanner {
+                    title: 'Game Over',
+                    subtitle: concat(
+                        if(game.phase.reason = 'bomb', 'Sliced a bomb!', 'Missed 3 fruits'),
+                        '  ·  Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  Click to play again',
+                    ),
+                    backdrop: FALSE,
+                }
+                ELSE NEW ui.OverlayHidden {}
+            END,
             field_width,
             field_height,
-            22.0,
-            10.5,
-            '#ffffff',
-            '#e2e8f0',
+            title_size => 22.0,
+            sub_size => 10.5,
+            title_fill => '#ffffff',
+            sub_fill => '#e2e8f0',
         ) AS overlay,
 ) CROSS JOIN (
     FROM one_row
-    |> WHERE game.phase = 'playing' AND game.combo_age < combo_life AND game.combo_shown >= 3
+    |> WHERE game.phase IS PhasePlaying AND game.combo_age < combo_life AND game.combo_shown >= 3
     |> AGGREGATE mark_canvas_text(
         x => field_width / 2.0,
         y => 34.0,

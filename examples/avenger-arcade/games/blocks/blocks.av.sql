@@ -8,7 +8,7 @@
 --   3. Active-piece pipeline, line-clear detection & writable FX streams
 --   4. Game state reducer (`game`)
 --   5. Entity systems (`board`, `queue`, `particles`, `callouts`)
---   6. Pure focusable view component (`stage`) using `fx.render_*` and `ui.overlay_card`
+--   6. Pure focusable view component (`stage`) using `fx.render_*` and `ui.render_overlay`
 
 IMPORT MODULE types;
 IMPORT MODULE math;
@@ -20,21 +20,24 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE BlocksPhase AS 'ready' | 'playing' | 'paused' | 'over';
+CREATE TYPE PieceKind AS 'I' | 'O' | 'T' | 'S' | 'Z' | 'J' | 'L';
+
 CREATE TYPE Controls AS STRUCT<left_held BOOL, right_held BOOL, down_held BOOL, left_press BOOL, right_press BOOL, down_press BOOL, rot_cw BOOL, rot_ccw BOOL, hard_drop BOOL, hold_press BOOL, pause_press BOOL, start_press BOOL, click_start BOOL,>;
 
 CREATE TYPE DasState AS STRUCT<dir INT64, timer FLOAT64, repeating BOOL, step_x INT64>;
 
 -- Composed active-piece pipeline structs via `ActivePiece.*` expansion (eliminates 28 repeated fields).
-CREATE TYPE ActivePiece AS STRUCT<kind INT64, rot INT64, pos types.Vec2<INT64>, fall_t FLOAT64, lock_t FLOAT64, lock_resets INT64,>;
-CREATE TYPE StepHold AS STRUCT<ActivePiece.*, hold_kind INT64, can_hold BOOL, used_queue BOOL>;
+CREATE TYPE ActivePiece AS STRUCT<kind PieceKind, rot INT64, pos types.Vec2<INT64>, fall_t FLOAT64, lock_t FLOAT64, lock_resets INT64,>;
+CREATE TYPE StepHold AS STRUCT<ActivePiece.*, hold_kind PieceKind, can_hold BOOL, used_queue BOOL>;
 CREATE TYPE StepMove AS STRUCT<ActivePiece.*, moved BOOL>;
 CREATE TYPE StepRot AS STRUCT<ActivePiece.*, moved BOOL, rotated BOOL>;
 CREATE TYPE StepDrop AS STRUCT<ActivePiece.*, lock_now BOOL, soft_rows INT64, hard_rows INT64, rem_drop INT64,>;
 
 CREATE TYPE ClearInfo AS STRUCT<n INT64, mid_row FLOAT64, locked_above_top BOOL>;
-CREATE TYPE SpawnInfo AS STRUCT<kind INT64, pos types.Vec2<INT64>, topped_out BOOL>;
+CREATE TYPE SpawnInfo AS STRUCT<kind PieceKind, pos types.Vec2<INT64>, topped_out BOOL>;
 
-CREATE TYPE GameState AS STRUCT<types.GameBase.*, level INT64, lines INT64, hold_kind INT64, can_hold BOOL, combo INT64, b2b BOOL, clear_flash FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<BlocksPhase>.*, level INT64, lines INT64, hold_kind PieceKind, can_hold BOOL, combo INT64, b2b BOOL, clear_flash FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 520.0;
@@ -51,8 +54,7 @@ DECLARE lock_delay FLOAT64 DEFAULT 0.50;
 DECLARE max_lock_resets INT64 DEFAULT 12;
 
 CREATE TABLE palette (
-    kind INT64,
-    name STRING,
+    kind PieceKind,
     fill STRING,
     hi STRING,
     lo STRING,
@@ -62,140 +64,139 @@ CREATE TABLE palette (
     FROM UNNEST(
         [
             STRUCT(
-                1 AS kind,
-                'I' AS name,
+                'I' AS kind,
                 '#22d3ee' AS fill,
                 '#cffafe' AS hi,
                 '#0e7490' AS lo,
                 2.0 AS cx,
                 1.5 AS cy,
             ),
-            STRUCT(2, 'O', '#facc15', '#fef9c3', '#a16207', 2.0, 1.0),
-            STRUCT(3, 'T', '#a855f7', '#f3e8ff', '#6b21a8', 1.5, 1.0),
-            STRUCT(4, 'S', '#4ade80', '#dcfce7', '#15803d', 1.5, 1.0),
-            STRUCT(5, 'Z', '#f87171', '#fee2e2', '#b91c1c', 1.5, 1.0),
-            STRUCT(6, 'J', '#60a5fa', '#dbeafe', '#1d4ed8', 1.5, 1.0),
-            STRUCT(7, 'L', '#fb923c', '#ffedd5', '#c2410c', 1.5, 1.0),
+            STRUCT('O', '#facc15', '#fef9c3', '#a16207', 2.0, 1.0),
+            STRUCT('T', '#a855f7', '#f3e8ff', '#6b21a8', 1.5, 1.0),
+            STRUCT('S', '#4ade80', '#dcfce7', '#15803d', 1.5, 1.0),
+            STRUCT('Z', '#f87171', '#fee2e2', '#b91c1c', 1.5, 1.0),
+            STRUCT('J', '#60a5fa', '#dbeafe', '#1d4ed8', 1.5, 1.0),
+            STRUCT('L', '#fb923c', '#ffedd5', '#c2410c', 1.5, 1.0),
         ],
     ) AS p
-    |> SELECT p.kind, p.name, p.fill, p.hi, p.lo, p.cx, p.cy
+    |> SELECT p.kind, p.fill, p.hi, p.lo, p.cx, p.cy
 );
 
-CREATE TABLE tetrominoes (kind INT64, rot INT64, idx INT64, dx INT64, dy INT64) AS (
+CREATE TABLE tetrominoes (kind PieceKind, rot INT64, idx INT64, dx INT64, dy INT64) AS (
     FROM UNNEST(
         [
-            STRUCT(1 AS kind, 0 AS rot, 0 AS idx, 0 AS dx, 1 AS dy),
-            STRUCT(1, 0, 1, 1, 1),
-            STRUCT(1, 0, 2, 2, 1),
-            STRUCT(1, 0, 3, 3, 1),
-            STRUCT(1, 1, 0, 2, 0),
-            STRUCT(1, 1, 1, 2, 1),
-            STRUCT(1, 1, 2, 2, 2),
-            STRUCT(1, 1, 3, 2, 3),
-            STRUCT(1, 2, 0, 0, 2),
-            STRUCT(1, 2, 1, 1, 2),
-            STRUCT(1, 2, 2, 2, 2),
-            STRUCT(1, 2, 3, 3, 2),
-            STRUCT(1, 3, 0, 1, 0),
-            STRUCT(1, 3, 1, 1, 1),
-            STRUCT(1, 3, 2, 1, 2),
-            STRUCT(1, 3, 3, 1, 3),
-            STRUCT(2, 0, 0, 1, 0),
-            STRUCT(2, 0, 1, 2, 0),
-            STRUCT(2, 0, 2, 1, 1),
-            STRUCT(2, 0, 3, 2, 1),
-            STRUCT(2, 1, 0, 1, 0),
-            STRUCT(2, 1, 1, 2, 0),
-            STRUCT(2, 1, 2, 1, 1),
-            STRUCT(2, 1, 3, 2, 1),
-            STRUCT(2, 2, 0, 1, 0),
-            STRUCT(2, 2, 1, 2, 0),
-            STRUCT(2, 2, 2, 1, 1),
-            STRUCT(2, 2, 3, 2, 1),
-            STRUCT(2, 3, 0, 1, 0),
-            STRUCT(2, 3, 1, 2, 0),
-            STRUCT(2, 3, 2, 1, 1),
-            STRUCT(2, 3, 3, 2, 1),
-            STRUCT(3, 0, 0, 1, 0),
-            STRUCT(3, 0, 1, 0, 1),
-            STRUCT(3, 0, 2, 1, 1),
-            STRUCT(3, 0, 3, 2, 1),
-            STRUCT(3, 1, 0, 1, 0),
-            STRUCT(3, 1, 1, 1, 1),
-            STRUCT(3, 1, 2, 2, 1),
-            STRUCT(3, 1, 3, 1, 2),
-            STRUCT(3, 2, 0, 0, 1),
-            STRUCT(3, 2, 1, 1, 1),
-            STRUCT(3, 2, 2, 2, 1),
-            STRUCT(3, 2, 3, 1, 2),
-            STRUCT(3, 3, 0, 1, 0),
-            STRUCT(3, 3, 1, 0, 1),
-            STRUCT(3, 3, 2, 1, 1),
-            STRUCT(3, 3, 3, 1, 2),
-            STRUCT(4, 0, 0, 1, 0),
-            STRUCT(4, 0, 1, 2, 0),
-            STRUCT(4, 0, 2, 0, 1),
-            STRUCT(4, 0, 3, 1, 1),
-            STRUCT(4, 1, 0, 1, 0),
-            STRUCT(4, 1, 1, 1, 1),
-            STRUCT(4, 1, 2, 2, 1),
-            STRUCT(4, 1, 3, 2, 2),
-            STRUCT(4, 2, 0, 1, 1),
-            STRUCT(4, 2, 1, 2, 1),
-            STRUCT(4, 2, 2, 0, 2),
-            STRUCT(4, 2, 3, 1, 2),
-            STRUCT(4, 3, 0, 0, 0),
-            STRUCT(4, 3, 1, 0, 1),
-            STRUCT(4, 3, 2, 1, 1),
-            STRUCT(4, 3, 3, 1, 2),
-            STRUCT(5, 0, 0, 0, 0),
-            STRUCT(5, 0, 1, 1, 0),
-            STRUCT(5, 0, 2, 1, 1),
-            STRUCT(5, 0, 3, 2, 1),
-            STRUCT(5, 1, 0, 2, 0),
-            STRUCT(5, 1, 1, 1, 1),
-            STRUCT(5, 1, 2, 2, 1),
-            STRUCT(5, 1, 3, 1, 2),
-            STRUCT(5, 2, 0, 0, 1),
-            STRUCT(5, 2, 1, 1, 1),
-            STRUCT(5, 2, 2, 1, 2),
-            STRUCT(5, 2, 3, 2, 2),
-            STRUCT(5, 3, 0, 1, 0),
-            STRUCT(5, 3, 1, 0, 1),
-            STRUCT(5, 3, 2, 1, 1),
-            STRUCT(5, 3, 3, 0, 2),
-            STRUCT(6, 0, 0, 0, 0),
-            STRUCT(6, 0, 1, 0, 1),
-            STRUCT(6, 0, 2, 1, 1),
-            STRUCT(6, 0, 3, 2, 1),
-            STRUCT(6, 1, 0, 1, 0),
-            STRUCT(6, 1, 1, 2, 0),
-            STRUCT(6, 1, 2, 1, 1),
-            STRUCT(6, 1, 3, 1, 2),
-            STRUCT(6, 2, 0, 0, 1),
-            STRUCT(6, 2, 1, 1, 1),
-            STRUCT(6, 2, 2, 2, 1),
-            STRUCT(6, 2, 3, 2, 2),
-            STRUCT(6, 3, 0, 1, 0),
-            STRUCT(6, 3, 1, 1, 1),
-            STRUCT(6, 3, 2, 0, 2),
-            STRUCT(6, 3, 3, 1, 2),
-            STRUCT(7, 0, 0, 2, 0),
-            STRUCT(7, 0, 1, 0, 1),
-            STRUCT(7, 0, 2, 1, 1),
-            STRUCT(7, 0, 3, 2, 1),
-            STRUCT(7, 1, 0, 1, 0),
-            STRUCT(7, 1, 1, 1, 1),
-            STRUCT(7, 1, 2, 1, 2),
-            STRUCT(7, 1, 3, 2, 2),
-            STRUCT(7, 2, 0, 0, 1),
-            STRUCT(7, 2, 1, 1, 1),
-            STRUCT(7, 2, 2, 2, 1),
-            STRUCT(7, 2, 3, 0, 2),
-            STRUCT(7, 3, 0, 0, 0),
-            STRUCT(7, 3, 1, 1, 0),
-            STRUCT(7, 3, 2, 1, 1),
-            STRUCT(7, 3, 3, 1, 2),
+            STRUCT('I' AS kind, 0 AS rot, 0 AS idx, 0 AS dx, 1 AS dy),
+            STRUCT('I', 0, 1, 1, 1),
+            STRUCT('I', 0, 2, 2, 1),
+            STRUCT('I', 0, 3, 3, 1),
+            STRUCT('I', 1, 0, 2, 0),
+            STRUCT('I', 1, 1, 2, 1),
+            STRUCT('I', 1, 2, 2, 2),
+            STRUCT('I', 1, 3, 2, 3),
+            STRUCT('I', 2, 0, 0, 2),
+            STRUCT('I', 2, 1, 1, 2),
+            STRUCT('I', 2, 2, 2, 2),
+            STRUCT('I', 2, 3, 3, 2),
+            STRUCT('I', 3, 0, 1, 0),
+            STRUCT('I', 3, 1, 1, 1),
+            STRUCT('I', 3, 2, 1, 2),
+            STRUCT('I', 3, 3, 1, 3),
+            STRUCT('O', 0, 0, 1, 0),
+            STRUCT('O', 0, 1, 2, 0),
+            STRUCT('O', 0, 2, 1, 1),
+            STRUCT('O', 0, 3, 2, 1),
+            STRUCT('O', 1, 0, 1, 0),
+            STRUCT('O', 1, 1, 2, 0),
+            STRUCT('O', 1, 2, 1, 1),
+            STRUCT('O', 1, 3, 2, 1),
+            STRUCT('O', 2, 0, 1, 0),
+            STRUCT('O', 2, 1, 2, 0),
+            STRUCT('O', 2, 2, 1, 1),
+            STRUCT('O', 2, 3, 2, 1),
+            STRUCT('O', 3, 0, 1, 0),
+            STRUCT('O', 3, 1, 2, 0),
+            STRUCT('O', 3, 2, 1, 1),
+            STRUCT('O', 3, 3, 2, 1),
+            STRUCT('T', 0, 0, 1, 0),
+            STRUCT('T', 0, 1, 0, 1),
+            STRUCT('T', 0, 2, 1, 1),
+            STRUCT('T', 0, 3, 2, 1),
+            STRUCT('T', 1, 0, 1, 0),
+            STRUCT('T', 1, 1, 1, 1),
+            STRUCT('T', 1, 2, 2, 1),
+            STRUCT('T', 1, 3, 1, 2),
+            STRUCT('T', 2, 0, 0, 1),
+            STRUCT('T', 2, 1, 1, 1),
+            STRUCT('T', 2, 2, 2, 1),
+            STRUCT('T', 2, 3, 1, 2),
+            STRUCT('T', 3, 0, 1, 0),
+            STRUCT('T', 3, 1, 0, 1),
+            STRUCT('T', 3, 2, 1, 1),
+            STRUCT('T', 3, 3, 1, 2),
+            STRUCT('S', 0, 0, 1, 0),
+            STRUCT('S', 0, 1, 2, 0),
+            STRUCT('S', 0, 2, 0, 1),
+            STRUCT('S', 0, 3, 1, 1),
+            STRUCT('S', 1, 0, 1, 0),
+            STRUCT('S', 1, 1, 1, 1),
+            STRUCT('S', 1, 2, 2, 1),
+            STRUCT('S', 1, 3, 2, 2),
+            STRUCT('S', 2, 0, 1, 1),
+            STRUCT('S', 2, 1, 2, 1),
+            STRUCT('S', 2, 2, 0, 2),
+            STRUCT('S', 2, 3, 1, 2),
+            STRUCT('S', 3, 0, 0, 0),
+            STRUCT('S', 3, 1, 0, 1),
+            STRUCT('S', 3, 2, 1, 1),
+            STRUCT('S', 3, 3, 1, 2),
+            STRUCT('Z', 0, 0, 0, 0),
+            STRUCT('Z', 0, 1, 1, 0),
+            STRUCT('Z', 0, 2, 1, 1),
+            STRUCT('Z', 0, 3, 2, 1),
+            STRUCT('Z', 1, 0, 2, 0),
+            STRUCT('Z', 1, 1, 1, 1),
+            STRUCT('Z', 1, 2, 2, 1),
+            STRUCT('Z', 1, 3, 1, 2),
+            STRUCT('Z', 2, 0, 0, 1),
+            STRUCT('Z', 2, 1, 1, 1),
+            STRUCT('Z', 2, 2, 1, 2),
+            STRUCT('Z', 2, 3, 2, 2),
+            STRUCT('Z', 3, 0, 1, 0),
+            STRUCT('Z', 3, 1, 0, 1),
+            STRUCT('Z', 3, 2, 1, 1),
+            STRUCT('Z', 3, 3, 0, 2),
+            STRUCT('J', 0, 0, 0, 0),
+            STRUCT('J', 0, 1, 0, 1),
+            STRUCT('J', 0, 2, 1, 1),
+            STRUCT('J', 0, 3, 2, 1),
+            STRUCT('J', 1, 0, 1, 0),
+            STRUCT('J', 1, 1, 2, 0),
+            STRUCT('J', 1, 2, 1, 1),
+            STRUCT('J', 1, 3, 1, 2),
+            STRUCT('J', 2, 0, 0, 1),
+            STRUCT('J', 2, 1, 1, 1),
+            STRUCT('J', 2, 2, 2, 1),
+            STRUCT('J', 2, 3, 2, 2),
+            STRUCT('J', 3, 0, 1, 0),
+            STRUCT('J', 3, 1, 1, 1),
+            STRUCT('J', 3, 2, 0, 2),
+            STRUCT('J', 3, 3, 1, 2),
+            STRUCT('L', 0, 0, 2, 0),
+            STRUCT('L', 0, 1, 0, 1),
+            STRUCT('L', 0, 2, 1, 1),
+            STRUCT('L', 0, 3, 2, 1),
+            STRUCT('L', 1, 0, 1, 0),
+            STRUCT('L', 1, 1, 1, 1),
+            STRUCT('L', 1, 2, 1, 2),
+            STRUCT('L', 1, 3, 2, 2),
+            STRUCT('L', 2, 0, 0, 1),
+            STRUCT('L', 2, 1, 1, 1),
+            STRUCT('L', 2, 2, 2, 1),
+            STRUCT('L', 2, 3, 0, 2),
+            STRUCT('L', 3, 0, 0, 0),
+            STRUCT('L', 3, 1, 1, 0),
+            STRUCT('L', 3, 2, 1, 1),
+            STRUCT('L', 3, 3, 1, 2),
         ],
     ) AS t
     |> SELECT t.kind, t.rot, t.idx, t.dx, t.dy
@@ -367,7 +368,7 @@ CREATE TABLE static_labels (
 );
 
 CREATE TABLE tetromino_vis (
-    kind INT64,
+    kind PieceKind,
     rot INT64,
     idx INT64,
     dx INT64,
@@ -616,28 +617,28 @@ SET in_play = tick.now IS NOT NULL
     AND NOT restarted
     AND NOT controls.pause_press;
 
-DECLARE head_kind INT64 DEFAULT 3;
+DECLARE head_kind PieceKind DEFAULT 'T';
 SET head_kind = coalesce(
     (
         FROM avenger.previous.queue
         |> WHERE tick.now IS NOT NULL AND idx = 0
         |> AGGREGATE any_value(kind)
     ),
-    3,
+    'T',
 );
 
-DECLARE second_kind INT64 DEFAULT 1;
+DECLARE second_kind PieceKind DEFAULT 'I';
 SET second_kind = coalesce(
     (
         FROM avenger.previous.queue
         |> WHERE tick.now IS NOT NULL AND idx = 1
         |> AGGREGATE any_value(kind)
     ),
-    1,
+    'I',
 );
 
 DECLARE active ActivePiece DEFAULT NEW ActivePiece {
-    kind: 0,
+    kind: NULL,
     rot: 0,
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     fall_t: 0.0,
@@ -646,13 +647,13 @@ DECLARE active ActivePiece DEFAULT NEW ActivePiece {
 };
 
 DECLARE step_hold StepHold DEFAULT NEW StepHold {
-    kind: 0,
+    kind: NULL,
     rot: 0,
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     fall_t: 0.0,
     lock_t: 0.0,
     lock_resets: 0,
-    hold_kind: 0,
+    hold_kind: NULL,
     can_hold: TRUE,
     used_queue: FALSE,
 };
@@ -665,22 +666,22 @@ SET step_hold = (
             AND in_play
             AND controls.hold_press
             AND avenger.previous.game.can_hold AS do_hold,
-    |> EXTEND if(do_hold, if(g.hold_kind > 0, g.hold_kind, head_kind), a.kind) AS k
+    |> EXTEND if(do_hold, coalesce(g.hold_kind, head_kind), a.kind) AS k
     |> SELECT NEW StepHold {
         kind: k,
         rot: if(do_hold, 0, a.rot),
-        pos: if(do_hold, NEW types.Vec2<INT64> { x: 3, y: if(k = 1, -1, 0) }, a.pos),
+        pos: if(do_hold, NEW types.Vec2<INT64> { x: 3, y: if(k = 'I', -1, 0) }, a.pos),
         fall_t: if(do_hold, 0.0, a.fall_t),
         lock_t: if(do_hold, 0.0, a.lock_t),
         lock_resets: if(do_hold, 0, a.lock_resets),
         hold_kind: if(do_hold, a.kind, g.hold_kind),
         can_hold: if(do_hold, FALSE, g.can_hold),
-        used_queue: do_hold AND g.hold_kind = 0,
+        used_queue: do_hold AND g.hold_kind IS NULL,
        }
 );
 
 DECLARE step_move StepMove DEFAULT NEW StepMove {
-    kind: 0,
+    kind: NULL,
     rot: 0,
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     fall_t: 0.0,
@@ -712,7 +713,7 @@ SET step_move = (
 );
 
 DECLARE step_rot StepRot DEFAULT NEW StepRot {
-    kind: 0,
+    kind: NULL,
     rot: 0,
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     fall_t: 0.0,
@@ -729,8 +730,8 @@ SET step_rot = (
         FROM srs_kicks AS k
         |> WHERE in_play
             AND (controls.rot_cw OR controls.rot_ccw)
-            AND step_move.kind != 2
-            AND k.is_i = (step_move.kind = 1)
+            AND step_move.kind != 'O'
+            AND k.is_i = (step_move.kind = 'I')
             AND k.from_rot = step_move.rot
             AND k.to_rot
                 = mod(
@@ -750,7 +751,7 @@ SET step_rot = (
             coalesce(any_value(dx HAVING MIN attempt), 0) AS kdx,
             coalesce(any_value(dy HAVING MIN attempt), 0) AS kdy,
        ) AS kick
-    |> EXTEND rot_dir != 0 AND step_move.kind != 2 AND kick.found AS rotated
+    |> EXTEND rot_dir != 0 AND step_move.kind != 'O' AND kick.found AS rotated
     |> SELECT NEW StepRot {
         kind: step_move.kind,
         rot: if(rotated, target_rot, step_move.rot),
@@ -768,7 +769,7 @@ SET step_rot = (
 );
 
 DECLARE step_drop StepDrop DEFAULT NEW StepDrop {
-    kind: 0,
+    kind: NULL,
     rot: 0,
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     fall_t: 0.0,
@@ -969,7 +970,7 @@ FROM one_row
 CREATE TABLE board (
     col INT64,
     row INT64,
-    kind INT64,
+    kind PieceKind,
     fill STRING,
     hi STRING,
     lo STRING,
@@ -1007,20 +1008,20 @@ CREATE TABLE board (
 );
 
 DECLARE spawn_info SpawnInfo DEFAULT NEW SpawnInfo {
-    kind: 3,
+    kind: 'T',
     pos: NEW types.Vec2<INT64> { x: 3, y: 0 },
     topped_out: FALSE,
 };
 SET spawn_info = (
     FROM one_row
     |> EXTEND if(restarted, head_kind, if(step_hold.used_queue, second_kind, head_kind)) AS k
-    |> EXTEND 3 AS sx, if(k = 1, -1, 0) AS sy
+    |> EXTEND 3 AS sx, if(k = 'I', -1, 0) AS sy
     |> CROSS JOIN (
         FROM tetrominoes AS t
         |> WHERE step_drop.lock_now
             AND t.kind = if(restarted, head_kind, if(step_hold.used_queue, second_kind, head_kind))
             AND t.rot = 0
-        |> EXTEND 3 + t.dx AS c, if(t.kind = 1, -1, 0) + t.dy AS r
+        |> EXTEND 3 + t.dx AS c, if(t.kind = 'I', -1, 0) + t.dy AS r
         |> LEFT JOIN board AS b ON b.col = c AND b.row = r
         |> AGGREGATE countif(b.col IS NOT NULL) > 0 AS blocked
        ) AS chk
@@ -1051,7 +1052,7 @@ SET ghost_dist = if(
     coalesce(
         (
             FROM tetrominoes AS t
-            |> WHERE active.kind > 0 AND t.kind = active.kind AND t.rot = active.rot
+            |> WHERE active.kind IS NOT NULL AND t.kind = active.kind AND t.rot = active.rot
             |> EXTEND active.pos.x + t.dx AS c, active.pos.y + t.dy AS r
             |> LEFT JOIN board AS b ON b.col = c AND b.row > r
             |> AGGREGATE coalesce(min(b.row), grid_rows) - 1 - r AS cell_drop GROUP BY t.idx, r
@@ -1061,7 +1062,7 @@ SET ghost_dist = if(
     ),
 );
 
-CREATE TABLE queue (idx INT64, kind INT64) AS (
+CREATE TABLE queue (idx INT64, kind PieceKind) AS (
     FROM (
         FROM one_row
         |> WHERE tick.now IS NOT NULL
@@ -1080,7 +1081,7 @@ CREATE TABLE queue (idx INT64, kind INT64) AS (
             FROM avenger.previous.queue
             |> SELECT idx, kind, 0 AS src
             |> UNION ALL (
-                FROM UNNEST([1, 2, 3, 4, 5, 6, 7]) AS k
+                FROM UNNEST(ARRAY<PieceKind>['I', 'O', 'T', 'S', 'Z', 'J', 'L']) AS k
                 |> EXTEND rand() AS r
                 |> EXTEND row_number() OVER (ORDER BY r) - 1 AS off
                 |> SELECT off AS idx, k AS kind, 1 AS src
@@ -1135,7 +1136,7 @@ DECLARE game GameState DEFAULT NEW GameState {
     best: 0,
     level: 1,
     lines: 0,
-    hold_kind: 0,
+    hold_kind: NULL,
     can_hold: TRUE,
     combo: -1,
     b2b: FALSE,
@@ -1195,7 +1196,7 @@ SET game = (
         greatest(old.best, next_score) AS best,
         1 + CAST(floor(next_lines / 10.0) AS INT64) AS level,
         next_lines AS lines,
-        if(restarted, 0, step_hold.hold_kind) AS hold_kind,
+        if(restarted, CAST(NULL AS PieceKind), step_hold.hold_kind) AS hold_kind,
         if(restarted OR step_drop.lock_now, TRUE, step_hold.can_hold) AS can_hold,
         next_combo AS combo,
         next_b2b AS b2b,
@@ -1258,7 +1259,7 @@ BEGIN
         FROM (
             FROM tetromino_vis AS t
             |> WHERE game.phase IN ('playing', 'paused')
-                AND active.kind > 0
+                AND active.kind IS NOT NULL
                 AND ghost_dist > 0
                 AND t.kind = active.kind
                 AND t.rot = active.rot
@@ -1285,7 +1286,7 @@ BEGIN
             |> UNION ALL (
                 FROM tetromino_vis AS t
                 |> WHERE game.phase IN ('playing', 'paused')
-                    AND active.kind > 0
+                    AND active.kind IS NOT NULL
                     AND t.kind = active.kind
                     AND t.rot = active.rot
                     AND active.pos.y + t.dy >= 0
@@ -1304,7 +1305,7 @@ BEGIN
                )
             |> UNION ALL (
                 FROM tetromino_vis AS t
-                |> WHERE game.hold_kind > 0 AND t.kind = game.hold_kind AND t.rot = 0
+                |> WHERE game.hold_kind IS NOT NULL AND t.kind = game.hold_kind AND t.rot = 0
                 |> SELECT
                     65.0 + (t.dx - t.cx) * pcell + 0.6 AS x,
                     92.0 + (t.dy - t.cy) * pcell + 0.6 AS y,
@@ -1412,38 +1413,38 @@ BEGIN
            ) AS hud_text
     ) CROSS JOIN (
         FROM one_row
-        |> SELECT ui.overlay_card(
-            game.phase != 'playing',
+        |> SELECT ui.render_overlay(
             CASE game.phase
-                WHEN 'ready' THEN 'BLOCKS'
-                WHEN 'paused' THEN 'PAUSED'
-                ELSE 'GAME OVER'
-            END,
-            CASE game.phase
-                WHEN 'ready' THEN 'Press Space, Enter, or Click'
-                WHEN 'paused' THEN 'Press P to resume'
-                ELSE concat(
-                    'Score ',
-                    CAST(game.score AS STRING),
-                    '  ·  Lines ',
-                    CAST(game.lines AS STRING),
-                )
-            END,
-            CASE game.phase
-                WHEN 'ready' THEN '7-bag · SRS kicks · Hold · Ghost'
-                WHEN 'paused' THEN 'Press Enter or R to restart'
-                ELSE 'Press Enter or R to play again'
+                WHEN 'ready' THEN NEW ui.OverlayCard {
+                    title: 'BLOCKS',
+                    subtitle: 'Press Space, Enter, or Click',
+                    hint: '7-bag · SRS kicks · Hold · Ghost',
+                    accent: '#38bdf8',
+                }
+                WHEN 'paused' THEN NEW ui.OverlayCard {
+                    title: 'PAUSED',
+                    subtitle: 'Press P to resume',
+                    hint: 'Press Enter or R to restart',
+                    accent: '#facc15',
+                }
+                WHEN 'over' THEN NEW ui.OverlayCard {
+                    title: 'GAME OVER',
+                    subtitle: concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  Lines ',
+                        CAST(game.lines AS STRING),
+                    ),
+                    hint: 'Press Enter or R to play again',
+                    accent: '#f87171',
+                }
+                ELSE NEW ui.OverlayHidden {}
             END,
             field_width,
             field_height,
-            CASE game.phase
-                WHEN 'over' THEN '#f87171'
-                WHEN 'paused' THEN '#facc15'
-                ELSE '#38bdf8'
-            END,
-            232.0,
-            124.0,
-            0.35,
+            card_w => 232.0,
+            card_h => 124.0,
+            backdrop_opacity => 0.35,
            ) AS overlay
     )
     |> SELECT layer(

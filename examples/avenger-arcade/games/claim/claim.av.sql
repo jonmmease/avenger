@@ -19,8 +19,15 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
+CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
+CREATE TYPE PhaseCleared AS STRUCT<kind 'cleared', rest FLOAT64>;
+CREATE TYPE PhaseOver AS STRUCT<kind 'over'>;
+CREATE TYPE ClaimPhase AS PhasePlaying | PhaseCleared | PhaseOver;
+
+CREATE TYPE FlashKind AS 'normal' | 'big';
+
 CREATE TYPE PointerState AS STRUCT<pos types.Vec2, clicked BOOL>;
-CREATE TYPE GameState AS STRUCT<types.GameBase.*, level INT64, lives INT64, claimed_pct FLOAT64, rest FLOAT64, banner STRING, banner_age FLOAT64,>;
+CREATE TYPE GameState AS STRUCT<types.GameBase<ClaimPhase>.*, level INT64, lives INT64, claimed_pct FLOAT64, banner STRING, banner_age FLOAT64,>;
 
 DECLARE field_width FLOAT64 DEFAULT 480.0;
 DECLARE field_height FLOAT64 DEFAULT 270.0;
@@ -133,17 +140,17 @@ SET restarted = (tick.now IS NOT NULL
             FROM avenger.previous.unclaimed
             |> AGGREGATE count(*)
         ))
-    OR (avenger.previous.game.phase = 'over' AND pointer.clicked);
+    OR (avenger.previous.game.phase IS PhaseOver AND pointer.clicked);
 
 DECLARE load_level BOOL DEFAULT FALSE;
 SET load_level = restarted
-    OR (avenger.previous.game.phase = 'cleared'
-        AND (avenger.previous.game.rest + tick.dt >= clear_pause OR pointer.clicked));
+    OR (avenger.previous.game.phase IS PhaseCleared
+        AND (avenger.previous.game.phase.rest + tick.dt >= clear_pause OR pointer.clicked));
 
 DECLARE next_level INT64 DEFAULT 1;
 SET next_level = CASE
     WHEN restarted THEN 1
-    WHEN avenger.previous.game.phase = 'cleared' AND load_level THEN avenger.previous.game.level + 1
+    WHEN avenger.previous.game.phase IS PhaseCleared AND load_level THEN avenger.previous.game.level + 1
     ELSE avenger.previous.game.level
 END;
 
@@ -190,19 +197,19 @@ CREATE TABLE move_step AS (
         ) AS cut_y,
     |> EXTEND st_point(cut_x, cut_y) AS cut_pt
     |> EXTEND
-        avenger.previous.game.phase = 'playing'
+        avenger.previous.game.phase IS PhasePlaying
             AND (old.trail IS NOT NULL
                 OR (old.safe <= safe_time - 0.35
                     AND ptr_inside
                     AND st_contains(u.shape, cut_pt))) AS cutting,
     |> EXTEND
         if(
-            avenger.previous.game.phase != 'playing',
+            NOT (avenger.previous.game.phase IS PhasePlaying),
             old.pos.x,
             if(cutting, cut_x, st_x(rim_pt)),
         ) AS step_x,
         if(
-            avenger.previous.game.phase != 'playing',
+            NOT (avenger.previous.game.phase IS PhasePlaying),
             old.pos.y,
             if(cutting, cut_y, st_y(rim_pt)),
         ) AS step_y,
@@ -257,7 +264,7 @@ CREATE TABLE move_step AS (
         any_value(next_trail) AS next_trail,
        GROUP BY safe, did_slice, self_hit, qix_hit
     |> EXTEND
-        avenger.previous.game.phase = 'playing'
+        avenger.previous.game.phase IS PhasePlaying
             AND (self_hit OR qix_hit OR (safe <= 0 AND spark_hit)) AS hit,
     |> SELECT
         NEW types.Vec2 { x: st_x(final_pt), y: st_y(final_pt) } AS pos,
@@ -378,13 +385,13 @@ CREATE TABLE qix (id INT64, pos types.Pose, vel types.Vec2, spin FLOAT64) AS (
         if(cur_inside, q.pos.x, st_x(safe_pt)) AS bx,
         if(cur_inside, q.pos.y, st_y(safe_pt)) AS by_pos,
     |> EXTEND
-        if(avenger.previous.game.phase = 'playing', (rand() - 0.5) * 1.1 * tick.dt, 0.0) AS steer,
+        if(avenger.previous.game.phase IS PhasePlaying, (rand() - 0.5) * 1.1 * tick.dt, 0.0) AS steer,
     |> EXTEND
         q.vel.x * cos(steer) - q.vel.y * sin(steer) AS wvx,
         q.vel.x * sin(steer) + q.vel.y * cos(steer) AS wvy,
     |> EXTEND
-        if(avenger.previous.game.phase = 'playing', bx + wvx * tick.dt, bx) AS aim_x,
-        if(avenger.previous.game.phase = 'playing', by_pos + wvy * tick.dt, by_pos) AS aim_y,
+        if(avenger.previous.game.phase IS PhasePlaying, bx + wvx * tick.dt, bx) AS aim_x,
+        if(avenger.previous.game.phase IS PhasePlaying, by_pos + wvy * tick.dt, by_pos) AS aim_y,
     |> EXTEND
         NOT st_contains(u.shape, st_point(aim_x, aim_y))
             OR st_dwithin(wall, st_point(aim_x, aim_y), qix_radius) AS hit_wall,
@@ -432,7 +439,7 @@ CREATE TABLE sparks (id INT64, frac FLOAT64, dir FLOAT64, speed FLOAT64) AS (
             FROM unclaimed
             |> SELECT st_length(st_exteriorring(shape))
         ),
-        if(avenger.previous.game.phase = 'playing', tick.dt, 0.0),
+        if(avenger.previous.game.phase IS PhasePlaying, tick.dt, 0.0),
        )
     |> UNION ALL (
         FROM UNNEST(generate_array(1, least(greatest(next_level - 1, 0), 2))) AS id
@@ -445,7 +452,7 @@ CREATE TABLE sparks (id INT64, frac FLOAT64, dir FLOAT64, speed FLOAT64) AS (
        )
 );
 
-CREATE TABLE flashes (shape GEOMETRY, age FLOAT64, kind STRING) AS (
+CREATE TABLE flashes (shape GEOMETRY, age FLOAT64, kind FlashKind) AS (
     FROM avenger.previous.flashes
     |> WHERE NOT load_level
     |> CALL fx.age_and_prune(flash_life, tick.dt)
@@ -464,13 +471,12 @@ CREATE TABLE flashes (shape GEOMETRY, age FLOAT64, kind STRING) AS (
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: 'playing',
+    phase: NEW PhasePlaying {},
     score: 0,
     best: 0,
     level: 1,
     lives: 3,
     claimed_pct: 0.0,
-    rest: 0.0,
     banner: '',
     banner_age: 2.0,
 };
@@ -514,7 +520,7 @@ SET game = (
             '',
         ) AS slice_callout,
     |> EXTEND
-        NOT load_level AND old.phase = 'playing' AND next_pct >= win_share AS just_cleared,
+        NOT load_level AND old.phase IS PhasePlaying AND next_pct >= win_share AS just_cleared,
         if(restarted, starting_lives, greatest(old.lives - if(player_hit, 1, 0), 0)) AS next_lives,
     |> EXTEND
         if(
@@ -525,9 +531,12 @@ SET game = (
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN load_level THEN 'playing'
-            WHEN just_cleared THEN 'cleared'
-            WHEN old.phase = 'playing' AND next_lives <= 0 THEN 'over'
+            WHEN load_level THEN NEW PhasePlaying {}
+            WHEN just_cleared THEN NEW PhaseCleared { rest: tick.dt }
+            WHEN old.phase IS PhasePlaying AND next_lives <= 0 THEN NEW PhaseOver {}
+            WHEN old.phase IS PhaseCleared THEN NEW PhaseCleared {
+                rest: old.phase.rest + tick.dt,
+            }
             ELSE old.phase
         END AS phase,
         next_level AS level,
@@ -535,11 +544,6 @@ SET game = (
         greatest(old.best, next_score) AS best,
         next_lives AS lives,
         if(load_level, 0.0, next_pct) AS claimed_pct,
-        CASE
-            WHEN load_level THEN 0.0
-            WHEN old.phase = 'cleared' OR just_cleared THEN old.rest + tick.dt
-            ELSE 0.0
-        END AS rest,
         CASE
             WHEN load_level THEN ''
             WHEN player_hit THEN 'TRAIL CUT!'
@@ -703,7 +707,7 @@ FROM (
                 '%',
             ),
             if(
-                game.phase = 'playing' AND game.banner != '' AND game.banner_age < 1.1,
+                game.phase IS PhasePlaying AND game.banner != '' AND game.banner_age < 1.1,
                 game.banner,
                 NULL,
             ),
@@ -723,36 +727,38 @@ FROM (
             '#e2e8f0',
             if(game.banner = 'TRAIL CUT!', '#fb7185', '#fde047'),
         ) AS hud,
-        ui.state_overlay(
-            game.phase IN ('cleared', 'over'),
-            if(
-                game.phase = 'cleared',
-                concat('Level ', CAST(game.level AS STRING), ' Cleared!'),
-                'Game Over',
-            ),
-            if(
-                game.phase = 'cleared',
-                concat(
-                    'Claimed ',
-                    CAST(CAST(round(game.claimed_pct * 100.0) AS INT64) AS STRING),
-                    '%  ·  +',
-                    CAST(250 * game.level AS STRING),
-                    ' bonus  ·  Next level...',
-                ),
-                concat(
-                    'Score ',
-                    CAST(game.score AS STRING),
-                    '  ·  Best ',
-                    CAST(game.best AS STRING),
-                    '  ·  Click to play again',
-                ),
-            ),
+        ui.render_overlay(
+            CASE
+                WHEN game.phase IS PhaseCleared THEN NEW ui.OverlayBanner {
+                    title: concat('Level ', CAST(game.level AS STRING), ' Cleared!'),
+                    subtitle: concat(
+                        'Claimed ',
+                        CAST(CAST(round(game.claimed_pct * 100.0) AS INT64) AS STRING),
+                        '%  ·  +',
+                        CAST(250 * game.level AS STRING),
+                        ' bonus  ·  Next level...',
+                    ),
+                    backdrop: FALSE,
+                }
+                WHEN game.phase IS PhaseOver THEN NEW ui.OverlayBanner {
+                    title: 'Game Over',
+                    subtitle: concat(
+                        'Score ',
+                        CAST(game.score AS STRING),
+                        '  ·  Best ',
+                        CAST(game.best AS STRING),
+                        '  ·  Click to play again',
+                    ),
+                    backdrop: FALSE,
+                }
+                ELSE NEW ui.OverlayHidden {}
+            END,
             field_width,
             field_height,
-            22.0,
-            11.0,
-            '#ffffff',
-            '#cbd5e1',
+            title_size => 22.0,
+            sub_size => 11.0,
+            title_fill => '#ffffff',
+            sub_fill => '#cbd5e1',
         ) AS overlay,
 )
 |> SELECT layer(
