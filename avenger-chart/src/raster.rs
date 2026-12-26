@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow::{
     array::{
-        make_array, new_null_array, Array, ArrayRef, AsArray, LargeListArray, ListArray,
+        make_array, new_null_array, Array, ArrayRef, AsArray, GenericListArray, OffsetSizeTrait,
         RecordBatch, UInt32Array,
     },
     buffer::NullBuffer,
@@ -63,34 +63,14 @@ pub fn is_raster_2d(data_type: &DataType) -> bool {
     let DataType::Struct(fields) = data_type else {
         return false;
     };
-    let Some((_, width)) = fields.find("width") else {
-        return false;
-    };
-    let Some((_, height)) = fields.find("height") else {
-        return false;
-    };
-    let Some((_, x_domain)) = fields.find("x_domain") else {
-        return false;
-    };
-    let Some((_, x_scale)) = fields.find("x_scale") else {
-        return false;
-    };
-    let Some((_, y_domain)) = fields.find("y_domain") else {
-        return false;
-    };
-    let Some((_, y_scale)) = fields.find("y_scale") else {
-        return false;
-    };
-    let Some((_, values)) = fields.find("values") else {
-        return false;
-    };
-    width.data_type().is_integer()
-        && height.data_type().is_integer()
-        && is_domain_pair(x_domain.data_type())
-        && is_raster_scale(x_scale.data_type())
-        && is_domain_pair(y_domain.data_type())
-        && is_raster_scale(y_scale.data_type())
-        && is_list(values.data_type())
+    let field_ty = |name| fields.find(name).map(|(_, field)| field.data_type());
+    field_ty("width").is_some_and(DataType::is_integer)
+        && field_ty("height").is_some_and(DataType::is_integer)
+        && field_ty("x_domain").is_some_and(is_domain_pair)
+        && field_ty("x_scale").is_some_and(is_raster_scale)
+        && field_ty("y_domain").is_some_and(is_domain_pair)
+        && field_ty("y_scale").is_some_and(is_raster_scale)
+        && field_ty("values").is_some_and(is_list)
 }
 
 /// The cell element type of a `Raster2D` struct or a `List`/`LargeList` array.
@@ -157,6 +137,31 @@ fn apply_nulls(array: ArrayRef, outer: Option<&NullBuffer>) -> ArrayRef {
     }
 }
 
+fn domain_endpoint_indices<O: OffsetSizeTrait>(
+    list: &GenericListArray<O>,
+    outer_nulls: Option<&NullBuffer>,
+    endpoint_index: i64,
+) -> UInt32Array {
+    let offsets = list.value_offsets();
+    let mut indices = Vec::with_capacity(list.len());
+    for row in 0..list.len() {
+        let outer_null = outer_nulls.is_some_and(|n| n.is_null(row));
+        if outer_null || list.is_null(row) {
+            indices.push(None);
+            continue;
+        }
+        let start = offsets[row].as_usize() as i64;
+        let end = offsets[row + 1].as_usize() as i64;
+        let pos = start + endpoint_index;
+        if pos < end && pos <= u32::MAX as i64 {
+            indices.push(Some(pos as u32));
+        } else {
+            indices.push(None);
+        }
+    }
+    UInt32Array::from(indices)
+}
+
 /// Extracts per-row domain endpoints (`index 0` for `X`/`Y`, `index 1` for `X2`/`Y2`, or `NULL`
 /// if the row/list is null or shorter than 2) from a `Raster2D` column or a `List` domain column.
 pub fn domain_values(column: &ArrayRef, channel: Channel) -> Option<ArrayRef> {
@@ -183,54 +188,14 @@ pub fn domain_values(column: &ArrayRef, channel: Channel) -> Option<ArrayRef> {
 
     let (values, elem_ty, indices) = match list_col.data_type() {
         DataType::List(field) => {
-            let list: &ListArray = list_col.as_list::<i32>();
-            let offsets = list.value_offsets();
-            let mut idx_builder: Vec<Option<u32>> = Vec::with_capacity(list.len());
-            for row in 0..list.len() {
-                let outer_null = outer_nulls.is_some_and(|n| n.is_null(row));
-                if outer_null || list.is_null(row) {
-                    idx_builder.push(None);
-                    continue;
-                }
-                let start = offsets[row] as i64;
-                let end = offsets[row + 1] as i64;
-                let pos = start + endpoint_index;
-                if pos < end {
-                    idx_builder.push(Some(pos as u32));
-                } else {
-                    idx_builder.push(None);
-                }
-            }
-            (
-                list.values().clone(),
-                field.data_type().clone(),
-                UInt32Array::from(idx_builder),
-            )
+            let list = list_col.as_list::<i32>();
+            let indices = domain_endpoint_indices(list, outer_nulls, endpoint_index);
+            (list.values().clone(), field.data_type().clone(), indices)
         }
         DataType::LargeList(field) => {
-            let list: &LargeListArray = list_col.as_list::<i64>();
-            let offsets = list.value_offsets();
-            let mut idx_builder: Vec<Option<u32>> = Vec::with_capacity(list.len());
-            for row in 0..list.len() {
-                let outer_null = outer_nulls.is_some_and(|n| n.is_null(row));
-                if outer_null || list.is_null(row) {
-                    idx_builder.push(None);
-                    continue;
-                }
-                let start = offsets[row];
-                let end = offsets[row + 1];
-                let pos = start + endpoint_index;
-                if pos < end && pos <= u32::MAX as i64 {
-                    idx_builder.push(Some(pos as u32));
-                } else {
-                    idx_builder.push(None);
-                }
-            }
-            (
-                list.values().clone(),
-                field.data_type().clone(),
-                UInt32Array::from(idx_builder),
-            )
+            let list = list_col.as_list::<i64>();
+            let indices = domain_endpoint_indices(list, outer_nulls, endpoint_index);
+            (list.values().clone(), field.data_type().clone(), indices)
         }
         _ => return None,
     };

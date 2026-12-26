@@ -324,7 +324,11 @@ fn domain_pair_list_synthesizes_partner_channel() {
     let x_dom = list_f64(&[&[0.0, 10.0]]);
     let y_dom = list_f64(&[&[0.0, 5.0]]);
     let vals = list_f64(&[&[1.0, 2.0]]);
-    let batch = RecordBatch::try_new(
+    let w: ArrayRef = Arc::new(Int64Array::from(vec![2]));
+    let h: ArrayRef = Arc::new(Int64Array::from(vec![1]));
+
+    // Low-level domain-pair lists without a Raster2D column synthesize x2/y2.
+    let low_level_batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![
             Field::new("x_dom", x_dom.data_type().clone(), true),
             Field::new("y_dom", y_dom.data_type().clone(), true),
@@ -332,50 +336,46 @@ fn domain_pair_list_synthesizes_partner_channel() {
             Field::new("w", DataType::Int64, true),
             Field::new("h", DataType::Int64, true),
         ])),
-        vec![
-            x_dom,
-            y_dom,
-            vals,
-            Arc::new(Int64Array::from(vec![2])),
-            Arc::new(Int64Array::from(vec![1])),
-        ],
-    )
-    .unwrap();
-    let r = raster_2d_col(
-        2,
-        1,
-        list_f64(&[&[0.0, 10.0]]),
-        raster_scale_struct("linear", None, None, None, 1),
-        list_f64(&[&[0.0, 5.0]]),
-        raster_scale_struct("linear", None, None, None, 1),
-        list_f64(&[&[1.0, 2.0]]),
-    );
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("r", r.data_type().clone(), true),
-        Field::new("x_dom", batch.column(0).data_type().clone(), true),
-        Field::new("y_dom", batch.column(1).data_type().clone(), true),
-        Field::new("vals", batch.column(2).data_type().clone(), true),
-        Field::new("w", DataType::Int64, true),
-        Field::new("h", DataType::Int64, true),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema,
-        vec![
-            r,
-            batch.column(0).clone(),
-            batch.column(1).clone(),
-            batch.column(2).clone(),
-            batch.column(3).clone(),
-            batch.column(4).clone(),
-        ],
+        vec![x_dom.clone(), y_dom.clone(), vals.clone(), w, h],
     )
     .unwrap();
     let layer = CartesianLayer::raster(
-        batch,
+        low_level_batch,
+        RasterMark::builder()
+            .x(Encoding::scaled_field("x_dom").axis(Axis::builder().title("Longitude")))
+            .y("y_dom")
+            .width("w")
+            .height("h")
+            .fill("vals"),
+    );
+    let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
+    let spec = raster_mark_of(&chart);
+    assert!(spec.x2.is_some());
+    assert!(spec.y2.is_some());
+
+    // Raster2D column with explicit `x` override on a domain-pair list also synthesizes `x2`.
+    let r = raster_2d_col(
+        2,
+        1,
+        x_dom.clone(),
+        raster_scale_struct("linear", None, None, None, 1),
+        y_dom.clone(),
+        raster_scale_struct("linear", None, None, None, 1),
+        vals,
+    );
+    let r_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("r", r.data_type().clone(), true),
+            Field::new("x_dom", x_dom.data_type().clone(), true),
+        ])),
+        vec![r, x_dom],
+    )
+    .unwrap();
+    let layer = CartesianLayer::raster(
+        r_batch,
         RasterMark::builder()
             .raster("r")
-            .x(Encoding::scaled_field("x_dom").axis(Axis::builder().title("Longitude")))
-            .y("y_dom"),
+            .x(Encoding::scaled_field("x_dom").axis(Axis::builder().title("Longitude"))),
     );
     let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
     let spec = raster_mark_of(&chart);

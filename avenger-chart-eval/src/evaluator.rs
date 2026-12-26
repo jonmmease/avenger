@@ -324,7 +324,7 @@ pub struct ChartEvaluator {
     #[cfg(feature = "geo")]
     resolver: Option<Arc<dyn avenger_image::ImageResolver>>,
     /// Cached shaded `RgbaImage`s per layer, invalidated when data/scales/styles/selections change.
-    raster_cache: Vec<Option<Vec<marks::CachedRaster>>>,
+    raster_cache: Vec<Option<Vec<crate::raster::CachedRaster>>>,
 }
 
 /// A chart prepared to install in a [`ChartEvaluator`]: its resolved models, its style tree, the
@@ -999,7 +999,11 @@ impl ChartEvaluator {
                         let mark = cartesian.mark.as_ref().expect("a valid layer has a mark");
                         match mark {
                             avenger_chart::proto::cartesian_layer::Mark::Raster(raster) => {
-                                marks::rasters_cached(&rows, raster, &mut self.raster_cache[index])?
+                                crate::raster::rasters_cached(
+                                    &rows,
+                                    raster,
+                                    &mut self.raster_cache[index],
+                                )?
                             }
                             _ => marks::marks(&rows, mark)?,
                         }
@@ -2468,6 +2472,60 @@ fn member_values(
     Ok(Some(arrow::compute::concat(&sources)?))
 }
 
+/// Extracts numeric values (or `[min, max]` bounds for `FitKind::Interval`) from a list column,
+/// keeping finite values matching `keep`.
+fn numeric_list_values(
+    list_col: &ArrayRef,
+    kind: FitKind,
+    keep: impl Fn(f64) -> bool,
+) -> Result<Option<ArrayRef>> {
+    use arrow::array::Float64Array;
+    use avenger_chart::raster;
+
+    let is_numeric =
+        raster::list_element_type(list_col.data_type()).is_some_and(|t| t.is_numeric());
+    if kind == FitKind::Interval && is_numeric {
+        let mut min_val = f64::INFINITY;
+        let mut max_val = f64::NEG_INFINITY;
+        let mut found = false;
+        for row in 0..list_col.len() {
+            let Some(slice) = raster::list_row(list_col, row) else {
+                continue;
+            };
+            crate::raster::for_each_numeric_cell(&slice, |_, v| {
+                if v.is_finite() && keep(v) {
+                    if v < min_val {
+                        min_val = v;
+                    }
+                    if v > max_val {
+                        max_val = v;
+                    }
+                    found = true;
+                }
+            })?;
+        }
+        let bounds = if found {
+            vec![min_val, max_val]
+        } else {
+            Vec::new()
+        };
+        return Ok(Some(Arc::new(Float64Array::from(bounds))));
+    }
+    let Some(flat) = raster::flatten_list(list_col) else {
+        return Ok(None);
+    };
+    if flat.data_type().is_numeric() {
+        let mut filtered = Vec::new();
+        crate::raster::for_each_numeric_cell(&flat, |_, v| {
+            if v.is_finite() && keep(v) {
+                filtered.push(v);
+            }
+        })?;
+        return Ok(Some(Arc::new(Float64Array::from(filtered))));
+    }
+    Ok(Some(flat))
+}
+
 /// Extracts scale-fitting values for a `RasterMark`:
 /// - `x`/`x2`/`y`/`y2`: unpacks `Raster2D` domain endpoints (or 2-element domain lists), swapping
 ///   `x`↔`y` when `transpose` is true.
@@ -2486,7 +2544,7 @@ fn raster_member_values(
     table: &RecordBatch,
     kind: FitKind,
 ) -> Result<Option<ArrayRef>> {
-    use arrow::array::{Array, Float64Array};
+    use arrow::array::Float64Array;
     use avenger_chart::raster;
     let transpose = raster::is_transposed(spec);
     match channel {
@@ -2509,57 +2567,12 @@ fn raster_member_values(
                             Some(avenger_chart::proto::scale::Type::Log(_))
                         );
                         let zero_transparent = spec.zero_transparent == Some(true);
-                        let is_numeric = raster::list_element_type(list_col.data_type())
-                            .is_some_and(|t| t.is_numeric());
-                        if kind == FitKind::Interval && is_numeric {
-                            let mut min_val = f64::INFINITY;
-                            let mut max_val = f64::NEG_INFINITY;
-                            let mut found = false;
-                            for row in 0..list_col.len() {
-                                let Some(slice) = raster::list_row(&list_col, row) else {
-                                    continue;
-                                };
-                                marks::for_each_numeric_cell(&slice, |_, v| {
-                                    if v.is_finite()
-                                        && !(zero_transparent && v == 0.0)
-                                        && !(is_log && v <= 0.0)
-                                    {
-                                        if v < min_val {
-                                            min_val = v;
-                                        }
-                                        if v > max_val {
-                                            max_val = v;
-                                        }
-                                        found = true;
-                                    }
-                                })?;
-                            }
-                            let bounds = if found {
-                                vec![min_val, max_val]
-                            } else {
-                                Vec::new()
-                            };
-                            return Ok(Some(Arc::new(Float64Array::from(bounds))));
+                        if !zero_transparent && !is_log && kind != FitKind::Interval {
+                            return Ok(raster::flatten_list(&list_col));
                         }
-                        let Some(flat) = raster::flatten_list(&list_col) else {
-                            return Ok(None);
-                        };
-                        if (zero_transparent || is_log) && flat.data_type().is_numeric() {
-                            let casted = arrow::compute::cast(&flat, &DataType::Float64)?;
-                            let arr = casted
-                                .as_any()
-                                .downcast_ref::<Float64Array>()
-                                .expect("cast to Float64");
-                            let filtered: Vec<f64> = arr
-                                .iter()
-                                .flatten()
-                                .filter(|v| {
-                                    v.is_finite() && if is_log { *v > 0.0 } else { *v != 0.0 }
-                                })
-                                .collect();
-                            return Ok(Some(Arc::new(Float64Array::from(filtered))));
-                        }
-                        return Ok(Some(flat));
+                        return numeric_list_values(&list_col, kind, |v| {
+                            !(zero_transparent && v == 0.0) && !(is_log && v <= 0.0)
+                        });
                     }
                 }
             }
@@ -2570,6 +2583,7 @@ fn raster_member_values(
                     if let Some(list_col) = raster::values_list(col) {
                         if raster::is_categorical_mode(mark, table) {
                             let totals = raster_categorical_totals(
+                                chart,
                                 spec,
                                 mark,
                                 table,
@@ -2578,52 +2592,7 @@ fn raster_member_values(
                             )?;
                             return Ok(Some(Arc::new(Float64Array::from(totals))));
                         }
-                        let is_numeric = raster::list_element_type(list_col.data_type())
-                            .is_some_and(|t| t.is_numeric());
-                        if kind == FitKind::Interval && is_numeric {
-                            let mut min_val = f64::INFINITY;
-                            let mut max_val = f64::NEG_INFINITY;
-                            let mut found = false;
-                            for row in 0..list_col.len() {
-                                let Some(slice) = raster::list_row(&list_col, row) else {
-                                    continue;
-                                };
-                                marks::for_each_numeric_cell(&slice, |_, v| {
-                                    if v.is_finite() && v > 0.0 {
-                                        if v < min_val {
-                                            min_val = v;
-                                        }
-                                        if v > max_val {
-                                            max_val = v;
-                                        }
-                                        found = true;
-                                    }
-                                })?;
-                            }
-                            let bounds = if found {
-                                vec![min_val, max_val]
-                            } else {
-                                Vec::new()
-                            };
-                            return Ok(Some(Arc::new(Float64Array::from(bounds))));
-                        }
-                        let Some(flat) = raster::flatten_list(&list_col) else {
-                            return Ok(None);
-                        };
-                        if flat.data_type().is_numeric() {
-                            let casted = arrow::compute::cast(&flat, &DataType::Float64)?;
-                            let arr = casted
-                                .as_any()
-                                .downcast_ref::<Float64Array>()
-                                .expect("cast to Float64");
-                            let positive: Vec<f64> = arr
-                                .iter()
-                                .flatten()
-                                .filter(|v| v.is_finite() && *v > 0.0)
-                                .collect();
-                            return Ok(Some(Arc::new(Float64Array::from(positive))));
-                        }
-                        return Ok(Some(flat));
+                        return numeric_list_values(&list_col, kind, |v| v > 0.0);
                     }
                 }
             }
@@ -2644,53 +2613,27 @@ fn raster_member_values(
 /// Groups categorical raster rows by their grid geometry `(x, x2, y, y2, width, height)` and
 /// returns all strictly positive summed pixel weights across rows in each grid.
 fn raster_categorical_totals(
+    chart: &Chart,
     spec: &avenger_chart::proto::RasterMark,
     mark: &dyn MarkMessage,
     table: &RecordBatch,
     list_col: &ArrayRef,
     interval_only: bool,
 ) -> Result<Vec<f64>> {
-    use arrow::array::{Array, Float64Array};
     use avenger_chart::raster;
     let transpose = raster::is_transposed(spec);
     let num_rows = table.num_rows();
 
-    let extract_f64_dim = |ch: Channel| -> Option<Vec<Option<i64>>> {
-        let enc = mark.encoding(ch)?;
-        let name = raster::field_name(enc)?;
-        let col = table.column_by_name(name)?;
-        let casted = arrow::compute::cast(col, &DataType::Int64).ok()?;
-        let arr = casted.as_any().downcast_ref::<arrow::array::Int64Array>()?;
-        Some(arr.iter().collect())
+    let Some((widths, heights)) = crate::raster::raster_dimensions(chart, mark, table)? else {
+        return Ok(Vec::new());
     };
-    let (widths, heights) = match (
-        extract_f64_dim(Channel::Width),
-        extract_f64_dim(Channel::Height),
-    ) {
-        (Some(w), Some(h)) => (w, h),
-        _ => {
-            let Some(src) = raster::grid_source_field(mark, table) else {
-                return Ok(Vec::new());
-            };
-            let Some(col) = table.column_by_name(&src) else {
-                return Ok(Vec::new());
-            };
-            let Some(dims) = raster::dimensions(col) else {
-                return Ok(Vec::new());
-            };
-            dims
-        }
-    };
-
-    let bound_key = |ch: Channel, row: usize| -> Option<u64> {
-        let enc = mark.encoding(ch)?;
-        let name = raster::field_name(enc)?;
-        let col = table.column_by_name(name)?;
-        let effective = raster::effective_axis_channel(ch, transpose);
-        let vals = raster::domain_values(col, effective).unwrap_or_else(|| col.clone());
-        let casted = arrow::compute::cast(&vals, &DataType::Float64).ok()?;
-        let arr = casted.as_any().downcast_ref::<Float64Array>()?;
-        (!arr.is_null(row)).then(|| arr.value(row).to_bits())
+    let (Some(x0_bits), Some(x1_bits), Some(y0_bits), Some(y1_bits)) = (
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::X)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::X2)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::Y)?,
+        crate::raster::raster_bound_bits(chart, mark, table, transpose, Channel::Y2)?,
+    ) else {
+        return Ok(Vec::new());
     };
 
     let mut groups: std::collections::BTreeMap<(u64, u64, u64, u64, usize, usize), Vec<f64>> =
@@ -2712,18 +2655,15 @@ fn raster_categorical_totals(
         if slice.len() != w * h || !slice.data_type().is_numeric() {
             continue;
         }
-        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
-            bound_key(Channel::X, row),
-            bound_key(Channel::X2, row),
-            bound_key(Channel::Y, row),
-            bound_key(Channel::Y2, row),
-        ) else {
+        let (Some(x0), Some(x1), Some(y0), Some(y1)) =
+            (x0_bits[row], x1_bits[row], y0_bits[row], y1_bits[row])
+        else {
             continue;
         };
         let entry = groups
             .entry((x0, x1, y0, y1, w, h))
             .or_insert_with(|| vec![0.0; w * h]);
-        marks::for_each_numeric_cell(&slice, |idx, v| {
+        crate::raster::for_each_numeric_cell(&slice, |idx, v| {
             if v.is_finite() && v > 0.0 {
                 entry[idx] += v;
             }

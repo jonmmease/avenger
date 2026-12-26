@@ -181,34 +181,12 @@ fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, tran
                         ..Default::default()
                     });
                 }
-            } else {
-                // If user passed e.g. `x => x(n.x_domain, axis => ...)` or `x => x(n, ...)`,
-                // synthesize missing `x2` and fill scale type from `x_scale` when unset.
-                let needs_partner = mark.encoding(partner).is_none()
-                    && mark
-                        .encoding(first)
-                        .and_then(raster::field_name)
-                        .and_then(|name| table.column_by_name(name))
-                        .is_some_and(|col| {
-                            raster::is_raster_2d(col.data_type())
-                                || raster::is_domain_pair(col.data_type())
-                        });
-                if needs_partner {
-                    let kind = mark.encoding(first).and_then(|e| e.kind.clone());
-                    if let Some(slot @ None) = mark.encoding_slot(partner) {
-                        *slot = Some(proto::Encoding {
-                            kind,
-                            ..Default::default()
-                        });
-                    }
-                }
-                if let Some(inferred) = inferred_scale {
-                    if let Some(enc) = mark.encoding_mut(first) {
-                        if scaled(enc) {
-                            let spec = enc.scale.get_or_insert_with(proto::Scale::default);
-                            if spec.r#type.is_none() {
-                                spec.r#type = Some(inferred);
-                            }
+            } else if let Some(inferred) = inferred_scale {
+                if let Some(enc) = mark.encoding_mut(first) {
+                    if scaled(enc) {
+                        let spec = enc.scale.get_or_insert_with(proto::Scale::default);
+                        if spec.r#type.is_none() {
+                            spec.r#type = Some(inferred);
                         }
                     }
                 }
@@ -238,24 +216,26 @@ fn raster_defaults(mark: &mut dyn MarkMessage, table: Option<&RecordBatch>, tran
                 }
             }
         }
-    } else {
-        // Without a Raster2D source, still synthesize `x2`/`y2` from domain pair lists.
-        for (first, partner) in [(Channel::X, Channel::X2), (Channel::Y, Channel::Y2)] {
-            if mark.encoding(partner).is_some() {
-                continue;
-            }
-            let pair_kind = mark.encoding(first).and_then(|enc| {
-                let name = raster::field_name(enc)?;
-                let col = table.column_by_name(name)?;
-                raster::is_domain_pair(col.data_type()).then(|| enc.kind.clone())
-            });
-            if let Some(kind) = pair_kind {
-                if let Some(slot @ None) = mark.encoding_slot(partner) {
-                    *slot = Some(proto::Encoding {
-                        kind,
-                        ..Default::default()
-                    });
-                }
+    }
+
+    // Synthesize missing `x2`/`y2` when `x`/`y` points to a `Raster2D` or domain-pair list column
+    // (e.g., `x => x(n.x_domain, axis => ...)` or low-level `x => x_dom`).
+    for (first, partner) in [(Channel::X, Channel::X2), (Channel::Y, Channel::Y2)] {
+        if mark.encoding(partner).is_some() {
+            continue;
+        }
+        let kind = mark.encoding(first).and_then(|enc| {
+            let name = raster::field_name(enc)?;
+            let col = table.column_by_name(name)?;
+            (raster::is_raster_2d(col.data_type()) || raster::is_domain_pair(col.data_type()))
+                .then(|| enc.kind.clone())
+        });
+        if let Some(kind) = kind {
+            if let Some(slot @ None) = mark.encoding_slot(partner) {
+                *slot = Some(proto::Encoding {
+                    kind,
+                    ..Default::default()
+                });
             }
         }
     }

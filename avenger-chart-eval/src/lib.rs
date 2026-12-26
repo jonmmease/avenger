@@ -28,6 +28,7 @@ mod lumps;
 mod marks;
 mod polar;
 mod polyline;
+mod raster;
 mod reach;
 mod registry;
 mod state;
