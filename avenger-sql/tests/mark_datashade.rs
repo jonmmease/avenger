@@ -469,7 +469,7 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5) AS chart
     let chart = first_chart(&batches[0], "chart");
     assert_eq!(
         raster_info(&chart),
-        (800, 500, vec![10.0, 50.0], vec![1.5, 3.5])
+        (400, 250, vec![10.0, 50.0], vec![1.5, 3.5])
     );
 }
 

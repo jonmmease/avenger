@@ -57,7 +57,7 @@ CREATE PUBLIC MARK mark_datashade<
   image_rendering STRING DEFAULT 'pixelated' NOT AGGREGATE
     OPTIONS (description = "Canvas resampling mode: `'pixelated'`, `'smooth'`, or `'auto'`.", values = ['auto', 'smooth', 'pixelated']),
   resolution FLOAT64 DEFAULT 1.0 NOT AGGREGATE
-    OPTIONS (description = 'Pixel density multiplier relative to physical plot pixels (`plot_area * pixel_ratio * resolution`).'),
+    OPTIONS (description = 'Pixel density multiplier relative to CSS plot pixels (`plot_area * resolution`).'),
   max_width INT64 DEFAULT 2048 NOT AGGREGATE
     OPTIONS (description = 'Maximum raster grid width in pixels.'),
   max_height INT64 DEFAULT 2048 NOT AGGREGATE
@@ -71,7 +71,6 @@ OPTIONS (
 BEGIN
   DECLARE plot_w FLOAT64 DEFAULT 600.0;
   DECLARE plot_h FLOAT64 DEFAULT 400.0;
-  DECLARE dpr FLOAT64 DEFAULT 1.0;
   DECLARE vp_x ARRAY<STRING>;
   DECLARE vp_y ARRAY<STRING>;
   DECLARE full_x ARRAY<STRING>;
@@ -97,14 +96,6 @@ BEGIN
     |> LIMIT 1
     |> SELECT size.raster.plot_area.height
   ), avenger.previous.plot_h);
-
-  SET dpr = IFNULL((
-    FROM STREAM_NEW(avenger.events)
-    |> WHERE type = 'viewport' AND size.raster.pixel_ratio IS NOT NULL
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT size.raster.pixel_ratio
-  ), avenger.previous.dpr);
 
   SET vp_x = IFNULL((
     FROM STREAM_NEW(avenger.events)
@@ -142,8 +133,8 @@ BEGIN
 
   SET x_dom = COALESCE(vp_x, full_x);
   SET y_dom = COALESCE(vp_y, full_y);
-  SET grid_w = GREATEST(1, LEAST(max_width, CAST(CEIL(plot_w * dpr * COALESCE(resolution, 1.0)) AS INT64)));
-  SET grid_h = GREATEST(1, LEAST(max_height, CAST(CEIL(plot_h * dpr * COALESCE(resolution, 1.0)) AS INT64)));
+  SET grid_w = GREATEST(1, LEAST(max_width, CAST(CEIL(plot_w * COALESCE(resolution, 1.0)) AS INT64)));
+  SET grid_h = GREATEST(1, LEAST(max_height, CAST(CEIL(plot_h * COALESCE(resolution, 1.0)) AS INT64)));
   SET zt = COALESCE(zero_transparent, opacity IS NULL);
 
   FROM GROUP ROWS
