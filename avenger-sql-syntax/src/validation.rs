@@ -281,7 +281,7 @@ impl Validator {
             }
             PIPE_RECURSIVE_UNION => self.recursive_union(cast::<ast::PipeRecursiveUnion>(node)),
             ARG_LIST => self.arguments(cast::<ast::ArgList>(node)),
-            LITERAL | TYPED_LITERAL => self.literal(node),
+            LITERAL | TYPED_LITERAL | LITERAL_TYPE => self.literal(node),
             _ => {}
         }
     }

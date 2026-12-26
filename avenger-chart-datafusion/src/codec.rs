@@ -242,6 +242,25 @@ fn for_wire(plan: LogicalPlan) -> Result<LogicalPlan> {
                             crate::functions::CHART.call(vec![Expr::Literal(value, None)]),
                         ))
                     }
+                    Expr::Literal(value, Some(metadata)) if !metadata.is_empty() => {
+                        let meta: std::collections::HashMap<String, String> = metadata
+                            .inner()
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        let field = datafusion::arrow::datatypes::Field::new(
+                            "",
+                            value.data_type(),
+                            true,
+                        )
+                        .with_metadata(meta);
+                        Ok(Transformed::yes(Expr::Cast(
+                            datafusion::logical_expr::expr::Cast::new_from_field(
+                                Box::new(Expr::Literal(value, None)),
+                                Arc::new(field),
+                            ),
+                        )))
+                    }
                     other => Ok(Transformed::no(other)),
                 })?;
                 Ok(wire.update_data(|expr| name.restore(expr)))

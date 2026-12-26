@@ -381,31 +381,24 @@ impl Pass<'_> {
         }
     }
 
-    /// A nullable field without a name of the type of `expr` in `scope`: its Arrow type, and the
-    /// extension of a geometry.
+    /// A nullable field without a name of the type of `expr` in `scope`, preserving all
+    /// Arrow extension metadata (`geoarrow.wkb`, `avenger.chart`, `avenger.literal`,
+    /// `avenger.enum`, `avenger.union`, and nested field metadata).
     pub(crate) fn field_of(&self, expr: &Expr, scope: Scope) -> Option<Field> {
         let (_, field) = expr.to_field(scope.schema?).ok()?;
-        Some(match library::form::is_geometry(&field) {
-            true => types::geometry_field("").with_data_type(field.data_type().clone()),
-            false => types::plain(field.data_type().clone()),
-        })
+        Some(field.as_ref().clone().with_name("").with_nullable(true))
     }
 
-    /// The type of `expr` in `scope` as resolution sees it: a chart or a geometry by the
-    /// extension of its field, and its Arrow type otherwise.
+    /// The type of `expr` in `scope` as resolution sees it: preserves all Arrow extension
+    /// metadata and empty-array literal polymorphism.
     pub(crate) fn observed_ty(&self, expr: &Expr, scope: Scope) -> Option<Ty> {
-        if is_chart_expr(expr, scope.schema) {
-            Some(Ty::Chart)
-        } else if is_geometry_expr(expr, scope.schema) {
-            Some(Ty::Geometry)
-        } else {
-            library::observed_type(expr, &self.type_of(expr, scope)?)
-        }
+        let field = self.field_of(expr, scope)?;
+        library::observed_field(expr, &field)
     }
 
-    /// The struct constructor `value` with the fields of its geometries: a constructor gives
-    /// each field the storage of its value, without its extension, and a cast to the struct's
-    /// type declares the extension again.
+    /// The struct constructor `value` with the extension metadata of its fields restored: a
+    /// constructor gives each field the storage of its value, without its extension, and a cast
+    /// to the struct's type declares the extension again.
     fn tagged_struct(&self, value: Expr, scope: Scope) -> Expr {
         let Expr::ScalarFunction(call) = &value else {
             return value;
@@ -416,20 +409,19 @@ impl Pass<'_> {
         if call.name() != "named_struct" || call.args.len() != 2 * fields.len() {
             return value;
         }
-        let mut geometry = false;
+        let mut tagged_any = false;
         let tagged: Vec<Field> = (fields.iter().zip(call.args.chunks(2)))
-            .map(
-                |(field, pair)| match is_geometry_expr(&pair[1], scope.schema) {
-                    true => {
-                        geometry = true;
-                        types::geometry_field(field.name())
-                            .with_data_type(field.data_type().clone())
-                    }
-                    false => field.as_ref().clone(),
-                },
-            )
+            .map(|(field, pair)| match self.field_of(&pair[1], scope) {
+                Some(child) if types::has_extension(&child) => {
+                    tagged_any = true;
+                    child
+                        .with_name(field.name().clone())
+                        .with_data_type(field.data_type().clone())
+                }
+                _ => field.as_ref().clone(),
+            })
             .collect();
-        match geometry {
+        match tagged_any {
             true => cast(value, DataType::Struct(tagged.into())),
             false => value,
         }
@@ -481,7 +473,12 @@ impl Pass<'_> {
         if *ty == Ty::Geometry && is_null_literal(&expr) {
             return Some(library::form::null_geometry());
         }
-        let current = self.type_of(&expr, scope)?;
+        let target_field = ty.field("");
+        if is_null_literal(&expr) && types::has_extension(&target_field) {
+            return Some(library::form::cast_to_field(expr, &target_field));
+        }
+        let current_field = self.field_of(&expr, scope)?;
+        let current = current_field.data_type();
         if let Some(empty) = library::typed_empty(&expr, ty) {
             return Some(empty);
         }
@@ -497,28 +494,28 @@ impl Pass<'_> {
                 && f.args.len() == stride * fs.len()
                 && fs
                     .iter()
-                    .any(|(_, t)| matches!(t, Ty::Array(_) | Ty::Struct(_)))
+                    .any(|(_, t)| matches!(t, Ty::Array(_) | Ty::Struct(_) | Ty::Union(_)))
             {
                 let mut call = f.clone();
                 for ((_, t), args) in fs.iter().zip(call.args.chunks_exact_mut(stride)) {
-                    if matches!(t, Ty::Array(_) | Ty::Struct(_)) {
+                    if matches!(t, Ty::Array(_) | Ty::Struct(_) | Ty::Union(_)) {
                         args[stride - 1] = self.coerce_to(args[stride - 1].clone(), t, scope)?;
                     }
                 }
-                return Some(library::structure::positional(
+                return Some(library::structure::positional_field(
                     Expr::ScalarFunction(call),
-                    ty.arrow(),
+                    &target_field,
                 ));
             }
         }
-        if library::exact(&current, ty) {
+        if library::exact_field(&current_field, ty) {
             return Some(expr);
         }
         if current.is_decimal() && *ty == Ty::Float64 {
             return Some(library::decimal::to_float(expr));
         }
-        if (ty.contains_struct() || ty.has_general()) && current != DataType::Null {
-            return Some(library::structure::positional(expr, ty.arrow()));
+        if (ty.contains_struct() || ty.has_general()) && *current != DataType::Null {
+            return Some(library::structure::positional_field(expr, &target_field));
         }
         Some(ty.cast(expr))
     }
@@ -534,9 +531,21 @@ impl Pass<'_> {
         scope: Scope,
     ) -> Option<Expr> {
         let expr = self.coerce_to(expr, ty, scope)?;
-        match self.type_of(&expr, scope) {
-            Some(current) if current == *arrow => Some(expr),
-            _ if *ty == Ty::Geometry => Some(ty.cast(expr)),
+        let field = ty.field("");
+        match self.field_of(&expr, scope) {
+            Some(current)
+                if current.data_type() == arrow && current.metadata() == field.metadata() =>
+            {
+                Some(expr)
+            }
+            _ if types::has_extension(&field) => {
+                let target = field.with_data_type(arrow.clone());
+                if ty.contains_struct() || ty.has_general() {
+                    Some(library::structure::positional_field(expr, &target))
+                } else {
+                    Some(library::form::cast_to_field(expr, &target))
+                }
+            }
             _ if ty.contains_struct() || ty.has_general() => {
                 Some(library::structure::positional(expr, arrow.clone()))
             }
@@ -817,8 +826,8 @@ impl Pass<'_> {
                     (false, true) => value,
                     (false, false) => crate::library::subquery::nullable(value),
                 };
-                Some(match library::form::is_geometry(&field) {
-                    true => library::form::as_geometry(value),
+                Some(match types::has_extension(&field) {
+                    true => library::form::cast_to_field(value, &field),
                     false => value,
                 })
             }
@@ -2292,8 +2301,8 @@ impl Pass<'_> {
                 );
                 let value = core::get_field(base, field.name().as_str());
                 // The read of a field has the storage of the field, without its extension.
-                Some(match library::form::is_geometry(field) {
-                    true => library::form::as_geometry(value),
+                Some(match types::has_extension(field) {
+                    true => library::form::cast_to_field(value, field),
                     false => value,
                 })
             }
@@ -2369,8 +2378,15 @@ impl Pass<'_> {
         }
         let element = mode.element(base, index);
         // An element has the storage of the array's elements, without their extension.
-        Some(match Ty::of_arrow(&ty) {
-            Some(Ty::Array(of)) if *of == Ty::Geometry => library::form::as_geometry(element),
+        Some(match &ty {
+            DataType::List(item)
+            | DataType::LargeList(item)
+            | DataType::ListView(item)
+            | DataType::FixedSizeList(item, _)
+                if types::has_extension(item) =>
+            {
+                library::form::cast_to_field(element, item)
+            }
             _ => element,
         })
     }
@@ -3170,10 +3186,7 @@ impl Pass<'_> {
             .collect();
         let value = Expr::Case(Case::new(base, when_then, Some(Box::new(otherwise))));
         Some(match scope.schema {
-            Some(schema) => library::conditional::geometry_case(
-                library::conditional::chart_case(value, schema),
-                schema,
-            ),
+            Some(schema) => library::conditional::preserve_case_field(value, &ty, schema),
             None => value,
         })
     }
@@ -3525,12 +3538,13 @@ impl Pass<'_> {
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
     }
 
-    // DataFusion's named_struct keeps physical types but drops the chart
-    // annotation on a field. Restore the checked schema in that case.
+    // DataFusion's named_struct keeps physical types but drops extension
+    // metadata on fields. Restore the checked schema when any field carries one.
     fn constructed_struct(args: Vec<Expr>, fields: Vec<(String, Ty)>) -> Expr {
         let expr = core::named_struct(args);
-        if (fields.iter()).any(|(_, ty)| matches!(ty, Ty::Chart | Ty::Geometry)) {
-            library::structure::positional(expr, Ty::Struct(fields).arrow())
+        let struct_field = Ty::Struct(fields).field("");
+        if types::has_extension(&struct_field) {
+            library::structure::positional_field(expr, &struct_field)
         } else {
             expr
         }
@@ -5481,9 +5495,12 @@ impl Pass<'_> {
             }
         }
         let byte_mask = bit_aggregate && resolved.result == Ty::Bytes;
-        let typed = |expr: Expr, result: Option<DataType>| match result {
+        let typed = |expr: Expr, result: Option<Field>| match result {
             _ if byte_mask => library::bitwise::bytes::finish(expr, mask_mode.clone(), safe),
-            Some(ty) => cast(expr, ty),
+            Some(field) if types::has_extension(&field) => {
+                library::form::cast_to_field(expr, &field)
+            }
+            Some(field) => cast(expr, field.data_type().clone()),
             None => expr,
         };
         if distinct {
