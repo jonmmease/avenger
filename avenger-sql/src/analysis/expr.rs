@@ -738,7 +738,7 @@ impl Pass<'_> {
             ast::Expr::SubscriptExpr(subscript) => self.subscript(subscript, scope),
             ast::Expr::PrefixExpr(prefix) => self.prefix(prefix, scope),
             ast::Expr::BinExpr(bin) => self.binary(bin, scope),
-            ast::Expr::TypeTestExpr(test) => self.type_test(test),
+            ast::Expr::TypeTestExpr(test) => self.value_or_type_test(test, scope),
             ast::Expr::IsExpr(is) => {
                 let value = self.child(is.expr(), scope);
                 let operand = is.expr()?.syntax().text_range();
@@ -1007,6 +1007,22 @@ impl Pass<'_> {
         let types: Vec<String> = (operands.iter())
             .map(|(expr, _)| self.type_name(expr, scope))
             .collect();
+        match name {
+            "$equal" | "$not_equal" | "$is_distinct_from" | "$is_not_distinct_from"
+                if operands.len() == 2 =>
+            {
+                self.check_enum_comparison(&operands[0].0, &operands[1].0, range, scope)?;
+            }
+            "$in" if operands.len() >= 2 => {
+                for (item, item_range) in &operands[1..] {
+                    self.check_enum_comparison(&operands[0].0, item, *item_range, scope)?;
+                }
+            }
+            "$in_array" if operands.len() == 2 => {
+                self.check_enum_in_array(&operands[0].0, &operands[1].0, range, scope)?;
+            }
+            _ => {}
+        }
         // Align comparison operands before ordinary overload resolution.
         // Keep the original types in diagnostics.
         let operands = if let Some(ty) = self.comparison_type(name, &operands, scope) {
@@ -2292,6 +2308,222 @@ impl Pass<'_> {
         }
     }
 
+    /// Whether `name` resolves to an in-scope value binding (local, parameter, column,
+    /// range variable, script variable, or constant), taking precedence over a generic type
+    /// parameter of the same name in `expr IS Type`.
+    fn is_value_name(&self, name: &str, scope: Scope) -> bool {
+        if self.has_local(name) {
+            return true;
+        }
+        if !self.group_rows_param(name) && self.param_arg(name).is_some() {
+            return true;
+        }
+        if self.table_columns.lookup(name).is_some() {
+            return true;
+        }
+        let in_level = |cols: &[Col], vars: &[super::rows::RangeVar]| {
+            vars.iter().any(|v| v.name.eq_ignore_ascii_case(name))
+                || cols.iter().any(|c| !c.name.is_empty() && c.named(name))
+                || vars
+                    .iter()
+                    .filter(|v| v.value.is_some())
+                    .flat_map(|v| v.columns.iter())
+                    .any(|c| !c.name.is_empty() && c.named(name))
+        };
+        if in_level(scope.columns, scope.vars)
+            || self
+                .outers
+                .iter()
+                .any(|o| in_level(&o.columns, &o.vars))
+        {
+            return true;
+        }
+        if self.bodies == 0
+            && self
+                .variables
+                .iter()
+                .any(|v| v.name.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn value_or_type_test(&mut self, test: &ast::TypeTestExpr, scope: Scope) -> Option<Expr> {
+        if let Some(name) = super::generic::test_name(test) {
+            if self.type_args.contains(&name) && !self.is_value_name(&name, scope) {
+                return self.type_test(test);
+            }
+        }
+        let range = test.syntax().text_range();
+        let target_ast = test.ty()?;
+        let target = self.body_type(&target_ast)?;
+        if super::generic::has_chart(&target) {
+            self.error(target_ast.range(), "A chart cannot be a type test target");
+            return None;
+        }
+        let lhs_ast = test.expr()?;
+        let lhs = self.expr(&lhs_ast, scope)?;
+        let from_field = self.field_of(&lhs, scope)?;
+        let Some(from_ty) = Ty::of_field(&from_field) else {
+            self.error(
+                range,
+                format!(
+                    "Cannot test type of value with type {}",
+                    types::field_name(&from_field)
+                ),
+            );
+            return None;
+        };
+        let target_uses_type_param = !self.type_args.is_empty()
+            && target_ast
+                .syntax()
+                .descendants()
+                .filter_map(ast::NamedType::cast)
+                .filter_map(|n| n.name_ref()?.text())
+                .any(|n| self.type_args.contains(&n));
+        let lhs_is_path = matches!(
+            unparen(lhs_ast),
+            Some(ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
+        );
+        let allow_empty_overlap = !self.type_args.is_empty()
+            && (target_uses_type_param || (lhs_is_path && self.type_args.has_bound_ty(&from_ty)));
+        match library::union::type_test_expr(
+            lhs,
+            &from_ty,
+            &target,
+            test.not_kw().is_some(),
+            allow_empty_overlap,
+        ) {
+            Ok(expr) => Some(expr),
+            Err(message) => {
+                self.error(range, message);
+                None
+            }
+        }
+    }
+
+    fn enum_set_for_ty(
+        ty: &Ty,
+        expr: Option<&Expr>,
+    ) -> (String, Option<std::collections::BTreeSet<String>>, bool) {
+        match ty {
+            Ty::StringLiteral(s) => (
+                ty.to_string(),
+                Some(std::collections::BTreeSet::from([s.clone()])),
+                true,
+            ),
+            Ty::Union(vs) if ty.is_string_enum() => {
+                let set = vs
+                    .iter()
+                    .filter_map(|v| match v {
+                        Ty::StringLiteral(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (ty.to_string(), Some(set), true)
+            }
+            Ty::String => {
+                if let Some(s) = expr.and_then(library::inference::extract_string_literal) {
+                    (
+                        format!("'{s}'"),
+                        Some(std::collections::BTreeSet::from([s])),
+                        false,
+                    )
+                } else {
+                    (ty.to_string(), None, false)
+                }
+            }
+            _ => (ty.to_string(), None, false),
+        }
+    }
+
+    fn enum_string_set(
+        &self,
+        expr: &Expr,
+        scope: Scope,
+    ) -> Option<(String, Option<std::collections::BTreeSet<String>>, bool)> {
+        let field = self.field_of(expr, scope)?;
+        let ty = Ty::of_field(&field)?;
+        Some(Self::enum_set_for_ty(&ty, Some(expr)))
+    }
+
+    fn check_disjoint_enum_sets(
+        &mut self,
+        lhs: (String, Option<std::collections::BTreeSet<String>>, bool),
+        rhs: (String, Option<std::collections::BTreeSet<String>>, bool),
+        range: TextRange,
+    ) -> Option<()> {
+        if (lhs.2 || rhs.2)
+            && lhs
+                .1
+                .as_ref()
+                .zip(rhs.1.as_ref())
+                .is_some_and(|(a, b)| a.is_disjoint(b))
+        {
+            self.error(
+                range,
+                format!(
+                    "Comparison between {} and {} has no overlapping values",
+                    lhs.0, rhs.0
+                ),
+            );
+            return None;
+        }
+        Some(())
+    }
+
+    fn check_enum_comparison(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        range: TextRange,
+        scope: Scope,
+    ) -> Option<()> {
+        let Some(lhs) = self.enum_string_set(lhs, scope) else {
+            return Some(());
+        };
+        let Some(rhs) = self.enum_string_set(rhs, scope) else {
+            return Some(());
+        };
+        self.check_disjoint_enum_sets(lhs, rhs, range)
+    }
+
+    fn check_enum_in_array(
+        &mut self,
+        probe: &Expr,
+        array: &Expr,
+        range: TextRange,
+        scope: Scope,
+    ) -> Option<()> {
+        let inner = match array {
+            Expr::Cast(c) => c.expr.as_ref(),
+            Expr::ScalarFunction(f) if f.name() == "$positional_struct" && !f.args.is_empty() => {
+                &f.args[0]
+            }
+            other => other,
+        };
+        if let Expr::ScalarFunction(f) = inner {
+            if f.name() == "make_array" {
+                for item in &f.args {
+                    self.check_enum_comparison(probe, item, range, scope)?;
+                }
+                return Some(());
+            }
+        }
+        let Some(probe) = self.enum_string_set(probe, scope) else {
+            return Some(());
+        };
+        let Some(arr_field) = self.field_of(array, scope) else {
+            return Some(());
+        };
+        let Some(Ty::Array(el)) = Ty::of_field(&arr_field) else {
+            return Some(());
+        };
+        let el_set = Self::enum_set_for_ty(&el, None);
+        self.check_disjoint_enum_sets(probe, el_set, range)
+    }
+
     /// The field `name` of the struct `base`, without regard to case.
     pub(crate) fn field(
         &mut self,
@@ -2300,13 +2532,42 @@ impl Pass<'_> {
         range: TextRange,
         scope: Scope,
     ) -> Option<Expr> {
-        let ty = self.type_of(&base, scope)?;
+        let base_field = self.field_of(&base, scope)?;
+        if types::is_union(&base_field) {
+            let Some(union_ty) = Ty::of_field(&base_field) else {
+                self.error(
+                    range,
+                    format!(
+                        "Cannot access field {name} on a value with type {}",
+                        types::field_name(&base_field)
+                    ),
+                );
+                return None;
+            };
+            return match library::union::shared_field_expr(base, &union_ty, None, name) {
+                Ok((expr, res_ty, display_name)) => {
+                    self.use_name(
+                        range,
+                        Definition::Field {
+                            name: display_name,
+                            ty: Some(res_ty.arrow()),
+                        },
+                    );
+                    Some(expr)
+                }
+                Err(message) => {
+                    self.error(range, message);
+                    None
+                }
+            };
+        }
+        let ty = base_field.data_type().clone();
         let DataType::Struct(fields) = &ty else {
             self.error(
                 range,
                 format!(
                     "Cannot access field {name} on a value with type {}",
-                    types::googlesql_name(&ty)
+                    types::field_name(&base_field)
                 ),
             );
             return None;
@@ -3168,6 +3429,9 @@ impl Pass<'_> {
         let mut base = None;
         let conditions: Vec<Expr> = match operand {
             Some((operand, _)) => {
+                for (condition, at) in &conditions {
+                    self.check_enum_comparison(&operand, condition, *at, scope)?;
+                }
                 let mut values = vec![operand];
                 values.extend(conditions.iter().map(|(condition, _)| condition.clone()));
                 let (mut values, ty) = self.common(values, range, "The values of CASE", scope)?;
@@ -3304,8 +3568,9 @@ impl Pass<'_> {
             return None;
         }
         let ty = self.cast_target(&target)?;
-        let value = self.typed_child(&cast_expr.expr()?, Some(&ty), scope)?;
-        let from = self.type_of(&value, scope)?;
+        let value = self.child(cast_expr.expr(), scope)?;
+        let from_field = self.field_of(&value, scope)?;
+        let from = from_field.data_type().clone();
         // A geometry casts to no other type and from none: its functions read and write its
         // well-known binary.
         match (is_geometry_expr(&value, scope.schema), ty == Ty::Geometry) {
@@ -3314,7 +3579,7 @@ impl Pass<'_> {
             (false, false) => {}
             (_, to) => {
                 let (found, wanted) = match to {
-                    true => (types::googlesql_name(&from), "GEOMETRY".to_string()),
+                    true => (types::field_name(&from_field), "GEOMETRY".to_string()),
                     false => ("GEOMETRY".to_string(), ty.to_string()),
                 };
                 self.report(range, format!("Invalid cast from {found} to {wanted}"))
@@ -3338,21 +3603,36 @@ impl Pass<'_> {
         if from == DataType::Null && types::has_extension(&target_field) {
             return Some(cast_out(value));
         }
-        let castable = !is_chart_expr(&value, scope.schema)
-            && Ty::of_field(&self.field_of(&value, scope)?).is_some_and(|source| {
-                !super::generic::has_chart(&source) && castable(&source, &ty)
+        let source_ty = Ty::of_field(&from_field);
+        let is_castable = !is_chart_expr(&value, scope.schema)
+            && source_ty.as_ref().is_some_and(|source| {
+                !super::generic::has_chart(source) && castable(source, &ty)
             });
-        if !castable {
+        if !is_castable {
             self.error(
                 range,
                 format!(
                     "Invalid cast from {} to {}",
-                    types::googlesql_name(&from),
-                    types::googlesql_name(&target)
+                    types::field_name(&from_field),
+                    types::field_name(&target_field)
                 ),
             );
             return None;
         }
+        let safe = cast_expr.safe_cast_kw().is_some();
+        if let Some(source) = &source_ty {
+            if let Some(lowered) = library::union::cast_expr(value.clone(), source, &ty, safe) {
+                return Some(lowered);
+            }
+        }
+        let value = if source_ty
+            .as_ref()
+            .is_some_and(|s| matches!(s, Ty::StringLiteral(_)) || s.is_string_enum())
+        {
+            cast(value, DataType::Utf8View)
+        } else {
+            value
+        };
         if from.is_decimal() && target == DataType::Float64 {
             return Some(library::decimal::to_float(value));
         }
@@ -6830,6 +7110,14 @@ pub(crate) fn date_part(expr: &ast::Expr) -> Option<DatePart> {
 
 /// Whether GoogleSQL casts a value of `from` to `to`.
 fn castable(from: &Ty, to: &Ty) -> bool {
+    if let Some(allowed) = library::union::union_castable(from, to) {
+        return allowed;
+    }
+    let from = if matches!(from, Ty::StringLiteral(_)) || from.is_string_enum() {
+        &Ty::String
+    } else {
+        from
+    };
     use Ty::*;
     let numeric = |ty: &Ty| matches!(ty, Int64 | Float64 | Numeric | BigNumeric);
     match (from, to) {

@@ -244,6 +244,588 @@ pub(crate) fn unpack(union_val: Expr, tag: usize) -> Expr {
     UNPACK.call(vec![union_val, lit(tag as i8)])
 }
 
+fn lit_utf8view(s: &str) -> Expr {
+    Expr::Literal(ScalarValue::Utf8View(Some(s.to_owned())), None)
+}
+
+fn typed_null(field: &Field) -> Expr {
+    if crate::types::has_extension(field) {
+        cast_to_field(null(), field)
+    } else {
+        datafusion::logical_expr::cast(null(), field.data_type().clone())
+    }
+}
+
+fn maybe_cast_field(expr: Expr, field: &Field) -> Expr {
+    if crate::types::has_extension(field) {
+        cast_to_field(expr, field)
+    } else {
+        expr
+    }
+}
+
+/// Extract the string literal values from a `Ty::StringLiteral` or any `Ty::StringLiteral`
+/// variants of a `Ty::Union`.
+fn string_literals(ty: &Ty) -> Vec<&str> {
+    match ty {
+        Ty::StringLiteral(s) => vec![s.as_str()],
+        Ty::Union(vs) => vs
+            .iter()
+            .filter_map(|v| match v {
+                Ty::StringLiteral(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `CAST(from AS to)` / `SAFE_CAST(from AS to)` is statically permitted when either
+/// side involves a `Ty::Union` or `Ty::StringLiteral`.
+pub(crate) fn union_castable(from: &Ty, to: &Ty) -> Option<bool> {
+    let involves_union_or_lit = matches!(from, Ty::Union(_) | Ty::StringLiteral(_))
+        || matches!(to, Ty::Union(_) | Ty::StringLiteral(_));
+    if !involves_union_or_lit {
+        return None;
+    }
+    if *from == Ty::Null || same_type(from, to) {
+        return Some(true);
+    }
+    // Tagged-struct union source
+    if from.is_tagged_union() {
+        let Ty::Union(from_vs) = from else {
+            unreachable!()
+        };
+        if let Ty::Union(to_vs) = to {
+            return Some(
+                from_vs
+                    .iter()
+                    .any(|fv| to_vs.iter().any(|tv| same_type(fv, tv))),
+            );
+        }
+        return Some(from_vs.iter().any(|fv| same_type(fv, to)));
+    }
+    // Pure string-literal or string-enum source
+    if matches!(from, Ty::StringLiteral(_)) || from.is_string_enum() {
+        let from_strs = string_literals(from);
+        if *to == Ty::String {
+            return Some(true);
+        }
+        if let Ty::StringLiteral(s) = to {
+            return Some(from_strs.contains(&s.as_str()));
+        }
+        if let Ty::Union(to_vs) = to {
+            return Some(from_strs.iter().any(|s| {
+                to_vs.iter().any(|tv| match tv {
+                    Ty::StringLiteral(ts) => ts == s,
+                    Ty::String => true,
+                    _ => false,
+                })
+            }));
+        }
+        return None; // fall back to casting as STRING
+    }
+    // Dynamic STRING -> StringLiteral, string enum, or tagged union with string-literal variants
+    if *from == Ty::String {
+        if matches!(to, Ty::StringLiteral(_)) || to.is_string_enum() {
+            return Some(true);
+        }
+        if let Ty::Union(to_vs) = to {
+            return Some(
+                to_vs
+                    .iter()
+                    .any(|tv| matches!(tv, Ty::String | Ty::StringLiteral(_))),
+            );
+        }
+    }
+    // Concrete non-union -> tagged-struct union
+    if let Ty::Union(to_vs) = to {
+        return Some(unique_union_variant(from, false, None, to_vs).is_some());
+    }
+    Some(false)
+}
+
+/// Lower `CAST(value AS to)` / `SAFE_CAST(value AS to)` when `from` or `to` involves
+/// `Ty::Union` or `Ty::StringLiteral`. Returns `None` to fall back to ordinary casting.
+pub(crate) fn cast_expr(value: Expr, from: &Ty, to: &Ty, safe: bool) -> Option<Expr> {
+    use datafusion::{
+        functions::core::expr_fn::get_field,
+        logical_expr::{expr::InList, Case},
+    };
+    let involves = matches!(from, Ty::Union(_) | Ty::StringLiteral(_))
+        || matches!(to, Ty::Union(_) | Ty::StringLiteral(_));
+    if !involves {
+        return None;
+    }
+    let to_field = to.field("");
+    if *from == Ty::Null {
+        return Some(typed_null(&to_field));
+    }
+    if same_type(from, to) {
+        return Some(maybe_cast_field(value, &to_field));
+    }
+    // 1. Tagged-struct union source
+    if from.is_tagged_union() {
+        let Ty::Union(from_vs) = from else {
+            unreachable!()
+        };
+        let from_field = from.field("");
+        let err_msg = format!("Cannot cast union value to {to}");
+        let remap_tagged_union = |value: Expr,
+                                  tags: &[usize],
+                                  build_branch: &dyn Fn(Expr, usize) -> Expr|
+         -> Expr {
+            let null_out = typed_null(&to_field);
+            let res = bind_once("$u_cast", value, &from_field, |u| {
+                let mut whens = Vec::with_capacity(tags.len() + 1);
+                whens.push((Box::new(u.clone().is_null()), Box::new(null_out.clone())));
+                for (pos, &tag) in tags.iter().enumerate() {
+                    whens.push((
+                        Box::new(get_field(u.clone(), "__tag").eq(lit(tag as i8))),
+                        Box::new(build_branch(u.clone(), pos)),
+                    ));
+                }
+                let projected = cast_to_field(
+                    Expr::Case(Case::new(None, whens, Some(Box::new(null_out)))),
+                    &to_field,
+                );
+                if safe {
+                    projected
+                } else {
+                    let tag_lits = tags.iter().map(|&i| lit(i as i8)).collect();
+                    let invalid = u.clone().is_not_null().and(Expr::InList(InList::new(
+                        Box::new(get_field(u, "__tag")),
+                        tag_lits,
+                        true,
+                    )));
+                    super::error::error_when(invalid, projected, &err_msg, vec![])
+                }
+            });
+            cast_to_field(res, &to_field)
+        };
+        // 1a. Tagged-struct union -> pure string-literal enum (e.g. Align | FLOAT64 -> Align)
+        if to.is_string_enum() {
+            let Ty::Union(to_vs) = to else {
+                unreachable!()
+            };
+            let matches: Vec<(usize, &str)> = from_vs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, fv)| {
+                    let Ty::StringLiteral(s) = fv else {
+                        return None;
+                    };
+                    to_vs
+                        .iter()
+                        .any(|tv| matches!(tv, Ty::StringLiteral(ts) if ts == s))
+                        .then_some((i, s.as_str()))
+                })
+                .collect();
+            let tags: Vec<usize> = matches.iter().map(|(i, _)| *i).collect();
+            return Some(remap_tagged_union(value, &tags, &|_, pos| {
+                cast_to_field(lit_utf8view(matches[pos].1), &to_field)
+            }));
+        }
+        // 1b. Tagged-struct union -> tagged-struct union (upcast or downcast/sub-union)
+        if to.is_tagged_union() {
+            let Ty::Union(to_vs) = to else {
+                unreachable!()
+            };
+            let matches: Vec<(usize, usize)> = from_vs
+                .iter()
+                .enumerate()
+                .filter_map(|(old_i, fv)| {
+                    to_vs
+                        .iter()
+                        .position(|tv| same_type(fv, tv))
+                        .map(|new_i| (old_i, new_i))
+                })
+                .collect();
+            if matches.len() == from_vs.len() {
+                return upcast_expr(value, from, to);
+            }
+            let tags: Vec<usize> = matches.iter().map(|(old_i, _)| *old_i).collect();
+            return Some(remap_tagged_union(value, &tags, &|u, pos| {
+                let (old_i, new_i) = matches[pos];
+                pack(unpack(u, old_i), new_i, &to_field)
+            }));
+        }
+        // 1c. Tagged-struct union -> single concrete variant
+        let idx = from_vs.iter().position(|fv| same_type(fv, to))?;
+        let res = bind_once("$u_cast", value, &from_field, |u| {
+            if safe {
+                let null_out = typed_null(&to_field);
+                let extracted = maybe_cast_field(unpack(u.clone(), idx), &to_field);
+                maybe_cast_field(
+                    Expr::Case(Case::new(
+                        None,
+                        vec![
+                            (Box::new(u.clone().is_null()), Box::new(null_out.clone())),
+                            (
+                                Box::new(get_field(u, "__tag").eq(lit(idx as i8))),
+                                Box::new(extracted),
+                            ),
+                        ],
+                        Some(Box::new(null_out)),
+                    )),
+                    &to_field,
+                )
+            } else {
+                let invalid = u
+                    .clone()
+                    .is_not_null()
+                    .and(get_field(u.clone(), "__tag").not_eq(lit(idx as i8)));
+                let extracted = maybe_cast_field(unpack(u, idx), &to_field);
+                super::error::error_when(invalid, extracted, &err_msg, vec![])
+            }
+        });
+        return Some(maybe_cast_field(res, &to_field));
+    }
+
+    // 2. Source is StringLiteral or pure string-literal enum -> STRING
+    if *to == Ty::String
+        && (matches!(from, Ty::StringLiteral(_)) || from.is_string_enum())
+    {
+        return Some(datafusion::logical_expr::cast(value, DataType::Utf8View));
+    }
+
+    // 3. Target is StringLiteral or pure string-literal enum
+    if matches!(to, Ty::StringLiteral(_)) || to.is_string_enum() {
+        let allowed = string_literals(to);
+        let guaranteed = match from {
+            Ty::StringLiteral(s) => allowed.contains(&s.as_str()),
+            Ty::Union(vs) if from.is_string_enum() => vs
+                .iter()
+                .all(|v| matches!(v, Ty::StringLiteral(s) if allowed.contains(&s.as_str()))),
+            _ => false,
+        };
+        if guaranteed {
+            return Some(cast_to_field(value, &to_field));
+        }
+        let raw_field = Field::new("", DataType::Utf8View, true);
+        let raw_val = datafusion::logical_expr::cast(value, DataType::Utf8View);
+        let err_msg = format!("Cannot cast '{{}}' to {to}");
+        let res = bind_once("$s_cast", raw_val, &raw_field, |s| {
+            let lits: Vec<Expr> = allowed.iter().map(|a| lit_utf8view(a)).collect();
+            if safe {
+                let in_allowed = Expr::InList(InList::new(Box::new(s.clone()), lits, false));
+                cast_to_field(
+                    Expr::Case(Case::new(
+                        None,
+                        vec![(Box::new(in_allowed), Box::new(cast_to_field(s, &to_field)))],
+                        Some(Box::new(typed_null(&to_field))),
+                    )),
+                    &to_field,
+                )
+            } else {
+                let invalid = s.clone().is_not_null().and(Expr::InList(InList::new(
+                    Box::new(s.clone()),
+                    lits,
+                    true,
+                )));
+                super::error::error_when(invalid, cast_to_field(s.clone(), &to_field), &err_msg, vec![s])
+            }
+        });
+        return Some(cast_to_field(res, &to_field));
+    }
+
+    // 4. Target is tagged-struct union
+    if to.is_tagged_union() {
+        let Ty::Union(to_vs) = to else {
+            unreachable!()
+        };
+        // Dynamic STRING or partially overlapping string enum -> mixed tagged-struct union
+        let is_str_like = *from == Ty::String || from.is_string_enum();
+        let has_lit_variants = to_vs.iter().any(|tv| matches!(tv, Ty::StringLiteral(_)));
+        if is_str_like && has_lit_variants {
+            let all_covered = if let Ty::Union(from_vs) = from {
+                from_vs
+                    .iter()
+                    .all(|fv| to_vs.iter().any(|tv| same_type(fv, tv)))
+            } else {
+                false
+            };
+            if all_covered {
+                return upcast_expr(value, from, to);
+            }
+            let raw_field = Field::new("", DataType::Utf8View, true);
+            let raw_val = datafusion::logical_expr::cast(value, DataType::Utf8View);
+            let err_msg = format!("Cannot cast '{{}}' to {to}");
+            let lit_variants: Vec<(usize, String)> = to_vs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tv)| match tv {
+                    Ty::StringLiteral(s) => Some((i, s.clone())),
+                    _ => None,
+                })
+                .collect();
+            let null_out = typed_null(&to_field);
+            let res = bind_once("$s_cast", raw_val, &raw_field, |s| {
+                let mut whens = Vec::with_capacity(lit_variants.len() + 1);
+                whens.push((Box::new(s.clone().is_null()), Box::new(null_out.clone())));
+                for (i, lit_s) in &lit_variants {
+                    let lit_expr = cast_to_field(lit_utf8view(lit_s), &to_vs[*i].field(""));
+                    whens.push((
+                        Box::new(s.clone().eq(lit_utf8view(lit_s))),
+                        Box::new(pack(lit_expr, *i, &to_field)),
+                    ));
+                }
+                let packed = cast_to_field(
+                    Expr::Case(Case::new(None, whens, Some(Box::new(null_out)))),
+                    &to_field,
+                );
+                if safe {
+                    packed
+                } else {
+                    let lits = lit_variants.iter().map(|(_, lit_s)| lit_utf8view(lit_s)).collect();
+                    let invalid = s.clone().is_not_null().and(Expr::InList(InList::new(
+                        Box::new(s.clone()),
+                        lits,
+                        true,
+                    )));
+                    super::error::error_when(invalid, packed, &err_msg, vec![s])
+                }
+            });
+            return Some(cast_to_field(res, &to_field));
+        }
+        return upcast_expr(value, from, to);
+    }
+
+    None
+}
+
+/// Lower runtime `lhs IS [NOT] target_ty`, returning a guaranteed non-null `BOOL` expression.
+/// Returns `Err` on compile-time zero-overlap unless `allow_empty_overlap` is true.
+pub(crate) fn type_test_expr(
+    lhs: Expr,
+    from_ty: &Ty,
+    target_ty: &Ty,
+    not: bool,
+    allow_empty_overlap: bool,
+) -> std::result::Result<Expr, String> {
+    use datafusion::{
+        functions::core::expr_fn::{coalesce, get_field},
+        logical_expr::expr::InList,
+    };
+    let finish = |cond: Expr| if not { !cond } else { cond };
+    let no_overlap = || -> std::result::Result<Expr, String> {
+        if allow_empty_overlap {
+            Ok(lit(not))
+        } else {
+            Err(format!("Value of type {from_ty} can never be {target_ty}"))
+        }
+    };
+    let match_any = |target: Expr, mut values: Vec<Expr>| -> Expr {
+        if values.len() == 1 {
+            target.eq(values.pop().unwrap())
+        } else {
+            Expr::InList(InList::new(Box::new(target), values, false))
+        }
+    };
+    let match_utf8_lits = |id: &str, expr: Expr, lits: &[&str]| -> Expr {
+        let raw_field = Field::new("", DataType::Utf8View, true);
+        let raw = datafusion::logical_expr::cast(expr, DataType::Utf8View);
+        bind_once(id, raw, &raw_field, |s| {
+            let vals = lits.iter().map(|m| lit_utf8view(m)).collect();
+            let m = match_any(s.clone(), vals);
+            coalesce(vec![s.is_not_null().and(m), lit(false)])
+        })
+    };
+    if *from_ty == Ty::Null {
+        return Ok(lit(not));
+    }
+
+    // 1. Tagged-struct union operand
+    if from_ty.is_tagged_union() {
+        let Ty::Union(from_vs) = from_ty else {
+            unreachable!()
+        };
+        let matches: Vec<usize> = from_vs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, fv)| {
+                let matched = match target_ty {
+                    Ty::Union(to_vs) => to_vs.iter().any(|tv| {
+                        same_type(fv, tv)
+                            || (*tv == Ty::String && matches!(fv, Ty::StringLiteral(_)))
+                    }),
+                    Ty::String => *fv == Ty::String || matches!(fv, Ty::StringLiteral(_)),
+                    _ => same_type(fv, target_ty),
+                };
+                matched.then_some(i)
+            })
+            .collect();
+        if matches.is_empty() {
+            return no_overlap();
+        }
+        if matches.len() == from_vs.len() {
+            return Ok(finish(lhs.is_not_null()));
+        }
+        let from_field = from_ty.field("");
+        let cond = bind_once("$u_is", lhs, &from_field, |u| {
+            let tags = matches.iter().map(|&i| lit(i as i8)).collect();
+            let tag_match = match_any(get_field(u.clone(), "__tag"), tags);
+            coalesce(vec![u.is_not_null().and(tag_match), lit(false)])
+        });
+        return Ok(finish(cond));
+    }
+
+    // 2. Pure string-literal enum operand
+    if from_ty.is_string_enum() {
+        let from_strs = string_literals(from_ty);
+        let matched: Vec<&str> = from_strs
+            .iter()
+            .copied()
+            .filter(|&s| match target_ty {
+                Ty::String => true,
+                Ty::StringLiteral(ts) => ts == s,
+                Ty::Union(to_vs) => to_vs.iter().any(|tv| match tv {
+                    Ty::String => true,
+                    Ty::StringLiteral(ts) => ts == s,
+                    _ => false,
+                }),
+                _ => false,
+            })
+            .collect();
+        if matched.is_empty() {
+            return no_overlap();
+        }
+        if matched.len() == from_strs.len() {
+            return Ok(finish(lhs.is_not_null()));
+        }
+        return Ok(finish(match_utf8_lits("$e_is", lhs, &matched)));
+    }
+
+    // 3. Dynamic STRING operand tested against STRING, StringLiteral, or union containing literals
+    if *from_ty == Ty::String {
+        let covers_all = *target_ty == Ty::String
+            || matches!(target_ty, Ty::Union(vs) if vs.iter().any(|v| *v == Ty::String));
+        if covers_all {
+            return Ok(finish(lhs.is_not_null()));
+        }
+        let lit_targets = string_literals(target_ty);
+        if !lit_targets.is_empty() {
+            return Ok(finish(match_utf8_lits("$s_is", lhs, &lit_targets)));
+        }
+        return no_overlap();
+    }
+
+    // 4. Concrete non-union operand (including Ty::StringLiteral)
+    let matched = same_type(from_ty, target_ty)
+        || (matches!(from_ty, Ty::StringLiteral(_)) && *target_ty == Ty::String)
+        || matches!(target_ty, Ty::Union(to_vs) if to_vs.iter().any(|tv| {
+            same_type(from_ty, tv)
+                || (matches!(from_ty, Ty::StringLiteral(_)) && *tv == Ty::String)
+        }));
+    if matched {
+        Ok(finish(lhs.is_not_null()))
+    } else {
+        no_overlap()
+    }
+}
+
+/// Project a shared field `name` across all variants of a tagged-struct `Ty::Union` (or a
+/// narrowed subset `active_indices` of its variants).
+pub(crate) fn shared_field_expr(
+    base: Expr,
+    union_ty: &Ty,
+    active_indices: Option<&[usize]>,
+    name: &str,
+) -> std::result::Result<(Expr, Ty, String), String> {
+    use datafusion::{functions::core::expr_fn::get_field, logical_expr::Case};
+    let Ty::Union(variants) = union_ty else {
+        return Err(format!(
+            "Cannot access field {name} on a value with type {union_ty}"
+        ));
+    };
+    let indices: Vec<usize> = match active_indices {
+        Some(idxs) => idxs.to_vec(),
+        None => (0..variants.len()).collect(),
+    };
+    let mut entries: Vec<(usize, String, Ty)> = Vec::with_capacity(indices.len());
+    for i in indices {
+        let variant = &variants[i];
+        let Ty::Struct(fields) = variant else {
+            return Err(format!(
+                "Cannot access field {name} on union {union_ty}: variant {variant} is not a STRUCT"
+            ));
+        };
+        let found: Vec<&(String, Ty)> = fields
+            .iter()
+            .filter(|(f_name, _)| f_name.eq_ignore_ascii_case(name))
+            .collect();
+        match found.as_slice() {
+            [(actual, f_ty)] => entries.push((i, actual.clone(), f_ty.clone())),
+            [] => {
+                return Err(format!(
+                    "Field name {name} does not exist in variant {variant} of {union_ty}"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "Field name {name} is ambiguous in variant {variant}"
+                ));
+            }
+        }
+    }
+    let display_name = entries
+        .first()
+        .map(|(_, n, _)| n.clone())
+        .unwrap_or_else(|| name.to_owned());
+    let all_literals = entries
+        .iter()
+        .all(|(_, _, f_ty)| matches!(f_ty, Ty::StringLiteral(_)));
+    let res_ty = if all_literals {
+        let mut unique: Vec<Ty> = Vec::new();
+        for (_, _, f_ty) in &entries {
+            if !unique.iter().any(|u| same_type(u, f_ty)) {
+                unique.push(f_ty.clone());
+            }
+        }
+        Ty::union(unique)?
+    } else {
+        let observed: Vec<(Ty, Option<_>)> =
+            entries.iter().map(|(_, _, t)| (t.clone(), None)).collect();
+        super::structure::positional_supertype(&observed).ok_or_else(|| {
+            format!("Shared field {name} has incompatible types across variants of {union_ty}")
+        })?
+    };
+    let union_field = union_ty.field("");
+    let res_field = res_ty.field(&display_name);
+    let null_out = typed_null(&res_field);
+    let expr = bind_once("$u_fld", base, &union_field, |u| {
+        let mut whens = Vec::with_capacity(entries.len() + 1);
+        whens.push((Box::new(u.clone().is_null()), Box::new(null_out.clone())));
+        for (i, actual, f_ty) in &entries {
+            let val = if let Ty::StringLiteral(s) = f_ty {
+                maybe_cast_field(lit_utf8view(s), &res_field)
+            } else {
+                let unpacked = unpack(u.clone(), *i);
+                let raw = get_field(unpacked, actual.as_str());
+                let raw = maybe_cast_field(raw, &f_ty.field(actual));
+                if same_type(f_ty, &res_ty) {
+                    maybe_cast_field(raw, &res_field)
+                } else if let Some(up) = upcast_expr(raw.clone(), f_ty, &res_ty) {
+                    up
+                } else if res_ty.contains_struct() || res_ty.has_general() {
+                    super::structure::positional_field(raw, &res_field)
+                } else {
+                    res_ty.cast(raw)
+                }
+            };
+            whens.push((
+                Box::new(get_field(u.clone(), "__tag").eq(lit(*i as i8))),
+                Box::new(val),
+            ));
+        }
+        maybe_cast_field(
+            Expr::Case(Case::new(None, whens, Some(Box::new(null_out)))),
+            &res_field,
+        )
+    });
+    Ok((maybe_cast_field(expr, &res_field), res_ty, display_name))
+}
+
 pub(super) static PACK: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(PackUnion {
         signature: Signature::any(3, Volatility::Immutable),

@@ -297,6 +297,12 @@ impl Pass<'_> {
         result
     }
 
+    pub(super) fn has_local(&self, name: &str) -> bool {
+        self.locals.iter().any(|local| {
+            local.bodies == self.bodies && local.column.name.eq_ignore_ascii_case(name)
+        })
+    }
+
     pub(super) fn local_path(
         &mut self,
         names: &[String],

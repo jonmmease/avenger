@@ -216,3 +216,299 @@ async fn array_concat_group_by_and_mixed_enum_upcast() {
     assert!(types::is_enum(b.schema().field(0)));
     assert!(types::is_enum(b.schema().field(2)));
 }
+
+#[tokio::test]
+async fn cast_and_safe_cast_unions_enums_and_downstream_pipe() {
+    // Union -> variant, union -> sub-union, mixed Align | FLOAT64 <-> Align, STRING -> enum,
+    // and |> SET state = CAST(state AS Ready) |> SELECT state.n.
+    let sql = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Loading AS STRUCT<kind 'loading'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Loading | Ready;
+        CREATE TYPE Active AS Loading | Ready;
+
+        FROM UNNEST(ARRAY<Status>[NEW Idle {}, NEW Ready { n: 42 }, CAST(NULL AS Status)]) AS state
+        |> SELECT
+            SAFE_CAST(state AS Ready) AS safe_ready,
+            SAFE_CAST(state AS Active) AS safe_active;
+    ";
+    let batches = pass::run(sql).await.expect("safe_cast union");
+    let b = &batches[0];
+    assert_eq!(b.num_rows(), 3);
+    // Row 0: Idle -> NULL for both Ready and Active
+    assert!(b.column(0).is_null(0));
+    assert!(b.column(1).is_null(0));
+    // Row 1: Ready { n: 42 } -> non-null
+    assert!(!b.column(0).is_null(1));
+    assert_eq!(
+        b.column(0)
+            .as_struct()
+            .column(1)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(1),
+        42
+    );
+    assert!(!b.column(1).is_null(1));
+    assert!(types::is_union(b.schema().field(1)));
+    // Row 2: NULL -> NULL
+    assert!(b.column(0).is_null(2));
+    assert!(b.column(1).is_null(2));
+
+    // Mixed Align | FLOAT64 <-> Align and SAFE_CAST(STRING AS FnOp)
+    let mixed_sql = "
+        CREATE TYPE Align AS 'left' | 'right';
+        CREATE TYPE Mixed AS Align | FLOAT64;
+        CREATE TYPE FnOp AS 'sum' | 'prod' | 'avg';
+        DECLARE m1 Mixed DEFAULT 'left';
+        DECLARE m2 Mixed DEFAULT 2.5;
+        DECLARE m_null Mixed DEFAULT NULL;
+        FROM UNNEST(['sum', 'bogus', CAST(NULL AS STRING)]) AS op_str
+        |> SELECT
+            SAFE_CAST(op_str AS FnOp) AS parsed_op,
+            SAFE_CAST(m1 AS Align) AS m1_align,
+            SAFE_CAST(m2 AS Align) AS m2_align,
+            SAFE_CAST(m_null AS Align) AS m_null_align,
+            CAST(m1 AS Align) AS m1_cast_align,
+            CAST(m2 AS FLOAT64) AS m2_cast_f64;
+    ";
+    let batches = pass::run(mixed_sql).await.expect("mixed and string enum cast");
+    let b = &batches[0];
+    assert!(types::is_enum(b.schema().field(0)));
+    assert!(types::is_enum(b.schema().field(1)));
+    assert_eq!(b.column(0).as_string_view().value(0), "sum");
+    assert!(b.column(0).is_null(1));
+    assert!(b.column(0).is_null(2));
+    assert_eq!(b.column(1).as_string_view().value(0), "left");
+    assert!(b.column(2).is_null(0));
+    assert!(b.column(3).is_null(0));
+    assert_eq!(b.column(4).as_string_view().value(0), "left");
+    assert_eq!(
+        b.column(5)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0),
+        2.5
+    );
+
+    // Downstream pipeline |> SET state = CAST(state AS Ready) |> SELECT state.n
+    let pipe_sql = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Ready;
+        FROM UNNEST(ARRAY<Status>[NEW Idle {}, NEW Ready { n: 7 }, NEW Ready { n: 9 }]) AS state
+        |> WHERE state IS Ready
+        |> SET state = CAST(state AS Ready)
+        |> SELECT state.n AS n
+        |> ORDER BY n;
+    ";
+    let batches = pass::run(pipe_sql).await.expect("pipe SET CAST");
+    let b = &batches[0];
+    let ns = b.column(0).as_primitive::<arrow::datatypes::Int64Type>();
+    assert_eq!(ns.values(), &[7, 9]);
+
+    // Runtime CAST failures on mismatched variant / invalid string
+    for (bad_sql, expected) in [
+        (
+            "CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+             CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+             CREATE TYPE Status AS Idle | Ready;
+             DECLARE s Status DEFAULT NEW Idle {};
+             FROM one_row |> SELECT CAST(s AS Ready);",
+            "Cannot cast union value to",
+        ),
+        (
+            "CREATE TYPE FnOp AS 'sum' | 'prod';
+             FROM one_row |> SELECT CAST('bogus' AS FnOp);",
+            "Cannot cast 'bogus'",
+        ),
+    ] {
+        let err = pass::run(bad_sql).await.unwrap_err();
+        assert!(
+            err.iter().any(|m| m.contains(expected)),
+            "{bad_sql}\nexpected `{expected}`, got: {err:?}"
+        );
+    }
+
+    // Compile-time error for disjoint union cast
+    let disjoint_cast = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Other AS STRUCT<kind 'other'>;
+        CREATE TYPE Status AS Idle | Ready;
+        DECLARE s Status DEFAULT NEW Idle {};
+        FROM one_row |> SELECT CAST(s AS Other);
+    ";
+    assert!(!pass::errors(disjoint_cast).is_empty());
+}
+
+#[tokio::test]
+async fn runtime_is_tests_precedence_and_zero_overlap() {
+    let sql = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Loading AS STRUCT<kind 'loading'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Loading | Ready;
+
+        FROM UNNEST(ARRAY<Status>[NEW Idle {}, NEW Ready { n: 1 }, CAST(NULL AS Status)]) AS s
+        |> EXTEND
+            s IS Ready AS is_ready,
+            s IS NOT Ready AS is_not_ready,
+            s IS Idle | Loading AS is_not_done,
+            s IS NOT Idle | Loading AS is_done_or_null
+        |> SELECT is_ready, is_not_ready, is_not_done, is_done_or_null;
+    ";
+    let batches = pass::run(sql).await.expect("runtime IS on union");
+    let b = &batches[0];
+    let col = |i: usize| -> Vec<bool> {
+        let a = b.column(i).as_boolean();
+        (0..a.len())
+            .map(|r| {
+                assert!(!a.is_null(r), "IS must be non-null at col {i} row {r}");
+                a.value(r)
+            })
+            .collect()
+    };
+    assert_eq!(col(0), vec![false, true, false]); // IS Ready (NULL -> false)
+    assert_eq!(col(1), vec![true, false, true]); // IS NOT Ready (NULL -> true)
+    assert_eq!(col(2), vec![true, false, false]); // IS Idle | Loading
+    assert_eq!(col(3), vec![false, true, true]); // IS NOT Idle | Loading
+
+    // Precedence f<T>(t Status, x T) + enum IS + mixed IS
+    let sql2 = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Ready;
+        CREATE TYPE Align AS 'left' | 'right';
+        CREATE TYPE Mixed AS Align | FLOAT64;
+        CREATE FUNCTION test_precedence<T>(t Status, x T) AS (
+            STRUCT(t IS Ready AS val_is_ready, x IS DATE AS generic_is_date)
+        );
+        CREATE FUNCTION test_type_param<T>(v T) AS (T IS INT64);
+        DECLARE s Status DEFAULT NEW Ready { n: 3 };
+        DECLARE a Align DEFAULT 'left';
+        DECLARE a_null Align DEFAULT NULL;
+        DECLARE m Mixed DEFAULT 'right';
+        FROM one_row |> SELECT
+            test_precedence(s, 10) AS p,
+            test_type_param(10) AS type_is_int,
+            a IS 'left' AS a_left,
+            a IS NOT 'left' AS a_not_left,
+            a_null IS 'left' AS null_left,
+            a_null IS NOT 'left' AS null_not_left,
+            m IS Align AS m_align,
+            m IS FLOAT64 AS m_f64;
+    ";
+    let batches = pass::run(sql2).await.expect("precedence and enum IS");
+    let b = &batches[0];
+    let p = b.column(0).as_struct();
+    assert!(p.column(0).as_boolean().value(0)); // t IS Ready (value takes precedence over T)
+    assert!(!p.column(1).as_boolean().value(0)); // x IS DATE (generic value zero-overlap allowed)
+    assert!(b.column(1).as_boolean().value(0)); // T IS INT64 (type param when unshadowed)
+    assert!(b.column(2).as_boolean().value(0));
+    assert!(!b.column(3).as_boolean().value(0));
+    assert!(!b.column(4).as_boolean().value(0));
+    assert!(b.column(5).as_boolean().value(0));
+    assert!(b.column(6).as_boolean().value(0));
+    assert!(!b.column(7).as_boolean().value(0));
+
+    // Compile-time zero-overlap errors on concrete unions and enums
+    for bad in [
+        "CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+         CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+         CREATE TYPE Other AS STRUCT<kind 'other'>;
+         CREATE TYPE Status AS Idle | Ready;
+         DECLARE s Status DEFAULT NEW Idle {};
+         FROM one_row |> SELECT s IS Other;",
+        "CREATE TYPE Align AS 'left' | 'right';
+         DECLARE a Align DEFAULT 'left';
+         FROM one_row |> SELECT a IS 'top';",
+    ] {
+        let errs = pass::errors(bad);
+        assert!(
+            errs.iter().any(|(m, _)| m.contains("can never be")),
+            "{bad}\nexpected zero-overlap error, got: {errs:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shared_field_projection_and_zero_overlap_enum_comparisons() {
+    let sql = "
+        CREATE TYPE Circle AS STRUCT<kind 'circle', id INT64, r FLOAT64>;
+        CREATE TYPE Rect AS STRUCT<kind 'rect', id INT64, w FLOAT64, h FLOAT64>;
+        CREATE TYPE Shape AS Circle | Rect;
+        FROM UNNEST(ARRAY<Shape>[
+            NEW Circle { id: 1, r: 5.0 },
+            NEW Rect { id: 2, w: 3.0, h: 4.0 },
+            CAST(NULL AS Shape)
+        ]) AS shape
+        |> SELECT shape.kind AS kind, shape.id AS id;
+    ";
+    let batches = pass::run(sql).await.expect("shared field projection");
+    let b = &batches[0];
+    assert_eq!(
+        types::enum_values(b.schema().field(0)),
+        Some(vec!["circle".into(), "rect".into()])
+    );
+    let kinds = b.column(0).as_string_view();
+    assert_eq!(kinds.value(0), "circle");
+    assert_eq!(kinds.value(1), "rect");
+    assert!(kinds.is_null(2));
+    let ids = b.column(1).as_primitive::<arrow::datatypes::Int64Type>();
+    assert_eq!(ids.value(0), 1);
+    assert_eq!(ids.value(1), 2);
+    assert!(ids.is_null(2));
+
+    // Non-shared field error names the missing variant
+    let missing_field = "
+        CREATE TYPE Circle AS STRUCT<kind 'circle', r FLOAT64>;
+        CREATE TYPE Rect AS STRUCT<kind 'rect', w FLOAT64>;
+        CREATE TYPE Shape AS Circle | Rect;
+        DECLARE s Shape DEFAULT NEW Circle { r: 1.0 };
+        FROM one_row |> SELECT s.r;
+    ";
+    let errs = pass::errors(missing_field);
+    assert!(
+        errs.iter()
+            .any(|(m, _)| m.contains("does not exist in variant")),
+        "expected missing variant field error, got: {errs:?}"
+    );
+
+    // Zero-overlap enum comparisons are compile-time errors
+    let align_prefix = "CREATE TYPE Align AS 'left' | 'right'; DECLARE a Align DEFAULT 'left';";
+    for bad in [
+        format!("{align_prefix} FROM one_row |> SELECT a = 'top';"),
+        format!("{align_prefix} FROM one_row |> SELECT a IS DISTINCT FROM 'top';"),
+        format!("{align_prefix} FROM one_row |> SELECT a IN ('top');"),
+        format!("{align_prefix} FROM one_row |> SELECT a IN UNNEST(['top']);"),
+        format!("{align_prefix} FROM one_row |> SELECT CASE a WHEN 'top' THEN 1 ELSE 0 END;"),
+        "CREATE TYPE A AS 'x' | 'y'; CREATE TYPE B AS 'z' | 'w'; DECLARE a A DEFAULT 'x'; DECLARE b B DEFAULT 'z'; FROM one_row |> SELECT a = b;".to_string(),
+    ] {
+        let errs = pass::errors(&bad);
+        assert!(
+            errs.iter().any(|(m, _)| m.contains("no overlapping values")),
+            "{bad}\nexpected zero-overlap comparison error, got: {errs:?}"
+        );
+    }
+
+    // Dynamic STRING comparisons with an enum remain allowed
+    let ok_dynamic = "
+        CREATE TYPE Align AS 'left' | 'right';
+        DECLARE a Align DEFAULT 'left';
+        DECLARE dyn STRING DEFAULT 'top';
+        FROM one_row |> SELECT
+            a = dyn AS eq_dyn,
+            a IN (dyn, 'left') AS in_dyn,
+            CASE a WHEN dyn THEN 1 WHEN 'left' THEN 2 ELSE 0 END AS case_dyn;
+    ";
+    let batches = pass::run(ok_dynamic).await.expect("dynamic string comparison");
+    let b = &batches[0];
+    assert!(!b.column(0).as_boolean().value(0));
+    assert!(b.column(1).as_boolean().value(0));
+    assert_eq!(
+        b.column(2)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        2
+    );
+}
