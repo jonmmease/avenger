@@ -173,6 +173,7 @@ impl Pass<'_> {
                         .is_some_and(|is| {
                             self.table_columns.presence(&is).is_some()
                                 || self.aggregate_param_presence(&is).is_some()
+                                || self.row_param_presence(&is).is_some()
                         })
                     {
                         continue;

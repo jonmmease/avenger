@@ -627,6 +627,7 @@ impl Pass<'_> {
                     .table_columns
                     .presence(is)
                     .or_else(|| self.aggregate_param_presence(is))
+                    .or_else(|| self.row_param_presence(is))
                 {
                     return Some(datafusion::logical_expr::lit(present));
                 }

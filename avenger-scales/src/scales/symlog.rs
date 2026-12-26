@@ -9,7 +9,7 @@ use avenger_common::value::{ScalarOrArray, ScalarOrArrayValue};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use crate::{array, error::AvengerScaleError};
+use crate::{array, color_interpolator::scale_numeric_to_color, error::AvengerScaleError};
 
 use super::domain_summary::{fit, DomainOptions, DomainSummary, Extents, NiceStep};
 use super::no_domain;
@@ -167,6 +167,11 @@ impl ScaleImpl for SymlogScale {
         let range_offset = config.option_f64("range_offset", 0.0);
         let clamp = config.option_boolean("clamp", false);
         let round = config.option_boolean("round", false);
+
+        // Check if color interpolation is needed
+        if config.color_range().is_ok() {
+            return scale_numeric_to_color(self, config, values);
+        }
 
         let (domain_start, domain_end) = config.numeric_interval_domain()?;
         let (range_start, range_end) = config.numeric_interval_range()?;

@@ -2419,16 +2419,19 @@ impl super::Pass<'_> {
     ) -> Option<()> {
         let empty = datafusion::common::DFSchema::empty();
         let scope = super::expr::Scope::constant(&empty, "a component argument");
-        let mut early =
+        let mut early = component.generics.needed(
             component
-                .generics
-                .needed(component.params.iter().filter(|p| !p.row).flat_map(|p| {
+                .params
+                .iter()
+                .filter(|p| !p.row && !p.aggregate)
+                .flat_map(|p| {
                     p.pattern.iter().chain(
                         p.stream
                             .iter()
                             .flat_map(|s| s.columns.iter().filter_map(|c| c.pattern.as_ref())),
                     )
-                }));
+                }),
+        );
         let mut evidence = Evidence::default();
         // Track IN evidence first so OUT stream parameters unify from value/IN arguments first,
         // and fall back to OUT target column types only for type variables not seen in IN params.
@@ -2436,7 +2439,7 @@ impl super::Pass<'_> {
             .params
             .iter()
             .zip(args.iter())
-            .filter(|(p, arg)| p.mode == Mode::In && !p.row && arg.is_some())
+            .filter(|(p, arg)| p.mode == Mode::In && !p.row && !p.aggregate && arg.is_some())
             .flat_map(|(p, _)| {
                 p.pattern.iter().cloned().chain(
                     p.stream
@@ -2447,7 +2450,7 @@ impl super::Pass<'_> {
             .collect();
         let in_vars = component.generics.needed(in_patterns.iter());
         for (p, arg) in component.params.iter_mut().zip(args) {
-            if p.row {
+            if p.row || p.aggregate {
                 continue;
             }
             if let Some(stream) = &mut p.stream {
@@ -2535,12 +2538,12 @@ impl super::Pass<'_> {
             component
                 .params
                 .iter()
-                .filter(|p| p.row)
+                .filter(|p| p.row || p.aggregate)
                 .filter_map(|p| p.pattern.as_ref()),
         );
         let mut chart_mismatch = false;
         for (p, arg) in component.params.iter().zip(args.iter()) {
-            if p.row || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
+            if p.row || p.aggregate || p.mode != Mode::In || p.stream.is_some() || p.ty.is_none() {
                 continue;
             }
             let Some((arg_expr, _)) = arg else {
@@ -2565,7 +2568,7 @@ impl super::Pass<'_> {
             .params
             .iter_mut()
             .zip(args)
-            .filter(|(p, _)| !p.row)
+            .filter(|(p, _)| !p.row && !p.aggregate)
         {
             if let Some(stream) = &mut p.stream {
                 for col in &mut stream.columns {
@@ -4243,8 +4246,13 @@ impl super::Pass<'_> {
             .as_ref()
             .map(|b| b.aggregate_params.clone())
             .unwrap_or_default();
+        let origins = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.args.clone())
+            .map(|args| self.component_origins(definition, &args))
+            .unwrap_or_default();
         let saved_instance = self.instance.replace(instance);
-        let saved_origins = std::mem::take(&mut self.static_args);
+        let saved_origins = std::mem::replace(&mut self.static_args, origins);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, param_bounds);
         let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
@@ -4548,7 +4556,11 @@ impl super::Pass<'_> {
             for (p, arg) in definition.params.iter().zip(args) {
                 let (_, value) = if p.row {
                     row_values.next()?
-                } else if p.mode == Mode::In && p.ty.is_none() && p.pattern.is_some() {
+                } else if p.mode == Mode::In
+                    && !p.aggregate
+                    && p.ty.is_none()
+                    && p.pattern.is_some()
+                {
                     bound.iter_mut().find(|(n, _)| n == &p.name)?
                 } else {
                     continue;
@@ -4680,8 +4692,9 @@ impl super::Pass<'_> {
         let rows =
             self.begin_body_rows(definition.reads_rows, columns, hidden_columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
+        let origins = self.component_origins(definition, args);
         let saved_instance = self.instance.replace(instance);
-        let saved_origins = std::mem::take(&mut self.static_args);
+        let saved_origins = std::mem::replace(&mut self.static_args, origins);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
         let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
@@ -4733,6 +4746,60 @@ impl super::Pass<'_> {
         self.instance = saved_instance;
         self.check_records(&made);
         value
+    }
+
+    /// Computes `Pipe IF` static origins for `NOT AGGREGATE` `IN` parameters of a component.
+    fn component_origins(
+        &mut self,
+        definition: &Component,
+        args: &[Option<Argument>],
+    ) -> Vec<(String, super::pipe_if::Origin)> {
+        definition
+            .params
+            .iter()
+            .zip(args)
+            .filter(|(p, _)| !p.row && !p.aggregate && p.mode == Mode::In && p.stream.is_none())
+            .map(|(p, arg)| {
+                let origin = match arg {
+                    Some((expr, _)) => self.argument_origin(expr, expr.range()),
+                    None if p.default.as_ref().is_some_and(|e| {
+                        matches!(e, datafusion::logical_expr::Expr::Literal(..))
+                    }) =>
+                    {
+                        super::pipe_if::Origin::Static
+                    }
+                    None => super::pipe_if::Origin::Runtime(None),
+                };
+                (p.name.clone(), origin)
+            })
+            .collect()
+    }
+
+    /// Statically evaluates `<row_param> IS [NOT] NULL` in a `Pipe IF` condition when
+    /// `<row_param>` is a row parameter of the current component (whether the caller supplied
+    /// a non-null expression vs omitted it / passed bare `NULL`).
+    pub(super) fn row_param_presence(&self, is: &ast::IsExpr) -> Option<bool> {
+        is.null_kw()?;
+        let ast::Expr::PathExpr(path) = is.expr()? else {
+            return None;
+        };
+        let names = path.path()?.names()?;
+        let [name] = names.as_slice() else {
+            return None;
+        };
+        let instance = self.instance?;
+        let definition = self.instances[instance].definition.as_ref()?;
+        let param = definition
+            .params
+            .iter()
+            .find(|p| p.row && p.name.eq_ignore_ascii_case(name))?;
+        let binding = self.bindings[instance].as_ref()?;
+        let field = binding
+            .fields
+            .iter()
+            .find(|f| f.param.eq_ignore_ascii_case(&param.name))?;
+        let present = !self.records[field.record].null;
+        Some(present == is.not_kw().is_some())
     }
 }
 
