@@ -50,6 +50,12 @@ impl ScalarUDFImpl for Nullable {
         Ok(arg_types[0].clone())
     }
 
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(Arc::new(
+            args.arg_fields[0].as_ref().clone().with_nullable(true),
+        ))
+    }
+
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         Ok(args.args.swap_remove(0))
     }
@@ -311,6 +317,18 @@ impl ScalarUDFImpl for ReadRows {
             _ => datafusion::common::plan_err!("expected an array of subquery rows"),
         }
     }
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        match args.arg_fields {
+            [list, _, _] => match list.data_type() {
+                DataType::List(f) => Ok(Arc::new(f.as_ref().clone().with_nullable(true))),
+                _ => datafusion::common::plan_err!("expected an array of subquery rows"),
+            },
+            [list, _, _, _] if matches!(list.data_type(), DataType::List(_)) => Ok(Arc::new(
+                datafusion::arrow::datatypes::Field::new("", DataType::Boolean, true),
+            )),
+            _ => datafusion::common::plan_err!("expected an array of subquery rows"),
+        }
+    }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         use datafusion::arrow::{
             array::{Array, AsArray, BooleanArray, UInt32Array},
@@ -421,6 +439,14 @@ impl ScalarUDFImpl for Single {
     fn return_type(&self, types: &[DataType]) -> Result<DataType> {
         match &types[0] {
             DataType::Struct(fields) if fields.len() == 2 => Ok(fields[1].data_type().clone()),
+            _ => datafusion::common::plan_err!("expected the count and value of a scalar subquery"),
+        }
+    }
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        match args.arg_fields[0].data_type() {
+            DataType::Struct(fields) if fields.len() == 2 => {
+                Ok(Arc::new(fields[1].as_ref().clone().with_nullable(true)))
+            }
             _ => datafusion::common::plan_err!("expected the count and value of a scalar subquery"),
         }
     }

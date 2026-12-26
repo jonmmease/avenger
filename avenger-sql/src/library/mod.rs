@@ -87,7 +87,7 @@ use std::{
 };
 
 use datafusion::{
-    arrow::datatypes::{DataType, FieldRef},
+    arrow::datatypes::{DataType, Field, FieldRef},
     common::{DFSchema, ScalarValue},
     logical_expr::{
         expr::NullTreatment, function::WindowUDFFieldArgs, AggregateUDF, Expr, ExprSchemable,
@@ -507,18 +507,18 @@ pub enum Planned {
         /// The rows of the group that the aggregate reads, as `COUNTIF` reads the rows of its
         /// condition.
         filter: Option<Expr>,
-        /// The type of the form's result, when it differs from the aggregate's, as `COUNT`
-        /// returns an `INT64`. A mapping leaves it `None`, and [`Function::plan`] sets it from
-        /// the form. The pass casts the aggregate's column to it after the aggregate.
-        result: Option<DataType>,
+        /// The field of the form's result, when it differs from the aggregate's (including
+        /// Arrow extension metadata). A mapping leaves it `None`, and [`Function::plan`] sets it
+        /// from the form. The pass casts the aggregate's column to it after the aggregate.
+        result: Option<Field>,
     },
     Window {
         func: WindowFunctionDefinition,
         args: Vec<Expr>,
-        /// The type of the form's result, when it differs from the function's, as `ROW_NUMBER`
-        /// returns an `INT64`. A mapping leaves it `None`, and [`Function::plan`] sets it from
-        /// the form. The pass casts the window's column to it after the window.
-        result: Option<DataType>,
+        /// The field of the form's result, when it differs from the function's (including
+        /// Arrow extension metadata). A mapping leaves it `None`, and [`Function::plan`] sets it
+        /// from the form. The pass casts the window's column to it after the window.
+        result: Option<Field>,
     },
 }
 
@@ -1508,13 +1508,13 @@ impl Function {
         if want == Ty::Any || self.name == "ARRAY_CONCAT_AGG" {
             return Ok(planned);
         }
-        let differs = |ty: &DataType| {
+        let differs_field = |field: &Field| {
             if form.signature.result == Ty::Interval
-                && Ty::of_arrow(ty).is_some_and(|t| t.is_interval())
+                && Ty::of_field(field).is_some_and(|t| t.is_interval())
             {
                 return false;
             }
-            !exact(ty, &want)
+            !exact_field(field, &want)
         };
         let fields = |args: &[Expr]| -> Result<Vec<FieldRef>, CallError> {
             args.iter()
@@ -1523,12 +1523,8 @@ impl Function {
         };
         Ok(match planned {
             Planned::Scalar(expr) => {
-                let ty = call.type_of(&expr)?;
-                // A result of a variable of the form, as of `IF`, loses the extension of a
-                // geometry in a `CASE`.
-                let untagged = want == Ty::Geometry
-                    && !form::is_geometry(&expr.to_field(call.context.schema)?.1);
-                match differs(&ty) || untagged {
+                let (_, field) = expr.to_field(call.context.schema)?;
+                match differs_field(&field) {
                     true => Planned::Scalar(want.cast(expr)),
                     false => Planned::Scalar(expr),
                 }
@@ -1540,8 +1536,8 @@ impl Function {
                 having,
                 ..
             } => {
-                let ty = func.return_field(&fields(&args)?)?.data_type().clone();
-                let result = differs(&ty).then(|| want.arrow());
+                let field = func.return_field(&fields(&args)?)?;
+                let result = differs_field(&field).then(|| want.field(""));
                 Planned::Aggregate {
                     func,
                     args,
@@ -1552,16 +1548,13 @@ impl Function {
             }
             Planned::Window { func, args, .. } => {
                 let inputs = fields(&args)?;
-                let ty = match &func {
-                    WindowFunctionDefinition::WindowUDF(udwf) => udwf
-                        .field(WindowUDFFieldArgs::new(&inputs, &self.name))?
-                        .data_type()
-                        .clone(),
-                    WindowFunctionDefinition::AggregateUDF(udaf) => {
-                        udaf.return_field(&inputs)?.data_type().clone()
+                let field = match &func {
+                    WindowFunctionDefinition::WindowUDF(udwf) => {
+                        udwf.field(WindowUDFFieldArgs::new(&inputs, &self.name))?
                     }
+                    WindowFunctionDefinition::AggregateUDF(udaf) => udaf.return_field(&inputs)?,
                 };
-                let result = differs(&ty).then(|| want.arrow());
+                let result = differs_field(&field).then(|| want.field(""));
                 Planned::Window { func, args, result }
             }
         })
@@ -1573,9 +1566,13 @@ fn observe(arg: &Arg, schema: &DFSchema) -> Result<Observed, CallError> {
     match arg {
         Arg::DatePart(part) => Ok(Observed::Part(*part)),
         Arg::Value(expr) => {
-            let ty = expr.get_type(schema)?;
-            let ty = observed_type(expr, &ty)
-                .ok_or_else(|| CallError::call(format!("avenger-sql has no type for {ty}")))?;
+            let (_, field) = expr.to_field(schema)?;
+            let ty = observed_field(expr, &field).ok_or_else(|| {
+                CallError::call(format!(
+                    "avenger-sql has no type for {}",
+                    crate::types::field_name(&field)
+                ))
+            })?;
             Ok(Observed::Value(inference::Input::new(ty, Some(expr))))
         }
     }
@@ -1597,6 +1594,15 @@ pub(crate) fn columnar(
     }
 }
 
+/// The type of `expr` of Arrow field `field`, preserving extension metadata and empty-array
+/// literal polymorphism (`[]` as `ARRAY<NULL>`).
+pub(crate) fn observed_field(expr: &Expr, field: &Field) -> Option<Ty> {
+    if field.metadata().contains_key("ARROW:extension:name") || crate::types::is_union(field) {
+        return Ty::of_field(field);
+    }
+    observed_type(expr, field.data_type())
+}
+
 /// The type of `expr`, of the Arrow type `ty`, as resolution sees it: the empty array literal `[]`
 /// is an `ARRAY<NULL>`, which coerces to any array, as GoogleSQL's does, though its own type is
 /// `ARRAY<INT64>`.
@@ -1612,13 +1618,7 @@ pub(crate) fn observed_type(expr: &Expr, ty: &DataType) -> Option<Ty> {
         let mut result = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             let child = f.args.get((i + 1) * stride - 1)?;
-            let t = if crate::functions::composition::is_chart(field) {
-                Ty::Chart
-            } else if form::is_geometry(field) {
-                Ty::Geometry
-            } else {
-                observed_type(child, field.data_type())?
-            };
+            let t = observed_field(child, field)?;
             result.push((field.name().clone(), t));
         }
         return Some(Ty::Struct(result));
@@ -1696,22 +1696,23 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     let Some(ty) = ty.filter(|ty| *ty != Ty::Any) else {
         return Ok(expr);
     };
-    let current = expr.get_type(context.schema)?;
+    let (_, current_field) = expr.to_field(context.schema)?;
+    let current = current_field.data_type();
     if let Some(empty) = typed_empty(&expr, &ty) {
         return Ok(empty);
     }
-    if exact(&current, &ty) {
+    if exact_field(&current_field, &ty) {
         return Ok(expr);
     }
-    if ty == Ty::Geometry && current == DataType::Null {
+    if ty == Ty::Geometry && *current == DataType::Null {
         return Ok(form::null_geometry());
     }
     if current.is_decimal() && ty == Ty::Float64 {
         return Ok(decimal::to_float(expr));
     }
     // A `NULL` of an array or a struct takes its type from the cast below.
-    if (ty.has_general() || ty.contains_struct()) && current != DataType::Null {
-        return Ok(structure::positional(expr, ty.arrow()));
+    if (ty.has_general() || ty.contains_struct()) && *current != DataType::Null {
+        return Ok(structure::positional_field(expr, &ty.field("")));
     }
     Ok(ty.cast(expr))
 }
@@ -1763,6 +1764,38 @@ fn conform_layouts(
     Ok(())
 }
 
+/// Whether a value of the Arrow field `current` has the type `ty`, including Arrow extension
+/// metadata (geometry, chart, literal, enum, union, and nested struct/array extensions).
+pub(crate) fn exact_field(current: &Field, ty: &Ty) -> bool {
+    match ty {
+        Ty::Chart => crate::functions::composition::is_chart(current),
+        Ty::Geometry => form::is_geometry(current),
+        Ty::StringLiteral(_) | Ty::Union(_) => {
+            Ty::of_field(current).is_some_and(|actual| form::same_type(&actual, ty))
+        }
+        Ty::Bytes => {
+            !crate::functions::composition::is_chart(current)
+                && !form::is_geometry(current)
+                && matches!(
+                    current.data_type(),
+                    DataType::Binary | DataType::BinaryView | DataType::LargeBinary
+                )
+        }
+        Ty::String => {
+            !crate::types::is_literal(current)
+                && !crate::types::is_enum(current)
+                && matches!(
+                    current.data_type(),
+                    DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+                )
+        }
+        Ty::Array(_) | Ty::Struct(_) | Ty::Interval | Ty::Any | Ty::Var(_) | Ty::Null => {
+            Ty::of_field(current).is_some_and(|actual| form::same_type(&actual, ty))
+        }
+        _ => *current.data_type() == ty.arrow(),
+    }
+}
+
 /// Whether a value of the Arrow type `current` has the type `ty` as the library maps it to Arrow:
 /// a scalar type exactly, as an `INT32` column isn't an `INT64` until a cast, bytes and strings of
 /// any layout, and an array, a struct or an interval as its GoogleSQL type.
@@ -1777,11 +1810,11 @@ pub(crate) fn exact(current: &DataType, ty: &Ty) -> bool {
             current,
             DataType::Binary | DataType::BinaryView | DataType::LargeBinary
         ),
-        Ty::String => matches!(
+        Ty::String | Ty::StringLiteral(_) => matches!(
             current,
             DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
         ),
-        Ty::Array(_) | Ty::Struct(_) | Ty::Interval | Ty::Any | Ty::Var(_) | Ty::Null => {
+        Ty::Array(_) | Ty::Struct(_) | Ty::Union(_) | Ty::Interval | Ty::Any | Ty::Var(_) | Ty::Null => {
             Ty::of_arrow(current).as_ref() == Some(ty)
         }
         _ => *current == ty.arrow(),

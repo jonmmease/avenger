@@ -29,6 +29,14 @@ pub(super) fn variable(id: &str, ty: DataType) -> Expr {
     ))
 }
 
+pub(super) fn variable_field(id: &str, field: &Field) -> Expr {
+    use datafusion::logical_expr::expr::LambdaVariable;
+    Expr::LambdaVariable(LambdaVariable::new(
+        id.to_owned(),
+        Some(field.clone().with_name(id).with_nullable(true).into()),
+    ))
+}
+
 pub(super) fn bind(id: String, value: Expr, body: Expr) -> Expr {
     use datafusion::{
         functions_nested::expr_fn::{array_element, array_transform},
@@ -700,7 +708,7 @@ impl Pass<'_> {
                 .to_field(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
-            let Some(actual) = library::observed_type(&body, out.data_type()) else {
+            let Some(actual) = library::observed_field(&body, &out) else {
                 self.error(at, "Unsupported lambda result type");
                 return None;
             };
@@ -710,10 +718,10 @@ impl Pass<'_> {
             }
             match result_type {
                 LambdaResult::State { seeded } => {
-                    let target = Ty::of_arrow(field.data_type())?;
+                    let target = Ty::of_field(field)?;
                     // The accumulator has a fixed physical layout. A nested
                     // empty array must already have that element type.
-                    let layout = Ty::of_arrow(out.data_type())?;
+                    let layout = Ty::of_field(&out)?;
                     let state = if matches!(actual, Ty::Struct(_)) {
                         &layout
                     } else {
@@ -1070,7 +1078,7 @@ impl Pass<'_> {
             .to_field(scope.schema?)
             .map_err(|e| self.datafusion_error(init_arg.range(), e))
             .ok()?;
-        let Some(state_ty) = library::observed_type(&init_expr, init_field.data_type())
+        let Some(state_ty) = library::observed_field(&init_expr, &init_field)
             .filter(|_| !library::array::contains_chart(&init_field))
         else {
             self.error(
@@ -1087,7 +1095,7 @@ impl Pass<'_> {
             return None;
         }
         let seed = self.conform_to(init_expr, &state_ty, &state_ty.arrow(), scope)?;
-        let state_field = FieldRef::new(Field::new("state", state_ty.arrow(), true));
+        let state_field = FieldRef::new(state_ty.field("state"));
         let params = [state_field.clone(), element_field.clone()];
 
         let reducer = self.lambda_body(
@@ -1176,7 +1184,7 @@ impl Pass<'_> {
         let seed_raw = Self::variable_read(prev_id, var_ty);
         let state_ty = Ty::of_field(var_ty)?;
         let seed = self.conform_to(seed_raw, &state_ty, &state_ty.arrow(), scope)?;
-        let state_field = FieldRef::new(Field::new("state", state_ty.arrow(), true));
+        let state_field = FieldRef::new(state_ty.field("state"));
 
         let reducer = match custom {
             Some(lambda) => {
@@ -1200,7 +1208,7 @@ impl Pass<'_> {
             None => {
                 let state_id = format!("$ws_s_{}", usize::from(at.start()));
                 let elem_id = format!("$ws_e_{}", usize::from(at.start()));
-                let elem_var = variable(&elem_id, element_field.data_type().clone());
+                let elem_var = variable_field(&elem_id, &element_field);
                 let next_val = if element_field.data_type() != state_field.data_type() {
                     library::cast(elem_var, state_field.data_type().clone())
                 } else {
@@ -1210,8 +1218,8 @@ impl Pass<'_> {
             }
         };
         let value = fold::call(array, Some(seed), reducer, None, lit(false), false);
-        if crate::types::is_geometry(var_ty) {
-            Some(crate::library::form::as_geometry(value))
+        if crate::types::has_extension(var_ty) {
+            Some(crate::library::form::cast_to_field(value, var_ty))
         } else {
             Some(value)
         }

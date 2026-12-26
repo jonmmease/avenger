@@ -56,6 +56,7 @@ prost = { workspace = true }
 regex = { workspace = true }
 regex-syntax = "0.8"
 serde = { workspace = true }
+serde_json = { workspace = true }
 url = "2.5"
 
 [features]
@@ -79,7 +80,6 @@ avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-style = { path = "../avenger-style" }
 avenger-svg = { path = "../avenger-svg" }
 avenger-typst-label = { path = "../avenger-typst-label" }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

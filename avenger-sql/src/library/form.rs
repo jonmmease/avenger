@@ -41,23 +41,28 @@ pub(crate) fn null_geometry() -> Expr {
     )
 }
 
-/// `value` as a geometry: a cast to the field of [`geometry_field`]. A cast to the storage of a
-/// geometry and a `CASE` both drop the extension of their input, and a cast to a field keeps the
-/// extension of the field.
-pub(crate) fn as_geometry(value: Expr) -> Expr {
-    Expr::Cast(Cast::new_from_field(
-        Box::new(value),
-        Arc::new(geometry_field("")),
-    ))
-}
-
-/// `value` cast to the type of `field`, which a written type gives: a geometry keeps its
-/// extension.
+/// `value` cast to the type of `field`, which a written type gives: a geometry, literal, enum,
+/// or union keeps its extension.
 pub(crate) fn cast_to_field(value: Expr, field: &Field) -> Expr {
     Expr::Cast(Cast::new_from_field(
         Box::new(value),
         Arc::new(field.clone().with_name("")),
     ))
+}
+
+/// A typed `NULL` matching `field`, preserving geometry, literal, enum, union, and nested
+/// Arrow extension metadata.
+pub(crate) fn null_of_field(field: &Field) -> Expr {
+    if types::is_geometry(field) {
+        null_geometry()
+    } else if types::has_extension(field) {
+        cast_to_field(Expr::Literal(ScalarValue::Null, None), field)
+    } else {
+        datafusion::logical_expr::cast(
+            Expr::Literal(ScalarValue::Null, None),
+            field.data_type().clone(),
+        )
+    }
 }
 
 /// A type of a form.
@@ -85,6 +90,10 @@ pub enum Ty {
     Calendar,
     /// A fixed duration in microseconds.
     Fixed,
+    /// A singleton string literal type, e.g. `'circle'`.
+    StringLiteral(String),
+    /// A closed union of canonically sorted, structurally distinct types (`A | B`).
+    Union(Vec<Ty>),
     Array(Box<Ty>),
     Struct(Vec<(String, Ty)>),
     /// Open struct bound `STRUCT<field TYPE, ...>` valid only on table-function column selectors.
@@ -104,12 +113,95 @@ impl Ty {
         matches!(self, Ty::Interval | Ty::Fixed | Ty::Calendar)
     }
 
+    /// Whether this type is a pure union of string literals (`'a' | 'b'`), stored as `Utf8View`.
+    pub(crate) fn is_string_enum(&self) -> bool {
+        matches!(
+            self,
+            Ty::Union(variants)
+                if !variants.is_empty()
+                    && variants.iter().all(|v| matches!(v, Ty::StringLiteral(_)))
+        )
+    }
+
+    /// Whether this type is a tagged-struct closed union (not a pure string-literal enum).
+    pub(crate) fn is_tagged_union(&self) -> bool {
+        matches!(self, Ty::Union(_)) && !self.is_string_enum()
+    }
+
+    /// Build a canonical, flattened, deduplicated closed union type.
+    pub(crate) fn union(raw: Vec<Ty>) -> Result<Ty, String> {
+        let mut flat = Vec::new();
+        fn collect(items: Vec<Ty>, out: &mut Vec<Ty>) {
+            for item in items {
+                match item {
+                    Ty::Union(nested) => collect(nested, out),
+                    Ty::Calendar | Ty::Fixed => out.push(Ty::Interval),
+                    other => out.push(other),
+                }
+            }
+        }
+        collect(raw, &mut flat);
+        if flat.is_empty() {
+            return Err("Union type requires at least one alternative".to_string());
+        }
+        // Only reject symbolic overlap/duplicates on concrete types; if any variant contains
+        // a type variable, keep flattened order until substitution.
+        if flat.iter().any(Ty::has_type_var) {
+            return Ok(if flat.len() == 1 {
+                flat.pop().unwrap()
+            } else {
+                Ty::Union(flat)
+            });
+        }
+        flat.sort_by_cached_key(canonical_sort_key);
+        for i in 0..flat.len() {
+            for j in (i + 1)..flat.len() {
+                if same_type(&flat[i], &flat[j]) {
+                    return Err(format!("Duplicate alternative `{}` in union type", flat[j]));
+                }
+            }
+        }
+        let has_string = flat.iter().any(|v| *v == Ty::String);
+        if has_string {
+            if let Some(Ty::StringLiteral(s)) =
+                flat.iter().find(|v| matches!(v, Ty::StringLiteral(_)))
+            {
+                return Err(format!(
+                    "Union type cannot combine STRING with string literal {}",
+                    types::format_string_literal(s)
+                ));
+            }
+        }
+        if flat.len() > 128 {
+            return Err("Union type cannot have more than 128 variants".to_string());
+        }
+        if flat.len() == 1 {
+            Ok(flat.pop().unwrap())
+        } else {
+            Ok(Ty::Union(flat))
+        }
+    }
+
+    /// Whether this type or any nested field/element contains a generic type variable.
+    pub(crate) fn has_type_var(&self) -> bool {
+        match self {
+            Ty::Var(_) => true,
+            Ty::Array(element) => element.has_type_var(),
+            Ty::Struct(fields) | Ty::OpenStruct(fields) => {
+                fields.iter().any(|(_, ty)| ty.has_type_var())
+            }
+            Ty::Union(variants) => variants.iter().any(Ty::has_type_var),
+            _ => false,
+        }
+    }
+
     /// Whether this type or any nested field/element is an open struct bound.
     pub(crate) fn contains_open_struct(&self) -> bool {
         match self {
             Ty::OpenStruct(_) => true,
             Ty::Array(element) => element.contains_open_struct(),
             Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.contains_open_struct()),
+            Ty::Union(variants) => variants.iter().any(Ty::contains_open_struct),
             _ => false,
         }
     }
@@ -120,6 +212,7 @@ impl Ty {
             Ty::Struct(fields) | Ty::OpenStruct(fields) => {
                 fields.iter().any(|(_, ty)| ty.contains_interval())
             }
+            Ty::Union(variants) => variants.iter().any(Ty::contains_interval),
             _ => self.is_interval(),
         }
     }
@@ -131,6 +224,7 @@ impl Ty {
             Ty::Struct(fields) | Ty::OpenStruct(fields) => {
                 fields.iter().any(|(_, ty)| ty.has_general())
             }
+            Ty::Union(variants) => variants.iter().any(Ty::has_general),
             _ => false,
         }
     }
@@ -193,34 +287,74 @@ impl Ty {
         }
     }
 
-    /// The type of a value of `field`: a chart or a geometry by its extension, and the type of
-    /// its Arrow type otherwise, as [`Ty::of_arrow`] gives it.
+    /// The type of a value of `field`: chart, geometry, singleton literal, string enum, or
+    /// closed union by its extension, and the type of its Arrow type otherwise, as
+    /// [`Ty::of_arrow`] gives it.
     pub fn of_field(field: &Field) -> Option<Self> {
         if crate::functions::composition::is_chart(field) {
             Some(Ty::Chart)
         } else if is_geometry(field) {
             Some(Ty::Geometry)
+        } else if let Some(value) = types::literal_value(field) {
+            Some(Ty::StringLiteral(value))
+        } else if let Some(values) = types::enum_values(field) {
+            Some(Ty::Union(
+                values.into_iter().map(Ty::StringLiteral).collect(),
+            ))
+        } else if types::is_union(field) {
+            let DataType::Struct(fields) = field.data_type() else {
+                return None;
+            };
+            if fields.len() < 2 {
+                return None;
+            }
+            let variants = fields[1..]
+                .iter()
+                .map(|variant| Self::of_field(variant))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Ty::Union(variants))
         } else {
             Self::of_arrow(field.data_type())
         }
     }
 
-    /// `value` cast to the type, which has no variables. A geometry keeps its extension.
+    /// `value` cast to the type, which has no variables. Preserves extension metadata on
+    /// geometries, literals, enums, unions, and nested struct/array fields.
     pub(crate) fn cast(&self, value: Expr) -> Expr {
-        match self {
-            Ty::Geometry => as_geometry(value),
-            _ => datafusion::logical_expr::cast(value, self.arrow()),
+        let field = self.field("");
+        if types::has_extension(&field) {
+            cast_to_field(value, &field)
+        } else {
+            datafusion::logical_expr::cast(value, field.data_type().clone())
         }
     }
 
-    /// A nullable field `name` of the type, with the extension of a chart or of a geometry.
+    /// A nullable field `name` of the type, with extension metadata for charts, geometries,
+    /// singleton literals, string enums, and closed unions.
     pub(crate) fn field(&self, name: &str) -> Field {
-        if *self == Ty::Chart {
-            avenger_chart::chart_field(name, true)
-        } else if *self == Ty::Geometry {
-            geometry_field(name)
-        } else {
-            Field::new(name, self.arrow(), true)
+        match self {
+            Ty::Chart => avenger_chart::chart_field(name, true),
+            Ty::Geometry => geometry_field(name),
+            Ty::StringLiteral(value) => types::literal_field(name, value),
+            Ty::Union(variants) if self.is_string_enum() => {
+                let values: Vec<String> = variants
+                    .iter()
+                    .filter_map(|v| match v {
+                        Ty::StringLiteral(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                types::enum_field(name, &values)
+            }
+            Ty::Union(variants) => {
+                let variant_fields: Vec<Field> = variants
+                    .iter()
+                    .enumerate()
+                    .map(|(i, variant)| variant.field(&format!("_{i}")))
+                    .collect();
+                types::union_field(name, &variant_fields)
+            }
+            _ => Field::new(name, self.arrow(), true),
         }
     }
 
@@ -282,7 +416,7 @@ impl Ty {
             Ty::Numeric => DataType::Decimal128(38, 9),
             Ty::BigNumeric => DataType::Decimal256(76, 38),
             Ty::Bool => DataType::Boolean,
-            Ty::String => DataType::Utf8View,
+            Ty::String | Ty::StringLiteral(_) => DataType::Utf8View,
             Ty::Bytes => DataType::Binary,
             Ty::Chart | Ty::Geometry => DataType::BinaryView,
             Ty::Date => DataType::Date32,
@@ -292,6 +426,7 @@ impl Ty {
             Ty::Calendar => DataType::Interval(IntervalUnit::YearMonth),
             Ty::Fixed => DataType::Duration(TimeUnit::Microsecond),
             Ty::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
+            Ty::Union(_) => self.field("").data_type().clone(),
             Ty::Array(element) => DataType::List(Arc::new(element.field("item"))),
             Ty::Struct(fields) => DataType::Struct(Fields::from(
                 fields
@@ -329,6 +464,7 @@ impl Ty {
             Ty::Struct(fields) | Ty::OpenStruct(fields) => {
                 fields.iter().find_map(|(_, ty)| ty.undeclared(vars))
             }
+            Ty::Union(variants) => variants.iter().find_map(|ty| ty.undeclared(vars)),
             _ => None,
         }
     }
@@ -350,6 +486,10 @@ impl Ty {
                     .map(|(name, ty)| (name.clone(), ty.substitute(vars)))
                     .collect(),
             ),
+            Ty::Union(variants) => {
+                let substituted: Vec<Ty> = variants.iter().map(|ty| ty.substitute(vars)).collect();
+                Ty::union(substituted.clone()).unwrap_or(Ty::Union(substituted))
+            }
             other => other.clone(),
         }
     }
@@ -372,6 +512,11 @@ impl fmt::Display for Ty {
             Ty::Datetime => f.write_str("DATETIME"),
             Ty::Timestamp => f.write_str("TIMESTAMP"),
             Ty::Fixed | Ty::Calendar | Ty::Interval => f.write_str("INTERVAL"),
+            Ty::StringLiteral(value) => f.write_str(&types::format_string_literal(value)),
+            Ty::Union(variants) => {
+                let parts: Vec<String> = variants.iter().map(ToString::to_string).collect();
+                f.write_str(&parts.join(" | "))
+            }
             Ty::Array(element) => write!(f, "ARRAY<{element}>"),
             Ty::Struct(fields) => {
                 let fields: Vec<String> = fields
@@ -1034,6 +1179,61 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Deterministic, case-insensitive, anonymous-field-normalized sort key for canonicalizing
+/// closed union variants so equivalent unions always share identical `__tag` indices.
+pub(crate) fn canonical_sort_key(ty: &Ty) -> String {
+    match ty {
+        Ty::Bool => "00:bool".to_string(),
+        Ty::Int64 => "01:int64".to_string(),
+        Ty::Float64 => "02:float64".to_string(),
+        Ty::Numeric => "03:numeric".to_string(),
+        Ty::BigNumeric => "04:bignumeric".to_string(),
+        Ty::String => "05:string".to_string(),
+        Ty::Bytes => "06:bytes".to_string(),
+        Ty::Date => "07:date".to_string(),
+        Ty::Time => "08:time".to_string(),
+        Ty::Datetime => "09:datetime".to_string(),
+        Ty::Timestamp => "10:timestamp".to_string(),
+        Ty::Interval | Ty::Calendar | Ty::Fixed => "11:interval".to_string(),
+        Ty::Geometry => "12:geometry".to_string(),
+        Ty::Chart => "13:chart".to_string(),
+        Ty::Null => "14:null".to_string(),
+        Ty::Any => "15:any".to_string(),
+        Ty::Table => "16:table".to_string(),
+        Ty::Var(name) => format!("17:var:{}", name.to_ascii_uppercase()),
+        Ty::StringLiteral(s) => format!(
+            "20:lit:{}",
+            serde_json::to_string(s).expect("string JSON encoding")
+        ),
+        Ty::Array(el) => format!("30:arr:[{}]", canonical_sort_key(el)),
+        Ty::Struct(fs) => {
+            let parts: Vec<String> = fs
+                .iter()
+                .map(|(n, t)| {
+                    let norm = if n.is_empty() || n.starts_with("_field_") {
+                        String::new()
+                    } else {
+                        n.to_ascii_lowercase()
+                    };
+                    format!("{norm}:{}", canonical_sort_key(t))
+                })
+                .collect();
+            format!("40:struct:{{{}}}", parts.join(","))
+        }
+        Ty::OpenStruct(fs) => {
+            let parts: Vec<String> = fs
+                .iter()
+                .map(|(n, t)| format!("{}:{}", n.to_ascii_lowercase(), canonical_sort_key(t)))
+                .collect();
+            format!("41:open_struct:{{{}}}", parts.join(","))
+        }
+        Ty::Union(vs) => {
+            let parts: Vec<String> = vs.iter().map(canonical_sort_key).collect();
+            format!("50:union:({})", parts.join("|"))
+        }
+    }
+}
+
 pub(crate) fn same_type(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Array(a), Ty::Array(b)) => same_type(a, b),
@@ -1045,6 +1245,79 @@ pub(crate) fn same_type(a: &Ty, b: &Ty) -> bool {
                         && same_type(at, bt)
                 })
         }
+        (Ty::Union(a), Ty::Union(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_type(x, y))
+        }
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod union_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_sort_is_order_and_case_independent() {
+        let a = Ty::union(vec![
+            Ty::Struct(vec![("X".into(), Ty::Int64)]),
+            Ty::Struct(vec![("a".into(), Ty::Int64)]),
+        ])
+        .unwrap();
+        let b = Ty::union(vec![
+            Ty::Struct(vec![("a".into(), Ty::Int64)]),
+            Ty::Struct(vec![("x".into(), Ty::Int64)]),
+        ])
+        .unwrap();
+        assert!(same_type(&a, &b));
+        assert_eq!(canonical_sort_key(&a), canonical_sort_key(&b));
+    }
+
+    #[test]
+    fn union_rejects_duplicates_string_overlap_and_too_many_variants() {
+        assert!(Ty::union(vec![Ty::Int64, Ty::Int64]).is_err());
+        assert!(Ty::union(vec![
+            Ty::Struct(vec![("X".into(), Ty::Int64)]),
+            Ty::Struct(vec![("x".into(), Ty::Int64)]),
+        ])
+        .is_err());
+        assert!(Ty::union(vec![Ty::String, Ty::StringLiteral("a".into())]).is_err());
+
+        let too_many: Vec<Ty> = (0..129)
+            .map(|i| Ty::StringLiteral(format!("v{i}")))
+            .collect();
+        assert!(Ty::union(too_many).is_err());
+    }
+
+    #[test]
+    fn arrow_field_round_trips_literal_enum_union_and_nested() {
+        let lit = Ty::StringLiteral("circle".into());
+        assert_eq!(Ty::of_field(&lit.field("k")), Some(lit.clone()));
+
+        let align = Ty::union(vec![
+            Ty::StringLiteral("right".into()),
+            Ty::StringLiteral("left".into()),
+            Ty::StringLiteral("center".into()),
+        ])
+        .unwrap();
+        assert!(align.is_string_enum());
+        let align_field = align.field("align");
+        assert_eq!(align_field.data_type(), &DataType::Utf8View);
+        assert_eq!(Ty::of_field(&align_field), Some(align.clone()));
+
+        let status = Ty::union(vec![
+            Ty::Struct(vec![("kind".into(), Ty::StringLiteral("ready".into())), ("n".into(), Ty::Int64)]),
+            Ty::Struct(vec![("kind".into(), Ty::StringLiteral("idle".into()))]),
+        ])
+        .unwrap();
+        assert!(status.is_tagged_union());
+        let status_field = status.field("status");
+        assert!(types::is_union(&status_field));
+        assert_eq!(Ty::of_field(&status_field), Some(status.clone()));
+
+        let nested = Ty::Struct(vec![
+            ("items".into(), Ty::Array(Box::new(status.clone()))),
+            ("align".into(), align.clone()),
+        ]);
+        assert_eq!(Ty::of_field(&nested.field("s")), Some(nested));
     }
 }

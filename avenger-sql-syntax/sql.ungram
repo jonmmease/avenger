@@ -367,6 +367,16 @@ Type =
 | ArrayType
 | StructType
 | RangeType
+| LiteralType
+| UnionType
+
+/// A singleton string literal type, such as `'circle'`.
+LiteralType =
+  '#string'
+
+/// A closed union of types, such as `Circle | Rect` or `'left' | 'right'`.
+UnionType =
+  Type ('|' Type)*
 
 /// A type by its name, such as `INT64` or `STRING(10)`, or `INTERVAL`.
 NamedType =

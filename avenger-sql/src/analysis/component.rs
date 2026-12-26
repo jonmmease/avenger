@@ -3096,16 +3096,7 @@ impl super::Pass<'_> {
                     self.own_name_taken(&id, &param.name, &own, range);
                     continue;
                 }
-                let value = match crate::types::is_geometry(&ty) {
-                    true => crate::library::form::null_geometry(),
-                    false => datafusion::logical_expr::cast(
-                        datafusion::logical_expr::Expr::Literal(
-                            datafusion::scalar::ScalarValue::Null,
-                            None,
-                        ),
-                        ty.data_type().clone(),
-                    ),
-                };
+                let value = crate::library::form::null_of_field(&ty);
                 let Some(plan) = self.value_plan(value, range) else {
                     continue;
                 };
@@ -3177,7 +3168,7 @@ impl super::Pass<'_> {
             if let Some(ty) = param.ty.as_ref().filter(|ty| {
                 Self::refine_interval(ty.data_type().clone(), variable.ty.data_type())
                     != *variable.ty.data_type()
-                    || crate::types::is_geometry(ty) != crate::types::is_geometry(&variable.ty)
+                    || ty.metadata() != variable.ty.metadata()
             }) {
                 // A part's call names the variable by the name of its parent's scope.
                 let named = match self.instances[instance].parent {
@@ -3514,7 +3505,7 @@ impl super::Pass<'_> {
                         match &param.ty {
                             Some(ty)
                                 if matches!(ty.data_type(), DataType::List(_))
-                                    || crate::types::is_geometry(ty)
+                                    || crate::types::has_extension(ty)
                                     || crate::library::Ty::of_field(ty)
                                         .is_some_and(|t| t.has_general()) =>
                             {
@@ -3742,14 +3733,7 @@ impl super::Pass<'_> {
         let syn_name = own_name(instance_id, &format!("$arg_{param_name}"));
         let syn_id = format!("${}", super::script::variable_placeholder(&syn_name));
         let prev_id = format!("${}", super::script::previous_placeholder(&syn_name));
-        let null_val = if crate::types::is_geometry(&ty) {
-            crate::library::form::null_geometry()
-        } else {
-            datafusion::logical_expr::cast(
-                Expr::Literal(datafusion::scalar::ScalarValue::Null, None),
-                ty.data_type().clone(),
-            )
-        };
+        let null_val = crate::library::form::null_of_field(&ty);
         let default_plan = self.value_plan(null_val, range)?;
         let value_plan = self.value_plan(expr.clone(), range)?;
         self.variables.push(super::script::Variable {
@@ -4390,7 +4374,7 @@ impl super::Pass<'_> {
                     } else if super::expr::is_chart_expr(&planned, arg_scope.schema) {
                         Ty::Chart
                     } else {
-                        Ty::of_arrow(&self.type_of(&planned, arg_scope)?)?
+                        Ty::of_field(&self.field_of(&planned, arg_scope)?)?
                     };
                     evidence.observe(self, t, &actual, None, true, value.range())?;
                 } else {
@@ -4478,7 +4462,7 @@ impl super::Pass<'_> {
                     } else if super::expr::is_chart_expr(value, arg_scope.schema) {
                         Ty::Chart
                     } else {
-                        Ty::of_arrow(&self.type_of(value, arg_scope)?)?
+                        Ty::of_field(&self.field_of(value, arg_scope)?)?
                     };
                     let ok = if target.contains_open_struct() {
                         crate::library::form::coercion(&actual, false, &target).is_some()

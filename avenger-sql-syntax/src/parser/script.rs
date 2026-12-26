@@ -1346,7 +1346,7 @@ impl Parser<'_> {
                     ) {
                         self.error_expected("a concrete type");
                     } else {
-                        self.ty();
+                        self.atom_ty();
                     }
                     if !self.eat(BIT_OR) {
                         break;
@@ -1518,7 +1518,7 @@ impl Parser<'_> {
             && matches!(self.nth(1), WORD | QUOTED_IDENT)
             && !matches!(
                 self.nth(2),
-                DOT | COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
+                DOT | COMMA | R_PAREN | L_PAREN | LT | BIT_OR | SEMICOLON | EOF
             )
             && !(table && self.selector_at(1))
             && !["DEFAULT", "COLUMN", "NOT", "OPTIONS", "AS"]
@@ -1661,7 +1661,8 @@ impl Parser<'_> {
             return;
         }
         loop {
-            let named = self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT);
+            let named = self.at_ident()
+                && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR);
             let field = self.start();
             if self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
                 self.column_alias();

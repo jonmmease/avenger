@@ -1496,7 +1496,7 @@ impl Pass<'_> {
             }
         };
         let type_of = |col: &Col| -> Option<Ty> {
-            Ty::of_arrow(schema.field_from_column(&col.column).ok()?.data_type())
+            Ty::of_field(schema.field_from_column(&col.column).ok()?)
         };
         let mut conditions = Vec::new();
         let mut items = Vec::new();
@@ -1514,12 +1514,11 @@ impl Pass<'_> {
             if self.interval_key(&ty, *at, "JOIN USING").is_none() {
                 return Rows::failed(columns, vars);
             }
-            let arrow = ty.arrow();
             let side = |col: &Col| -> Expr {
                 let expr = Expr::Column(col.column.clone());
                 match schema.field_from_column(&col.column) {
-                    Ok(field) if crate::library::exact(field.data_type(), &ty) => expr,
-                    _ => cast(expr, arrow.clone()),
+                    Ok(field) if crate::library::exact_field(field, &ty) => expr,
+                    _ => ty.cast(expr),
                 }
             };
             let (le, re) = (side(lk), side(rk));
@@ -1893,13 +1892,24 @@ impl Pass<'_> {
         range: TextRange,
         scope: Scope,
     ) -> Option<Vec<Item>> {
-        let ty = self.type_of(&base, scope)?;
+        let base_field = self.field_of(&base, scope)?;
+        if crate::types::is_union(&base_field) {
+            self.error(
+                at,
+                format!(
+                    "Dot-star is not supported for union type {}",
+                    crate::types::field_name(&base_field)
+                ),
+            );
+            return None;
+        }
+        let ty = base_field.data_type().clone();
         let datafusion::arrow::datatypes::DataType::Struct(fields) = &ty else {
             self.error(
                 at,
                 format!(
                     "Dot-star is not supported for type {}",
-                    crate::types::googlesql_name(&ty)
+                    crate::types::field_name(&base_field)
                 ),
             );
             return None;
@@ -1907,11 +1917,11 @@ impl Pass<'_> {
         let items = (fields.iter())
             .map(|field| Item::Compute {
                 name: field.name().clone(),
-                expr: match crate::library::form::is_geometry(field) {
-                    true => crate::library::form::as_geometry(get_field(
-                        base.clone(),
-                        field.name().as_str(),
-                    )),
+                expr: match crate::types::has_extension(field) {
+                    true => crate::library::form::cast_to_field(
+                        get_field(base.clone(), field.name().as_str()),
+                        field,
+                    ),
                     false => get_field(base.clone(), field.name().as_str()),
                 },
                 definition: Some(range),
@@ -2421,7 +2431,7 @@ impl Pass<'_> {
             return Rows::failed(projected.columns, vars);
         };
         for field in plan.schema().fields() {
-            if Ty::of_arrow(field.data_type())
+            if Ty::of_field(field)
                 .is_some_and(|ty| self.interval_key(&ty, range, "DISTINCT").is_none())
             {
                 return Rows::failed(projected.columns, vars);

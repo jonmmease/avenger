@@ -259,15 +259,18 @@ impl Pass<'_> {
                     let value = when(matched.clone(), Expr::Column(column.clone()))
                         .end()
                         .expect("a CASE");
-                    // A `CASE` gives a value without the extension of a geometry.
-                    let geometry = (datafusion::common::ExprSchema::field_from_column(
+                    // A `CASE` gives a value without extension metadata.
+                    let field = datafusion::common::ExprSchema::field_from_column(
                         plan.schema().as_ref(),
                         &column,
-                    ))
-                    .is_ok_and(|field| crate::library::form::is_geometry(field));
-                    match geometry {
-                        true => crate::library::form::as_geometry(value),
-                        false => value,
+                    )
+                    .ok()
+                    .cloned();
+                    match field {
+                        Some(field) if crate::types::has_extension(&field) => {
+                            crate::library::form::cast_to_field(value, &field)
+                        }
+                        _ => value,
                     }
                     .alias_qualified(column.relation.clone(), column.name.clone())
                 }
@@ -637,10 +640,17 @@ impl Pass<'_> {
         }
         // The columns of the elements, and of the offsets.
         let mut items: Vec<Item> = visible.iter().cloned().map(Item::Carry).collect();
-        // An unnest gives the storage of its elements, without the extension of a geometry.
+        // An unnest gives the storage of its elements, without extension metadata.
         let tagged = |value: Expr, ty: Option<&Ty>| match ty {
-            Some(Ty::Geometry) => crate::library::form::as_geometry(value),
-            _ => value,
+            Some(ty) => {
+                let field = ty.field("");
+                if crate::types::has_extension(&field) {
+                    crate::library::form::cast_to_field(value, &field)
+                } else {
+                    value
+                }
+            }
+            None => value,
         };
         for (index, (list, (_, name, at))) in lists.iter().zip(&arrays).enumerate() {
             items.push(Item::Compute {

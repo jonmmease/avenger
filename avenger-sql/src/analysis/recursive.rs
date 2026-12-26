@@ -346,13 +346,15 @@ impl Pass<'_> {
         let mut exprs = Vec::new();
         for (position, (index, field)) in order.iter().zip(&fields).enumerate() {
             let col = &term.columns[*index];
-            let want = base_plan.schema().field(position).data_type().clone();
+            let want_field = base_plan.schema().field(position);
+            let want = want_field.data_type().clone();
             let have = term.ty(col).expect("a column of the plan");
             let what = match by_name {
                 true => col.name.clone(),
                 false => (position + 1).to_string(),
             };
-            let (Some(want_ty), Some(have_ty)) = (Ty::of_arrow(&want), Ty::of_arrow(&have)) else {
+            let (Some(want_ty), Some(have_ty)) = (Ty::of_field(want_field), term.sql_type(col))
+            else {
                 self.error(
                     term_range,
                     format!("Column {what} of the recursive term has the type {have}, and of the pipe input table {want}, which avenger-sql doesn't coerce"),
