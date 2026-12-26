@@ -4386,6 +4386,7 @@ impl super::Pass<'_> {
         // The record of each row argument, which carries its title, its options, and its field
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
+        let mut agg_records = Vec::new();
         let mut made = Vec::new();
         let mut fields = Vec::new();
         let mut row_bounds: Vec<(String, Ty)> = Vec::new();
@@ -4396,16 +4397,25 @@ impl super::Pass<'_> {
                     Some(f) => Ty::of_field(f),
                     None => param.pattern.clone(),
                 };
-                let (bound_agg, extracted, found_ty) = self.bind_aggregate_param(
+                let (bound_agg, extracted, found_ty, arg_record) = self.bind_aggregate_param(
+                    &definition.name,
                     &param.name,
                     index,
-                    arg.as_ref().map(|(v, _)| v),
+                    arg.as_ref().map(|(e, _)| e),
                     param.aggregate_default.as_ref(),
                     agg_scope,
                     want_ty.as_ref(),
                     param.pattern.is_some(),
                     true,
                 )?;
+                if let Some((record, is_new)) = arg_record {
+                    if is_new {
+                        made.push(record);
+                    }
+                    agg_records.push((param.name.clone(), record));
+                    self.bindings[instance].as_mut()?.titles[index] =
+                        self.records[record].argument_title();
+                }
                 let ev_at = arg.as_ref().map_or(range, |(v, _)| v.range());
                 if let (Some(pattern), Some(found)) = (&param.pattern, &found_ty) {
                     evidence.observe(self, pattern, found, None, false, ev_at)?;
@@ -4650,7 +4660,9 @@ impl super::Pass<'_> {
             if !definition.is_tool {
                 self.group_rows.last_mut()?.field_only_calls.push(range);
             }
-            let saved = std::mem::replace(&mut self.param_records, records);
+            let mut param_recs = records;
+            param_recs.extend(agg_records);
+            let saved = std::mem::replace(&mut self.param_records, param_recs);
             let value = self.scalar_view(definition, instance, bound, range);
             self.param_records = saved;
             self.check_records(&made);
@@ -4674,6 +4686,7 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_bounds = std::mem::replace(&mut self.param_bounds, all_bounds);
         let saved_aggs = std::mem::replace(&mut self.aggregate_params, bound_aggs);
+        records.extend(agg_records);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);

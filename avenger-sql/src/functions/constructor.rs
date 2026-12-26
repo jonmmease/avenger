@@ -182,3 +182,126 @@ impl ScalarUDFImpl for ConstructorFunction {
         Some(&self.documentation)
     }
 }
+
+/// Scalar function that overlays a caller's `scale`, `axis`, or `legend` fragment over a default
+/// fragment from a component or function body.
+#[derive(Debug)]
+pub(crate) struct MergeOptionFunction {
+    spec: &'static Constructor,
+    name: String,
+    signature: Signature,
+}
+
+impl MergeOptionFunction {
+    pub(crate) fn new(spec: &'static Constructor) -> Self {
+        Self {
+            spec,
+            name: format!("__merge_option_{}", spec.name),
+            signature: Signature::any(2, Volatility::Immutable),
+        }
+    }
+
+    fn merge_pair(
+        &self,
+        base: &ScalarValue,
+        over: &ScalarValue,
+    ) -> std::result::Result<ScalarValue, String> {
+        let to_frag = |val: &ScalarValue| -> std::result::Result<Option<avenger_chart::proto::Fragment>, String> {
+            match super::arg(val).map_err(|e| e.to_string())? {
+                Some(arg) => self
+                    .spec
+                    .convert(&arg)
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
+                None => Ok(None),
+            }
+        };
+        let frag = match (to_frag(base)?, to_frag(over)?) {
+            (Some(b), Some(o)) => Some(
+                avenger_chart::functions::override_fragment(&b, &o).map_err(|e| e.to_string())?,
+            ),
+            (Some(b), None) => Some(b),
+            (None, Some(o)) => Some(o),
+            (None, None) => None,
+        };
+        Ok(ScalarValue::BinaryView(frag.map(|f| f.encode_to_vec())))
+    }
+}
+
+impl PartialEq for MergeOptionFunction {
+    fn eq(&self, other: &Self) -> bool {
+        self.spec.name == other.spec.name
+    }
+}
+
+impl Eq for MergeOptionFunction {}
+
+impl std::hash::Hash for MergeOptionFunction {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+    }
+}
+
+impl ScalarUDFImpl for MergeOptionFunction {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        if arg_types.len() != 2 {
+            return plan_err!("{}() takes 2 arguments, not {}", self.name, arg_types.len());
+        }
+        Ok(arg_types.to_vec())
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
+        Ok(DataType::BinaryView)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        if let (Some(base), Some(over)) = (
+            args.scalar_arguments.first().copied().flatten(),
+            args.scalar_arguments.get(1).copied().flatten(),
+        ) {
+            if let Err(error) = self.merge_pair(base, over) {
+                return plan_err!("{}(): {error}", self.spec.name);
+            }
+        }
+        let message = match self.spec.oneof {
+            Some(oneof) => format!("{}.{oneof}", self.spec.message),
+            None => self.spec.message.to_string(),
+        };
+        Ok(Arc::new(fragment_field(self.spec.name, &message)))
+    }
+
+    fn simplify(&self, args: Vec<Expr>, _info: &SimplifyContext) -> Result<ExprSimplifyResult> {
+        if args.len() == 2 {
+            if let (Expr::Literal(base, _), Expr::Literal(over, _)) = (&args[0], &args[1]) {
+                return match self.merge_pair(base, over) {
+                    Ok(merged) => Ok(ExprSimplifyResult::Simplified(Expr::Literal(merged, None))),
+                    Err(error) => plan_err!("{}(): {error}", self.spec.name),
+                };
+            }
+        }
+        Ok(ExprSimplifyResult::Original(args))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.args.len() != 2 {
+            return exec_err!("{}() takes 2 arguments, not {}", self.name, args.args.len());
+        }
+        let (ColumnarValue::Scalar(base), ColumnarValue::Scalar(over)) =
+            (&args.args[0], &args.args[1])
+        else {
+            return exec_err!("{}() takes constants, not columns", self.spec.name);
+        };
+        match self.merge_pair(base, over) {
+            Ok(merged) => Ok(ColumnarValue::Scalar(merged)),
+            Err(error) => exec_err!("{}(): {error}", self.spec.name),
+        }
+    }
+}

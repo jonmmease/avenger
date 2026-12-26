@@ -170,7 +170,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         annotations::resolve_channels(&annotations, &set, &messages)?,
     )?;
     std::fs::write(out.join("marks.rs"), marks(&set, &messages)?)?;
-    std::fs::write(out.join("merge.rs"), messages.merges())?;
+    let mut merge_code = messages.merges();
+    merge_code.push_str(&messages.overrides());
+    std::fs::write(out.join("merge.rs"), merge_code)?;
     std::fs::write(
         out.join("builders.rs"),
         builders::builders(&set, &messages, &annotations),
@@ -740,6 +742,141 @@ impl<'a> Messages<'a> {
             }
             code.push_str(&body);
             code.push_str("        Ok(())\n    }\n}\n\n");
+        }
+        code
+    }
+
+    /// An impl of `OverrideFields` for each message of `merged`, where fields set on `other`
+    /// override fields on `self`, nested messages override field by field, and `classes` join.
+    fn overrides(&self) -> String {
+        let merged = self.merged();
+        let value_ref = format!("{PACKAGE}.ValueRef");
+        let mut code = String::new();
+        for (name, path, message) in &self.all {
+            if !merged.contains(name) {
+                continue;
+            }
+            let module = path.rsplit_once("::").expect("a nested path").0.to_string()
+                + "::"
+                + &snake(message.name());
+            let mut body = String::new();
+            let mut oneofs_done = BTreeSet::new();
+            for field in &message.field {
+                let field_ident = ident(field.name());
+                match field.oneof_index {
+                    Some(oneof) if !field.proto3_optional() => {
+                        if !oneofs_done.insert(oneof) {
+                            continue;
+                        }
+                        let oneof_name = message.oneof_decl[oneof as usize].name();
+                        let oneof_ident = ident(oneof_name);
+                        let members: Vec<_> = (message.field.iter())
+                            .filter(|member| member.oneof_index == Some(oneof))
+                            .collect();
+                        let has_nested = members.iter().any(|m| {
+                            m.r#type() == Type::Message
+                                && m.type_name() != value_ref
+                                && merged.contains(m.type_name())
+                        });
+                        if has_nested {
+                            writeln!(
+                                body,
+                                "        match (&mut self.{oneof_ident}, &other.{oneof_ident}) {{"
+                            )
+                            .unwrap();
+                            body.push_str("            (_, None) => {}\n");
+                            for member in &members {
+                                if member.r#type() == Type::Message
+                                    && member.type_name() != value_ref
+                                    && merged.contains(member.type_name())
+                                {
+                                    let variant = format!(
+                                        "{module}::{}::{}",
+                                        camel(oneof_name),
+                                        camel(member.name())
+                                    );
+                                    writeln!(
+                                        body,
+                                        "            (Some({variant}(base)), Some({variant}(over))) => base.override_fields(over),"
+                                    )
+                                    .unwrap();
+                                }
+                            }
+                            writeln!(
+                                body,
+                                "            (base, Some(over)) => *base = Some(over.clone()),"
+                            )
+                            .unwrap();
+                            body.push_str("        }\n");
+                        } else {
+                            writeln!(
+                                body,
+                                "        if let Some(over) = &other.{oneof_ident} {{ self.{oneof_ident} = Some(over.clone()); }}"
+                            )
+                            .unwrap();
+                        }
+                    }
+                    _ => {
+                        if field.label() == Label::Repeated && field.name() == "classes" {
+                            writeln!(
+                                body,
+                                "        let _ = classes(&mut self.{field_ident}, &other.{field_ident}, \"\");"
+                            )
+                            .unwrap();
+                        } else if field.label() == Label::Repeated {
+                            writeln!(
+                                body,
+                                "        if !other.{field_ident}.is_empty() {{ self.{field_ident} = other.{field_ident}.clone(); }}"
+                            )
+                            .unwrap();
+                        } else if field.r#type() == Type::Message
+                            && field.type_name() != value_ref
+                            && merged.contains(field.type_name())
+                        {
+                            writeln!(
+                                body,
+                                "        match (&mut self.{field_ident}, &other.{field_ident}) {{\n            (_, None) => {{}}\n            (base @ None, Some(over)) => *base = Some(over.clone()),\n            (Some(base), Some(over)) => base.override_fields(over),\n        }}"
+                            )
+                            .unwrap();
+                        } else if field.proto3_optional() || field.r#type() == Type::Message {
+                            writeln!(
+                                body,
+                                "        if let Some(over) = &other.{field_ident} {{ self.{field_ident} = Some(over.clone()); }}"
+                            )
+                            .unwrap();
+                        } else if field.r#type() == Type::String {
+                            writeln!(
+                                body,
+                                "        if !other.{field_ident}.is_empty() {{ self.{field_ident} = other.{field_ident}.clone(); }}"
+                            )
+                            .unwrap();
+                        } else if field.r#type() == Type::Enum {
+                            writeln!(
+                                body,
+                                "        if other.{field_ident} != 0 {{ self.{field_ident} = other.{field_ident}; }}"
+                            )
+                            .unwrap();
+                        } else if field.r#type() == Type::Bool {
+                            writeln!(body, "        self.{field_ident} |= other.{field_ident};")
+                                .unwrap();
+                        } else {
+                            writeln!(
+                                body,
+                                "        override_plain(&mut self.{field_ident}, &other.{field_ident});"
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+            code.push_str("#[allow(clippy::clone_on_copy)]\n");
+            writeln!(code, "impl OverrideFields for {path} {{").unwrap();
+            writeln!(code, "    fn override_fields(&mut self, other: &Self) {{").unwrap();
+            if body.is_empty() {
+                code.push_str("        let _ = other;\n");
+            }
+            code.push_str(&body);
+            code.push_str("    }\n}\n\n");
         }
         code
     }

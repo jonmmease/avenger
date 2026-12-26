@@ -2616,6 +2616,7 @@ impl Pass<'_> {
             order,
             range,
             record: None,
+            raster_axes: None,
         });
         groups.len() - 1
     }
@@ -2783,6 +2784,7 @@ impl Pass<'_> {
                                         order,
                                         range: item_range,
                                         record: None,
+                                        raster_axes: None,
                                     });
                                     groups.len() - 1
                                 });
@@ -2979,6 +2981,7 @@ impl Pass<'_> {
                         order: None,
                         range: item_range,
                         record: None,
+                        raster_axes: None,
                     });
                 }
                 continue;
@@ -2986,6 +2989,7 @@ impl Pass<'_> {
             let (name, definition) = self.result_name(item.alias(), expr.as_ref());
             let scope = item_scope(AGGREGATE_ITEMS);
             let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
+            let raster_axes = (expr.as_ref()).and_then(|expr| self.raster_axes_of(expr, scope));
             let planned = expr.and_then(|expr| self.expr(&expr, scope));
             if let (Some(expr), Some(order)) = (&planned, item.order_suffix()) {
                 self.check_key(
@@ -3003,6 +3007,7 @@ impl Pass<'_> {
                 order: suffix(item.order_suffix(), false),
                 range: item_range,
                 record,
+                raster_axes,
             });
         }
         self.aggregate_input = saved_aggregate_input;
@@ -3383,6 +3388,9 @@ impl Pass<'_> {
         let outputs = output_groups.iter().chain(&items);
         for (output, col) in outputs.clone().zip(&mut rows.columns) {
             col.record = col.record.or(output.record);
+            if let Some(axes) = output.raster_axes {
+                self.raster_axis_records.insert(col.column.clone(), axes);
+            }
         }
         rows.order = outputs
             .zip(&rows.columns)
@@ -3409,6 +3417,8 @@ struct Output {
     range: TextRange,
     /// The record that an item's value carries, as [`Pass::record_of`] finds it.
     record: Option<usize>,
+    /// Carried `(x, y)` axis records for a `rasterize(...)` item.
+    raster_axes: Option<(Option<usize>, Option<usize>)>,
 }
 
 /// The grouping sets of the cross product of the sets of each grouping item, as indices of the

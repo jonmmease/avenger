@@ -3071,6 +3071,9 @@ pub(crate) struct Pass<'a> {
     bodies: usize,
     /// The records of the arguments of the calls of SQL functions, which a record's index names.
     records: Vec<records::Record>,
+    /// Carried `(x, y)` axis records for `rasterize(...)` output columns, keyed by column.
+    raster_axis_records:
+        std::collections::HashMap<datafusion::common::Column, (Option<usize>, Option<usize>)>,
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
     /// body reads the names of the last one, or of the script when there is none.
     module_context: Vec<String>,
@@ -3263,6 +3266,7 @@ impl<'a> Pass<'a> {
             capture_clause: None,
             bodies: 0,
             records: Vec::new(),
+            raster_axis_records: std::collections::HashMap::new(),
             module_context: Vec::new(),
             importing: Vec::new(),
             call_depth: 0,

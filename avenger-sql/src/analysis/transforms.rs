@@ -877,9 +877,14 @@ impl Pass<'_> {
             cast(dim_expr, DataType::Int64)
         };
 
+        let (carried_scale, carried_domain) =
+            self.carried_raster_axis_scale(axis_ast, &axis_ty, row_scope);
         let scale = match scale_ast {
-            Some(ast) => self.parse_raster_scale(ast, scale_name)?,
-            None => ParsedRasterScale::default_for(&axis_ty),
+            Some(ast) => match self.parse_raster_scale(ast, scale_name)? {
+                Some(explicit) => explicit,
+                None => carried_scale.unwrap_or_else(|| ParsedRasterScale::default_for(&axis_ty)),
+            },
+            None => carried_scale.unwrap_or_else(|| ParsedRasterScale::default_for(&axis_ty)),
         };
         if scale.scale_type == "time" {
             if !is_temporal_axis(&axis_ty) && !axis_ty.is_null() {
@@ -905,61 +910,182 @@ impl Pass<'_> {
             return None;
         }
 
-        let domain = match domain_ast {
-            Some(dom_ast) => {
+        let domain = match (domain_ast, carried_domain) {
+            (Some(dom_ast), carried_dom) => {
                 let dom_range = dom_ast.syntax().text_range();
                 let dom_expr = self.expr(dom_ast, const_scope)?;
                 let dom_ty = self.type_of(&dom_expr, const_scope)?;
-                let DataType::List(elem_field) = dom_ty else {
-                    self.error(
-                        dom_range,
-                        format!(
-                            "The `{domain_name}` of rasterize must be an ARRAY; found {}",
-                            types::googlesql_name(&dom_ty)
-                        ),
-                    );
-                    return None;
-                };
-                let elem_ty = elem_field.data_type();
-                if scale.scale_type == "time" {
-                    if !elem_ty.is_null() && !axis_ty.is_null() && elem_ty != &axis_ty {
+                if dom_ty.is_null() {
+                    carried_dom
+                } else {
+                    let DataType::List(elem_field) = dom_ty else {
                         self.error(
                             dom_range,
                             format!(
-                                "The `{domain_name}` elements must match `{axis_name}` ({}); \
-                                 found {}",
-                                types::googlesql_name(&axis_ty),
+                                "The `{domain_name}` of rasterize must be an ARRAY; found {}",
+                                types::googlesql_name(&dom_ty)
+                            ),
+                        );
+                        return None;
+                    };
+                    let elem_ty = elem_field.data_type();
+                    if scale.scale_type == "time" {
+                        if !elem_ty.is_null() && !axis_ty.is_null() && elem_ty != &axis_ty {
+                            self.error(
+                                dom_range,
+                                format!(
+                                    "The `{domain_name}` elements must match `{axis_name}` ({}); \
+                                     found {}",
+                                    types::googlesql_name(&axis_ty),
+                                    types::googlesql_name(elem_ty)
+                                ),
+                            );
+                            return None;
+                        }
+                    } else if !elem_ty.is_numeric() && !elem_ty.is_null() {
+                        self.error(
+                            dom_range,
+                            format!(
+                                "The `{domain_name}` of rasterize with a '{}' scale must be a \
+                                 numeric ARRAY; found ARRAY<{}>",
+                                scale.scale_type,
                                 types::googlesql_name(elem_ty)
                             ),
                         );
                         return None;
                     }
-                } else if !elem_ty.is_numeric() && !elem_ty.is_null() {
-                    self.error(
-                        dom_range,
-                        format!(
-                            "The `{domain_name}` of rasterize with a '{}' scale must be a numeric \
-                             ARRAY; found ARRAY<{}>",
-                            scale.scale_type,
-                            types::googlesql_name(elem_ty)
-                        ),
-                    );
-                    return None;
+                    match carried_dom {
+                        Some(fallback) => {
+                            Some(datafusion::functions::core::expr_fn::coalesce(vec![
+                                dom_expr, fallback,
+                            ]))
+                        }
+                        None => Some(dom_expr),
+                    }
                 }
-                Some(dom_expr)
             }
-            None => None,
+            (None, Some(carried_dom)) => Some(carried_dom),
+            (None, None) => None,
         };
 
         Some((axis_expr, axis_ty, dim_expr, scale, domain))
     }
 
+    /// Reads a constant `scale(...)` carried by `axis_ast`'s record (if any), returning an
+    /// optional continuous `ParsedRasterScale` and an optional explicit 2-element domain literal
+    /// coerced to `axis_ty`.
+    fn carried_raster_axis_scale(
+        &mut self,
+        axis_ast: &ast::Expr,
+        axis_ty: &DataType,
+        row_scope: Scope,
+    ) -> (Option<ParsedRasterScale>, Option<Expr>) {
+        use avenger_chart::proto::scale::Type as ScaleType;
+        use datafusion::arrow::array::{Array, ListArray};
+        use datafusion::arrow::buffer::OffsetBuffer;
+        use datafusion::arrow::datatypes::Field;
+        let Some(record) = self.record_of(axis_ast, row_scope) else {
+            return (None, None);
+        };
+        let Some(scale_expr) = self.record_option(record, "scale").cloned() else {
+            return (None, None);
+        };
+        let Ok(scalar) = constant(&scale_expr) else {
+            return (None, None);
+        };
+        let Ok(Some(arg)) = crate::functions::arg(&scalar) else {
+            return (None, None);
+        };
+        let Some(ctor) = avenger_chart::functions::constructor("scale") else {
+            return (None, None);
+        };
+        let Ok(frag) = ctor.convert(&arg) else {
+            return (None, None);
+        };
+        let Ok((proto_scale, explicit_dom)) =
+            avenger_chart::functions::decode_scale_fragment(&frag)
+        else {
+            return (None, None);
+        };
+        let parsed = match proto_scale.r#type {
+            Some(ScaleType::Linear(_)) => Some(ParsedRasterScale {
+                scale_type: "linear",
+                base: None,
+                exponent: None,
+                constant: None,
+            }),
+            Some(ScaleType::Time(_)) => Some(ParsedRasterScale {
+                scale_type: "time",
+                base: None,
+                exponent: None,
+                constant: None,
+            }),
+            Some(ScaleType::Log(l)) => Some(ParsedRasterScale {
+                scale_type: "log",
+                base: l.base,
+                exponent: None,
+                constant: None,
+            }),
+            Some(ScaleType::Pow(p)) => Some(ParsedRasterScale {
+                scale_type: "pow",
+                base: None,
+                exponent: p.exponent,
+                constant: None,
+            }),
+            Some(ScaleType::Symlog(s)) => Some(ParsedRasterScale {
+                scale_type: "symlog",
+                base: None,
+                exponent: None,
+                constant: s.constant,
+            }),
+            _ => None,
+        };
+        let domain_expr = explicit_dom.and_then(|dom_arr| {
+            if dom_arr.len() < 2 {
+                return None;
+            }
+            let target_ty = if is_temporal_axis(axis_ty) {
+                axis_ty.clone()
+            } else if axis_ty.is_numeric() {
+                DataType::Float64
+            } else {
+                return None;
+            };
+            let casted = if dom_arr.data_type() == &target_ty {
+                dom_arr
+            } else if matches!(
+                (dom_arr.data_type(), &target_ty),
+                (DataType::Date32 | DataType::Date64, DataType::Timestamp(..))
+            ) {
+                let d64 = datafusion::arrow::compute::cast(&dom_arr, &DataType::Date64).ok()?;
+                datafusion::arrow::compute::cast(&d64, &target_ty).ok()?
+            } else {
+                datafusion::arrow::compute::cast(&dom_arr, &target_ty).ok()?
+            };
+            let len = casted.len();
+            let list = ListArray::try_new(
+                Arc::new(Field::new("item", target_ty, true)),
+                OffsetBuffer::from_lengths([len]),
+                casted,
+                None,
+            )
+            .ok()?;
+            Some(lit(ScalarValue::List(Arc::new(list))))
+        });
+        if parsed.is_some() || domain_expr.is_some() {
+            self.mark_record_taken(record);
+        }
+        (parsed, domain_expr)
+    }
+
     /// Parses a constant `STRING` or `STRUCT` scale specification for `x_scale` / `y_scale`.
+    /// Returns `Some(None)` when the argument is constant `NULL` (deferring to carried/default
+    /// scale) and `None` on error.
     fn parse_raster_scale(
         &mut self,
         expr: &ast::Expr,
         scale_name: &str,
-    ) -> Option<ParsedRasterScale> {
+    ) -> Option<Option<ParsedRasterScale>> {
         let at = expr.syntax().text_range();
         let empty = DFSchema::empty();
         let planned = self.expr(expr, Scope::constant(&empty, "a rasterize scale"))?;
@@ -971,13 +1097,7 @@ impl Pass<'_> {
             return None;
         };
         if value.is_null() {
-            self.error(
-                at,
-                format!(
-                    "The `{scale_name}` of rasterize must be a constant STRING or STRUCT, not NULL"
-                ),
-            );
-            return None;
+            return Some(None);
         }
         let (scale_type, base, exponent, constant_val) = match &value {
             ScalarValue::Utf8(Some(s))
@@ -1113,12 +1233,12 @@ impl Pass<'_> {
                         return None;
                     }
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "linear",
                     base: None,
                     exponent: None,
                     constant: None,
-                })
+                }))
             }
             "time" => {
                 for (opt, val) in [
@@ -1134,12 +1254,12 @@ impl Pass<'_> {
                         return None;
                     }
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "time",
                     base: None,
                     exponent: None,
                     constant: None,
-                })
+                }))
             }
             "log" => {
                 for (opt, val) in [("exponent", exponent), ("constant", constant_val)] {
@@ -1162,12 +1282,12 @@ impl Pass<'_> {
                     );
                     return None;
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "log",
                     base: Some(base),
                     exponent: None,
                     constant: None,
-                })
+                }))
             }
             "sqrt" => {
                 for (opt, val) in [
@@ -1186,12 +1306,12 @@ impl Pass<'_> {
                         return None;
                     }
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "pow",
                     base: None,
                     exponent: Some(0.5),
                     constant: None,
-                })
+                }))
             }
             "pow" => {
                 for (opt, val) in [("base", base), ("constant", constant_val)] {
@@ -1214,12 +1334,12 @@ impl Pass<'_> {
                     );
                     return None;
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "pow",
                     base: None,
                     exponent: Some(exponent),
                     constant: None,
-                })
+                }))
             }
             "symlog" => {
                 for (opt, val) in [("base", base), ("exponent", exponent)] {
@@ -1244,12 +1364,12 @@ impl Pass<'_> {
                     );
                     return None;
                 }
-                Some(ParsedRasterScale {
+                Some(Some(ParsedRasterScale {
                     scale_type: "symlog",
                     base: None,
                     exponent: None,
                     constant: Some(constant_val),
-                })
+                }))
             }
             other => {
                 self.error(
