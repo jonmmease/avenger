@@ -335,6 +335,8 @@ pub struct ChartEvaluator {
     /// The image resolver of the host, which loads the tiles of geo plots.
     #[cfg(feature = "geo")]
     resolver: Option<Arc<dyn avenger_image::ImageResolver>>,
+    /// Cached shaded `RgbaImage`s per layer, invalidated when data/scales/styles/selections change.
+    raster_cache: Vec<Option<Vec<marks::CachedRaster>>>,
 }
 
 /// A chart prepared to install in a [`ChartEvaluator`]: its resolved models, its style tree, the
@@ -561,6 +563,7 @@ impl ChartEvaluator {
             draws_text_inputs: true,
             #[cfg(feature = "geo")]
             resolver: None,
+            raster_cache: Vec::new(),
         })
     }
 
@@ -791,6 +794,7 @@ impl ChartEvaluator {
             }
             self.prepared = Some(prepared);
             self.fitted.clear();
+            self.raster_cache.clear();
             // The guides of a chart that prepared again are other guides under the same content
             // keys, as after new clauses of a selection that a domain reads, so the layout asks
             // every answer again.
@@ -814,6 +818,7 @@ impl ChartEvaluator {
         let (solution, rects, sizes, mut positions, mut warnings) = loop {
             // The floors hold during the solve, and grow to its answers after it.
             let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
+            let colorbar_floors = layout::colorbar_floors(&prepared.lowered, &self.state.floors);
             let mut measurer = Measurer {
                 controls: &prepared.lowered.controls,
                 control_measurements: Default::default(),
@@ -821,6 +826,7 @@ impl ChartEvaluator {
                 guides: &prepared.guides,
                 geo_plots: &prepared.geo_plots,
                 floors: &floors,
+                colorbars: &colorbar_floors,
                 raised: false,
             };
             let layout = &prepared.lowered.layout;
@@ -896,6 +902,7 @@ impl ChartEvaluator {
             // strips are invisible to below_floors on the next resize.
             self.asks_again |= layout::grow_floors(
                 &mut self.state.floors,
+                &prepared.guides,
                 &prepared.lowered,
                 &measured,
                 &solution,
@@ -979,6 +986,8 @@ impl ChartEvaluator {
         }
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
+        self.raster_cache
+            .resize_with(resolved.tree.layers.len(), || None);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         let hidden_tool =
             |chain: &[avenger_style::NodeId]| chain.iter().any(|node| styles[*node].is_hidden());
@@ -1131,7 +1140,12 @@ impl ChartEvaluator {
                     )?,
                     (false, LayerRef::Cartesian(cartesian), _) => {
                         let mark = cartesian.mark.as_ref().expect("a valid layer has a mark");
-                        marks::marks(&rows, mark)?
+                        match mark {
+                            avenger_chart::proto::cartesian_layer::Mark::Raster(raster) => {
+                                marks::rasters_cached(&rows, raster, &mut self.raster_cache[index])?
+                            }
+                            _ => marks::marks(&rows, mark)?,
+                        }
                     }
                     (false, LayerRef::Polar(layer), Some(fit)) => {
                         let mark = layer.mark.as_ref().expect("a valid layer has a mark");
@@ -1310,7 +1324,12 @@ impl ChartEvaluator {
                 facets: plot_ref.facets(),
             });
         }
-        parts.extend(layout::draw(&prepared.guides, &prepared.lowered, &solution));
+        parts.extend(layout::draw(
+            &prepared.guides,
+            &prepared.lowered,
+            &solution,
+            &self.state.floors,
+        ));
         // The labels of each graticule, in their slabs.
         for id in &prepared.lowered.slabs {
             let SlabId::Graticule { plot, side } = *id else {
@@ -1538,6 +1557,7 @@ impl ChartEvaluator {
         self.measured = None;
         self.sizes.clear();
         self.fitted.clear();
+        self.raster_cache.clear();
         Ok(())
     }
 
@@ -1608,6 +1628,7 @@ impl ChartEvaluator {
     /// them at the next evaluation, and the scales whose domains read a selection fit again.
     pub fn set_selections(&mut self, states: BTreeMap<String, SelectionState>) {
         self.state.selections = states;
+        self.raster_cache.clear();
         let resolved = self.chart.resolve();
         if (resolved.scales.iter()).any(|group| state::selection_domain(&group.spec)) {
             self.prepared = None;
@@ -2276,7 +2297,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     };
     let mut warnings = Vec::new();
     // A member that fits no scale gives its scale no values.
-    let values_of = |member: &avenger_chart::resolve::Member| {
+    let values_of = |member: &avenger_chart::resolve::Member, kind: FitKind| {
         if !member.fits {
             return Ok(None);
         }
@@ -2286,15 +2307,17 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             layers[member.layer].mark,
             member.channel,
             &drawn[member.layer],
+            kind,
         )
     };
 
     // The lumps of each group whose members read columns of lumps, which order its categories
     // and label its guides.
-    let lumps = (groups.iter())
-        .map(|group| {
+    let lumps = (groups.iter().enumerate())
+        .map(|(index, group)| {
+            let kind = kinds[index];
             let mut values = (group.members.iter())
-                .map(|member| Ok(values_of(member)?.map(|values| (values, None))))
+                .map(|member| Ok(values_of(member, kind)?.map(|values| (values, None))))
                 .collect::<Result<Vec<Option<MemberValues>>>>()?;
             // A producer's summary of lumps holds the weights of categories that the rows may not.
             values.extend(
@@ -2315,8 +2338,9 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         if group.is_position() {
             continue;
         }
+        let kind = kinds[index];
         let values = (group.members.iter())
-            .map(values_of)
+            .map(|member| values_of(member, kind))
             .collect::<Result<Vec<Option<ArrayRef>>>>()?;
         let scale = fit::non_position(
             &fit_inputs,
@@ -2377,7 +2401,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         };
         let mut values: Vec<Option<MemberValues>> = Vec::with_capacity(group.members.len());
         for member in &group.members {
-            let Some(member_values) = values_of(member)? else {
+            let Some(member_values) = values_of(member, kinds[index])? else {
                 values.push(None);
                 continue;
             };
@@ -2543,6 +2567,7 @@ fn member_values(
     mark: &dyn MarkMessage,
     channel: Channel,
     table: &RecordBatch,
+    kind: FitKind,
 ) -> Result<Option<ArrayRef>> {
     use avenger_chart::proto::conditional_value;
     let Some(encoding) = mark.encoding(channel) else {
@@ -2552,7 +2577,7 @@ fn member_values(
         if let Some(avenger_chart::proto::cartesian_layer::Mark::Raster(raster_spec)) =
             cartesian.mark.as_ref()
         {
-            return raster_member_values(chart, raster_spec, mark, channel, encoding, table);
+            return raster_member_values(chart, raster_spec, mark, channel, encoding, table, kind);
         }
     }
     let base = match encoding.kind.as_ref() {
@@ -2602,6 +2627,7 @@ fn raster_member_values(
     channel: Channel,
     encoding: &avenger_chart::proto::Encoding,
     table: &RecordBatch,
+    kind: FitKind,
 ) -> Result<Option<ArrayRef>> {
     use arrow::array::{Array, Float64Array};
     use avenger_chart::raster;
@@ -2621,16 +2647,47 @@ fn raster_member_values(
             if let Some(name) = raster::field_name(encoding) {
                 if let Some(col) = table.column_by_name(name) {
                     if let Some(list_col) = raster::values_list(col) {
-                        let Some(flat) = raster::flatten_list(&list_col) else {
-                            return Ok(None);
-                        };
                         let is_log = matches!(
                             encoding.scale.as_ref().and_then(|s| s.r#type.as_ref()),
                             Some(avenger_chart::proto::scale::Type::Log(_))
                         );
-                        if (spec.zero_transparent == Some(true) || is_log)
-                            && flat.data_type().is_numeric()
-                        {
+                        let zero_transparent = spec.zero_transparent == Some(true);
+                        let is_numeric = raster::list_element_type(list_col.data_type())
+                            .is_some_and(|t| t.is_numeric());
+                        if kind == FitKind::Interval && is_numeric {
+                            let mut min_val = f64::INFINITY;
+                            let mut max_val = f64::NEG_INFINITY;
+                            let mut found = false;
+                            for row in 0..list_col.len() {
+                                let Some(slice) = raster::list_row(&list_col, row) else {
+                                    continue;
+                                };
+                                marks::for_each_numeric_cell(&slice, |_, v| {
+                                    if v.is_finite()
+                                        && !(zero_transparent && v == 0.0)
+                                        && !(is_log && v <= 0.0)
+                                    {
+                                        if v < min_val {
+                                            min_val = v;
+                                        }
+                                        if v > max_val {
+                                            max_val = v;
+                                        }
+                                        found = true;
+                                    }
+                                })?;
+                            }
+                            let bounds = if found {
+                                vec![min_val, max_val]
+                            } else {
+                                Vec::new()
+                            };
+                            return Ok(Some(Arc::new(Float64Array::from(bounds))));
+                        }
+                        let Some(flat) = raster::flatten_list(&list_col) else {
+                            return Ok(None);
+                        };
+                        if (zero_transparent || is_log) && flat.data_type().is_numeric() {
                             let casted = arrow::compute::cast(&flat, &DataType::Float64)?;
                             let arr = casted
                                 .as_any()
@@ -2655,8 +2712,43 @@ fn raster_member_values(
                 if let Some(col) = table.column_by_name(name) {
                     if let Some(list_col) = raster::values_list(col) {
                         if raster::is_categorical_mode(mark, table) {
-                            let totals = raster_categorical_totals(spec, mark, table, &list_col)?;
+                            let totals = raster_categorical_totals(
+                                spec,
+                                mark,
+                                table,
+                                &list_col,
+                                kind == FitKind::Interval,
+                            )?;
                             return Ok(Some(Arc::new(Float64Array::from(totals))));
+                        }
+                        let is_numeric = raster::list_element_type(list_col.data_type())
+                            .is_some_and(|t| t.is_numeric());
+                        if kind == FitKind::Interval && is_numeric {
+                            let mut min_val = f64::INFINITY;
+                            let mut max_val = f64::NEG_INFINITY;
+                            let mut found = false;
+                            for row in 0..list_col.len() {
+                                let Some(slice) = raster::list_row(&list_col, row) else {
+                                    continue;
+                                };
+                                marks::for_each_numeric_cell(&slice, |_, v| {
+                                    if v.is_finite() && v > 0.0 {
+                                        if v < min_val {
+                                            min_val = v;
+                                        }
+                                        if v > max_val {
+                                            max_val = v;
+                                        }
+                                        found = true;
+                                    }
+                                })?;
+                            }
+                            let bounds = if found {
+                                vec![min_val, max_val]
+                            } else {
+                                Vec::new()
+                            };
+                            return Ok(Some(Arc::new(Float64Array::from(bounds))));
                         }
                         let Some(flat) = raster::flatten_list(&list_col) else {
                             return Ok(None);
@@ -2699,6 +2791,7 @@ fn raster_categorical_totals(
     mark: &dyn MarkMessage,
     table: &RecordBatch,
     list_col: &ArrayRef,
+    interval_only: bool,
 ) -> Result<Vec<f64>> {
     use arrow::array::{Array, Float64Array};
     use avenger_chart::raster;
@@ -2770,21 +2863,37 @@ fn raster_categorical_totals(
         ) else {
             continue;
         };
-        let casted = arrow::compute::cast(&slice, &DataType::Float64)?;
-        let arr = casted
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .expect("cast to Float64");
         let entry = groups
             .entry((x0, x1, y0, y1, w, h))
             .or_insert_with(|| vec![0.0; w * h]);
-        for (idx, val) in arr.iter().enumerate() {
-            if let Some(v) = val {
-                if v.is_finite() && v > 0.0 {
-                    entry[idx] += v;
+        marks::for_each_numeric_cell(&slice, |idx, v| {
+            if v.is_finite() && v > 0.0 {
+                entry[idx] += v;
+            }
+        })?;
+    }
+    if interval_only {
+        let mut min_pos = f64::INFINITY;
+        let mut max_pos = f64::NEG_INFINITY;
+        let mut found = false;
+        for group in groups.into_values() {
+            for v in group {
+                if v > 0.0 {
+                    if v < min_pos {
+                        min_pos = v;
+                    }
+                    if v > max_pos {
+                        max_pos = v;
+                    }
+                    found = true;
                 }
             }
         }
+        return Ok(if found {
+            vec![min_pos, max_pos]
+        } else {
+            Vec::new()
+        });
     }
     let mut totals = Vec::new();
     for group in groups.into_values() {

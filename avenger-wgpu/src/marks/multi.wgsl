@@ -243,6 +243,7 @@ const GRADIENT_TEXTURE_CODE = -1.0;
 const IMAGE_TEXTURE_CODE = -2.0;
 const TEXT_TEXTURE_CODE = -3.0;
 const TEXT_TEXTURE_NEAREST_CODE = -4.0;
+const IMAGE_TEXTURE_CRISP_CODE = -5.0;
 
 const COLORWAY_LENGTH = 250.0;
 const GRADIENT_TEXTURE_WIDTH = 256.0;
@@ -254,6 +255,7 @@ fn lookup_color(color: vec4<f32>, clip_position: vec4<f32>, top_left: vec2<f32>,
     let texXy = vec2<f32>(clip_position[0], clip_position[1]);
     let dx = dpdx(texXy);
     let dy = dpdx(texXy);
+    let uv_fw = fwidth(vec2<f32>(color[1], color[2]));
 
     if (color[0] == GRADIENT_TEXTURE_CODE) {
         // If the first color coordinate is a negative value, this indicates that we are computing a color from a texture
@@ -319,6 +321,8 @@ fn lookup_color(color: vec4<f32>, clip_position: vec4<f32>, top_left: vec2<f32>,
         }
     } else if (color[0] == IMAGE_TEXTURE_CODE) {
         return straight_image_sample(sample_image(color, dx, dy));
+    } else if (color[0] == IMAGE_TEXTURE_CRISP_CODE) {
+        return straight_image_sample(sample_image_crisp(color, uv_fw, dx, dy));
     } else if (color[0] == TEXT_TEXTURE_CODE) {
         // Text texture coordinates are stored in the second and third color components (Linear filtering)
         let tex_coords = vec2<f32>(color[1], color[2]);

@@ -733,6 +733,7 @@ fn param_type(ty: Option<ast::ParamType>) -> String {
         Some(ast::ParamType::SelectorType(t)) => collapse(&t.syntax().text().to_string()),
         Some(ast::ParamType::OutputNameType(_)) => "COLUMN NAME".to_string(),
         Some(ast::ParamType::StreamType(t)) => collapse(&t.syntax().text().to_string()),
+        Some(ast::ParamType::AggregateType(t)) => collapse(&t.syntax().text().to_string()),
         None => String::new(),
     }
 }

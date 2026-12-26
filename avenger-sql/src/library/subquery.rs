@@ -85,8 +85,14 @@ pub(crate) fn component(
     guide: Option<&str>,
     inherit: &[avenger_chart::proto::Channel],
 ) -> Expr {
+    use avenger_chart::proto::ScopeKind;
     use datafusion::logical_expr::lit;
     use prost::Message;
+    let kind_name = match kind {
+        ScopeKind::Component => "component",
+        ScopeKind::Tool => "tool",
+        ScopeKind::Mark => "mark",
+    };
     COMPONENT.call(vec![
         value,
         lit(scope.encode_to_vec()),
@@ -96,7 +102,7 @@ pub(crate) fn component(
             .map(|c| c.field_name())
             .collect::<Vec<_>>()
             .join(",")),
-        lit(kind == avenger_chart::proto::ScopeKind::Tool),
+        lit(kind_name),
     ])
 }
 
@@ -181,13 +187,10 @@ impl ScalarUDFImpl for Component {
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
         use avenger_chart::proto::ScopeKind;
-        let kind = match args.args.get(4) {
-            Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Boolean(Some(true)))) => {
-                ScopeKind::Tool
-            }
-            Some(ColumnarValue::Scalar(datafusion::scalar::ScalarValue::Boolean(Some(false)))) => {
-                ScopeKind::Component
-            }
+        let kind = match literal_str(&args, 4, "component kind")? {
+            "component" => ScopeKind::Component,
+            "tool" => ScopeKind::Tool,
+            "mark" => ScopeKind::Mark,
             _ => return Err(exec_datafusion_err!("invalid component scope")),
         };
         let inherit = literal_str(&args, 3, "inherited channels")?
@@ -199,8 +202,8 @@ impl ScalarUDFImpl for Component {
             })
             .collect::<Result<Vec<_>>>()?;
         map_views(&args, side.is_some(), |chart| {
-            if kind == ScopeKind::Tool {
-                match &chart.root().node {
+            match kind {
+                ScopeKind::Tool => match &chart.root().node {
                     Some(avenger_chart::proto::node::Node::Plot(plot))
                         if plot.controls.is_empty() =>
                     {
@@ -216,11 +219,22 @@ impl ScalarUDFImpl for Component {
                             "a tool must return a plot without controls"
                         ))
                     }
-                }
+                },
+                ScopeKind::Mark => match &chart.root().node {
+                    Some(avenger_chart::proto::node::Node::Plot(plot))
+                        if plot.controls.is_empty() => {}
+                    _ => {
+                        return Err(exec_datafusion_err!(
+                            "a mark must return a plot without controls"
+                        ))
+                    }
+                },
+                ScopeKind::Component => {}
             }
             let chart = chart.with_instance_scope(kind, &scope);
             let chart = match (kind, side) {
                 (ScopeKind::Tool, _) => chart.fitting_no_scale(),
+                (ScopeKind::Mark, _) => chart,
                 (_, Some(side)) => chart
                     .as_control(side, &inherit)
                     .map_err(|e| exec_datafusion_err!("component `{id}`: {e}"))?,

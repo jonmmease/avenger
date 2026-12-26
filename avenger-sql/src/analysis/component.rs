@@ -147,10 +147,9 @@ pub(crate) struct Component {
     types: Types,
     /// The name as its `CREATE` writes it.
     pub name: String,
-    /// Whether this definition is a tool (`CREATE ... TOOL`), which draws over a host plot in
-    /// `tools => [...]` on its host's scales without fitting them, rather than a component
-    /// (`CREATE ... COMPONENT`), which draws in a cell of its own or in `controls => [...]`.
-    pub is_tool: bool,
+    /// Whether this definition is a component (`CREATE ... COMPONENT`), a tool (`CREATE ... TOOL`),
+    /// or a mark (`CREATE ... MARK`).
+    pub kind: ast::ComponentKind,
     /// An explicit default side from OPTIONS. If absent, CSS chooses the side.
     pub orient: Option<String>,
     pub inherit_scales: Vec<avenger_chart::proto::Channel>,
@@ -224,20 +223,26 @@ impl Component {
         split_view(&self.body).1
     }
 
-    /// `"Tool"` or `"Component"` for diagnostic messages.
-    pub(super) fn title(&self) -> &'static str {
-        match self.is_tool {
-            true => "Tool",
-            false => "Component",
-        }
+    pub(super) fn is_tool(&self) -> bool {
+        self.kind == ast::ComponentKind::Tool
     }
 
-    /// `"tool"` or `"component"` for diagnostic messages.
+    pub(super) fn is_mark(&self) -> bool {
+        self.kind == ast::ComponentKind::Mark
+    }
+
+    pub(super) fn is_component(&self) -> bool {
+        self.kind == ast::ComponentKind::Component
+    }
+
+    /// `"Component"`, `"Tool"`, or `"Mark"` for diagnostic messages.
+    pub(super) fn title(&self) -> &'static str {
+        self.kind.title()
+    }
+
+    /// `"component"`, `"tool"`, or `"mark"` for diagnostic messages.
     pub(super) fn noun(&self) -> &'static str {
-        match self.is_tool {
-            true => "tool",
-            false => "component",
-        }
+        self.kind.noun()
     }
 }
 
@@ -525,7 +530,7 @@ pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'
 
 // Recognize orient even on tools so we can diagnose it at the call.
 fn option_name(name: &str) -> Option<&'static str> {
-    component_options(false)
+    component_options(ast::ComponentKind::Component)
         .iter()
         .find(|o| name.eq_ignore_ascii_case(o.name))
         .map(|o| o.name)
@@ -947,11 +952,8 @@ impl super::Pass<'_> {
         let Some(mut generics) = Generics::declare(self, create.generic_list()) else {
             return;
         };
-        let is_tool = create.is_tool();
-        let (title, noun) = match is_tool {
-            true => ("Tool", "tool"),
-            false => ("Component", "component"),
-        };
+        let kind = create.kind();
+        let (title, noun) = (kind.title(), kind.noun());
         let definition = name_path.syntax().text_range();
         let module = self.module_context.last().cloned();
         let public = create.scope_kind() == Some(ast::Scope::Public);
@@ -1023,6 +1025,16 @@ impl super::Pass<'_> {
                 if option.eq_ignore_ascii_case("focusable")
                     || option.eq_ignore_ascii_case("focus_ring")
                 {
+                    if kind == ast::ComponentKind::Mark {
+                        self.error(
+                            entry.syntax().text_range(),
+                            format!(
+                                "a mark draws as a layer of a plot, so it takes no `{}`",
+                                option.to_ascii_lowercase()
+                            ),
+                        );
+                        return;
+                    }
                     let value = entry.expr().map(|expr| expr.syntax().text().to_string());
                     let value = match value.as_deref().map(str::trim) {
                         Some(value) if value.eq_ignore_ascii_case("TRUE") => true,
@@ -1056,6 +1068,13 @@ impl super::Pass<'_> {
                 }
                 if option.eq_ignore_ascii_case("activation_keys") {
                     let range = entry.syntax().text_range();
+                    if kind == ast::ComponentKind::Mark {
+                        self.error(
+                            range,
+                            "a mark draws as a layer of a plot, so it takes no `activation_keys`",
+                        );
+                        return;
+                    }
                     if activation_at.replace(range).is_some() {
                         self.error(range, "duplicate option `activation_keys`");
                         return;
@@ -1092,7 +1111,7 @@ impl super::Pass<'_> {
                         continue;
                     }
                     seen_inherit = true;
-                    if is_tool {
+                    if kind != ast::ComponentKind::Component {
                         self.error(range, "only a component can request `inherit_scales`");
                         continue;
                     }
@@ -1123,10 +1142,18 @@ impl super::Pass<'_> {
                     continue;
                 }
                 if option.eq_ignore_ascii_case("orient") {
-                    if is_tool {
-                        self.report(entry.syntax().text_range(), "a tool draws over the plot, so it takes no `orient`")
-                            .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
-                        return;
+                    match kind {
+                        ast::ComponentKind::Tool => {
+                            self.report(entry.syntax().text_range(), "a tool draws over the plot, so it takes no `orient`")
+                                .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
+                            return;
+                        }
+                        ast::ComponentKind::Mark => {
+                            self.report(entry.syntax().text_range(), "a mark draws as a layer of a plot, so it takes no `orient`")
+                                .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
+                            return;
+                        }
+                        ast::ComponentKind::Component => {}
                     }
                     if orient.is_some() {
                         self.error(
@@ -1650,7 +1677,7 @@ impl super::Pass<'_> {
             state_rows: false,
             title_params: Vec::new(),
             name,
-            is_tool,
+            kind,
             orient,
             inherit_scales,
             focus,
@@ -1909,7 +1936,7 @@ impl super::Pass<'_> {
     pub(super) fn component_definition(&self, component: &Component) -> super::Definition {
         super::Definition::Component {
             name: component.name.clone(),
-            is_tool: component.is_tool,
+            kind: component.kind,
             definition: component.module.is_none().then_some(component.definition),
             description: component.description.clone(),
             item: self.module_item(component.module.as_deref(), &component.name),
@@ -2224,7 +2251,8 @@ impl super::Pass<'_> {
     /// Validate built-ins before binding positional arguments or targets.
     pub(super) fn bind_options(
         &mut self,
-        tool: Option<&str>,
+        kind: ast::ComponentKind,
+        component_name: &str,
         call: &ast::CallExpr,
     ) -> Option<CallOptions> {
         let mut options = CallOptions::default();
@@ -2237,15 +2265,24 @@ impl super::Pass<'_> {
                 continue;
             }
             seen.push(name);
-            if let Some(tool) = tool.filter(|_| name == "orient") {
-                self.report(
-                    arg.range(),
-                    format!(
-                        "Tool {} draws over the plot, so its call takes no `orient`",
-                        tool
-                    ),
-                )
-                .help("remove the `orient`");
+            if name == "orient" && kind != ast::ComponentKind::Component {
+                let message = match kind {
+                    ast::ComponentKind::Tool => {
+                        format!(
+                            "Tool {} draws over the plot, so its call takes no `orient`",
+                            component_name
+                        )
+                    }
+                    ast::ComponentKind::Mark => {
+                        format!(
+                            "Mark {} draws as a layer of a plot, so its call takes no `orient`",
+                            component_name
+                        )
+                    }
+                    ast::ComponentKind::Component => unreachable!(),
+                };
+                self.report(arg.range(), message)
+                    .help("remove the `orient`");
                 continue;
             }
             let Some(expr) = arg.expr() else {
@@ -2262,7 +2299,7 @@ impl super::Pass<'_> {
                     }
                 }
                 "id" => {
-                    let noun = if tool.is_some() { "tool" } else { "component" };
+                    let noun = kind.noun();
                     let reason = match super::expr::literal_string(&expr) {
                         None => "is a string literal",
                         Some(id) if avenger_chart::valid_scope_id(&id) => continue,
@@ -2648,7 +2685,7 @@ impl super::Pass<'_> {
             }
         }
         let (Some(options), Some(args)) = (
-            self.bind_options(component.is_tool.then_some(component.name.as_str()), &call),
+            self.bind_options(component.kind, &component.name, &call),
             self.component_args(&component, &call),
         ) else {
             return Vec::new();
@@ -4084,7 +4121,7 @@ impl super::Pass<'_> {
         definition.view()?;
         let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library);
         let in_controls = in_host_array(call, crate::library::avenger::CONTROLS, self.library);
-        if definition.is_tool && !in_tools {
+        if definition.is_tool() && !in_tools {
             self.report(
                 range,
                 format!(
@@ -4098,7 +4135,7 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        if !definition.is_tool && in_layer_positional(call) {
+        if definition.is_component() && in_layer_positional(call) {
             self.report(
                 range,
                 format!(
@@ -4114,7 +4151,35 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        if !definition.is_tool && in_tools {
+        if definition.is_mark() && in_tools {
+            self.report(
+                range,
+                format!(
+                    "Mark {} is a mark, not a tool, so it does not go in `tools => [...]`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "call it directly or pass it in `layer({name}(...), ...)`",
+                name = definition.name
+            ));
+            return None;
+        }
+        if definition.is_mark() && in_controls {
+            self.report(
+                range,
+                format!(
+                    "Mark {} is a mark, not a component, so it does not go in `controls => [...]`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "call it directly or pass it in `layer({name}(...), ...)`",
+                name = definition.name
+            ));
+            return None;
+        }
+        if definition.is_component() && in_tools {
             self.report(
                 range,
                 format!(
@@ -4129,7 +4194,7 @@ impl super::Pass<'_> {
             ));
             return None;
         }
-        let guide = !definition.is_tool && in_controls;
+        let guide = definition.is_component() && in_controls;
         if guide && self.in_guide {
             self.report(
                 range,
@@ -4179,7 +4244,7 @@ impl super::Pass<'_> {
         }
         let local = self.instances[instance].local.clone();
         use super::selection_checks::Owner;
-        let owner = if definition.is_tool {
+        let owner = if definition.is_tool() {
             Owner::Tool
         } else {
             Owner::Component
@@ -4207,10 +4272,10 @@ impl super::Pass<'_> {
             .and_then(|module| module.module_stmt()?.path()?.names())
             .map(|path| path.join(".").to_ascii_lowercase());
         use avenger_chart::proto::{Scope, ScopeKind};
-        let kind = if definition.is_tool {
-            ScopeKind::Tool
-        } else {
-            ScopeKind::Component
+        let kind = match definition.kind {
+            ast::ComponentKind::Component => ScopeKind::Component,
+            ast::ComponentKind::Tool => ScopeKind::Tool,
+            ast::ComponentKind::Mark => ScopeKind::Mark,
         };
         Some(crate::library::subquery::component(
             value?,
@@ -4669,7 +4734,7 @@ impl super::Pass<'_> {
             let mut all_columns = columns;
             all_columns.extend(hidden_columns);
             self.project_input(instance, all_columns, &records, range)?;
-            if !definition.is_tool {
+            if !definition.is_tool() {
                 self.group_rows.last_mut()?.field_only_calls.push(range);
             }
             let mut param_recs = records;
@@ -4683,7 +4748,7 @@ impl super::Pass<'_> {
         if !definition.reads_rows {
             // A field-only component still supplies one chart per group. A tool
             // belongs to its host mark, which supplies the aggregate itself.
-            if !definition.is_tool {
+            if !definition.is_tool() {
                 self.group_rows.last_mut()?.field_only_calls.push(range);
             }
             let value = self.scalar_view(definition, instance, bound, range);

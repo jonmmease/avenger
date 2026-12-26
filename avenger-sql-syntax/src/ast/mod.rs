@@ -21,8 +21,8 @@ use std::marker::PhantomData;
 use crate::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 pub use manual::{
-    BinaryOp, CreateStmt, DecodedString, FunctionKind, LiteralKind, PrefixOp, RenameSource,
-    RenameTarget, Scope,
+    BinaryOp, ComponentKind, CreateStmt, DecodedString, FunctionKind, LiteralKind, PrefixOp,
+    RenameSource, RenameTarget, Scope,
 };
 
 /// A typed view of a node of the syntax tree.

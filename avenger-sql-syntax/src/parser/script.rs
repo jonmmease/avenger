@@ -53,7 +53,7 @@ enum Object {
     Function(FunctionKind),
     Constant,
     Type,
-    Component(bool),
+    Component(crate::ast::ComponentKind),
     ExternalTable,
     View,
     Schema,
@@ -65,7 +65,7 @@ const SCRIPT_HOLDS: &str =
 
 /// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
 /// that takes its place in a body that runs again as events arrive.
-fn component_statement_help(word: &str, tool: bool) -> &'static str {
+fn component_statement_help(word: &str, kind: crate::ast::ComponentKind) -> &'static str {
     match word {
         "IF" | "CASE" => {
             "a SET or a CREATE TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
@@ -73,7 +73,7 @@ fn component_statement_help(word: &str, tool: bool) -> &'static str {
         "LOOP" | "REPEAT" | "WHILE" | "FOR" | "BREAK" | "LEAVE" | "CONTINUE" | "ITERATE" => {
             "a body runs again as events arrive, and a SET with `OPTIONS (every = ...)` steps its state at each period"
         }
-        _ => body_holds(tool),
+        _ => body_holds(kind),
     }
 }
 
@@ -256,11 +256,11 @@ impl Parser<'_> {
             let range = self.range();
             let word = word.to_ascii_uppercase();
             let (message, help) = match self.in_component {
-                Some(tool) => {
-                    let noun = if tool { "tool" } else { "component" };
+                Some(kind) => {
+                    let noun = kind.noun();
                     (
                         format!("a {noun}'s body has no {word} statement"),
-                        component_statement_help(&word, tool),
+                        component_statement_help(&word, kind),
                     )
                 }
                 None => (
@@ -583,9 +583,11 @@ impl Parser<'_> {
         } else if self.eat_keyword("TYPE") {
             Some(Object::Type)
         } else if self.eat_keyword("COMPONENT") {
-            Some(Object::Component(false))
+            Some(Object::Component(crate::ast::ComponentKind::Component))
         } else if self.eat_keyword("TOOL") {
-            Some(Object::Component(true))
+            Some(Object::Component(crate::ast::ComponentKind::Tool))
+        } else if self.eat_keyword("MARK") {
+            Some(Object::Component(crate::ast::ComponentKind::Mark))
         } else if (in_module && self.at_keyword("CONSTANT")) || self.keyword_at(0, "CONSTANT") {
             // A constant belongs to a module, so a script doesn't expect one.
             self.bump_keyword();
@@ -724,8 +726,8 @@ impl Parser<'_> {
                 self.create_function(kind);
                 CREATE_FUNCTION_STMT
             }
-            Object::Component(tool) => {
-                self.create_component(tool);
+            Object::Component(kind) => {
+                self.create_component(kind);
                 CREATE_COMPONENT_STMT
             }
             Object::Type => {
@@ -1271,9 +1273,9 @@ impl Parser<'_> {
     /// The parameters, the options, and the body of a component or a tool: `BEGIN`, its
     /// statements, each with its `;`, and `END`. The body holds the statements of a script, as the
     /// validation pass checks, in a module too.
-    fn create_component(&mut self, tool: bool) {
+    fn create_component(&mut self, kind: crate::ast::ComponentKind) {
         self.generics();
-        let noun = if tool { "tool" } else { "component" };
+        let noun = kind.noun();
         let list = self.start();
         self.paren_list(|p| p.parameter(false), true);
         list.complete(self, PARAM_LIST);
@@ -1285,7 +1287,7 @@ impl Parser<'_> {
             return;
         }
         let role = std::mem::replace(&mut self.role, Role::Script);
-        let in_component = self.in_component.replace(tool);
+        let in_component = self.in_component.replace(kind);
         loop {
             self.record(Expected::Statement);
             if self.at_keyword("END") {
@@ -1303,7 +1305,7 @@ impl Parser<'_> {
                     range,
                     format!("a {noun}'s body has no EXCEPTION handler"),
                 )
-                .help(body_holds(tool));
+                .help(body_holds(kind));
                 self.skip_until(|p| p.keyword_at(0, "END"));
                 continue;
             }
