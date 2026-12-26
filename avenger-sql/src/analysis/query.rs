@@ -2155,21 +2155,30 @@ impl Pass<'_> {
                     continue;
                 }
                 let col = &rows.columns[index];
-                let Some(root_ty) = rows.ty(col) else {
+                let Some(root_field) = rows
+                    .schema()
+                    .and_then(|s| s.field_from_column(&col.column).ok().cloned())
+                else {
                     ok = false;
                     continue;
                 };
-                if !matches!(root_ty, datafusion::arrow::datatypes::DataType::Struct(_)) {
+                if crate::types::is_union(&root_field)
+                    || !matches!(
+                        root_field.data_type(),
+                        datafusion::arrow::datatypes::DataType::Struct(_)
+                    )
+                {
                     self.error(
                         at,
                         format!(
                             "Cannot assign field on non-STRUCT column {name} of type {}",
-                            crate::types::googlesql_name(&root_ty)
+                            crate::types::field_name(&root_field)
                         ),
                     );
                     ok = false;
                     continue;
                 }
+                let root_ty = root_field.data_type().clone();
                 let entry = field_updates.entry(index).or_insert_with(|| FieldUpdates {
                     at,
                     is_selector,
@@ -2184,8 +2193,8 @@ impl Pass<'_> {
                 });
                 let parts: Vec<ast::NameRef> = field_path.name_refs().collect();
                 let bound = ty.as_ref().or(rows.columns[index].open_bound.as_ref());
-                let Some((resolved_path, field_ty)) = self.resolve_replace_path(
-                    &entry.root_ty,
+                let Some((resolved_path, field)) = self.resolve_replace_path(
+                    &root_field,
                     field_path.range(),
                     &parts,
                     &entry.paths,
@@ -2195,8 +2204,10 @@ impl Pass<'_> {
                     ok = false;
                     continue;
                 };
+                let target_ty = Ty::of_field(&field);
+                let planned = self.typed_child(&value, target_ty.as_ref(), scope);
                 let Some(coerced) = planned.and_then(|expr| {
-                    self.coerce_replacement_value(expr, &field_ty, value.range(), scope)
+                    self.coerce_replacement_value(expr, &field, value.range(), scope)
                 }) else {
                     ok = false;
                     continue;

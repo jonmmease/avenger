@@ -394,6 +394,12 @@ impl Ty {
             | DataType::LargeList(field)
             | DataType::ListView(field)
             | DataType::FixedSizeList(field, _) => Ty::Array(Box::new(Ty::of_field(field)?)),
+            DataType::Struct(fields) if types::is_union_data_type(ty) => Ty::Union(
+                fields[1..]
+                    .iter()
+                    .map(|field| Ty::of_field(field))
+                    .collect::<Option<_>>()?,
+            ),
             DataType::Struct(fields) => Ty::Struct(
                 fields
                     .iter()
@@ -783,16 +789,92 @@ pub(crate) enum Observed {
     Part(DatePart),
 }
 
+/// Return `(index, cost)` of the unique minimum-cost item in `items`, or `None` if no item
+/// matches or two items tie at the lowest cost.
+pub(crate) fn unique_min_cost<T>(
+    items: &[T],
+    mut cost: impl FnMut(&T) -> Option<u32>,
+) -> Option<(usize, u32)> {
+    let mut best: Option<(usize, u32)> = None;
+    let mut tied = false;
+    for (i, item) in items.iter().enumerate() {
+        let Some(c) = cost(item) else { continue };
+        match best {
+            None => {
+                best = Some((i, c));
+                tied = false;
+            }
+            Some((_, bc)) if c < bc => {
+                best = Some((i, c));
+                tied = false;
+            }
+            Some((_, bc)) if c == bc => tied = true,
+            _ => {}
+        }
+    }
+    (!tied).then_some(best?)
+}
+
+/// Find the unique lowest-cost variant in `variants` that accepts `(from, literal, string_literal)`.
+/// Returns `None` if no variant accepts it or if two variants tie at the lowest cost.
+pub(crate) fn unique_union_variant(
+    from: &Ty,
+    literal: bool,
+    string_literal: Option<&str>,
+    variants: &[Ty],
+) -> Option<(usize, u32)> {
+    unique_min_cost(variants, |variant| {
+        coercion_value(from, literal, string_literal, variant)
+    })
+}
+
 /// The cost of coercing a value of `from` to `to`, or `None` when it doesn't coerce.
 pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
-    if from == to || *to == Ty::Any {
+    coercion_value(from, literal, None, to)
+}
+
+/// Like [`coercion`], additionally carrying the text of a string literal expression when known
+/// so `'circle'` can coerce into `Ty::StringLiteral("circle")` or `'left' | 'right'`.
+pub fn coercion_value(
+    from: &Ty,
+    literal: bool,
+    string_literal: Option<&str>,
+    to: &Ty,
+) -> Option<u32> {
+    if same_type(from, to) || *to == Ty::Any {
         return Some(0);
     }
     let cost = match (from, to) {
         (Ty::Null, _) => 1,
         (Ty::Calendar | Ty::Fixed, Ty::Interval) => 1,
+        (Ty::String, Ty::StringLiteral(b)) if string_literal == Some(b.as_str()) => 0,
+        (Ty::StringLiteral(_), Ty::String) => 1,
+        (Ty::Union(_), Ty::String) if from.is_string_enum() => 1,
+        (Ty::Union(from_vs), Ty::Union(to_vs)) => {
+            let mut total = 0u32;
+            for fv in from_vs {
+                let (_, c) = unique_union_variant(fv, false, None, to_vs)?;
+                total += c;
+            }
+            total + 1
+        }
+        (other, Ty::Union(to_vs)) => {
+            let (_, c) = unique_union_variant(other, literal, string_literal, to_vs)?;
+            c + 1
+        }
+        (Ty::Array(a), Ty::Array(b)) if **a == Ty::Null => {
+            let _ = b;
+            1
+        }
         (Ty::Array(a), Ty::Array(b)) if same_type(&a.generalize(), &b.generalize()) => {
             coercion(a, false, b)?
+        }
+        (Ty::Array(a), Ty::Array(b))
+            if matches!(b.as_ref(), Ty::Union(_))
+                || ((matches!(a.as_ref(), Ty::StringLiteral(_)) || a.is_string_enum())
+                    && **b == Ty::String) =>
+        {
+            coercion_value(a, literal, None, b)? + 1
         }
         (Ty::Int64, Ty::Float64) => 1,
         (Ty::Int64, Ty::Numeric) => 2,
@@ -804,7 +886,11 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
         (Ty::Numeric, Ty::Float64) => 2,
         (Ty::BigNumeric, Ty::Float64) => 1,
         (Ty::Date, Ty::Datetime) => 1,
-        (Ty::String, Ty::Date | Ty::Datetime | Ty::Time | Ty::Timestamp) if literal => 1,
+        (Ty::String | Ty::StringLiteral(_), Ty::Date | Ty::Datetime | Ty::Time | Ty::Timestamp)
+            if literal =>
+        {
+            1
+        }
         // A struct coerces field by field, by place; an anonymous field, `_field_1` and so on,
         // takes the name of the other struct's field.
         (Ty::Struct(a), Ty::Struct(b)) if a.len() == b.len() => {
@@ -829,10 +915,6 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
                 total += coercion(ft, false, wt)?;
             }
             total
-        }
-        (Ty::Array(a), Ty::Array(b)) if **a == Ty::Null => {
-            let _ = b;
-            1
         }
         _ => return None,
     };
@@ -860,6 +942,15 @@ pub fn supertype(observed: &[(Ty, bool)]) -> Option<Ty> {
             .map(|ty| ty.join_intervals(&candidates))
             .collect::<Vec<_>>();
         candidates = joined.iter().collect();
+    }
+    let string_ty = Ty::String;
+    if candidates.len() > 1
+        && candidates
+            .iter()
+            .all(|t| matches!(t, Ty::String | Ty::StringLiteral(_)) || t.is_string_enum())
+        && !candidates.contains(&&string_ty)
+    {
+        candidates.push(&string_ty);
     }
     candidates
         .into_iter()

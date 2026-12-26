@@ -543,7 +543,7 @@ pub(super) fn sql_equal<'a>(
 ) -> Result<Equality<'a>> {
     use datafusion::arrow::{
         array::{make_comparator, AsArray},
-        datatypes::{Float32Type, Float64Type},
+        datatypes::{Float32Type, Float64Type, Int8Type},
     };
     use DataType::{Float32, Float64, List, Null, Struct};
     let compare: Equality<'a> = match (left.data_type(), right.data_type()) {
@@ -584,7 +584,30 @@ pub(super) fn sql_equal<'a>(
                 all_equal((0..a.value_length(i) as usize).map(|k| equal(start + k, other + k)))
             })
         }
-        (Struct(a), Struct(b)) if a.len() == b.len() => {
+        (Struct(af), Struct(bf))
+            if af.len() == bf.len()
+                && af.len() >= 2
+                && (crate::types::is_union_data_type(left.data_type())
+                    || crate::types::is_union_data_type(right.data_type())) =>
+        {
+            let la = left.as_struct();
+            let rb = right.as_struct();
+            let ltags = la.column(0).as_primitive::<Int8Type>();
+            let rtags = rb.column(0).as_primitive::<Int8Type>();
+            let variants = (1..af.len())
+                .map(|k| sql_equal(la.column(k).as_ref(), rb.column(k).as_ref(), null_safe))
+                .collect::<Result<Vec<_>>>()?;
+            Box::new(move |i, j| {
+                let lt = ltags.value(i);
+                let rt = rtags.value(j);
+                if lt != rt {
+                    return Some(false);
+                }
+                let idx = usize::try_from(lt).ok()?;
+                variants.get(idx)?(i, j)
+            })
+        }
+        (Struct(af), Struct(bf)) if af.len() == bf.len() => {
             let fields = left
                 .as_struct()
                 .columns()

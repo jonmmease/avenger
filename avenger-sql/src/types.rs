@@ -161,9 +161,12 @@ pub fn is_enum(field: &Field) -> bool {
 }
 
 /// A nullable field `name` of a tagged-struct closed union (`Idle | Ready`).
+/// Stores `ARROW:extension:name = "avenger.union"` on both the outer `Field` and the inner
+/// `__tag` child field so the union identity survives DataFusion paths (such as `ScalarValue::List`
+/// and `make_array`) that preserve `DataType::Struct(Fields)` but drop outer `List` item metadata.
 pub fn union_field(name: &str, variants: &[Field]) -> Field {
     let mut fields = Vec::with_capacity(variants.len() + 1);
-    fields.push(Field::new("__tag", DataType::Int8, false));
+    fields.push(union_tag_field());
     fields.extend(variants.iter().cloned());
     Field::new(name, DataType::Struct(Fields::from(fields)), true).with_metadata(
         [
@@ -177,9 +180,31 @@ pub fn union_field(name: &str, variants: &[Field]) -> Field {
     )
 }
 
-/// Whether `field` has the `avenger.union` extension.
+/// The internal `__tag` child field of a tagged-struct union.
+pub(crate) fn union_tag_field() -> Field {
+    Field::new("__tag", DataType::Int8, false).with_metadata(
+        [(
+            "ARROW:extension:name".to_string(),
+            UNION_EXTENSION_NAME.to_string(),
+        )]
+        .into(),
+    )
+}
+
+/// Whether `dt` is the Arrow `DataType::Struct` of a tagged-struct union (`avenger.union`).
+pub fn is_union_data_type(dt: &DataType) -> bool {
+    matches!(
+        dt,
+        DataType::Struct(fields)
+            if fields.len() >= 2
+                && fields[0].name() == "__tag"
+                && extension_name(&fields[0]) == Some(UNION_EXTENSION_NAME)
+    )
+}
+
+/// Whether `field` has the `avenger.union` extension (on the field itself or its `__tag` child).
 pub fn is_union(field: &Field) -> bool {
-    extension_name(field) == Some(UNION_EXTENSION_NAME)
+    extension_name(field) == Some(UNION_EXTENSION_NAME) || is_union_data_type(field.data_type())
 }
 
 /// Whether `field` or any nested `List`/`Struct` child carries an `ARROW:extension:name`.
@@ -413,6 +438,11 @@ pub fn googlesql_name(ty: &DataType) -> String {
         DataType::List(field) | DataType::LargeList(field) | DataType::ListView(field) => {
             format!("ARRAY<{}>", field_name(field))
         }
+        DataType::Struct(fields) if is_union_data_type(ty) => fields[1..]
+            .iter()
+            .map(|variant| field_name(variant))
+            .collect::<Vec<_>>()
+            .join(" | "),
         DataType::Struct(fields) => {
             let fields: Vec<String> = fields
                 .iter()

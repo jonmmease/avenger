@@ -1222,3 +1222,55 @@ async fn previous_tick_controls_and_input_pruning_avoid_false_reactive_cycles() 
         "expected reactive cycle error, got: {cycle_errors:?}"
     );
 }
+
+#[tokio::test]
+async fn union_streams_reduce_and_chart_graph_baking() {
+    let sql = r#"
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Ready;
+
+        CREATE STREAM intents (intent Status);
+        INSERT INTO intents
+        FROM STREAM_NEW(avenger.events)
+        |> WHERE type = 'activate'
+        |> SELECT NEW Ready { n: 7 } AS intent;
+
+        DECLARE state Status DEFAULT NEW Idle {};
+        SET state = STREAM_REDUCE(intents, avenger.previous.state, (s, e) -> e.intent);
+
+        DECLARE via_variant Status DEFAULT NEW Idle {};
+        SET via_variant = STREAM_REDUCE(intents, NEW Idle {}, (s, e) -> e.intent);
+
+        DECLARE live Status DEFAULT NEW Idle {} WITH STREAM REDUCE (cur, next) -> next;
+        INSERT INTO live
+        FROM STREAM_NEW(intents)
+        |> SELECT intent AS value;
+
+        FROM one_row
+        |> SELECT
+            text_box(IF(state = NEW Ready { n: 7 } AND live = via_variant, 'ready', 'idle')) AS chart,
+            IF(state = NEW Ready { n: 7 } AND live = via_variant, 1, 0) AS is_ready;
+    "#;
+    let (_dir, live_graph) = run_graph(sql).await;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = live_graph.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    assert_eq!(file.version, 1);
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+
+    for graph in [&live_graph, &decoded] {
+        let r0 = step(graph, &[], 0).await;
+        assert_eq!(
+            ScalarValue::try_from_array(r0[0][0].column(1), 0).unwrap(),
+            ScalarValue::Int64(Some(0))
+        );
+        let r1 = step(graph, &[activate_event("go")], 1).await;
+        assert_eq!(
+            ScalarValue::try_from_array(r1[0][0].column(1), 0).unwrap(),
+            ScalarValue::Int64(Some(1))
+        );
+    }
+}

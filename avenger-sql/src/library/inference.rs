@@ -1,14 +1,32 @@
 //! Evidence for a call, collected before its argument expressions are converted.
-use super::{form::coercion, Ty};
-use datafusion::logical_expr::Expr;
+use super::{
+    form::{coercion, coercion_value},
+    Ty,
+};
+use datafusion::{common::ScalarValue, logical_expr::Expr};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Input {
     pub ty: Ty,
     pub literal: bool,
+    pub string_literal: Option<String>,
     pub fixed: bool,
     pub fields: Vec<Input>,
+    pub elements: Vec<Input>,
+}
+
+pub(crate) fn extract_string_literal(value: &Expr) -> Option<String> {
+    match value {
+        Expr::Literal(
+            ScalarValue::Utf8(Some(s))
+            | ScalarValue::Utf8View(Some(s))
+            | ScalarValue::LargeUtf8(Some(s)),
+            _,
+        ) => Some(s.clone()),
+        Expr::Cast(c) => extract_string_literal(&c.expr),
+        _ => None,
+    }
 }
 
 fn field(value: &Expr, i: usize) -> Option<&Expr> {
@@ -18,6 +36,14 @@ fn field(value: &Expr, i: usize) -> Option<&Expr> {
     match f.name() {
         "named_struct" => f.args.get(i * 2 + 1),
         "struct" => f.args.get(i),
+        _ => None,
+    }
+}
+
+fn array_elements(value: &Expr) -> Option<&[Expr]> {
+    match value {
+        Expr::ScalarFunction(f) if f.name() == "make_array" => Some(&f.args),
+        Expr::Cast(c) => array_elements(&c.expr),
         _ => None,
     }
 }
@@ -32,12 +58,22 @@ impl Input {
                 .collect(),
             _ => Vec::new(),
         };
+        let elements = match (&ty, value.and_then(array_elements)) {
+            (Ty::Array(el), Some(args)) => args
+                .iter()
+                .map(|arg| Self::new((**el).clone(), Some(arg)))
+                .collect(),
+            _ => Vec::new(),
+        };
         let literal = matches!(value, Some(Expr::Literal(..)));
+        let string_literal = value.and_then(extract_string_literal);
         Self {
             ty,
             literal,
+            string_literal,
             fixed: false,
             fields,
+            elements,
         }
     }
 
@@ -59,6 +95,14 @@ impl Input {
             return equivalent(&self.ty, target).then_some(0);
         }
         match (&self.ty, target) {
+            (Ty::Array(_), Ty::Array(b))
+                if !self.elements.is_empty()
+                    && (self.literal || matches!(b.as_ref(), Ty::Union(_))) =>
+            {
+                self.elements
+                    .iter()
+                    .try_fold(0u32, |total, el| Some(total + el.cost(b)?))
+            }
             (Ty::Array(a), Ty::Array(b)) if self.literal => coercion(a, true, b),
             (Ty::Struct(a), Ty::Struct(b)) if a.len() == b.len() => {
                 self.fields.iter().zip(a).zip(b).try_fold(
@@ -69,7 +113,16 @@ impl Input {
                     },
                 )
             }
-            _ => coercion(&self.ty, self.literal, target),
+            (Ty::Struct(_), Ty::Union(variants)) if !self.fields.is_empty() => {
+                let (_, c) = super::form::unique_min_cost(variants, |v| self.cost(v))?;
+                Some(c + 1)
+            }
+            _ => coercion_value(
+                &self.ty,
+                self.literal,
+                self.string_literal.as_deref(),
+                target,
+            ),
         }
     }
 
@@ -121,6 +174,16 @@ fn compatible_names(a: &str, b: &str) -> bool {
 }
 use super::form::same_type as equivalent;
 
+/// Return an operand's union (or array-of-union) type that every operand coerces into.
+pub(crate) fn find_covering_union(values: &[Input]) -> Option<Ty> {
+    values
+        .iter()
+        .map(|v| &v.ty)
+        .filter(|t| matches!(t, Ty::Union(_)) || matches!(t, Ty::Array(el) if matches!(**el, Ty::Union(_))))
+        .find(|u| values.iter().all(|v| v.cost(u).is_some()))
+        .cloned()
+}
+
 /// Choose a common type by specificity. A literal may adapt to a typed peer.
 /// The order of equally convertible arguments does not choose the result.
 pub(crate) fn infer(values: &[Input]) -> Option<Ty> {
@@ -134,55 +197,69 @@ pub(crate) fn infer(values: &[Input]) -> Option<Ty> {
             .all(|a| a.cost(&v.ty).is_some())
             .then(|| v.ty.clone());
     }
-    let ty = match &first.ty {
-        Ty::Struct(fields) => {
-            let mut out = Vec::new();
-            for (i, (n, _)) in fields.iter().enumerate() {
-                let mut name = n.clone();
+    let ty = if let Some(union_ty) = find_covering_union(values) {
+        union_ty
+    } else {
+        match &first.ty {
+            Ty::Struct(fields) => {
+                let mut out = Vec::new();
+                for (i, (n, _)) in fields.iter().enumerate() {
+                    let mut name = n.clone();
+                    let mut children = Vec::new();
+                    for v in &typed {
+                        let Ty::Struct(fs) = &v.ty else { return None };
+                        if fs.len() != fields.len() || !compatible_names(&name, &fs[i].0) {
+                            return None;
+                        }
+                        if anonymous(&name) {
+                            name = fs[i].0.clone()
+                        }
+                        children.push(v.fields[i].clone());
+                    }
+                    out.push((name, infer(&children)?));
+                }
+                Ty::Struct(out)
+            }
+            Ty::Array(_) => {
                 let mut children = Vec::new();
                 for v in &typed {
-                    let Ty::Struct(fs) = &v.ty else { return None };
-                    if fs.len() != fields.len() || !compatible_names(&name, &fs[i].0) {
-                        return None;
-                    }
-                    if anonymous(&name) {
-                        name = fs[i].0.clone()
-                    }
-                    children.push(v.fields[i].clone());
+                    let Ty::Array(t) = &v.ty else { return None };
+                    children.push(v.element(t));
                 }
-                out.push((name, infer(&children)?));
+                Ty::Array(Box::new(infer(&children)?))
             }
-            Ty::Struct(out)
-        }
-        Ty::Array(_) => {
-            let mut children = Vec::new();
-            for v in &typed {
-                let Ty::Array(t) = &v.ty else { return None };
-                children.push(v.element(t));
+            ty if ty.is_interval() => {
+                ty.join_intervals(&typed.iter().map(|v| &v.ty).collect::<Vec<_>>())
             }
-            Ty::Array(Box::new(infer(&children)?))
-        }
-        ty if ty.is_interval() => {
-            ty.join_intervals(&typed.iter().map(|v| &v.ty).collect::<Vec<_>>())
-        }
-        _ => {
-            let mut candidates: Vec<_> = typed.iter().map(|v| &v.ty).collect();
-            candidates.sort_by_key(|t| match t {
-                Ty::Int64 => 0,
-                Ty::Numeric => 1,
-                Ty::BigNumeric => 2,
-                Ty::Float64 => 3,
-                Ty::Date => 4,
-                Ty::Datetime => 5,
-                Ty::Time => 6,
-                Ty::Timestamp => 7,
-                Ty::String => 8,
-                _ => 9,
-            });
-            candidates
-                .into_iter()
-                .find(|t| values.iter().all(|v| v.cost(t).is_some()))?
-                .clone()
+            _ => {
+                let mut candidates: Vec<_> = typed.iter().map(|v| &v.ty).collect();
+                let string_ty = Ty::String;
+                if candidates.len() > 1
+                    && candidates.iter().all(|t| {
+                        matches!(t, Ty::String | Ty::StringLiteral(_)) || t.is_string_enum()
+                    })
+                {
+                    candidates.push(&string_ty);
+                }
+                candidates.sort_by_key(|t| match t {
+                    Ty::Int64 => 0,
+                    Ty::Numeric => 1,
+                    Ty::BigNumeric => 2,
+                    Ty::Float64 => 3,
+                    Ty::Date => 4,
+                    Ty::Datetime => 5,
+                    Ty::Time => 6,
+                    Ty::Timestamp => 7,
+                    Ty::StringLiteral(_) => 8,
+                    t if t.is_string_enum() => 9,
+                    Ty::String => 10,
+                    _ => 11,
+                });
+                candidates
+                    .into_iter()
+                    .find(|t| values.iter().all(|v| v.cost(t).is_some()))?
+                    .clone()
+            }
         }
     };
     values.iter().all(|v| v.cost(&ty).is_some()).then_some(ty)

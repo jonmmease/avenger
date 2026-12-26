@@ -299,16 +299,7 @@ impl Pass<'_> {
         };
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "INSERT VALUES");
-        let actual_fields: Vec<(String, DataType)> = match target.actual_stream() {
-            Some(s) => s
-                .schema
-                .fields()
-                .iter()
-                .skip(1)
-                .map(|f| (f.name().clone(), f.data_type().clone()))
-                .collect(),
-            None => declared.to_vec(),
-        };
+        let actual_fields = actual_stream_fields(target, declared);
 
         let mut row_plans = Vec::new();
         for row in values.values_rows() {
@@ -328,23 +319,25 @@ impl Pass<'_> {
             let mut by_name: HashMap<String, Expr> = HashMap::new();
             for (expr_ast, (col_name, col_ty)) in exprs.iter().zip(&target_cols) {
                 let at = expr_ast.syntax().text_range();
-                let planned = self.expr(expr_ast, scope)?;
-                let coerced = self.value_of_type(planned, col_ty, at, scope)?;
+                let col_field = actual_fields
+                    .iter()
+                    .find(|f| f.name().eq_ignore_ascii_case(col_name))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        datafusion::arrow::datatypes::Field::new(col_name, col_ty.clone(), true)
+                    });
+                let target_ty = crate::library::Ty::of_field(&col_field);
+                let planned = self.typed_child(expr_ast, target_ty.as_ref(), scope)?;
+                let coerced = self.value_of_field(planned, &col_field, at, scope)?;
                 by_name.insert(col_name.to_ascii_lowercase(), coerced);
             }
             // Project full actual target schema in order (contravariant widening P -> C; NULL for omitted).
             let mut proj = Vec::with_capacity(actual_fields.len());
-            for (col_name, actual_ty) in &actual_fields {
+            for actual_field in &actual_fields {
+                let col_name = actual_field.name();
                 let expr = match by_name.remove(&col_name.to_ascii_lowercase()) {
-                    Some(e) => {
-                        let coerced = if self.type_of(&e, scope).as_ref() != Some(actual_ty) {
-                            cast(e, actual_ty.clone())
-                        } else {
-                            e
-                        };
-                        coerced
-                    }
-                    None => cast(Expr::Literal(ScalarValue::Null, None), actual_ty.clone()),
+                    Some(e) => self.cast_matching_field(e, actual_field, scope),
+                    None => crate::library::form::null_of_field(actual_field),
                 };
                 proj.push(expr.alias(col_name));
             }
@@ -470,39 +463,32 @@ impl Pass<'_> {
             }
         }
 
-        // Validate lossless coercion for every matched column against its declared type.
+        // Build final projection matching `actual_stream.schema` (excluding `seq`).
+        let actual_fields = actual_stream_fields(target, declared);
+        // Validate lossless coercion for every matched column against its declared field.
         let scope = Scope::of(&rows, "INSERT INTO");
         let mut coerced_exprs: HashMap<String, Expr> = HashMap::new();
         for (lower, (idx, declared_ty)) in matched {
             let col = &rows.columns[idx];
             let at = col.definition.unwrap_or(range);
             let col_expr = Expr::Column(col.column.clone());
-            let coerced = self.value_of_type(col_expr, &declared_ty, at, scope)?;
+            let target_field = actual_fields
+                .iter()
+                .find(|f| f.name().eq_ignore_ascii_case(&lower))
+                .cloned()
+                .unwrap_or_else(|| {
+                    datafusion::arrow::datatypes::Field::new(&lower, declared_ty.clone(), true)
+                });
+            let coerced = self.value_of_field(col_expr, &target_field, at, scope)?;
             coerced_exprs.insert(lower, coerced);
         }
 
-        // Build final projection matching `actual_stream.schema` (excluding `seq`).
-        let actual_fields: Vec<(String, DataType)> = match target.actual_stream() {
-            Some(s) => s
-                .schema
-                .fields()
-                .iter()
-                .skip(1)
-                .map(|f| (f.name().clone(), f.data_type().clone()))
-                .collect(),
-            None => declared.to_vec(),
-        };
         let mut items = Vec::with_capacity(actual_fields.len());
-        for (col_name, actual_ty) in &actual_fields {
+        for actual_field in &actual_fields {
+            let col_name = actual_field.name();
             let expr = match coerced_exprs.remove(&col_name.to_ascii_lowercase()) {
-                Some(e) => {
-                    if self.type_of(&e, scope).as_ref() != Some(actual_ty) {
-                        cast(e, actual_ty.clone())
-                    } else {
-                        e
-                    }
-                }
-                None => cast(Expr::Literal(ScalarValue::Null, None), actual_ty.clone()),
+                Some(e) => self.cast_matching_field(e, actual_field, scope),
+                None => crate::library::form::null_of_field(actual_field),
             };
             items.push(Item::Compute {
                 name: col_name.clone(),
@@ -893,5 +879,24 @@ fn propagate_origin(plan: LogicalPlan) -> Result<(LogicalPlan, Option<Column>)> 
             Ok((LogicalPlan::Aggregate(agg), Some(Column::from_name(ORIGIN))))
         }
         other => Ok((other, None)),
+    }
+}
+
+fn actual_stream_fields(
+    target: &InsertTarget,
+    declared: &[(String, DataType)],
+) -> Vec<datafusion::arrow::datatypes::Field> {
+    match target.actual_stream() {
+        Some(s) => s
+            .schema
+            .fields()
+            .iter()
+            .skip(1)
+            .map(|f| f.as_ref().clone())
+            .collect(),
+        None => declared
+            .iter()
+            .map(|(n, t)| datafusion::arrow::datatypes::Field::new(n, t.clone(), true))
+            .collect(),
     }
 }
