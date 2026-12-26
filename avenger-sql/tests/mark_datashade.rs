@@ -24,6 +24,7 @@ use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
 use avenger_scenegraph::marks::{
     image::{SceneImageMark, SceneImageSource},
     mark::SceneMark,
+    symbol::SceneSymbolMark,
 };
 use avenger_sql::analysis::{replace_held, Held, StatementPlan};
 use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
@@ -129,6 +130,73 @@ fn find_images<'a>(
     out
 }
 
+fn find_symbols<'a>(
+    scene: &'a avenger_scenegraph::scene_graph::SceneGraph,
+) -> Vec<&'a SceneSymbolMark> {
+    let mut out = Vec::new();
+    fn walk<'a>(mark: &'a SceneMark, out: &mut Vec<&'a SceneSymbolMark>) {
+        match mark {
+            SceneMark::Symbol(sym) => out.push(sym),
+            SceneMark::Group(group) => {
+                for child in &group.marks {
+                    walk(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for mark in &scene.marks {
+        walk(mark, &mut out);
+    }
+    out
+}
+
+fn has_gradient_rect(marks: &[SceneMark]) -> bool {
+    marks.iter().any(|mark| match mark {
+        SceneMark::Rect(rect) => !rect.gradients.is_empty(),
+        SceneMark::Group(group) => has_gradient_rect(&group.marks),
+        _ => false,
+    })
+}
+
+fn has_symbol(marks: &[SceneMark]) -> bool {
+    marks.iter().any(|mark| match mark {
+        SceneMark::Symbol(_) => true,
+        SceneMark::Group(group) => has_symbol(&group.marks),
+        _ => false,
+    })
+}
+
+fn colorbar_count(eval: &avenger_chart_eval::EvaluatedChart) -> usize {
+    let plot_names: std::collections::HashSet<&str> =
+        eval.plots.iter().map(|p| p.name.as_str()).collect();
+    eval.scene
+        .marks
+        .iter()
+        .filter(|mark| match mark {
+            SceneMark::Group(group) if !plot_names.contains(group.name.as_str()) => {
+                has_gradient_rect(&group.marks)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+fn symbol_legend_count(eval: &avenger_chart_eval::EvaluatedChart) -> usize {
+    let plot_names: std::collections::HashSet<&str> =
+        eval.plots.iter().map(|p| p.name.as_str()).collect();
+    eval.scene
+        .marks
+        .iter()
+        .filter(|mark| match mark {
+            SceneMark::Group(group) if !plot_names.contains(group.name.as_str()) => {
+                has_symbol(&group.marks)
+            }
+            _ => false,
+        })
+        .count()
+}
+
 fn eval_chart(chart: avenger_chart::Chart) -> avenger_chart_eval::EvaluatedChart {
     ChartEvaluator::new(chart, cascade(), engine(), Registry::new())
         .unwrap()
@@ -178,7 +246,7 @@ async fn minimal_mark_datashade_defaults_and_evaluation() {
     let catalog = catalog_with("pts", points_batch());
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, scatter_threshold => 0) AS chart
 ";
     let analysis = analysis_in(&catalog, sql);
     assert!(
@@ -222,7 +290,8 @@ IMPORT MODULE avenger.raster.mark_datashade;
 FROM pts |> AGGREGATE mark_datashade(
     x => x,
     y => y,
-    fill => fill(AVG(temp), scale => scale(type => 'linear', range => 'viridis'), legend => title('Mean Temp'))
+    fill => fill(AVG(temp), scale => scale(type => 'linear', range => 'viridis'), legend => title('Mean Temp')),
+    scatter_threshold => 0
 ) AS chart
 ";
     let analysis = analysis_in(&catalog, sql);
@@ -258,7 +327,7 @@ FROM pts |> AGGREGATE mark_datashade(
     ] {
         let sql = format!(
             "IMPORT MODULE avenger.raster.mark_datashade;
-             FROM pts |> AGGREGATE mark_datashade(x => x, y => y, {extra}) AS chart;"
+             FROM pts |> AGGREGATE mark_datashade(x => x, y => y, {extra}, scatter_threshold => 0) AS chart;"
         );
         let batches = run_in(&session(), &catalog, &sql).await.unwrap();
         let chart = first_chart(&batches[0], "chart");
@@ -304,7 +373,8 @@ IMPORT MODULE avenger.raster.mark_datashade;
 FROM pts |> AGGREGATE mark_datashade(
     x => x(x, scale => scale(type => log(base => 2), domain => [1.0, 100.0]), axis => title('Log X')),
     y => y,
-    navigate => FALSE
+    navigate => FALSE,
+    scatter_threshold => 0
 ) AS chart;
 ";
     let analysis = analysis_in(&catalog, sql);
@@ -337,7 +407,7 @@ FROM pts |> AGGREGATE mark_datashade(
     for (x_col, y_col) in [("xi", "yi"), ("ts", "y"), ("day", "y")] {
         let sql = format!(
             "IMPORT MODULE avenger.raster.mark_datashade;
-             FROM pts |> AGGREGATE mark_datashade(x => {x_col}, y => {y_col}) AS chart;"
+             FROM pts |> AGGREGATE mark_datashade(x => {x_col}, y => {y_col}, scatter_threshold => 0) AS chart;"
         );
         let batches = run_in(&session(), &catalog, &sql).await.unwrap();
         let chart = first_chart(&batches[0], "chart");
@@ -351,7 +421,7 @@ FROM pts |> AGGREGATE mark_datashade(
     // Multi-view composition with `mark_symbol` via `hconcat`.
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE hconcat(mark_datashade(x, y), mark_symbol(x => x, y => y)) AS chart;
+FROM pts |> AGGREGATE hconcat(mark_datashade(x, y, scatter_threshold => 0), mark_symbol(x => x, y => y)) AS chart;
 ";
     let analysis = analysis_in(&catalog, sql);
     assert!(
@@ -367,7 +437,7 @@ FROM pts |> AGGREGATE hconcat(mark_datashade(x, y), mark_symbol(x => x, y => y))
     let empty_cat = catalog_with("pts", empty_points_batch());
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, scatter_threshold => 0) AS chart
 ";
     let batches = run_in(&session(), &empty_cat, sql).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
@@ -408,7 +478,7 @@ async fn mark_datashade_zoom_and_resize_via_viewport_events() {
     let catalog = catalog_with("pts", points_batch());
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5, scatter_threshold => 0) AS chart
 ";
     let analysis = analysis_in(&catalog, sql);
     assert!(
@@ -530,7 +600,7 @@ async fn mark_datashade_layers_with_marks_and_updates_from_shared_viewport() {
     let catalog = catalog_with("pts", points_batch());
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y)) AS chart
+FROM pts |> AGGREGATE layer(mark_datashade(x, y, scatter_threshold => 0), mark_symbol(x => x, y => y)) AS chart
 ";
     let analysis = analysis_in(&catalog, sql);
     assert!(
@@ -626,7 +696,7 @@ FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y)) A
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
 IMPORT MODULE avenger.tools.navigate;
-FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y), tools => [navigate()]) AS chart
+FROM pts |> AGGREGATE layer(mark_datashade(x, y, scatter_threshold => 0), mark_symbol(x => x, y => y), tools => [navigate()]) AS chart
 ";
     let batches = run_in(&session(), &catalog, sql).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
@@ -635,7 +705,7 @@ FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y), t
     // Two layered mark_datashade instances keep isolated IDs and deduplicate navigate().
     let sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE layer(mark_datashade(x, y, id => 'a'), mark_datashade(x, y, id => 'b')) AS chart
+FROM pts |> AGGREGATE layer(mark_datashade(x, y, id => 'a', scatter_threshold => 0), mark_datashade(x, y, id => 'b', scatter_threshold => 0)) AS chart
 ";
     let batches = run_in(&session(), &catalog, sql).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
@@ -751,7 +821,7 @@ async fn mark_datashade_snapped_square_grid_and_static_no_overscan() {
     // square on screen, snaps to the cell lattice, and adds 15% overscan while zoomed in.
     let nav_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, scatter_threshold => 0) AS chart
 ";
     let (zw1, zh1, zxdom1, zydom1) = run_viewport(nav_sql, "10.0", "50.0", "1.5", "3.5").await;
     let zdx1 = (zxdom1[1] - zxdom1[0]) / zw1 as f64;
@@ -785,7 +855,7 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25) AS chart
     // Static mode (`navigate => FALSE`): snaps cleanly to the lattice without 15% overscan.
     let static_sql = "
 IMPORT MODULE avenger.raster.mark_datashade;
-FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, navigate => FALSE) AS chart
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, navigate => FALSE, scatter_threshold => 0) AS chart
 ";
     let (sw, sh, sxdom, sydom) = run_viewport(static_sql, "10.0", "50.0", "1.5", "3.5").await;
     let sdx = (sxdom[1] - sxdom[0]) / sw as f64;
@@ -801,5 +871,351 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, navigate => FALSE
     assert!(
         sxdom[1] >= 50.0 - 1e-9 && sxdom[1] < 50.0 + sdx + 1e-9,
         "expected no overscan on static upper x bound, got {sxdom:?} (dx={sdx})"
+    );
+}
+
+#[tokio::test]
+async fn mark_datashade_switches_to_scatter_under_threshold() {
+    let catalog = catalog_with("pts", points_batch());
+
+    // Continuous density (4 rows <= default 10000): switches to `mark_symbol` using the bottom
+    // color of `viridis` (#440154) and hides the colorbar legend.
+    let sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    fill => fill(COUNT(*), scale => scale(range => 'viridis'))
+) AS chart
+";
+    let analysis = analysis_in(&catalog, sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let batches = analysis.run(&session()).await.unwrap();
+    let eval = eval_chart(first_chart(&batches[0], "chart"));
+    assert!(find_images(&eval.scene).is_empty(), "expected no raster");
+    let syms = find_symbols(&eval.scene);
+    assert_eq!(syms.len(), 1);
+    assert_eq!(syms[0].len, 4);
+    let fill = syms[0].fill.as_vec(4, None)[0].color_or_transparent();
+    let expected = [
+        0x44 as f32 / 255.0,
+        0x01 as f32 / 255.0,
+        0x54 as f32 / 255.0,
+    ];
+    for (c, e) in fill[..3].iter().zip(expected) {
+        assert!(
+            (*c - e).abs() <= 1.5 / 255.0,
+            "expected viridis bottom color ~{expected:?}, got {fill:?}"
+        );
+    }
+    assert_eq!(
+        colorbar_count(&eval),
+        0,
+        "expected no colorbar in scatter mode"
+    );
+
+    // Categorical color (4 rows <= default 10000): switches to `mark_symbol` and keeps legend.
+    let cat_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    color => color(grp, scale => scale(range => 'category10'), legend => title('Group'))
+) AS chart
+";
+    let cat_analysis = analysis_in(&catalog, cat_sql);
+    assert!(
+        cat_analysis.diagnostics.is_empty(),
+        "{:?}",
+        cat_analysis.diagnostics
+    );
+    let cat_batches = cat_analysis.run(&session()).await.unwrap();
+    let cat_eval = eval_chart(first_chart(&cat_batches[0], "chart"));
+    assert!(
+        find_images(&cat_eval.scene).is_empty(),
+        "expected no raster"
+    );
+    let cat_plot_syms: Vec<_> = find_symbols(&cat_eval.scene)
+        .into_iter()
+        .filter(|s| s.len == 4)
+        .collect();
+    assert_eq!(cat_plot_syms.len(), 1);
+    assert_eq!(
+        symbol_legend_count(&cat_eval),
+        1,
+        "expected categorical legend"
+    );
+
+    // Above threshold (4 rows > 2): stays in raster mode.
+    let raster_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(x, y, scatter_threshold => 2) AS chart
+";
+    let r_batches = run_in(&session(), &catalog, raster_sql).await.unwrap();
+    let r_eval = eval_chart(first_chart(&r_batches[0], "chart"));
+    assert_eq!(find_images(&r_eval.scene).len(), 1);
+    assert!(find_symbols(&r_eval.scene).is_empty());
+
+    // Tooltip wrapper around `mark_datashade` analyzes and evaluates cleanly.
+    let tip_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.tooltip;
+FROM pts |> AGGREGATE layer(
+    mark_datashade(x, y, color => grp),
+    tools => [tooltip(nearest => TRUE, max_radius => 15)]
+) AS chart
+";
+    let tip_analysis = analysis_in(&catalog, tip_sql);
+    assert!(
+        tip_analysis.diagnostics.is_empty(),
+        "{:?}",
+        tip_analysis.diagnostics
+    );
+    let tip_batches = tip_analysis.run(&session()).await.unwrap();
+    let tip_eval = eval_chart(first_chart(&tip_batches[0], "chart"));
+    assert!(find_images(&tip_eval.scene).is_empty());
+}
+
+#[tokio::test]
+async fn mark_datashade_preserves_zoom_and_categories_across_scatter_switch() {
+    use avenger_chart_eval::{PreparedChart, UpdateOptions};
+
+    let catalog = catalog_with("pts", points_batch());
+    let run_with_viewport = |sql: &str, x0: &str, x1: &str, y0: &str, y1: &str| {
+        let sql = sql.to_owned();
+        let (x0, x1, y0, y1) = (x0.to_owned(), x1.to_owned(), y0.to_owned(), y1.to_owned());
+        let catalog = catalog.clone();
+        async move {
+            let mut updated = analysis_in(&catalog, &sql);
+            assert!(updated.diagnostics.is_empty(), "{:?}", updated.diagnostics);
+            let event = Event {
+                ty: event_types::VIEWPORT.into(),
+                mark_id: Some("mark_datashade_1.raster".into()),
+                size_marks: vec![Some("mark_datashade_1.raster".into())],
+                size_widths: vec![Some(440.0)],
+                size_heights: vec![Some(340.0)],
+                plot_widths: vec![Some(400.0)],
+                plot_heights: vec![Some(300.0)],
+                pixel_ratio: Some(1.0),
+                domain_marks: vec![Some("mark_datashade_1.raster".into())],
+                domain_texts: vec![
+                    Some(vec![Some(x0), Some(x1)]),
+                    Some(vec![Some(y0), Some(y1)]),
+                ],
+                ..Default::default()
+            };
+            let input = pass::event_batch(&[event.clone()]);
+            let input_with_origin = pass::event_batch_with_origin(&[event]);
+            for stmt in &mut updated.statements {
+                let plan = match &mut stmt.plan {
+                    StatementPlan::Variable { plan, .. } | StatementPlan::Insert { plan, .. } => {
+                        plan
+                    }
+                    _ => continue,
+                };
+                *plan = replace_held(plan, |provider| match provider {
+                    Held::NewEvents(ne) if ne.stream.is_none() => Some(if ne.with_origin {
+                        input_with_origin.clone()
+                    } else {
+                        input.clone()
+                    }),
+                    _ => None,
+                })
+                .unwrap();
+            }
+            let batches = updated.run(&session()).await.unwrap();
+            first_chart(&batches[0], "chart")
+        }
+    };
+
+    // 1. Stateful ScaleView preservation across raster -> scatter -> raster (continuous density).
+    let density_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    fill => fill(COUNT(*), scale => scale(range => 'viridis')),
+    scatter_threshold => 2
+) AS chart
+";
+    let init_batches = run_in(&session(), &catalog, density_sql).await.unwrap();
+    let init_chart = first_chart(&init_batches[0], "chart");
+    let mut evaluator =
+        ChartEvaluator::new(init_chart, cascade(), engine(), Registry::new()).unwrap();
+    let init_eval = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    assert_eq!(
+        find_images(&init_eval.scene).len(),
+        1,
+        "starts in raster mode"
+    );
+
+    // Zoom X and Y to [0.5, 2.5] (contains 2 rows: (1,1) and (2,2)).
+    let x_view = evaluator.scale_view_mut(0, Channel::X).unwrap();
+    *x_view = x_view.clone().with_domain_interval((0.5, 2.5));
+    let y_view = evaluator.scale_view_mut(0, Channel::Y).unwrap();
+    *y_view = y_view.clone().with_domain_interval((0.5, 2.5));
+    let _ = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+
+    // Raster -> Scatter: view must be preserved, no `_color_low` column in symbol table.
+    let scatter_chart = run_with_viewport(density_sql, "0.5", "2.5", "0.5", "2.5").await;
+    let scatter_resolved = scatter_chart.resolve();
+    let sym_layer = scatter_resolved
+        .tree
+        .layers
+        .iter()
+        .find(|l| l.table.column_by_name("x").is_some())
+        .expect("symbol layer");
+    assert!(
+        sym_layer.table.column_by_name("y").is_some(),
+        "expected y column in scatter layer schema: {:?}",
+        sym_layer.table.schema()
+    );
+    assert!(
+        sym_layer.table.column_by_name("_color_low").is_none(),
+        "did not expect _color_low column in scatter layer schema: {:?}",
+        sym_layer.table.schema()
+    );
+
+    let prepared_scatter = PreparedChart::new(scatter_chart, &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_scatter, &UpdateOptions::new())
+        .unwrap();
+    let scatter_eval = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    assert!(
+        find_images(&scatter_eval.scene).is_empty(),
+        "expected scatter mode"
+    );
+    let syms = find_symbols(&scatter_eval.scene);
+    assert_eq!(syms.len(), 1);
+    assert_eq!(syms[0].len, 2);
+
+    let views_after_scatter = evaluator.scale_views();
+    let check_domain = |views: &[(avenger_chart_eval::ScaleIdentity, arrow::array::ArrayRef)],
+                        ch: Channel,
+                        want: (f64, f64)| {
+        let (_, arr) = views
+            .iter()
+            .find(|(id, _)| matches!(id, avenger_chart_eval::ScaleIdentity::Plot { channel, .. } if *channel == ch))
+            .unwrap_or_else(|| panic!("missing ScaleView for {ch:?}: {views:?}"));
+        let vals = arr.as_primitive::<Float64Type>().values();
+        assert!(
+            (vals[0] - want.0).abs() < 1e-9 && (vals[1] - want.1).abs() < 1e-9,
+            "expected {ch:?} domain {want:?}, got {vals:?}"
+        );
+    };
+    check_domain(&views_after_scatter, Channel::X, (0.5, 2.5));
+    check_domain(&views_after_scatter, Channel::Y, (0.5, 2.5));
+
+    // Scatter -> Raster: zoom back out and verify ScaleView is still preserved.
+    let x_view = evaluator.scale_view_mut(0, Channel::X).unwrap();
+    *x_view = x_view.clone().with_domain_interval((0.0, 120.0));
+    let y_view = evaluator.scale_view_mut(0, Channel::Y).unwrap();
+    *y_view = y_view.clone().with_domain_interval((0.0, 5.0));
+    let _ = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+
+    let raster_chart = run_with_viewport(density_sql, "0.0", "120.0", "0.0", "5.0").await;
+    let prepared_raster = PreparedChart::new(raster_chart, &engine(), &Registry::new()).unwrap();
+    evaluator
+        .install(prepared_raster, &UpdateOptions::new())
+        .unwrap();
+    let raster_eval = evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    assert_eq!(
+        find_images(&raster_eval.scene).len(),
+        1,
+        "expected return to raster mode"
+    );
+    let views_after_raster = evaluator.scale_views();
+    check_domain(&views_after_raster, Channel::X, (0.0, 120.0));
+    check_domain(&views_after_raster, Channel::Y, (0.0, 5.0));
+
+    // 2. Categorical color preservation under zoom: only "b" (10, 3) is inside the
+    // overscanned [9, 12] x [2, 4] viewport, yet it must keep category10 index 1
+    // (orange #ff7f0e) and a 2-entry legend.
+    let cat_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(
+    x => x,
+    y => y,
+    color => color(grp, scale => scale(range => 'category10')),
+    scatter_threshold => 2
+) AS chart
+";
+    let cat_chart = run_with_viewport(cat_sql, "9.0", "12.0", "2.0", "4.0").await;
+    let cat_eval = eval_chart(cat_chart);
+    assert!(
+        find_images(&cat_eval.scene).is_empty(),
+        "expected scatter mode"
+    );
+    let plot_names: std::collections::HashSet<&str> =
+        cat_eval.plots.iter().map(|p| p.name.as_str()).collect();
+    let mut plot_syms = Vec::new();
+    let mut legend_syms = Vec::new();
+    fn split_symbols<'a>(
+        mark: &'a SceneMark,
+        in_plot: bool,
+        plot_syms: &mut Vec<&'a SceneSymbolMark>,
+        legend_syms: &mut Vec<&'a SceneSymbolMark>,
+    ) {
+        match mark {
+            SceneMark::Symbol(sym) => {
+                if in_plot {
+                    plot_syms.push(sym);
+                } else {
+                    legend_syms.push(sym);
+                }
+            }
+            SceneMark::Group(group) => {
+                for child in &group.marks {
+                    split_symbols(child, in_plot, plot_syms, legend_syms);
+                }
+            }
+            _ => {}
+        }
+    }
+    for mark in &cat_eval.scene.marks {
+        let in_plot = matches!(mark, SceneMark::Group(g) if plot_names.contains(g.name.as_str()));
+        split_symbols(mark, in_plot, &mut plot_syms, &mut legend_syms);
+    }
+    assert_eq!(plot_syms.len(), 1);
+    assert_eq!(plot_syms[0].len, 1);
+    let fill = plot_syms[0].fill.as_vec(1, None)[0].color_or_transparent();
+    let orange = [
+        0xff as f32 / 255.0,
+        0x7f as f32 / 255.0,
+        0x0e as f32 / 255.0,
+    ];
+    for (c, e) in fill[..3].iter().zip(orange) {
+        assert!(
+            (*c - e).abs() <= 1.5 / 255.0,
+            "expected category10 orange for 'b' ~{orange:?}, got {fill:?}"
+        );
+    }
+    assert_eq!(
+        symbol_legend_count(&cat_eval),
+        1,
+        "expected a single categorical legend"
+    );
+    assert_eq!(
+        legend_syms.len(),
+        2,
+        "expected both 'a' and 'b' entries in categorical legend"
+    );
+    assert!(
+        legend_syms.iter().all(|s| s.len == 1),
+        "expected one swatch symbol mark per legend entry"
     );
 }

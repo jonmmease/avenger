@@ -1,6 +1,7 @@
 IMPORT STYLESHEET 'main.css';
 IMPORT MODULE avenger.controls.dropdown;
 IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.tooltip;
 
 DECLARE res_scale FLOAT64 DEFAULT 0.5 WITH STREAM;
 
@@ -42,11 +43,14 @@ FROM points
        id => 'toolbar'
      ),
      layout(
-       mark_datashade(
-         x => x,
-         y => y,
-         fill => fill(COUNT(*), scale => scale(range => 'viridis')),
-         resolution => res_scale
+       layer(
+         mark_datashade(
+           x => x,
+           y => y,
+           fill => fill(COUNT(*), scale => scale(range => 'viridis')),
+           resolution => res_scale
+         ),
+         tools => [tooltip(nearest => TRUE, max_radius => 15)]
        ),
        id => 'plot_slot'
      ),

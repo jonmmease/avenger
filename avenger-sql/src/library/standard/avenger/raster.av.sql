@@ -63,7 +63,9 @@ CREATE PUBLIC MARK mark_datashade<
   max_height INT64 DEFAULT 2048 NOT AGGREGATE
     OPTIONS (description = 'Maximum raster grid height in pixels.'),
   navigate BOOL DEFAULT TRUE NOT AGGREGATE
-    OPTIONS (description = 'Enable interactive pan, zoom, and double-click reset.')
+    OPTIONS (description = 'Enable interactive pan, zoom, and double-click reset.'),
+  scatter_threshold INT64 DEFAULT 10000 NOT AGGREGATE
+    OPTIONS (description = 'Switch to an interactive `mark_symbol` scatterplot when the number of points in the active region drops to or below this threshold (`<= 0` disables switching).')
 )
 OPTIONS (
   description = 'Interactive Datashader mark that bins rows on a viewport-reactive pixel grid and updates automatically on pan, zoom, and resize.'
@@ -88,6 +90,10 @@ BEGIN
   DECLARE grid_w INT64;
   DECLARE grid_h INT64;
   DECLARE zt BOOL;
+  DECLARE scatter_limit INT64;
+  DECLARE probe_limit INT64;
+  DECLARE probe_count INT64;
+  DECLARE in_scatter BOOL DEFAULT FALSE;
 
   SET plot_w = IFNULL((
     FROM STREAM_NEW(avenger.events)
@@ -219,10 +225,10 @@ BEGIN
          ) AS refill_margin
     |> EXTEND GREATEST(v0 - refill_margin, f0) AS need_lo, LEAST(v1 + refill_margin, f1) AS need_hi
     |> EXTEND
-         step > 0.0 AND prev_step > 0.0 AND step = prev_step
+         ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(avenger.previous.in_scatter, FALSE))
            AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_width
            AND p0 IS NOT NULL AND p1 IS NOT NULL AND vis_lo < vis_hi
-           AND p0 <= need_lo + step * 1e-6 AND p1 >= need_hi - step * 1e-6
+           AND p0 <= need_lo + COALESCE(step, 0.0) * 1e-6 AND p1 >= need_hi - COALESCE(step, 0.0) * 1e-6
            AND NOT (v0 > 0.0 AND f0 > 0.0 AND p0 <= 0.0)
            AND (is_zoomed OR (p0 >= v0 AND p1 <= v1)) AS can_reuse
     |> EXTEND
@@ -276,10 +282,10 @@ BEGIN
          ) AS refill_margin
     |> EXTEND GREATEST(v0 - refill_margin, f0) AS need_lo, LEAST(v1 + refill_margin, f1) AS need_hi
     |> EXTEND
-         step > 0.0 AND prev_step > 0.0 AND step = prev_step
+         ((step > 0.0 AND prev_step > 0.0 AND step = prev_step) OR COALESCE(avenger.previous.in_scatter, FALSE))
            AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_height
            AND p0 IS NOT NULL AND p1 IS NOT NULL AND vis_lo < vis_hi
-           AND p0 <= need_lo + step * 1e-6 AND p1 >= need_hi - step * 1e-6
+           AND p0 <= need_lo + COALESCE(step, 0.0) * 1e-6 AND p1 >= need_hi - COALESCE(step, 0.0) * 1e-6
            AND NOT (v0 > 0.0 AND f0 > 0.0 AND p0 <= 0.0)
            AND (is_zoomed OR (p0 >= v0 AND p1 <= v1)) AS can_reuse
     |> EXTEND
@@ -316,88 +322,310 @@ BEGIN
   SET grid_w = snapped_x.bins;
   SET grid_h = snapped_y.bins;
   SET zt = COALESCE(zero_transparent, opacity IS NULL);
+  SET scatter_limit = IF(
+    COALESCE(scatter_threshold, 10000) > 0 AND full_x IS NOT NULL AND full_y IS NOT NULL,
+    IF(
+      COALESCE(avenger.previous.in_scatter, FALSE),
+      CAST(ROUND(COALESCE(scatter_threshold, 10000) * 1.2) AS INT64),
+      COALESCE(scatter_threshold, 10000)
+    ),
+    0
+  );
+  SET probe_limit = scatter_limit + 1;
+  SET probe_count = (
+    FROM GROUP ROWS
+    |> CASE
+         WHEN scatter_limit > 0 THEN (
+           |> WHERE
+                x >= _parse_domain(x_dom, x)[OFFSET(0)]
+                AND x <= _parse_domain(x_dom, x)[OFFSET(1)]
+                AND y >= _parse_domain(y_dom, y)[OFFSET(0)]
+                AND y <= _parse_domain(y_dom, y)[OFFSET(1)]
+           |> LIMIT probe_limit
+           |> AGGREGATE COUNT(*)
+         )
+         ELSE (
+           |> LIMIT 0
+           |> AGGREGATE COUNT(*)
+         )
+       END
+  );
+  SET in_scatter = scatter_limit > 0 AND probe_count IS NOT NULL AND probe_count <= scatter_limit;
 
-  FROM GROUP ROWS
+  FROM one_row
   |> IF color IS NOT NULL THEN (
-       |> IF opacity IS NOT NULL THEN (
+       |> CASE
+            WHEN in_scatter THEN (
+              |> IF navigate THEN (
+                   |> SELECT (
+                        FROM (
+                          FROM GROUP ROWS
+                          |> WHERE
+                               x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
+                               AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
+                               AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                               AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          |> LIMIT probe_limit
+                          |> AGGREGATE mark_symbol(
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               color => color,
+                               size => value(20),
+                               opacity => value(0.75)
+                             ) AS pts
+                        ) CROSS JOIN (
+                          FROM GROUP ROWS
+                          |> AGGREGATE
+                               MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
+                             GROUP BY color
+                          |> WHERE x0 IS NOT NULL
+                          |> AGGREGATE mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               color => color,
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ) AS anchor
+                        )
+                        |> SELECT layer(pts, anchor, tools => [navigate()])
+                      ) AS chart
+                 ) ELSE (
+                   |> SELECT (
+                        FROM (
+                          FROM GROUP ROWS
+                          |> WHERE
+                               x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
+                               AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
+                               AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                               AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          |> LIMIT probe_limit
+                          |> AGGREGATE mark_symbol(
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               color => color,
+                               size => value(20),
+                               opacity => value(0.75)
+                             ) AS pts
+                        ) CROSS JOIN (
+                          FROM GROUP ROWS
+                          |> AGGREGATE
+                               MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
+                             GROUP BY color
+                          |> WHERE x0 IS NOT NULL
+                          |> AGGREGATE mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               color => color,
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ) AS anchor
+                        )
+                        |> SELECT layer(pts, anchor)
+                      ) AS chart
+                 )
+            )
+            ELSE (
+              |> SELECT (
+                   FROM GROUP ROWS
+                   |> IF opacity IS NOT NULL THEN (
+                        |> AGGREGATE
+                             rasterize(
+                               opacity,
+                               x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
+                               y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                             ) AS r,
+                             MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
+                           GROUP BY color
+                      ) ELSE (
+                        |> AGGREGATE
+                             rasterize(
+                               COUNT(*),
+                               x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
+                               y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                             ) AS r,
+                             MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
+                           GROUP BY color
+                      )
+                   |> WHERE x0 IS NOT NULL
+                   |> EXTEND r.x_domain AS x, r.y_domain AS y
+                   |> IF navigate THEN (
+                        |> AGGREGATE layer(
+                             mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => value('transparent'),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ),
+                             mark_raster(
+                               r,
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               color => color,
+                               opacity => opacity(r, scale => scale(type => 'symlog')),
+                               image_rendering => image_rendering
+                             ),
+                             tools => [navigate()]
+                           )
+                      ) ELSE (
+                        |> AGGREGATE layer(
+                             mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => value('transparent'),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ),
+                             mark_raster(
+                               r,
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               color => color,
+                               opacity => opacity(r, scale => scale(type => 'symlog')),
+                               image_rendering => image_rendering
+                             )
+                           )
+                      )
+                 ) AS chart
+            )
+          END
+     ) ELSEIF opacity IS NOT NULL THEN (
+       |> SELECT (
+            FROM GROUP ROWS
             |> AGGREGATE
+                 rasterize(
+                   fill,
+                   x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
+                   y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                 ) AS r,
                  rasterize(
                    opacity,
                    x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
                    y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
-                 ) AS r,
+                 ) AS op,
                  MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
-               GROUP BY color
-          ) ELSE (
+            |> WHERE x0 IS NOT NULL
+            |> EXTEND r.x_domain AS x, r.y_domain AS y
+            |> IF F IS STRING OR F IS BOOL THEN (
+                 |> IF navigate THEN (
+                      |> AGGREGATE layer(
+                           mark_rect(
+                             x => x(x0, title => '', scale => scale(zero => FALSE)),
+                             x2 => x1,
+                             y => y(y0, title => '', scale => scale(zero => FALSE)),
+                             y2 => y1,
+                             fill => value('transparent'),
+                             opacity => value(0),
+                             interactive => FALSE,
+                             id => 'raster'
+                           ),
+                           mark_raster(
+                             r,
+                             x => x(x, scale => scale(zero => FALSE)),
+                             y => y(y, scale => scale(zero => FALSE)),
+                             fill => r,
+                             opacity => opacity(op, scale => scale(type => 'symlog')),
+                             zero_transparent => zt,
+                             image_rendering => image_rendering
+                           ),
+                           tools => [navigate()]
+                         )
+                    ) ELSE (
+                      |> AGGREGATE layer(
+                           mark_rect(
+                             x => x(x0, title => '', scale => scale(zero => FALSE)),
+                             x2 => x1,
+                             y => y(y0, title => '', scale => scale(zero => FALSE)),
+                             y2 => y1,
+                             fill => value('transparent'),
+                             opacity => value(0),
+                             interactive => FALSE,
+                             id => 'raster'
+                           ),
+                           mark_raster(
+                             r,
+                             x => x(x, scale => scale(zero => FALSE)),
+                             y => y(y, scale => scale(zero => FALSE)),
+                             fill => r,
+                             opacity => opacity(op, scale => scale(type => 'symlog')),
+                             zero_transparent => zt,
+                             image_rendering => image_rendering
+                           )
+                         )
+                    )
+               ) ELSE (
+                 |> IF navigate THEN (
+                      |> AGGREGATE layer(
+                           mark_rect(
+                             x => x(x0, title => '', scale => scale(zero => FALSE)),
+                             x2 => x1,
+                             y => y(y0, title => '', scale => scale(zero => FALSE)),
+                             y2 => y1,
+                             fill => value('transparent'),
+                             opacity => value(0),
+                             interactive => FALSE,
+                             id => 'raster'
+                           ),
+                           mark_raster(
+                             r,
+                             x => x(x, scale => scale(zero => FALSE)),
+                             y => y(y, scale => scale(zero => FALSE)),
+                             fill => fill(r, scale => scale(type => 'symlog')),
+                             opacity => opacity(op, scale => scale(type => 'symlog')),
+                             zero_transparent => zt,
+                             image_rendering => image_rendering
+                           ),
+                           tools => [navigate()]
+                         )
+                    ) ELSE (
+                      |> AGGREGATE layer(
+                           mark_rect(
+                             x => x(x0, title => '', scale => scale(zero => FALSE)),
+                             x2 => x1,
+                             y => y(y0, title => '', scale => scale(zero => FALSE)),
+                             y2 => y1,
+                             fill => value('transparent'),
+                             opacity => value(0),
+                             interactive => FALSE,
+                             id => 'raster'
+                           ),
+                           mark_raster(
+                             r,
+                             x => x(x, scale => scale(zero => FALSE)),
+                             y => y(y, scale => scale(zero => FALSE)),
+                             fill => fill(r, scale => scale(type => 'symlog')),
+                             opacity => opacity(op, scale => scale(type => 'symlog')),
+                             zero_transparent => zt,
+                             image_rendering => image_rendering
+                           )
+                         )
+                    )
+               )
+          ) AS chart
+     ) ELSEIF F IS STRING OR F IS BOOL THEN (
+       |> SELECT (
+            FROM GROUP ROWS
             |> AGGREGATE
                  rasterize(
-                   COUNT(*),
+                   fill,
                    x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
                    y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
                  ) AS r,
                  MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
-               GROUP BY color
-          )
-       |> WHERE x0 IS NOT NULL
-       |> IF navigate THEN (
-            |> AGGREGATE layer(
-                 mark_rect(
-                   x => x(x0, title => '', scale => scale(zero => FALSE)),
-                   x2 => x1,
-                   y => y(y0, title => '', scale => scale(zero => FALSE)),
-                   y2 => y1,
-                   fill => value('transparent'),
-                   opacity => value(0),
-                   interactive => FALSE
-                 ),
-                 mark_raster(
-                   r,
-                   x => x(r.x_domain, scale => scale(zero => FALSE)),
-                   y => y(r.y_domain, scale => scale(zero => FALSE)),
-                   color => color,
-                   opacity => opacity(r, scale => scale(type => 'symlog')),
-                   image_rendering => image_rendering,
-                   id => 'raster'
-                 ),
-                 tools => [navigate()]
-               ) AS chart
-          ) ELSE (
-            |> AGGREGATE layer(
-                 mark_rect(
-                   x => x(x0, title => '', scale => scale(zero => FALSE)),
-                   x2 => x1,
-                   y => y(y0, title => '', scale => scale(zero => FALSE)),
-                   y2 => y1,
-                   fill => value('transparent'),
-                   opacity => value(0),
-                   interactive => FALSE
-                 ),
-                 mark_raster(
-                   r,
-                   x => x(r.x_domain, scale => scale(zero => FALSE)),
-                   y => y(r.y_domain, scale => scale(zero => FALSE)),
-                   color => color,
-                   opacity => opacity(r, scale => scale(type => 'symlog')),
-                   image_rendering => image_rendering,
-                   id => 'raster'
-                 )
-               ) AS chart
-          )
-     ) ELSEIF opacity IS NOT NULL THEN (
-       |> AGGREGATE
-            rasterize(
-              fill,
-              x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-              y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
-            ) AS r,
-            rasterize(
-              opacity,
-              x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-              y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
-            ) AS op,
-            MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
-       |> WHERE x0 IS NOT NULL
-       |> IF F IS STRING OR F IS BOOL THEN (
+            |> WHERE x0 IS NOT NULL
+            |> EXTEND r.x_domain AS x, r.y_domain AS y
             |> IF navigate THEN (
                  |> AGGREGATE layer(
                       mark_rect(
@@ -407,20 +635,19 @@ BEGIN
                         y2 => y1,
                         fill => value('transparent'),
                         opacity => value(0),
-                        interactive => FALSE
+                        interactive => FALSE,
+                        id => 'raster'
                       ),
                       mark_raster(
                         r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
+                        x => x(x, scale => scale(zero => FALSE)),
+                        y => y(y, scale => scale(zero => FALSE)),
                         fill => r,
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
                         zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
+                        image_rendering => image_rendering
                       ),
                       tools => [navigate()]
-                    ) AS chart
+                    )
                ) ELSE (
                  |> AGGREGATE layer(
                       mark_rect(
@@ -430,167 +657,163 @@ BEGIN
                         y2 => y1,
                         fill => value('transparent'),
                         opacity => value(0),
-                        interactive => FALSE
+                        interactive => FALSE,
+                        id => 'raster'
                       ),
                       mark_raster(
                         r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
+                        x => x(x, scale => scale(zero => FALSE)),
+                        y => y(y, scale => scale(zero => FALSE)),
                         fill => r,
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
                         zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
+                        image_rendering => image_rendering
                       )
-                    ) AS chart
+                    )
                )
-          ) ELSE (
-            |> IF navigate THEN (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => fill(r, scale => scale(type => 'symlog')),
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
-                      ),
-                      tools => [navigate()]
-                    ) AS chart
-               ) ELSE (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => fill(r, scale => scale(type => 'symlog')),
-                        opacity => opacity(op, scale => scale(type => 'symlog')),
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
-                      )
-                    ) AS chart
-               )
-          )
+          ) AS chart
      ) ELSE (
-       |> AGGREGATE
-            rasterize(
-              fill,
-              x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
-              y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
-            ) AS r,
-            MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
-       |> WHERE x0 IS NOT NULL
-       |> IF F IS STRING OR F IS BOOL THEN (
-            |> IF navigate THEN (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => r,
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
-                      ),
-                      tools => [navigate()]
-                    ) AS chart
-               ) ELSE (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => r,
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
+       |> CASE
+            WHEN in_scatter THEN (
+              |> IF navigate THEN (
+                   |> SELECT (
+                        FROM (
+                          FROM GROUP ROWS
+                          |> LIMIT 1
+                          |> AGGREGATE fill AS _fill_ref
+                          |> EXTEND
+                               _parse_domain(full_x, CAST(NULL AS X))[OFFSET(0)] AS x0,
+                               _parse_domain(full_x, CAST(NULL AS X))[OFFSET(1)] AS x1,
+                               _parse_domain(full_y, CAST(NULL AS Y))[OFFSET(0)] AS y0,
+                               _parse_domain(full_y, CAST(NULL AS Y))[OFFSET(1)] AS y1
+                          |> WHERE x0 IS NOT NULL
+                          |> AGGREGATE mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => fill(CAST(_fill_ref AS FLOAT64), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ) AS anchor
+                        ) CROSS JOIN (
+                          FROM GROUP ROWS
+                          |> WHERE
+                               x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
+                               AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
+                               AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                               AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          |> LIMIT probe_limit
+                          |> AGGREGATE mark_symbol(
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                               size => value(20),
+                               opacity => value(0.75)
+                             ) AS pts
+                        )
+                        |> SELECT layer(anchor, pts, tools => [navigate()])
+                      ) AS chart
+                 ) ELSE (
+                   |> SELECT (
+                        FROM (
+                          FROM GROUP ROWS
+                          |> LIMIT 1
+                          |> AGGREGATE fill AS _fill_ref
+                          |> EXTEND
+                               _parse_domain(full_x, CAST(NULL AS X))[OFFSET(0)] AS x0,
+                               _parse_domain(full_x, CAST(NULL AS X))[OFFSET(1)] AS x1,
+                               _parse_domain(full_y, CAST(NULL AS Y))[OFFSET(0)] AS y0,
+                               _parse_domain(full_y, CAST(NULL AS Y))[OFFSET(1)] AS y1
+                          |> WHERE x0 IS NOT NULL
+                          |> AGGREGATE mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => fill(CAST(_fill_ref AS FLOAT64), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ) AS anchor
+                        ) CROSS JOIN (
+                          FROM GROUP ROWS
+                          |> WHERE
+                               x >= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(0)]
+                               AND x <= _parse_domain(x_dom, CAST(NULL AS X))[OFFSET(1)]
+                               AND y >= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(0)]
+                               AND y <= _parse_domain(y_dom, CAST(NULL AS Y))[OFFSET(1)]
+                          |> LIMIT probe_limit
+                          |> AGGREGATE mark_symbol(
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               fill => fill(datum(1.0), scale => scale(type => 'linear', domain => [1.0, 2.0]), legend => FALSE),
+                               size => value(20),
+                               opacity => value(0.75)
+                             ) AS pts
+                        )
+                        |> SELECT layer(anchor, pts)
+                      ) AS chart
+                 )
+            )
+            ELSE (
+              |> SELECT (
+                   FROM GROUP ROWS
+                   |> AGGREGATE
+                        rasterize(
+                          fill,
+                          x => x, width => grid_w, x_domain => _parse_domain(x_dom, CAST(NULL AS X)),
+                          y => y, height => grid_h, y_domain => _parse_domain(y_dom, CAST(NULL AS Y))
+                        ) AS r,
+                        MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1
+                   |> WHERE x0 IS NOT NULL
+                   |> EXTEND r.x_domain AS x, r.y_domain AS y
+                   |> IF navigate THEN (
+                        |> AGGREGATE layer(
+                             mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => value('transparent'),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ),
+                             mark_raster(
+                               r,
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               fill => fill(r, scale => scale(type => 'symlog')),
+                               zero_transparent => zt,
+                               image_rendering => image_rendering
+                             ),
+                             tools => [navigate()]
+                           )
+                      ) ELSE (
+                        |> AGGREGATE layer(
+                             mark_rect(
+                               x => x(x0, title => '', scale => scale(zero => FALSE)),
+                               x2 => x1,
+                               y => y(y0, title => '', scale => scale(zero => FALSE)),
+                               y2 => y1,
+                               fill => value('transparent'),
+                               opacity => value(0),
+                               interactive => FALSE,
+                               id => 'raster'
+                             ),
+                             mark_raster(
+                               r,
+                               x => x(x, scale => scale(zero => FALSE)),
+                               y => y(y, scale => scale(zero => FALSE)),
+                               fill => fill(r, scale => scale(type => 'symlog')),
+                               zero_transparent => zt,
+                               image_rendering => image_rendering
+                             )
+                           )
                       )
-                    ) AS chart
-               )
-          ) ELSE (
-            |> IF navigate THEN (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => fill(r, scale => scale(type => 'symlog')),
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
-                      ),
-                      tools => [navigate()]
-                    ) AS chart
-               ) ELSE (
-                 |> AGGREGATE layer(
-                      mark_rect(
-                        x => x(x0, title => '', scale => scale(zero => FALSE)),
-                        x2 => x1,
-                        y => y(y0, title => '', scale => scale(zero => FALSE)),
-                        y2 => y1,
-                        fill => value('transparent'),
-                        opacity => value(0),
-                        interactive => FALSE
-                      ),
-                      mark_raster(
-                        r,
-                        x => x(r.x_domain, scale => scale(zero => FALSE)),
-                        y => y(r.y_domain, scale => scale(zero => FALSE)),
-                        fill => fill(r, scale => scale(type => 'symlog')),
-                        zero_transparent => zt,
-                        image_rendering => image_rendering,
-                        id => 'raster'
-                      )
-                    ) AS chart
-               )
-          )
+                 ) AS chart
+            )
+          END
      );
 END;
