@@ -1641,3 +1641,164 @@ fn cursor_property_inherits_and_activates_interactions() {
     assert_eq!(pointed[btn].keyword(Property::Cursor), Some("pointer"));
     assert_eq!(pointed[label].keyword(Property::Cursor), Some("pointer"));
 }
+
+#[test]
+fn component_origin_ranks_between_base_and_user_and_inline() {
+    use avenger_style::{Sheet, StylesheetScope};
+    let mut tree = StyleTree::new(Element::Chart);
+    let root = tree.root();
+    let comp = tree.add(root, Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let plot = tree.add(comp, Element::Plot);
+    tree.set_attribute(plot, "type", "cartesian");
+    let mark = tree.add(plot, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "rect", "rect");
+    tree.set_attribute(mark, "role", "face");
+
+    let parse_scoped = |css: &str, scope: StylesheetScope| -> Sheet {
+        let (sheet, diagnostics) = Stylesheet::parse(
+            css,
+            SourceId(10),
+            ParseOptions {
+                scope: Some(scope),
+                ..Default::default()
+            },
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        sheet.into()
+    };
+    let module_sheet = parse_scoped(
+        ":root { --accent: #112233; --border: #445566; }
+         mark[role=face] { fill: var(--accent); stroke: var(--border); }",
+        StylesheetScope::Module {
+            module: "team.ui".into(),
+        },
+    );
+    let component_sheet = parse_scoped(
+        "mark[role=face] { stroke: #778899; }",
+        StylesheetScope::Component {
+            is_tool: false,
+            module: Some("team.ui".into()),
+            type_name: "badge".into(),
+        },
+    );
+    let base_table = StyleTable::new()
+        .with_author(
+            Sheet::load(
+                "@import 'std:base.css';",
+                None,
+                SourceId(1),
+                ParseOptions {
+                    allow_import: true,
+                    ..Default::default()
+                },
+                &mut |url: &str, _: Option<&str>| Err(url.to_string()),
+            )
+            .0,
+            Env::new(),
+        )
+        .with_component(module_sheet, Env::new())
+        .with_component(component_sheet, Env::new());
+
+    // Component rule overrides module rule; both read :root token.
+    let s = styles(&base_table, &tree, &HostInputs::default());
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#112233");
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#778899");
+
+    // Host theme (Origin::User) beats component defaults.
+    let theme_host = HostInputs {
+        theme: Some(Arc::new(HostTheme {
+            sheet: sheet("mark { stroke: #aa0000; }").into(),
+            env: Env::new(),
+        })),
+        ..Default::default()
+    };
+    let s = styles(&base_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#aa0000");
+
+    // Author stylesheet overrides :root custom property AND wins over high-specificity component rule.
+    let author_table = base_table
+        .clone()
+        .with_author(sheet(":root { --accent: #00aa00; } mark { stroke: #0000aa; }"), Env::new());
+    let s = styles(&author_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#00aa00");
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#0000aa");
+
+    // Inline style beats normal author rules.
+    tree.set_inline(
+        mark,
+        Property::Stroke,
+        Property::Stroke.parse_value("#ff00ff").unwrap(),
+    );
+    let s = styles(&author_table, &tree, &theme_host);
+    assert_eq!(hex(s[mark].color(Property::Stroke)), "#ff00ff");
+
+    // std:reset.css in Author clears normal component defaults.
+    let reset_table = base_table.clone().with_author(table::reset().clone(), Env::new());
+    let s = styles(&reset_table, &tree, &HostInputs::default());
+    assert_eq!(s[mark].keyword(Property::Fill), Some("auto"));
+}
+
+#[test]
+fn component_forced_colors_important_and_adjust_none() {
+    use avenger_style::StylesheetScope;
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let plot = tree.add(comp, Element::Plot);
+    tree.set_attribute(plot, "type", "cartesian");
+    let mark = tree.add(plot, Element::Mark);
+    tree.set_attribute_forms(mark, "type", "rect", "rect");
+    tree.set_attribute(mark, "role", "face");
+
+    let (comp_sheet, diagnostics) = Stylesheet::parse(
+        "mark[role=face] { fill: #123456; }
+         @media (forced-colors: active) {
+           mark[role=face] { fill: Highlight !important; }
+         }",
+        SourceId(10),
+        ParseOptions {
+            scope: Some(StylesheetScope::Component {
+                is_tool: false,
+                module: Some("team.ui".into()),
+                type_name: "badge".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+    let table = StyleTable::new()
+        .with_component(comp_sheet, Env::new())
+        .with_author(sheet("mark[role=face] { fill: #cc0000 !important; }"), Env::new());
+
+    let forced_host = HostInputs {
+        preferences: Preferences {
+            forced_colors: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let s = styles(&table, &tree, &forced_host);
+    // Component !important wins over Author !important in forced-colors mode.
+    assert_eq!(
+        s[mark].color(Property::Fill),
+        Some(
+            forced_host
+                .preferences
+                .system_color(avenger_style::values::SystemColor::Highlight)
+        )
+    );
+
+    // forced-color-adjust: none suppresses Component! forced-colors declarations.
+    let mut unadjusted_tree = tree.clone();
+    unadjusted_tree.set_inline(
+        mark,
+        Property::ForcedColorAdjust,
+        Property::ForcedColorAdjust.parse_value("none").unwrap(),
+    );
+    let s = styles(&table, &unadjusted_tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#cc0000");
+}

@@ -900,7 +900,11 @@ impl Server {
         // CSS imports against the same file source that renders this document.
         if let Some(doc) = project.document(path) {
             let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
-            if let Some((_, first)) = imports.first().cloned() {
+            let first = imports.first().map(|(_, r)| *r).or_else(|| {
+                doc.analysis()
+                    .and_then(|a| a.component_stylesheets.iter().find_map(|c| c.range))
+            });
+            if let Some(first) = first {
                 let mut report = |range, message, direct: bool| {
                     if !reports
                         .iter()
@@ -917,7 +921,10 @@ impl Server {
                         });
                     }
                 };
-                match self.runtime.block_on(state.files.check_styles(imports)) {
+                match self
+                    .runtime
+                    .block_on(state.files.load_document_styles(path, &state.analysis))
+                {
                     Err(error) => report(first, error.to_string(), true),
                     Ok(styles) => {
                         for d in styles

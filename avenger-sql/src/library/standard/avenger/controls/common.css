@@ -1,0 +1,7 @@
+:root {
+  --control-bg: env(background, white);
+  --control-fg: env(foreground, contrast-color(env(background, white)));
+  --control-accent: env(accent, #4c78a8);
+  --control-accent-strong: env(accent, #2465ad);
+  --control-rail: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 30%, transparent);
+}

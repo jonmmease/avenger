@@ -72,6 +72,7 @@ pub struct ProjectReference {
 /// Documents and their module imports. The host supplies file schemas.
 pub struct Project {
     pub(crate) styles: BTreeMap<String, String>,
+    pub(crate) all_styles: BTreeSet<String>,
     base: Arc<dyn Catalog + Send + Sync>,
     pub(crate) library: Arc<Library>,
     options: Options,
@@ -123,6 +124,7 @@ impl Project {
             files: BTreeMap::new(),
             catalog,
             styles: Default::default(),
+            all_styles: Default::default(),
             modules_root: None,
             information_schema: InformationSchema::default(),
         }
@@ -165,6 +167,7 @@ impl Project {
 
     /// Refresh stylesheet names without reparsing the SQL or replacing its tables.
     pub fn set_styles(&mut self, root: &str, paths: &[String]) {
+        self.all_styles = paths.iter().cloned().collect();
         self.styles = paths
             .iter()
             .filter_map(|p| {
@@ -310,6 +313,26 @@ impl Project {
                     range,
                     format!("Stylesheet not found: {url}"),
                     Some("Use a CSS file under the styles root or a standard stylesheet".into()),
+                    Severity::Error,
+                ));
+            }
+        }
+        let root = file.document.root();
+        let declared_sheets = avenger_sql::analysis::module_stylesheet(&root)
+            .into_iter()
+            .chain(
+                avenger_sql::analysis::declared_component_stylesheets(&root)
+                    .into_iter()
+                    .map(|(_, _, css, range)| (css, range)),
+            );
+        for (url, range) in declared_sheets {
+            if !avenger_style::resolve_import(&url, path)
+                .is_ok_and(|resolved| self.all_styles.contains(&resolved))
+            {
+                diagnostics.push(project(
+                    range,
+                    format!("Stylesheet not found: {url}"),
+                    Some("Use a CSS file path relative to this file inside the project".into()),
                     Severity::Error,
                 ));
             }
@@ -598,6 +621,26 @@ impl Project {
                         .clone(),
                     target: TextRange::default(),
                 });
+            }
+        }
+        let root = document.root();
+        let declared_sheets = avenger_sql::analysis::module_stylesheet(&root)
+            .into_iter()
+            .chain(
+                avenger_sql::analysis::declared_component_stylesheets(&root)
+                    .into_iter()
+                    .map(|(_, _, css, range)| (css, range)),
+            );
+        for (url, origin) in declared_sheets {
+            if origin.contains(offset) {
+                let resolved = avenger_style::resolve_import(&url, path).ok()?;
+                if self.all_styles.contains(&resolved) {
+                    return Some(ProjectLink {
+                        origin,
+                        path: resolved,
+                        target: TextRange::default(),
+                    });
+                }
             }
         }
         if let Some(link) = self.member_definition(path, offset) {

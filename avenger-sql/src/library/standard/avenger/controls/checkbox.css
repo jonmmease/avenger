@@ -1,0 +1,15 @@
+/* The SQL checkbox is a compact row, including its label and gap. */
+& { align-self: start; }
+mark[role=checkbox-box] { fill: transparent; stroke: var(--control-fg); }
+mark[role=checkbox-checked] { fill: var(--control-accent); stroke: var(--control-accent); }
+mark[role=checkbox-checkmark] { fill: none; stroke: contrast-color(var(--control-accent)); stroke-width: 2; }
+&:hover mark[role=checkbox-box] { stroke: var(--control-accent); fill: color-mix(in srgb, var(--control-accent) 12%, transparent); }
+&:hover mark[role=checkbox-checked] { stroke: var(--control-fg); }
+&:active mark[role=checkbox-box] { fill: color-mix(in srgb, var(--control-accent) 30%, transparent); }
+&:active mark[role=checkbox-checked] { fill: color-mix(in srgb, var(--control-accent) 80%, black); }
+
+@media (forced-colors: active) {
+  mark[role=checkbox-box] { stroke: CanvasText !important; fill: Canvas !important; }
+  mark[role=checkbox-checked] { stroke: CanvasText !important; fill: Highlight !important; }
+  mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
+}

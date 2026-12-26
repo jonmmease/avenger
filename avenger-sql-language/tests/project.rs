@@ -438,3 +438,53 @@ fn type_imports_keep_their_identity() {
         .unwrap_err()
         .contains("both"));
 }
+
+#[test]
+fn module_and_component_stylesheet_diagnostics_and_definition() {
+    let mut project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_modules_root("modules")
+    .with_styles(
+        "styles",
+        &[
+            "modules/team/common.css".to_string(),
+            "modules/team/badge.css".to_string(),
+        ],
+    );
+    let text = "MODULE team.ui OPTIONS (stylesheet = 'common.css');
+        CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = 'badge.css')
+        BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;
+        CREATE PUBLIC COMPONENT missing() OPTIONS (stylesheet = 'nope.css')
+        BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;
+        CREATE PUBLIC COMPONENT outside() OPTIONS (stylesheet = '../../outside.css')
+        BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;";
+    project.add(
+        "modules/team/ui.av.sql",
+        FileRole::Module {
+            names: vec!["team".into(), "ui".into()],
+        },
+        text,
+    );
+    let diags = project.diagnostics("modules/team/ui.av.sql");
+    assert_eq!(diags.len(), 2, "{diags:#?}");
+    assert!(diags.iter().any(|d| d.message.contains("nope.css")));
+    assert!(diags.iter().any(|d| d.message.contains("../../outside.css")));
+
+    let mod_link = project
+        .definition(
+            "modules/team/ui.av.sql",
+            Offset::from((text.find("common.css").unwrap() + 1) as u32),
+        )
+        .unwrap();
+    assert_eq!(mod_link.path, "modules/team/common.css");
+    let comp_link = project
+        .definition(
+            "modules/team/ui.av.sql",
+            Offset::from((text.find("badge.css").unwrap() + 1) as u32),
+        )
+        .unwrap();
+    assert_eq!(comp_link.path, "modules/team/badge.css");
+}

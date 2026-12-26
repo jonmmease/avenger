@@ -603,7 +603,7 @@ fn chart_of(outcome: &Outcome) -> avenger_chart::Chart {
 /// The evaluator of `chart`, as a window holds one.
 fn evaluator_of(chart: &avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluator {
     let engine = avenger_sql_project::charts::label_engine();
-    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let cascade = avenger_style::chart_cascade("#ffffff", false, [], []);
     let registry = avenger_chart_eval::Registry::new();
     avenger_chart_eval::ChartEvaluator::new(chart.clone(), cascade, engine, registry).unwrap()
 }
@@ -628,7 +628,7 @@ async fn click_on(chart: &avenger_chart::Chart, origin: &str) -> arrow::array::R
     };
     let updates = avenger_chart_app::ChartUpdates::new();
     let engine = avenger_sql_project::charts::label_engine();
-    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let cascade = avenger_style::chart_cascade("#ffffff", false, [], []);
     let app = avenger_chart_app::ChartApp::new(chart.clone(), cascade, engine)
         .size([800.0, 400.0])
         .updates(&updates)
@@ -1272,8 +1272,9 @@ async fn a_query_of_a_script_runs_with_the_queries_that_change_it_and_that_it_ch
     // A script of one query runs as one result.
     let one =
         "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n";
+    // Removing the slider also removes its default component stylesheets, so the view restyles.
     let outcomes = edit(&mut session, &root, "charts/queries.av.sql", one).await;
-    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
 }
 
 /// The line, from 1, of the first line of `text` that starts with `starts`.

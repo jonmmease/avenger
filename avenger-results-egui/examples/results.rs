@@ -102,7 +102,7 @@ impl Results {
             view,
             images: Images::new(&cc.egui_ctx, ImageCacheOptions::default()),
             engine: label_engine(),
-            cascade: surface.cascade(sheet.iter()),
+            cascade: surface.cascade([], sheet.iter()),
             preferences: surface.preferences(),
             sheet,
             surface,
@@ -132,7 +132,7 @@ impl eframe::App for Results {
         let surface = Surface::of(&ctx.style().visuals);
         if surface != self.surface {
             self.surface = surface;
-            self.cascade = surface.cascade(self.sheet.iter());
+            self.cascade = surface.cascade([], self.sheet.iter());
             self.preferences = surface.preferences();
             let shared = Shared {
                 state,

@@ -163,6 +163,22 @@ pub enum DiagnosticCode {
     Events(&'static str),
 }
 
+/// A module-level or component-level default stylesheet referenced by an analyzed script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentStylesheet {
+    /// Defining module path in ASCII lowercase, or `None` for a script-local component or tool.
+    pub module: Option<String>,
+    /// Lowercase component or tool declaration name, or `None` for a module-level stylesheet.
+    pub component: Option<String>,
+    /// Whether `component` is a `CREATE TOOL` definition.
+    pub is_tool: bool,
+    /// Path literal as written in `OPTIONS (stylesheet = '...')`, resolved relative to the
+    /// declaring module or script file.
+    pub path: String,
+    /// Source range of the string literal in the declaring script, for script-local definitions.
+    pub range: Option<TextRange>,
+}
+
 /// The result of an analysis: the plans of the script's statements, the plan of its last query,
 /// its semantic model, and its diagnostics, in the order in which the pass found them. The plan
 /// is `None` when the last query has an error or the script has no query.
@@ -171,6 +187,9 @@ pub struct Analysis {
     panels: Vec<panels::Template>,
     /// Stylesheet imports in cascade order, including repeated imports.
     pub stylesheets: Vec<(String, TextRange)>,
+    /// Module-level and component-level default stylesheets used by this script, module sheets
+    /// first (each once per module), then component sheets (each once per `(module, component)`).
+    pub component_stylesheets: Vec<ComponentStylesheet>,
     pub statements: Vec<Statement>,
     pub tooltips: Vec<PlannedTooltip>,
     pub plan: Option<LogicalPlan>,
@@ -2677,6 +2696,11 @@ pub fn analyze(
         .collect();
     let root_instance_ids = pass.instances.iter().map(|i| i.id.clone()).collect();
     let streams = pass.streams.all_streams();
+    let component_stylesheets = pass
+        .module_stylesheets
+        .into_iter()
+        .chain(pass.component_stylesheets)
+        .collect();
     Analysis {
         input_statements,
         panels: pass.panels,
@@ -2685,6 +2709,7 @@ pub fn analyze(
         writer_positions,
         instance_statements,
         stylesheets: stylesheet_imports(root),
+        component_stylesheets,
         statements,
         tooltips: pass.tooltips,
         plan,
@@ -2935,6 +2960,8 @@ pub(crate) struct Pass<'a> {
     planned_bodies: Vec<TextRange>,
     /// The script's components, by their `CREATE`s.
     components: Vec<component::Component>,
+    module_stylesheets: Vec<ComponentStylesheet>,
+    component_stylesheets: Vec<ComponentStylesheet>,
     /// The instances of the calls of the script's components, in the order of their first
     /// calls, with what their heads bound.
     instances: Vec<component::Instance>,
@@ -3190,6 +3217,8 @@ impl<'a> Pass<'a> {
             target_markers: Vec::new(),
             planned_bodies: Vec::new(),
             components: Vec::new(),
+            module_stylesheets: Vec::new(),
+            component_stylesheets: Vec::new(),
             instances: Vec::new(),
             bindings: Vec::new(),
             instance: None,
@@ -3890,6 +3919,46 @@ pub fn stylesheet_imports(root: &SyntaxNode) -> Vec<(String, TextRange)> {
             Some((literal.string_value()?, literal.syntax().text_range()))
         })
         .collect()
+}
+
+/// Extracts the `stylesheet` string literal from a `MODULE ... OPTIONS (...)` statement.
+pub fn module_stylesheet(root: &SyntaxNode) -> Option<(String, TextRange)> {
+    let module = ast::Module::cast(root.clone())?;
+    let options = module.module_stmt()?.options()?;
+    stylesheet_option(&options)
+}
+
+/// Extracts `(name, is_tool, path, range)` for every `CREATE COMPONENT` or `CREATE TOOL` in `root`
+/// that declares `OPTIONS (stylesheet = '...')`.
+pub fn declared_component_stylesheets(
+    root: &SyntaxNode,
+) -> Vec<(String, bool, String, TextRange)> {
+    root.children()
+        .filter_map(ast::CreateComponentStmt::cast)
+        .filter_map(|create| {
+            let name = create.path()?.names()?.join(".");
+            let (path, range) = stylesheet_option(&create.options()?)?;
+            Some((name, create.is_tool(), path, range))
+        })
+        .collect()
+}
+
+fn stylesheet_option(options: &ast::Options) -> Option<(String, TextRange)> {
+    options
+        .syntax()
+        .children()
+        .filter_map(ast::OptionEntry::cast)
+        .find(|entry| {
+            entry
+                .name()
+                .and_then(|name| name.text())
+                .is_some_and(|name| name.eq_ignore_ascii_case("stylesheet"))
+        })
+        .and_then(|entry| {
+            let expr = entry.expr()?;
+            let path = expr::literal_string(&expr)?;
+            (!path.is_empty()).then_some((path, expr.syntax().text_range()))
+        })
 }
 
 impl Pass<'_> {

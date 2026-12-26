@@ -1,0 +1,23 @@
+/* The transparent track gives the full rail a pointer target. */
+plot > plot-area { border: none; }
+mark[role=rail] { stroke: var(--control-rail); }
+mark[role=fill] { stroke: var(--control-accent); }
+mark[role=thumb] {
+  color: var(--control-accent);
+  stroke: var(--control-bg);
+}
+&:hover mark[role=thumb],
+&:active mark[role=thumb] {
+  stroke: var(--control-fg);
+}
+mark[role=active-end] {
+  fill: none;
+  stroke: var(--control-fg);
+}
+
+@media (forced-colors: active) {
+  mark[role=rail] { stroke: CanvasText !important; }
+  mark[role=fill] { stroke: Highlight !important; }
+  mark[role=thumb] { color: Highlight !important; stroke: CanvasText !important; }
+  mark[role=active-end] { stroke: Highlight !important; }
+}

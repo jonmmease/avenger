@@ -206,15 +206,21 @@ impl Cascade {
 fn rank(origin: Origin, important: bool) -> u8 {
     match (origin, important) {
         (Origin::UserAgent, false) => 0,
-        (Origin::User, false) => 1,
-        (Origin::Author, false) => 2,
-        (Origin::Author, true) => 4,
-        (Origin::User, true) => 5,
-        (Origin::UserAgent, true) => 6,
+        (Origin::Component, false) => 1,
+        (Origin::User, false) => 2,
+        (Origin::Author, false) => 3,
+        (Origin::Author, true) => 5,
+        (Origin::User, true) => 6,
+        (Origin::Component, true) => 7,
+        (Origin::UserAgent, true) => 8,
     }
 }
 
-const INLINE: u8 = 3;
+const INLINE: u8 = 4;
+
+fn is_forced_origin_important(rank_value: u8) -> bool {
+    rank_value >= rank(Origin::Component, true)
+}
 
 /// The URL of the base stylesheet.
 const BASE_URL: &str = "std:base.css";
@@ -241,7 +247,7 @@ enum Source<'a> {
 fn compare(a: &Matched, b: &Matched) -> Ordering {
     a.rank
         .cmp(&b.rank)
-        .then_with(|| match a.rank >= 4 {
+        .then_with(|| match a.rank > INLINE {
             false => a.layer.cmp(b.layer),
             true => b.layer.cmp(a.layer),
         })
@@ -666,7 +672,9 @@ impl Computer<'_> {
             if *property == Property::Color {
                 // Forced colors apply to a node whose `forced-color-adjust` is `auto`.
                 if style.keyword(Property::ForcedColorAdjust) == Some("none") {
-                    let unforced = matched.iter().filter(|declaration| declaration.rank != 6);
+                    let unforced = matched
+                        .iter()
+                        .filter(|declaration| !is_forced_origin_important(declaration.rank));
                     properties = winners(unforced).0;
                 }
             }

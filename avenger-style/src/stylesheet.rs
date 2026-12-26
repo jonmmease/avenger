@@ -17,8 +17,58 @@ use crate::{
     values::{self, parse_all, Syntax, Value, Wide},
 };
 
+/// Where a stylesheet is scoped when loaded for a module or component.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StylesheetScope {
+    /// A module-level common stylesheet: `:root` and `chart` rules may declare only custom
+    /// properties (`--*`), and all other rules scope to `:is(component, tool)[module="<module>"]`.
+    Module { module: String },
+    /// A component- or tool-level stylesheet: selectors scope to
+    /// `<element>[module="<module>"][type="<type_name>"]` (or without `[module]` for script-local
+    /// definitions).
+    Component {
+        is_tool: bool,
+        module: Option<String>,
+        type_name: String,
+    },
+}
+
+impl StylesheetScope {
+    fn selector(&self) -> SelectorList<Selectors> {
+        let escape = |value: &str| {
+            let mut out = String::new();
+            cssparser::serialize_string(value, &mut out).expect("string serialization");
+            out
+        };
+        let text = match self {
+            StylesheetScope::Module { module } => {
+                format!(":is(component, tool)[module={}]", escape(module))
+            }
+            StylesheetScope::Component {
+                is_tool,
+                module,
+                type_name,
+            } => {
+                let element = if *is_tool { "tool" } else { "component" };
+                match module {
+                    Some(module) => {
+                        format!(
+                            "{element}[module={}][type={}]",
+                            escape(module),
+                            escape(type_name)
+                        )
+                    }
+                    None => format!("{element}[type={}]:not([module])", escape(type_name)),
+                }
+            }
+        };
+        let mut parser = Parser::new(&text);
+        selector::parse_list(&mut parser, false).expect("valid scope selector")
+    }
+}
+
 /// What a stylesheet may hold, by where it comes from.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ParseOptions {
     /// Whether `@import` rules are valid, as in a stylesheet file. A stylesheet that a host embeds
     /// in another document, and whose imports the host loads, does not allow them.
@@ -26,6 +76,8 @@ pub struct ParseOptions {
     /// Whether the reserved layer names `avenger` and its sublayers are valid, as in
     /// `std:reset.css`.
     pub allow_reserved_layers: bool,
+    /// Optional scoping and guardrails for a module-level or component-level default stylesheet.
+    pub scope: Option<StylesheetScope>,
 }
 
 /// The dotted name of a cascade layer, such as `avenger.reset`, as its parts.
@@ -62,9 +114,18 @@ impl Stylesheet {
         source: SourceId,
         options: ParseOptions,
     ) -> (Stylesheet, Vec<Diagnostic>) {
+        let scope_selector = options.scope.as_ref().map(StylesheetScope::selector);
+        let context = Context {
+            parent: match options.scope {
+                Some(StylesheetScope::Component { .. }) => scope_selector.clone(),
+                _ => None,
+            },
+            ..Default::default()
+        };
         let mut out = Output {
             text,
             options,
+            scope_selector,
             sheet: Stylesheet {
                 source,
                 ..Default::default()
@@ -76,7 +137,7 @@ impl Stylesheet {
         let mut parser = Parser::new(text);
         let mut rules = RuleParser {
             out: &mut out,
-            context: Context::default(),
+            context,
         };
         let results: Vec<_> = StyleSheetParser::new(&mut parser, &mut rules).collect();
         for result in results {
@@ -200,6 +261,7 @@ pub enum Interpolation {
 struct Output<'t> {
     text: &'t str,
     options: ParseOptions,
+    scope_selector: Option<SelectorList<Selectors>>,
     sheet: Stylesheet,
     diagnostics: Vec<Diagnostic>,
     /// Whether a rule other than `@import` or a `@layer` statement came before, after which an
@@ -422,6 +484,15 @@ fn at_prelude<'i>(
                         .with_help(format!("load `{url}` through the host")),
                 ));
             }
+            if out.options.scope.is_some() && matches!(url.as_str(), "std:base.css" | "std:reset.css")
+            {
+                return Err(out.error(
+                    span,
+                    Problem::new(format!(
+                        "`{url}` cannot be imported from a module or component stylesheet"
+                    )),
+                ));
+            }
             if out.rules_seen || !at_top {
                 return Err(out.error(
                     span,
@@ -496,6 +567,12 @@ fn at_prelude<'i>(
         "palette" => {
             let name = input.expect_ident().map(|name| name.to_ascii_lowercase());
             let span = prelude_span(out, input);
+            if matches!(out.options.scope, Some(StylesheetScope::Component { .. })) {
+                return Err(out.error(
+                    span,
+                    Problem::new("@palette is not valid in a component stylesheet"),
+                ));
+            }
             let name = match (name, input.is_exhausted()) {
                 (Ok(name), true) => name,
                 _ => return Err(out.error(span, Problem::new("an @palette rule takes one name"))),
@@ -557,6 +634,9 @@ struct RulePrelude {
     /// outline properties.
     focus: bool,
     interaction: bool,
+    /// Whether the rule may declare only custom properties (`--*`), as for `:root` and `chart`
+    /// rules in a module stylesheet.
+    custom_only: bool,
 }
 
 impl<'i> QualifiedRuleParser<'i> for RuleParser<'_, '_> {
@@ -566,7 +646,13 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_, '_> {
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<RulePrelude, Failure> {
         self.out.rules_seen = true;
-        selectors(self.out, self.context.parent.as_ref(), input).map_err(ParseError::custom)
+        let scope_mode = match &self.out.options.scope {
+            Some(StylesheetScope::Module { .. }) => ScopeMode::Module,
+            Some(StylesheetScope::Component { .. }) => ScopeMode::Component,
+            None => ScopeMode::None,
+        };
+        selectors(self.out, self.context.parent.as_ref(), scope_mode, input)
+            .map_err(ParseError::custom)
     }
 
     fn parse_block(
@@ -611,44 +697,179 @@ impl<'i> RuleBodyItemParser<'i, (), Reported> for RuleParser<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeMode {
+    None,
+    Module,
+    Component,
+}
+
+fn contains_root(selector: &selectors::parser::Selector<Selectors>) -> bool {
+    use selectors::parser::Component;
+    selector.iter_raw_match_order().any(|component| match component {
+        Component::Root => true,
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+            list.slice().iter().any(contains_root)
+        }
+        Component::Has(relatives) => relatives.iter().any(|r| contains_root(&r.selector)),
+        _ => false,
+    })
+}
+
+fn is_token_root_selector(selector: &selectors::parser::Selector<Selectors>) -> bool {
+    use selectors::parser::Component;
+    let mut parts = selector.iter_raw_parse_order_from(0);
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    matches!(first, Component::Root)
+        || matches!(first, Component::LocalName(name) if name.name.0 == "chart")
+}
+
+fn in_forced_colors(conditions: &[Condition]) -> bool {
+    use crate::condition::{Feature, Preference};
+    fn query_requires_forced_colors(query: &Query) -> bool {
+        match query {
+            Query::Feature(Feature::Preference {
+                name: Preference::ForcedColors,
+                value: Some("active"),
+            }) => true,
+            Query::And(parts) => parts.iter().any(query_requires_forced_colors),
+            Query::Or(_) | Query::Not(_) | Query::Feature(_) => false,
+        }
+    }
+    conditions.iter().any(|condition| match condition {
+        Condition::Media(queries) => {
+            !queries.is_empty()
+                && queries.iter().all(|query| {
+                    !query.negated
+                        && query
+                            .condition
+                            .as_ref()
+                            .is_some_and(query_requires_forced_colors)
+                })
+        }
+        Condition::Container(_) => false,
+    })
+}
+
 /// Parses the selectors of a rule, relative to `parent` when the rule is nested, and checks them.
 fn selectors(
     out: &mut Output<'_>,
     parent: Option<&SelectorList<Selectors>>,
+    scope_mode: ScopeMode,
     input: &mut Parser<'_>,
 ) -> Result<RulePrelude, Reported> {
     let start = input.position().byte_index();
-    let parsed = selector::parse_list(input, parent.is_some());
-    let end = input.position().byte_index();
-    let list = match parsed {
-        Ok(list) => list,
-        Err(error) => {
-            let (message, help) =
-                match (&error.kind, selector::non_identifier_id(&out.text[start..])) {
-                    (_, Some(id)) => id,
-                    (ParseErrorKind::Custom(error), None) => selector::parse_error_message(error),
-                    _ => ("invalid selector".to_string(), None),
-                };
-            let mut problem = Problem::new(message);
-            problem.help = help;
-            let span = out.span(end, end);
-            return Err(out.error(span, problem));
-        }
-    };
-    let span = out.span(start, start + out.text[start..end].trim_end().len());
-    let list = match parent {
-        Some(parent) => list.replace_parent_selector(parent),
-        None => {
-            if list
-                .slice()
-                .iter()
-                .any(|selector| selector.has_parent_selector())
-            {
-                return Err(out.error(span, Problem::new("`&` is valid only in a nested rule")));
+    let mut custom_only = false;
+    let exact_module_root = if scope_mode == ScopeMode::Module {
+        let state = input.state();
+        match input.try_parse(|input| selector::parse_list(input, false)) {
+            Ok(list) => {
+                let all_token_root = list.slice().iter().all(is_token_root_selector);
+                let any_token_root = list.slice().iter().any(is_token_root_selector);
+                if all_token_root {
+                    custom_only = true;
+                    Some(Ok(list))
+                } else if any_token_root {
+                    Some(Err(Problem::new(
+                        "do not mix :root or chart selectors with component selectors in the same rule",
+                    )))
+                } else if list.slice().iter().any(contains_root) {
+                    Some(Err(Problem::new(
+                        ":root in a module stylesheet may be used only alone for custom properties",
+                    )))
+                } else {
+                    input.reset(&state);
+                    None
+                }
             }
-            list
+            Err(_) => {
+                input.reset(&state);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let list = if let Some(exact) = exact_module_root {
+        let end = input.position().byte_index();
+        let span = out.span(start, start + out.text[start..end].trim_end().len());
+        match exact {
+            Ok(list) => list,
+            Err(problem) => return Err(out.error(span, problem)),
+        }
+    } else {
+        let nested = parent.is_some() || scope_mode == ScopeMode::Module;
+        let parsed = selector::parse_list(input, nested);
+        let end = input.position().byte_index();
+        let list = match parsed {
+            Ok(list) => list,
+            Err(error) => {
+                let (message, help) =
+                    match (&error.kind, selector::non_identifier_id(&out.text[start..])) {
+                        (_, Some(id)) => id,
+                        (ParseErrorKind::Custom(error), None) => {
+                            selector::parse_error_message(error)
+                        }
+                        _ => ("invalid selector".to_string(), None),
+                    };
+                let mut problem = Problem::new(message);
+                problem.help = help;
+                let span = out.span(end, end);
+                return Err(out.error(span, problem));
+            }
+        };
+        let span = out.span(start, start + out.text[start..end].trim_end().len());
+        match scope_mode {
+            ScopeMode::Component => {
+                if list.slice().iter().any(contains_root) {
+                    return Err(out.error(
+                        span,
+                        Problem::new(":root is not valid in a component stylesheet")
+                            .with_help("define shared :root custom properties in a module stylesheet"),
+                    ));
+                }
+                let parent = parent.expect("component scope has a parent selector");
+                list.replace_parent_selector(parent)
+            }
+            ScopeMode::Module => {
+                if list.slice().iter().any(contains_root) {
+                    return Err(out.error(
+                        span,
+                        Problem::new(
+                            ":root in a module stylesheet may be used only alone for custom properties",
+                        ),
+                    ));
+                }
+                let scope = out
+                    .scope_selector
+                    .as_ref()
+                    .expect("module scope has a scope selector");
+                list.replace_parent_selector(scope)
+            }
+            ScopeMode::None => match parent {
+                Some(parent) => list.replace_parent_selector(parent),
+                None => {
+                    if list
+                        .slice()
+                        .iter()
+                        .any(|selector| selector.has_parent_selector())
+                    {
+                        return Err(
+                            out.error(span, Problem::new("`&` is valid only in a nested rule"))
+                        );
+                    }
+                    list
+                }
+            },
         }
     };
+    let end = input.position().byte_index();
+    let span = out.span(start, start + out.text[start..end].trim_end().len());
     // The check reads the selectors with the parent in place of `&`, so a nested rule is checked
     // as the rule that it is.
     let interaction = selector::interaction(&list).map_err(|problem| out.error(span, problem))?;
@@ -658,6 +879,7 @@ fn selectors(
         selectors: list,
         span,
         focus,
+        custom_only,
     })
 }
 
@@ -679,6 +901,7 @@ fn style_block(
         run: Vec::new(),
         focus: prelude.focus,
         interaction: prelude.interaction,
+        custom_only: prelude.custom_only,
         failed_at: None,
     };
     let results: Vec<_> = RuleBodyParser::new(input, &mut body).collect();
@@ -701,6 +924,7 @@ struct BodyParser<'o, 't> {
     /// Whether the rule's selectors end with `:focus-visible`.
     focus: bool,
     interaction: bool,
+    custom_only: bool,
     /// The offset of the last declaration that failed. The rule body parser then tries the same
     /// text as a nested rule, whose failure the declaration's diagnostic already reports.
     failed_at: Option<usize>,
@@ -737,8 +961,22 @@ impl<'i> DeclarationParser<'i> for BodyParser<'_, '_> {
         input: &mut Parser<'i>,
         start: &ParserState,
     ) -> Result<(), Failure> {
-        let declarations =
-            declaration(self.out, &name, input, start, self.focus).map_err(|reported| {
+        if self.custom_only && !name.starts_with("--") {
+            let span = self
+                .out
+                .span(start.position().byte_index(), input.position().byte_index());
+            self.failed_at = Some(start.position().byte_index());
+            return Err(ParseError::custom(self.out.error(
+                span,
+                Problem::new(
+                    "a :root or chart rule in a module stylesheet may declare only custom properties",
+                ),
+            )));
+        }
+        let allow_important =
+            self.out.options.scope.is_none() || in_forced_colors(&self.context.conditions);
+        let declarations = declaration(self.out, &name, input, start, self.focus, allow_important)
+            .map_err(|reported| {
                 self.failed_at = Some(start.position().byte_index());
                 ParseError::custom(reported)
             })?;
@@ -780,7 +1018,23 @@ impl<'i> QualifiedRuleParser<'i> for BodyParser<'_, '_> {
         if self.failed_at == Some(input.position().byte_index()) {
             return Err(ParseError::custom(Reported));
         }
-        selectors(self.out, self.context.parent.as_ref(), input).map_err(ParseError::custom)
+        if self.custom_only {
+            let start = input.position().byte_index();
+            let span = self.out.span(start, start);
+            return Err(ParseError::custom(self.out.error(
+                span,
+                Problem::new(
+                    "nested rules are not valid inside a :root or chart rule in a module stylesheet",
+                ),
+            )));
+        }
+        selectors(
+            self.out,
+            self.context.parent.as_ref(),
+            ScopeMode::None,
+            input,
+        )
+        .map_err(ParseError::custom)
     }
 
     fn parse_block(
@@ -854,6 +1108,7 @@ impl<'i> AtRuleParser<'i> for BodyParser<'_, '_> {
             span: self.span,
             focus: self.focus,
             interaction: self.interaction,
+            custom_only: self.custom_only,
         };
         let outer = Context {
             parent: None,
@@ -881,6 +1136,7 @@ fn declaration<'i>(
     input: &mut Parser<'i>,
     start: &ParserState,
     focus: bool,
+    allow_important: bool,
 ) -> Result<Vec<Declaration>, Reported> {
     let value_start = input.position();
     let mut important = false;
@@ -898,6 +1154,14 @@ fn declaration<'i>(
     }
     if text.is_empty() {
         return Err(out.error(span, Problem::new(format!("`{name}` has no value"))));
+    }
+    if important && !allow_important {
+        return Err(out.error(
+            span,
+            Problem::new(
+                "!important in a module or component stylesheet is allowed only inside @media (forced-colors: active)",
+            ),
+        ));
     }
     let scan = scan(&text).map_err(|problem| out.error(span, problem))?;
     out.sheet.env_names.extend(scan.env_names.iter().cloned());

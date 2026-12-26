@@ -992,6 +992,7 @@ async fn settle_static_image(
     let cascade = avenger_style::chart_cascade(
         options.color_scheme.background(),
         options.transparent,
+        target.stylesheet.components(),
         sheets,
     );
     let size = match options.size {
@@ -1077,6 +1078,7 @@ pub(crate) async fn result_image(
     let cascade = avenger_style::chart_cascade(
         options.color_scheme.background(),
         options.transparent,
+        target.stylesheet.components(),
         sheets,
     );
     let single = (result.shape() == Shape::Chart)
@@ -1204,15 +1206,9 @@ impl Project {
     }
 
     async fn styles_for(&mut self, path: &str) -> Result<(), String> {
-        let imports = self
-            .analysis
-            .project()
-            .document(path)
-            .map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
-            .unwrap_or_default();
         self.stylesheet = self
             .files
-            .check_styles(imports)
+            .load_document_styles(path, &self.analysis)
             .await
             .and_then(avenger_sql_project::CheckedStyles::for_render)
             .map_err(|e| e.to_string())?;

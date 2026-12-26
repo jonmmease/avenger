@@ -765,7 +765,7 @@ fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result
 /// The evaluator of `chart`, as a page's view holds one.
 fn evaluator_of(chart: avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluator {
     let engine = avenger_sql_project::charts::label_engine();
-    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let cascade = avenger_style::chart_cascade("#ffffff", false, [], []);
     let registry = avenger_chart_eval::Registry::new();
     avenger_chart_eval::ChartEvaluator::new(chart, cascade, engine, registry).unwrap()
 }

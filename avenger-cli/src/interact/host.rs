@@ -143,8 +143,12 @@ impl Host {
         let (opened, results) = results(outcome)?;
         let renderer = Renderer::new(options, &session.target().files)?;
         let sheets = session.stylesheet().sheet.iter().chain(&renderer.extra);
-        let cascade: Arc<Cascade> =
-            avenger_style::chart_cascade(options.color_scheme.background(), false, sheets);
+        let cascade: Arc<Cascade> = avenger_style::chart_cascade(
+            options.color_scheme.background(),
+            false,
+            session.stylesheet().components(),
+            sheets,
+        );
         let reports = Arc::new(Mutex::new(Reports::default()));
         let mut cells = Vec::new();
         let mut input = None;

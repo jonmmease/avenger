@@ -30,7 +30,7 @@ pub use properties::{Property, Shorthand};
 pub use source::{Diagnostic, Severity, SourceId, Span};
 pub use stylesheet::{
     Declaration, Declared, Import, Interpolation, LayerDeclaration, LayerName, Name, PaletteKind,
-    PaletteRule, ParseOptions, StyleRule, Stylesheet,
+    PaletteRule, ParseOptions, StyleRule, Stylesheet, StylesheetScope,
 };
 pub use values::{Color, Syntax, Value, Wide};
 pub use vocab::Element;

@@ -241,6 +241,7 @@ fn a_cancel_of_a_dragging_finger_ends_the_drag() {
 fn project(files: &[(&str, &str)]) -> ProjectStyles {
     ProjectStyles {
         entry: "chart.css".to_string(),
+        components: Vec::new(),
         files: (files.iter())
             .map(|(path, text)| (path.to_string(), text.to_string()))
             .collect::<BTreeMap<_, _>>(),
@@ -331,6 +332,57 @@ fn a_project_stylesheet_reports_its_diagnostics_at_their_files_lines_and_columns
         diagnostics[0].message.contains("theme.css"),
         "{}",
         diagnostics[0].message
+    );
+}
+
+#[test]
+fn component_default_styles_load_before_author_styles() {
+    use crate::styles::ComponentStyle;
+    let styles = ProjectStyles {
+        entry: "chart.css".to_string(),
+        components: vec![
+            ComponentStyle {
+                module: Some("team.ui".to_string()),
+                component: None,
+                is_tool: false,
+                entry: "modules/team/common.css".to_string(),
+            },
+            ComponentStyle {
+                module: Some("team.ui".to_string()),
+                component: Some("badge".to_string()),
+                is_tool: false,
+                entry: "modules/team/badge.css".to_string(),
+            },
+        ],
+        files: BTreeMap::from([
+            ("chart.css".to_string(), ":root { --c: #00aa00; }".to_string()),
+            (
+                "modules/team/common.css".to_string(),
+                ":root { --c: #112233; } layout { background: var(--c); }".to_string(),
+            ),
+            (
+                "modules/team/badge.css".to_string(),
+                "text-box { color: #0000ff; }".to_string(),
+            ),
+        ]),
+    };
+    let (loaded, diagnostics) = load(&styles);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let cascade = cascade(Some(&loaded), ColorScheme::Light, false);
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp, "module", "team.ui");
+    tree.set_attribute(comp, "type", "badge");
+    let layout = tree.add(comp, Element::Layout);
+    let text = tree.add(layout, Element::TextBox);
+    let computed = cascade.compute(&tree, &HostInputs::default());
+    assert_eq!(
+        computed[layout].color(Property::Background),
+        Some([0.0, 0xaa as f32 / 255.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        computed[text].color(Property::Color),
+        Some([0.0, 0.0, 1.0, 1.0])
     );
 }
 

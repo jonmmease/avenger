@@ -1,0 +1,28 @@
+layout.popup-trigger { width: 262px; min-height: 40px; border-radius: 8px; }
+layout.popup-panel { width: 262px; border-radius: 8px; }
+layout#popup { width: 260px; }
+text-box { font-size: 13px; }
+text-box#hex_label { width: 42px; }
+component#apply layout.button { background: var(--control-accent-strong); }
+component#apply layout.button:disabled { background: color-mix(in srgb, var(--control-fg) 40%, var(--control-bg)); border-color: transparent; }
+component#apply layout.button text-box { color: contrast-color(var(--control-accent-strong)); }
+mark[role=color-cursor] { stroke: var(--control-accent-strong); stroke-width: 2px; }
+layout.color-readout { flex: 1 1 0px; min-width: 0px; }
+layout.button { min-height: 32px; align-items: center; }
+component#clear { min-width: 0px; max-width: 240px; }
+component#clear layout.button { padding: 4px; border-width: 0; min-width: 0px; max-width: 240px; }
+component#clear layout.button text-box { min-width: 0px; }
+@container (width < 262px) {
+  component#clear,
+  component#clear layout.button { max-width: 145px; }
+  layout#popup { min-width: 0px; }
+}
+component.compact { display: none; }
+@container (height < 155px) {
+  component#field { display: none; }
+  component.compact { display: block; }
+}
+@media (forced-colors: active) {
+  component#apply layout.button text-box { color: CanvasText !important; }
+  mark[role=color-cursor] { stroke: Highlight !important; }
+}

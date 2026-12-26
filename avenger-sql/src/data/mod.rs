@@ -26,8 +26,8 @@ pub(crate) use lowering::script_tables;
 pub use lowering::{LoweringError, ScriptTables};
 pub(crate) use options::{
     column_list, column_list_with, column_syntax, declares_selection, description, file_options,
-    function_options, parameter_options, selection_options, ColumnDef, FileStatement,
-    FunctionOptions,
+    function_options, module_options, parameter_options, selection_options, ColumnDef,
+    FileStatement, FunctionOptions,
 };
 pub use options::{
     file_option, javascript_libraries, option_format, option_literals, option_places,

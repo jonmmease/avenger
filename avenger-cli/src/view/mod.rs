@@ -73,7 +73,7 @@ pub use session::{Column, Outcome, Section, Session};
 /// What the session's thread sends the window.
 pub(crate) enum Message {
     /// The project opened, with its stylesheet, or not.
-    Opened(Result<Option<Sheet>, String>),
+    Opened(Result<avenger_sql_project::ProjectStylesheet, String>),
     /// What a change did to the chart, and whether its charts hold their layouts: they hold them
     /// after a gesture, so their plots stay still, and refit them after a change of a file.
     Outcome(Outcome, Layout),
@@ -275,8 +275,9 @@ struct Window {
     images: Arc<Images>,
     image_warnings: Vec<String>,
     engine: LabelEngine,
-    /// The project's entry stylesheet.
+    /// The project's entry stylesheet and component default stylesheets.
     sheet: Option<Sheet>,
+    component_sheets: Vec<Sheet>,
     surface: Surface,
     cascade: Arc<Cascade>,
     preferences: Preferences,
@@ -400,7 +401,8 @@ impl Window {
             image_warnings: Vec::new(),
             engine: label_engine(),
             sheet: None,
-            cascade: surface.cascade([]),
+            component_sheets: Vec::new(),
+            cascade: surface.cascade([], []),
             preferences: surface.preferences(),
             surface,
             errors: Vec::new(),
@@ -434,7 +436,9 @@ impl Window {
 
     /// Restyles the charts with the surface of the window's visuals and the project's stylesheet.
     fn restyle(&mut self, state: &eframe::egui_wgpu::RenderState) {
-        self.cascade = self.surface.cascade(self.sheet.iter());
+        self.cascade = self
+            .surface
+            .cascade(self.component_sheets.iter(), self.sheet.iter());
         self.preferences = self.surface.preferences();
         let mut view = std::mem::take(&mut self.view);
         view.restyle(&self.shared(state));
@@ -519,9 +523,10 @@ impl Window {
             }
             Message::Frames(on) => self.each_frame = on,
             Message::Passed => self.passing = self.passing.saturating_sub(1),
-            Message::Opened(Ok(sheet)) => {
+            Message::Opened(Ok(stylesheet)) => {
                 self.opening = false;
-                self.sheet = sheet;
+                self.component_sheets = stylesheet.components().cloned().collect();
+                self.sheet = stylesheet.sheet;
                 self.restyle(state);
             }
             Message::Opened(Err(error)) => {
@@ -588,6 +593,7 @@ impl Window {
                     eprintln!("{error}");
                 }
                 self.style_errors = errors;
+                self.component_sheets = stylesheet.components().cloned().collect();
                 self.sheet = stylesheet.sheet;
                 self.restyle(state);
             }
@@ -775,7 +781,7 @@ fn follow(chart: String, sink: Sink) {
     };
     session.listen(sink.batches.clone());
     sink.set_files(session.files(), &[]);
-    let sheet = session.stylesheet().sheet.clone();
+    let sheet = session.stylesheet().clone();
     let mut title = session.title();
     if !send(Message::Opened(Ok(sheet)))
         || !send(Message::Title(title.clone()))

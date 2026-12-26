@@ -1,0 +1,22 @@
+mark[role=checkbox-box] { fill: transparent; stroke: var(--control-fg); }
+mark[role=checkbox-checked] { fill: var(--control-accent); stroke: var(--control-accent); }
+mark[role=checkbox-checkmark] { fill: none; stroke: contrast-color(var(--control-accent)); stroke-width: 2; }
+layout.checkbox-option:hover mark[role=checkbox-box] { stroke: var(--control-accent); fill: color-mix(in srgb, var(--control-accent) 12%, transparent); }
+layout.checkbox-option:hover mark[role=checkbox-checked] { stroke: var(--control-fg); }
+layout.checkbox-option:active mark[role=checkbox-box] { fill: color-mix(in srgb, var(--control-accent) 30%, transparent); }
+layout.checkbox-option:active mark[role=checkbox-checked] { fill: color-mix(in srgb, var(--control-accent) 80%, black); }
+mark[role=checkbox-cursor] {
+  fill: none;
+  stroke: var(--control-accent);
+  stroke-width: 1.5;
+}
+&:active mark[role=checkbox-cursor] {
+  fill: color-mix(in srgb, var(--control-accent) 25%, transparent);
+}
+
+@media (forced-colors: active) {
+  mark[role=checkbox-box] { stroke: CanvasText !important; fill: Canvas !important; }
+  mark[role=checkbox-checked] { stroke: CanvasText !important; fill: Highlight !important; }
+  mark[role=checkbox-checkmark] { stroke: HighlightText !important; }
+  mark[role=checkbox-cursor] { stroke: Highlight !important; fill: none !important; }
+}

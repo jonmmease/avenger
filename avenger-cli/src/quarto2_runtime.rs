@@ -218,15 +218,17 @@ fn relative_url(from: &Path, to: &Path) -> String {
     parts.join("/")
 }
 
-/// The project's stylesheets, as the page gives them to the element: the entry stylesheet, and
-/// the text of each stylesheet that it reaches through its imports, by its path relative to the
-/// project's root, or none for a project without a stylesheet.
+/// The project's stylesheets, as the page gives them to the element: the entry stylesheet,
+/// module/component default stylesheets, and the text of each stylesheet that they reach through
+/// imports, or none for a project without a stylesheet or component CSS.
 pub(crate) fn styles(
     root: &Path,
     entry: &str,
     stylesheet: &avenger_sql_project::ProjectStylesheet,
 ) -> Option<Value> {
-    stylesheet.sheet.as_ref()?;
+    if stylesheet.sheet.is_none() && stylesheet.component_sheets.is_empty() {
+        return None;
+    }
     let mut files: serde_json::Map<String, Value> = (stylesheet.sources.iter())
         .filter(|path| !stylesheet.unreached.contains(path))
         .filter_map(|path| {
@@ -234,13 +236,30 @@ pub(crate) fn styles(
             Some((path.clone(), Value::String(text)))
         })
         .collect();
-    let entry = if let Some((path, css)) = &stylesheet.script_entry {
+    let components: Vec<Value> = stylesheet
+        .component_sheets
+        .iter()
+        .map(|sheet| {
+            if let Some(text) = &sheet.embedded {
+                files.insert(sheet.entry.clone(), Value::String(text.clone()));
+            }
+            json!({
+                "module": sheet.module,
+                "component": sheet.component,
+                "isTool": sheet.is_tool,
+                "entry": sheet.entry,
+            })
+        })
+        .collect();
+    let entry = if stylesheet.sheet.is_none() {
+        ""
+    } else if let Some((path, css)) = &stylesheet.script_entry {
         files.insert(path.clone(), Value::String(css.clone()));
         path.as_str()
     } else {
         entry
     };
-    Some(json!({ "entry": entry, "files": files }))
+    Some(json!({ "entry": entry, "components": components, "files": files }))
 }
 
 #[cfg(feature = "component-publisher")]

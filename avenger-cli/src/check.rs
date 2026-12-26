@@ -154,13 +154,19 @@ async fn imported_styles(
         return Ok(vec![]);
     };
     let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
-    if imports.is_empty() {
+    let has_components = doc
+        .analysis()
+        .is_some_and(|a| !a.component_stylesheets.is_empty());
+    if imports.is_empty() && !has_components {
         return Ok(vec![]);
     }
     let mut reports = vec![];
     let files = &project.files;
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
-    let styles = files.check_styles(imports).await.map_err(|e| error(&e))?;
+    let styles = files
+        .load_document_styles(path, analysis)
+        .await
+        .map_err(|e| error(&e))?;
     let stylesheet = &styles.stylesheet;
     let paths: std::collections::BTreeSet<_> = stylesheet
         .diagnostics

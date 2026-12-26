@@ -1,0 +1,14 @@
+/* Each option has its own hit area. The group owns keyboard focus. */
+mark[role=radio-ring] {
+  stroke: var(--control-fg);
+  stroke-width: 1.5;
+  fill: transparent;
+}
+mark[role=radio-dot] { fill: var(--control-accent); stroke: none; }
+layout.radio-option:hover mark[role=radio-ring] { stroke: var(--control-accent); }
+layout.radio-option:active mark[role=radio-ring] { fill: color-mix(in srgb, var(--control-accent) 20%, transparent); }
+
+@media (forced-colors: active) {
+  mark[role=radio-ring] { stroke: CanvasText !important; fill: Canvas !important; }
+  mark[role=radio-dot] { fill: Highlight !important; }
+}

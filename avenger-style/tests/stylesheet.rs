@@ -765,3 +765,106 @@ fn dropdown_states_can_repaint_without_changing_geometry() {
             .is_empty());
     }
 }
+
+#[test]
+fn module_and_component_stylesheet_guardrails() {
+    use avenger_style::StylesheetScope;
+    let parse_scoped = |css: &str, scope: StylesheetScope| {
+        Stylesheet::parse(
+            css,
+            SourceId(7),
+            ParseOptions {
+                allow_import: true,
+                scope: Some(scope),
+                ..Default::default()
+            },
+        )
+    };
+    let module_scope = StylesheetScope::Module {
+        module: "team.ui".into(),
+    };
+    let component_scope = StylesheetScope::Component {
+        is_tool: false,
+        module: Some("team.ui".into()),
+        type_name: "badge".into(),
+    };
+
+    // Valid module tokens + nested @media + scoped rule.
+    let (_, diags) = parse_scoped(
+        ":root { --accent: #123456; @media (prefers-color-scheme: dark) { --accent: #654321; } }
+         chart { --bg: white; }
+         layout.button { background: var(--bg); }
+         @media (forced-colors: active) { layout.button { border-color: CanvasText !important; } }",
+        module_scope.clone(),
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    // Module :root rejects non-custom properties and nested rules.
+    let (_, diags) = parse_scoped(":root { color: red; }", module_scope.clone());
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.message.contains("only custom properties")),
+        "{diags:#?}"
+    );
+    let (_, diags) = parse_scoped("chart { mark { fill: red; } }", module_scope.clone());
+    assert!(
+        diags.iter().any(|d| d.message.contains("nested rules")),
+        "{diags:#?}"
+    );
+    let (_, diags) = parse_scoped(":root, mark { --a: red; }", module_scope.clone());
+    assert!(
+        diags.iter().any(|d| d.message.contains("do not mix")),
+        "{diags:#?}"
+    );
+
+    // Module and component reject std:base.css, std:reset.css, and non-forced-colors !important.
+    for scope in [module_scope.clone(), component_scope.clone()] {
+        for banned in ["std:base.css", "std:reset.css"] {
+            let (_, diags) = parse_scoped(&format!("@import '{banned}';"), scope.clone());
+            assert!(
+                diags.iter().any(|d| d.message.contains("cannot be imported")),
+                "{banned}: {diags:#?}"
+            );
+        }
+        let (_, diags) = parse_scoped("mark { fill: red !important; }", scope.clone());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("forced-colors: active")),
+            "{diags:#?}"
+        );
+        let (_, diags) = parse_scoped(
+            "@media (forced-colors: active), screen { mark { fill: red !important; } }",
+            scope.clone(),
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("forced-colors: active")),
+            "{diags:#?}"
+        );
+    }
+
+    // Component rejects :root and @palette, and supports & nesting.
+    let (_, diags) = parse_scoped(":root { --a: red; }", component_scope.clone());
+    assert!(
+        diags.iter().any(|d| d.message.contains(":root is not valid")),
+        "{diags:#?}"
+    );
+    let (_, diags) = parse_scoped(
+        "@palette p { kind: categorical; colors: red, blue; }",
+        component_scope.clone(),
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.message.contains("@palette is not valid")),
+        "{diags:#?}"
+    );
+    let (_, diags) = parse_scoped(
+        "& { align-self: start; } &:hover mark[role=face] { fill: red; } mark { fill: blue; }",
+        component_scope,
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+}
