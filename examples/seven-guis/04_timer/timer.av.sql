@@ -43,6 +43,11 @@ FROM one_row
 |> WHERE tick.dt > 0.0
 |> SELECT tick.dt AS dt;
 
+CREATE TYPE TickIntent AS STRUCT<kind 'tick', dt FLOAT64>;
+CREATE TYPE SetDuration AS STRUCT<kind 'set_duration', duration FLOAT64>;
+CREATE TYPE ResetIntent AS STRUCT<kind 'reset'>;
+CREATE TYPE Intent AS TickIntent | SetDuration | ResetIntent;
+
 CREATE STREAM duration_changes (value FLOAT64);
 CREATE STREAM resets (value BOOL);
 
@@ -50,15 +55,15 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM ticks
-            |> SELECT 'tick' AS action, dt AS value
+            |> SELECT CAST(NEW TickIntent { dt: dt } AS Intent) AS intent
         ),
         (
             FROM duration_changes
-            |> SELECT 'set_duration' AS action, value AS value
+            |> SELECT CAST(NEW SetDuration { duration: value } AS Intent) AS intent
         ),
         (
             FROM resets
-            |> SELECT 'reset' AS action, 0.0 AS value
+            |> SELECT CAST(NEW ResetIntent {} AS Intent) AS intent
         ),
     )
 );
@@ -71,17 +76,20 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.action
-            WHEN 'tick' THEN replace_fields(
+        CASE
+            WHEN e.intent IS TickIntent THEN replace_fields(
                 s,
                 if(
                     s.elapsed < s.duration,
-                    least(s.elapsed + e.value, s.duration),
+                    least(s.elapsed + e.intent.dt, s.duration),
                     s.elapsed,
                 ) AS elapsed,
             )
-            WHEN 'set_duration' THEN replace_fields(s, greatest(0.0, e.value) AS duration)
-            WHEN 'reset' THEN replace_fields(s, 0.0 AS elapsed)
+            WHEN e.intent IS SetDuration THEN replace_fields(
+                s,
+                greatest(0.0, e.intent.duration) AS duration,
+            )
+            WHEN e.intent IS ResetIntent THEN replace_fields(s, 0.0 AS elapsed)
             ELSE s
         END,
 );

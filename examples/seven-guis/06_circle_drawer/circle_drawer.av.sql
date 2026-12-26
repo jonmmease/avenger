@@ -16,9 +16,16 @@ DECLARE default_d FLOAT64 DEFAULT 34.0;
 
 CREATE TYPE Circle AS STRUCT<id INT64, x FLOAT64, y FLOAT64, d FLOAT64>;
 
-CREATE TYPE HistoryEntry AS STRUCT<kind STRING, id INT64, x FLOAT64, y FLOAT64, old_d FLOAT64, new_d FLOAT64,>;
+CREATE TYPE HistoryAdd AS STRUCT<kind 'add', id INT64, x FLOAT64, y FLOAT64, d FLOAT64>;
+CREATE TYPE HistoryResize AS STRUCT<kind 'resize', id INT64, old_d FLOAT64, new_d FLOAT64>;
+CREATE TYPE HistoryEntry AS HistoryAdd | HistoryResize;
 
-CREATE TYPE Model AS STRUCT<circles ARRAY<Circle>, history ARRAY<HistoryEntry>, cursor INT64, next_id INT64, hovered_id INT64, menu_id INT64, adjust_id INT64, adjust_start_d FLOAT64, adjust_d FLOAT64,>;
+CREATE TYPE OverlayNone AS STRUCT<kind 'none'>;
+CREATE TYPE OverlayMenu AS STRUCT<kind 'menu', id INT64>;
+CREATE TYPE OverlayAdjust AS STRUCT<kind 'adjust', id INT64, start_d FLOAT64, d FLOAT64>;
+CREATE TYPE Overlay AS OverlayNone | OverlayMenu | OverlayAdjust;
+
+CREATE TYPE Model AS STRUCT<circles ARRAY<Circle>, history ARRAY<HistoryEntry>, cursor INT64, next_id INT64, hovered_id INT64, overlay Overlay,>;
 
 CREATE FUNCTION hit_circle(circles ARRAY<Circle>, px FLOAT64, py FLOAT64) RETURNS INT64 AS (if(
     px IS NULL OR py IS NULL OR array_length(circles) = 0,
@@ -48,32 +55,28 @@ CREATE FUNCTION set_circle_d(
     c -> if(c.id = cid, replace_fields(c, new_d AS d), c),
 ));
 
-CREATE FUNCTION commit_dialog(s Model) RETURNS Model AS (if(
-    s.adjust_id IS NULL,
-    s,
-    if(
-        abs(s.adjust_d - s.adjust_start_d) > 1e-6,
+CREATE FUNCTION commit_dialog(s Model) RETURNS Model AS (CASE
+    WHEN s.overlay IS OverlayAdjust THEN if(
+        abs(s.overlay.d - s.overlay.start_d) > 1e-6,
         replace_fields(
             s,
             array_concat(
                 array_first_n(s.history, s.cursor),
-                [
-                    NEW HistoryEntry {
-                        kind: 'resize',
-                        id: s.adjust_id,
-                        x: 0.0,
-                        y: 0.0,
-                        old_d: s.adjust_start_d,
-                        new_d: s.adjust_d,
+                ARRAY<HistoryEntry>[
+                    NEW HistoryResize {
+                        id: s.overlay.id,
+                        old_d: s.overlay.start_d,
+                        new_d: s.overlay.d,
                     },
                 ],
             ) AS history,
             s.cursor + 1 AS cursor,
-            CAST(NULL AS INT64) AS adjust_id,
+            NEW OverlayNone {} AS overlay,
         ),
-        replace_fields(s, CAST(NULL AS INT64) AS adjust_id),
-    ),
-));
+        replace_fields(s, NEW OverlayNone {} AS overlay),
+    )
+    ELSE s
+END);
 
 DECLARE model Model DEFAULT NEW Model {
     circles: ARRAY<Circle>[],
@@ -81,36 +84,44 @@ DECLARE model Model DEFAULT NEW Model {
     cursor: 0,
     next_id: 1,
     hovered_id: CAST(NULL AS INT64),
-    menu_id: CAST(NULL AS INT64),
-    adjust_id: CAST(NULL AS INT64),
-    adjust_start_d: default_d,
-    adjust_d: default_d,
+    overlay: NEW OverlayNone {},
 };
 
 -- ============================================================================
--- 2. Intent (Component OUT Streams + Canvas Events)
+-- 2. Intent (Component OUT Streams + Canvas Events -> Typed Union `STREAM_MERGE`)
 -- ============================================================================
 
+CREATE TYPE ButtonAction AS 'undo' | 'redo' | 'open_adjust' | 'close_dialog';
+
+CREATE TYPE HoverIntent AS STRUCT<kind 'hover', px FLOAT64, py FLOAT64>;
+CREATE TYPE LeaveIntent AS STRUCT<kind 'leave'>;
+CREATE TYPE LeftClickIntent AS STRUCT<kind 'left_click', px FLOAT64, py FLOAT64>;
+CREATE TYPE RightClickIntent AS STRUCT<kind 'right_click', px FLOAT64, py FLOAT64>;
+CREATE TYPE SetDiameterIntent AS STRUCT<kind 'set_diameter', d FLOAT64>;
+CREATE TYPE OpenAdjustIntent AS STRUCT<kind 'open_adjust'>;
+CREATE TYPE CloseDialogIntent AS STRUCT<kind 'close_dialog'>;
+CREATE TYPE EscapeIntent AS STRUCT<kind 'escape'>;
+CREATE TYPE UndoIntent AS STRUCT<kind 'undo'>;
+CREATE TYPE RedoIntent AS STRUCT<kind 'redo'>;
+CREATE TYPE Intent AS HoverIntent | LeaveIntent | LeftClickIntent | RightClickIntent | SetDiameterIntent | OpenAdjustIntent | CloseDialogIntent | EscapeIntent | UndoIntent | RedoIntent;
+
 CREATE STREAM diameter_changes (value FLOAT64);
-CREATE STREAM button_actions (value STRING);
+CREATE STREAM button_actions (value ButtonAction);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM diameter_changes
-            |> SELECT
-                'set_diameter' AS action,
-                CAST(NULL AS FLOAT64) AS px,
-                CAST(NULL AS FLOAT64) AS py,
-                value AS d,
+            |> SELECT CAST(NEW SetDiameterIntent { d: value } AS Intent) AS intent
         ),
         (
             FROM button_actions
-            |> SELECT
-                value AS action,
-                CAST(NULL AS FLOAT64) AS px,
-                CAST(NULL AS FLOAT64) AS py,
-                CAST(NULL AS FLOAT64) AS d,
+            |> SELECT CASE value
+                WHEN 'undo' THEN CAST(NEW UndoIntent {} AS Intent)
+                WHEN 'redo' THEN CAST(NEW RedoIntent {} AS Intent)
+                WHEN 'open_adjust' THEN CAST(NEW OpenAdjustIntent {} AS Intent)
+                ELSE CAST(NEW CloseDialogIntent {} AS Intent)
+               END AS intent
         ),
         (
             FROM avenger.events
@@ -118,18 +129,20 @@ CREATE STREAM intents AS (
                 OR (type = 'cursor_moved' AND mark_id = 'canvas')
                 OR type = 'cursor_left'
                 OR (type = 'key_press' AND key = 'Escape')
-            |> SELECT
-                CASE
-                    WHEN type = 'mouse_down'
-                        AND (button = 'right' OR (button = 'left' AND ctrl)) THEN 'right_click'
-                    WHEN type = 'mouse_down' AND button = 'left' THEN 'left_click'
-                    WHEN type = 'cursor_moved' THEN 'hover'
-                    WHEN type = 'cursor_left' THEN 'leave'
-                    ELSE 'escape'
-                END AS action,
-                inverted.canvas.x AS px,
-                inverted.canvas.y AS py,
-                CAST(NULL AS FLOAT64) AS d,
+            |> SELECT CASE
+                WHEN type = 'mouse_down'
+                    AND (button = 'right' OR (button = 'left' AND ctrl)) THEN CAST(
+                    NEW RightClickIntent { px: inverted.canvas.x, py: inverted.canvas.y } AS Intent
+                )
+                WHEN type = 'mouse_down' AND button = 'left' THEN CAST(
+                    NEW LeftClickIntent { px: inverted.canvas.x, py: inverted.canvas.y } AS Intent
+                )
+                WHEN type = 'cursor_moved' THEN CAST(
+                    NEW HoverIntent { px: inverted.canvas.x, py: inverted.canvas.y } AS Intent
+                )
+                WHEN type = 'cursor_left' THEN CAST(NEW LeaveIntent {} AS Intent)
+                ELSE CAST(NEW EscapeIntent {} AS Intent)
+               END AS intent
         ),
     )
 );
@@ -142,46 +155,54 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.action
-            WHEN 'hover' THEN replace_fields(s, hit_circle(s.circles, e.px, e.py) AS hovered_id)
-            WHEN 'leave' THEN replace_fields(s, CAST(NULL AS INT64) AS hovered_id)
-            WHEN 'escape' THEN replace_fields(commit_dialog(s), CAST(NULL AS INT64) AS menu_id)
-            WHEN 'close_dialog' THEN commit_dialog(s)
-            WHEN 'open_adjust' THEN if(
-                s.menu_id IS NOT NULL,
-                apply(
-                    array_find(s.circles, c -> c.id = s.menu_id),
+        CASE
+            WHEN e.intent IS HoverIntent THEN replace_fields(
+                s,
+                hit_circle(s.circles, e.intent.px, e.intent.py) AS hovered_id,
+            )
+            WHEN e.intent IS LeaveIntent THEN replace_fields(s, CAST(NULL AS INT64) AS hovered_id)
+            WHEN e.intent IS EscapeIntent THEN replace_fields(
+                commit_dialog(s),
+                NEW OverlayNone {} AS overlay,
+            )
+            WHEN e.intent IS CloseDialogIntent THEN commit_dialog(s)
+            WHEN e.intent IS OpenAdjustIntent THEN CASE
+                WHEN s.overlay IS OverlayMenu THEN apply(
+                    array_find(s.circles, c -> c.id = s.overlay.id),
                     found ->
                         if(
                             found IS NOT NULL,
                             replace_fields(
                                 s,
-                                CAST(NULL AS INT64) AS menu_id,
-                                found.id AS adjust_id,
-                                found.d AS adjust_start_d,
-                                found.d AS adjust_d,
+                                NEW OverlayAdjust {
+                                    id: found.id,
+                                    start_d: found.d,
+                                    d: found.d,
+                                } AS overlay,
                             ),
-                            replace_fields(s, CAST(NULL AS INT64) AS menu_id),
+                            replace_fields(s, NEW OverlayNone {} AS overlay),
                         ),
-                ),
-                s,
-            )
-            WHEN 'set_diameter' THEN if(
-                s.adjust_id IS NOT NULL AND e.d IS NOT NULL,
-                replace_fields(
+                )
+                ELSE s
+            END
+            WHEN e.intent IS SetDiameterIntent THEN CASE
+                WHEN s.overlay IS OverlayAdjust AND e.intent.d IS NOT NULL THEN replace_fields(
                     s,
-                    set_circle_d(s.circles, s.adjust_id, e.d) AS circles,
-                    e.d AS adjust_d,
-                ),
-                s,
-            )
-            WHEN 'left_click' THEN CASE
-                WHEN s.menu_id IS NOT NULL THEN replace_fields(s, CAST(NULL AS INT64) AS menu_id)
-                WHEN s.adjust_id IS NOT NULL THEN commit_dialog(s)
-                WHEN e.px IS NULL OR e.py IS NULL THEN s
-                WHEN hit_circle(s.circles, e.px, e.py) IS NOT NULL THEN replace_fields(
+                    set_circle_d(s.circles, s.overlay.id, e.intent.d) AS circles,
+                    replace_fields(s.overlay, e.intent.d AS d) AS overlay,
+                )
+                ELSE s
+            END
+            WHEN e.intent IS LeftClickIntent THEN CASE
+                WHEN s.overlay IS OverlayMenu THEN replace_fields(
                     s,
-                    hit_circle(s.circles, e.px, e.py) AS hovered_id,
+                    NEW OverlayNone {} AS overlay,
+                )
+                WHEN s.overlay IS OverlayAdjust THEN commit_dialog(s)
+                WHEN e.intent.px IS NULL OR e.intent.py IS NULL THEN s
+                WHEN hit_circle(s.circles, e.intent.px, e.intent.py) IS NOT NULL THEN replace_fields(
+                    s,
+                    hit_circle(s.circles, e.intent.px, e.intent.py) AS hovered_id,
                 )
                 ELSE replace_fields(
                     s,
@@ -190,22 +211,20 @@ SET model = stream_reduce(
                         [
                             NEW Circle {
                                 id: s.next_id,
-                                x: e.px,
-                                y: e.py,
+                                x: e.intent.px,
+                                y: e.intent.py,
                                 d: default_d,
                             },
                         ],
                     ) AS circles,
                     array_concat(
                         array_first_n(s.history, s.cursor),
-                        [
-                            NEW HistoryEntry {
-                                kind: 'add',
+                        ARRAY<HistoryEntry>[
+                            NEW HistoryAdd {
                                 id: s.next_id,
-                                x: e.px,
-                                y: e.py,
-                                old_d: 0.0,
-                                new_d: default_d,
+                                x: e.intent.px,
+                                y: e.intent.py,
+                                d: default_d,
                             },
                         ],
                     ) AS history,
@@ -214,57 +233,77 @@ SET model = stream_reduce(
                     s.next_id AS hovered_id,
                 )
             END
-            WHEN 'right_click' THEN apply(
+            WHEN e.intent IS RightClickIntent THEN apply(
                 commit_dialog(s),
                 s0 ->
                     apply(
-                        hit_circle(s0.circles, e.px, e.py),
-                        hit -> replace_fields(s0, hit AS hovered_id, hit AS menu_id),
+                        hit_circle(s0.circles, e.intent.px, e.intent.py),
+                        hit ->
+                            replace_fields(
+                                s0,
+                                hit AS hovered_id,
+                                if(
+                                    hit IS NOT NULL,
+                                    NEW OverlayMenu { id: hit },
+                                    NEW OverlayNone {},
+                                ) AS overlay,
+                            ),
                     ),
             )
-            WHEN 'undo' THEN if(
-                s.adjust_id IS NULL AND s.cursor > 0,
+            WHEN e.intent IS UndoIntent THEN if(
+                NOT (s.overlay IS OverlayAdjust) AND s.cursor > 0,
                 apply(
                     s.history[safe_offset(s.cursor - 1)],
                     entry ->
                         replace_fields(
                             s,
-                            if(
-                                entry.kind = 'add',
-                                array_filter(s.circles, c -> c.id != entry.id),
-                                set_circle_d(s.circles, entry.id, entry.old_d),
-                            ) AS circles,
+                            CASE
+                                WHEN entry IS HistoryAdd THEN array_filter(
+                                    s.circles,
+                                    c -> c.id != entry.id,
+                                )
+                                WHEN entry IS HistoryResize THEN set_circle_d(
+                                    s.circles,
+                                    entry.id,
+                                    entry.old_d,
+                                )
+                                ELSE s.circles
+                            END AS circles,
                             s.cursor - 1 AS cursor,
                             CAST(NULL AS INT64) AS hovered_id,
-                            CAST(NULL AS INT64) AS menu_id,
+                            NEW OverlayNone {} AS overlay,
                         ),
                 ),
                 s,
             )
-            WHEN 'redo' THEN if(
-                s.adjust_id IS NULL AND s.cursor < array_length(s.history),
+            WHEN e.intent IS RedoIntent THEN if(
+                NOT (s.overlay IS OverlayAdjust) AND s.cursor < array_length(s.history),
                 apply(
                     s.history[safe_offset(s.cursor)],
                     entry ->
                         replace_fields(
                             s,
-                            if(
-                                entry.kind = 'add',
-                                array_concat(
+                            CASE
+                                WHEN entry IS HistoryAdd THEN array_concat(
                                     s.circles,
                                     [
                                         NEW Circle {
                                             id: entry.id,
                                             x: entry.x,
                                             y: entry.y,
-                                            d: entry.new_d,
+                                            d: entry.d,
                                         },
                                     ],
-                                ),
-                                set_circle_d(s.circles, entry.id, entry.new_d),
-                            ) AS circles,
+                                )
+                                WHEN entry IS HistoryResize THEN set_circle_d(
+                                    s.circles,
+                                    entry.id,
+                                    entry.new_d,
+                                )
+                                ELSE s.circles
+                            END AS circles,
                             s.cursor + 1 AS cursor,
-                            CAST(NULL AS INT64) AS menu_id,
+                            NEW OverlayNone {} AS overlay,
                         ),
                 ),
                 s,
@@ -278,15 +317,15 @@ SET model = stream_reduce(
 -- ============================================================================
 
 DECLARE can_undo BOOL DEFAULT FALSE;
-SET can_undo = model.adjust_id IS NULL AND model.cursor > 0;
+SET can_undo = NOT (model.overlay IS OverlayAdjust) AND model.cursor > 0;
 
 DECLARE can_redo BOOL DEFAULT FALSE;
-SET can_redo = model.adjust_id IS NULL AND model.cursor < array_length(model.history);
+SET can_redo = NOT (model.overlay IS OverlayAdjust) AND model.cursor < array_length(model.history);
 
 FROM (
     FROM one_row
     |> AGGREGATE slider(
-        model.adjust_d,
+        CASE WHEN model.overlay IS OverlayAdjust THEN model.overlay.d ELSE default_d END,
         &diameter_changes,
         domain => [10.0, 120.0],
         step => 1.0,
@@ -297,7 +336,10 @@ FROM (
 ) CROSS JOIN (
     FROM one_row
     |> LEFT JOIN UNNEST(model.circles) AS c ON TRUE
-    |> EXTEND coalesce(model.adjust_id, model.menu_id, model.hovered_id) AS active_id
+    |> EXTEND CASE
+        WHEN model.overlay IS OverlayMenu | OverlayAdjust THEN model.overlay.id
+        ELSE model.hovered_id
+       END AS active_id
     |> AGGREGATE layer(
         mark_canvas_rect(
             x => 0,
@@ -321,7 +363,13 @@ FROM (
         ),
        ) AS surface
 )
-|> EXTEND array_find(model.circles, c -> c.id = model.adjust_id) AS adjust_circle
+|> EXTEND CASE
+    WHEN model.overlay IS OverlayAdjust THEN array_find(
+        model.circles,
+        c -> c.id = model.overlay.id,
+    )
+    ELSE CAST(NULL AS Circle)
+   END AS adjust_circle
 |> SELECT layout(
     text_box('Circle Drawer', classes => ['window-title']),
     layout(
@@ -347,9 +395,14 @@ FROM (
         surface,
         item(
             if(
-                model.menu_id IS NOT NULL,
+                model.overlay IS OverlayMenu,
                 layout(
-                    button('Adjust diameter…', &button_actions, value => 'open_adjust', id => 'open_adjust'),
+                    button(
+                        'Adjust diameter…',
+                        &button_actions,
+                        value => 'open_adjust',
+                        id => 'open_adjust',
+                    ),
                     classes => ['floating-card'],
                 ),
                 NULL,
@@ -359,14 +412,14 @@ FROM (
         ),
         item(
             if(
-                model.adjust_id IS NOT NULL AND adjust_circle IS NOT NULL,
+                model.overlay IS OverlayAdjust AND adjust_circle IS NOT NULL,
                 layout(
                     text_box(
                         format(
                             'Adjust diameter of circle at (%d, %d): %.0f px',
                             CAST(round(adjust_circle.x) AS INT64),
                             CAST(round(adjust_circle.y) AS INT64),
-                            model.adjust_d,
+                            model.overlay.d,
                         ),
                         font_size => 12,
                         classes => ['field-label'],

@@ -21,15 +21,47 @@ DECLARE row_hdr_w FLOAT64 DEFAULT 36.0;
 
 CREATE TYPE RawCell AS STRUCT<col INT64, row INT64, raw STRING>;
 
-CREATE TYPE AstNode AS STRUCT<id INT64, kind STRING, op STRING, child_ids ARRAY<INT64>, ref_col INT64, ref_row INT64, c2 INT64, r2 INT64, val FLOAT64, err STRING, done BOOL,>;
+CREATE TYPE CellErr AS '#ERR' | '#DIV/0' | '#CYCLE';
+CREATE TYPE BinaryOp AS 'add' | 'sub' | 'mul' | 'div' | 'mod';
+CREATE TYPE AggOp AS 'sum' | 'prod' | 'avg' | 'min' | 'max';
+CREATE TYPE FnOp AS BinaryOp | AggOp;
+CREATE TYPE InfixOp AS 'neg' | 'add' | 'sub' | 'mul' | 'div';
+CREATE TYPE CallOp AS 'neg' | FnOp;
 
-CREATE TYPE EvalNode AS STRUCT<AstNode.*, col INT64, row INT64, is_root BOOL, range_vals ARRAY<FLOAT64>,>;
+-- Resolved evaluation values:
+CREATE TYPE ValNum AS STRUCT<kind 'num', val FLOAT64>;
+CREATE TYPE ValText AS STRUCT<kind 'text'>;
+CREATE TYPE ValRange AS STRUCT<kind 'range_val', vals ARRAY<FLOAT64>>;
+CREATE TYPE ValErr AS STRUCT<kind 'err', err CellErr>;
 
-CREATE TYPE OpFrame AS STRUCT<kind STRING, op STRING, prec INT64, arity INT64>;
+-- Unevaluated AST nodes:
+CREATE TYPE PendingRef AS STRUCT<kind 'ref', ref_col INT64, ref_row INT64>;
+CREATE TYPE PendingRange AS STRUCT<kind 'range', c1 INT64, r1 INT64, c2 INT64, r2 INT64>;
+CREATE TYPE PendingCall AS STRUCT<kind 'call', op CallOp, child_ids ARRAY<INT64>>;
 
-CREATE TYPE ParseState AS STRUCT<tokens ARRAY<STRING>, pos INT64, expect_val BOOL, op_stack ARRAY<OpFrame>, val_stack ARRAY<INT64>, nodes ARRAY<AstNode>, err STRING, done BOOL,>;
+-- Unified AST + fixpoint evaluation state:
+CREATE TYPE NodeState AS ValNum | ValText | ValRange | ValErr | PendingRef | PendingRange | PendingCall;
+CREATE TYPE AstNode AS STRUCT<id INT64, state NodeState>;
+CREATE TYPE EvalNode AS STRUCT<col INT64, row INT64, id INT64, is_root BOOL, state NodeState>;
 
-CREATE TYPE Model AS STRUCT<cells ARRAY<RawCell>, sel_col INT64, sel_row INT64, edit_col INT64, edit_row INT64, scroll_col INT64, scroll_row INT64,>;
+-- Shunting-yard operator stack frame:
+CREATE TYPE OpParen AS STRUCT<kind 'paren'>;
+CREATE TYPE OpFn AS STRUCT<kind 'fn', op FnOp, arity INT64>;
+CREATE TYPE OpInfix AS STRUCT<kind 'op', op InfixOp, prec INT64, arity INT64>;
+CREATE TYPE OpFrame AS OpParen | OpFn | OpInfix;
+
+-- Parser state machine:
+CREATE TYPE ParseRunning AS STRUCT<kind 'running', tokens ARRAY<STRING>, pos INT64, expect_val BOOL, op_stack ARRAY<OpFrame>, val_stack ARRAY<INT64>, nodes ARRAY<AstNode>,>;
+CREATE TYPE ParseDone AS STRUCT<kind 'done', nodes ARRAY<AstNode>, root_id INT64>;
+CREATE TYPE ParseErr AS STRUCT<kind 'err', err CellErr>;
+CREATE TYPE ParseState AS ParseRunning | ParseDone | ParseErr;
+
+-- In-place editor state:
+CREATE TYPE EditIdle AS STRUCT<kind 'idle'>;
+CREATE TYPE Editing AS STRUCT<kind 'editing', col INT64, row INT64>;
+CREATE TYPE EditState AS EditIdle | Editing;
+
+CREATE TYPE Model AS STRUCT<cells ARRAY<RawCell>, sel_col INT64, sel_row INT64, edit EditState, scroll_col INT64, scroll_row INT64,>;
 
 CREATE FUNCTION col_letter(c INT64) RETURNS STRING AS (substr(
     'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
@@ -67,7 +99,7 @@ CREATE FUNCTION is_number(s STRING) RETURNS BOOL AS (regexp_contains(
     r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
 ));
 
-CREATE FUNCTION agg_nums(fn STRING, nums ARRAY<FLOAT64>) RETURNS FLOAT64 AS (CASE lower(fn)
+CREATE FUNCTION agg_nums(fn AggOp, nums ARRAY<FLOAT64>) RETURNS FLOAT64 AS (CASE fn
     WHEN 'sum' THEN ifnull(array_sum(nums), 0.0)
     WHEN 'prod' THEN if(
         array_length(nums) = 0,
@@ -76,71 +108,8 @@ CREATE FUNCTION agg_nums(fn STRING, nums ARRAY<FLOAT64>) RETURNS FLOAT64 AS (CAS
     )
     WHEN 'avg' THEN if(array_length(nums) = 0, 0.0, array_avg(nums))
     WHEN 'min' THEN if(array_length(nums) = 0, 0.0, array_min(nums))
-    WHEN 'max' THEN if(array_length(nums) = 0, 0.0, array_max(nums))
-    ELSE CAST(NULL AS FLOAT64)
+    ELSE if(array_length(nums) = 0, 0.0, array_max(nums))
 END);
-
-CREATE FUNCTION leaf_num(id INT64, v FLOAT64) RETURNS AstNode AS (NEW AstNode {
-    id: id,
-    kind: 'num',
-    op: '',
-    child_ids: ARRAY<INT64>[],
-    ref_col: CAST(NULL AS INT64),
-    ref_row: CAST(NULL AS INT64),
-    c2: CAST(NULL AS INT64),
-    r2: CAST(NULL AS INT64),
-    val: v,
-    err: '',
-    done: TRUE,
-});
-
-CREATE FUNCTION leaf_ref(id INT64, c INT64, r INT64) RETURNS AstNode AS (NEW AstNode {
-    id: id,
-    kind: 'ref',
-    op: '',
-    child_ids: ARRAY<INT64>[],
-    ref_col: c,
-    ref_row: r,
-    c2: CAST(NULL AS INT64),
-    r2: CAST(NULL AS INT64),
-    val: CAST(NULL AS FLOAT64),
-    err: '',
-    done: FALSE,
-});
-
-CREATE FUNCTION leaf_range(
-    id INT64,
-    c1 INT64,
-    r1 INT64,
-    c2 INT64,
-    r2 INT64,
-) RETURNS AstNode AS (NEW AstNode {
-    id: id,
-    kind: 'range',
-    op: '',
-    child_ids: ARRAY<INT64>[],
-    ref_col: c1,
-    ref_row: r1,
-    c2: c2,
-    r2: r2,
-    val: CAST(NULL AS FLOAT64),
-    err: '',
-    done: FALSE,
-});
-
-CREATE FUNCTION call_node(id INT64, op STRING, kids ARRAY<INT64>) RETURNS AstNode AS (NEW AstNode {
-    id: id,
-    kind: 'call',
-    op: op,
-    child_ids: kids,
-    ref_col: CAST(NULL AS INT64),
-    ref_row: CAST(NULL AS INT64),
-    c2: CAST(NULL AS INT64),
-    r2: CAST(NULL AS INT64),
-    val: CAST(NULL AS FLOAT64),
-    err: '',
-    done: FALSE,
-});
 
 -- Single-pass regex tokenizer: marks every token boundary with '\n' and splits.
 CREATE FUNCTION tokenize_formula(expr STRING) RETURNS ARRAY<STRING> AS (array_transform(
@@ -158,37 +127,48 @@ CREATE FUNCTION tokenize_formula(expr STRING) RETURNS ARRAY<STRING> AS (array_tr
     t -> trim(t),
 ));
 
--- Pops the top operator from `op_stack` and emits a `call` AST node using its top operands.
-CREATE FUNCTION pop_op(s ParseState) RETURNS ParseState AS (apply(
+-- Pops the top infix/unary operator from `op_stack` and emits a `PendingCall` AST node.
+CREATE FUNCTION pop_op(s ParseRunning) RETURNS ParseState AS (apply(
     array_last(s.op_stack),
     top ->
-        if(
-            array_length(s.val_stack) < top.arity,
-            replace_fields(s, '#ERR' AS err, TRUE AS done),
-            apply(
-                array_length(s.nodes) + 1,
-                nid ->
-                    replace_fields(
-                        s,
-                        array_remove_last_n(s.op_stack, 1) AS op_stack,
-                        array_concat(
-                            array_remove_last_n(s.val_stack, top.arity),
-                            [nid],
-                        ) AS val_stack,
-                        array_concat(
-                            s.nodes,
-                            [call_node(nid, top.op, array_last_n(s.val_stack, top.arity))],
-                        ) AS nodes,
-                    ),
-            ),
-        ),
+        CASE
+            WHEN top IS OpInfix THEN if(
+                array_length(s.val_stack) < top.arity,
+                CAST(NEW ParseErr { err: '#ERR' } AS ParseState),
+                apply(
+                    array_length(s.nodes) + 1,
+                    nid ->
+                        CAST(
+                            replace_fields(
+                                s,
+                                array_remove_last_n(s.op_stack, 1) AS op_stack,
+                                array_concat(
+                                    array_remove_last_n(s.val_stack, top.arity),
+                                    [nid],
+                                ) AS val_stack,
+                                array_concat(
+                                    s.nodes,
+                                    [
+                                        NEW AstNode {
+                                            id: nid,
+                                            state: NEW PendingCall {
+                                                op: top.op,
+                                                child_ids: array_last_n(s.val_stack, top.arity),
+                                            },
+                                        },
+                                    ],
+                                ) AS nodes,
+                            ) AS ParseState
+                        ),
+                ),
+            )
+            ELSE CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
+        END,
 ));
 
 -- Advances the shunting-yard parser by one step on a cell's token stream.
-CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (if(
-    s.done OR s.err != '',
-    s,
-    apply(
+CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (CASE
+    WHEN s IS ParseRunning THEN apply(
         STRUCT(
             s.tokens[safe_offset(s.pos)] AS tok,
             s.tokens[safe_offset(s.pos + 1)] AS next_tok,
@@ -201,19 +181,26 @@ CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (if(
                 s.expect_val,
                 -- Expecting a value, unary operator, opening paren, or function call
                 CASE
-                    WHEN st.tok IS NULL THEN replace_fields(s, '#ERR' AS err, TRUE AS done)
+                    WHEN st.tok IS NULL THEN CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
                     WHEN regexp_contains(
                         st.tok,
                         r'^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
-                    ) THEN replace_fields(
-                        s,
-                        s.pos + 1 AS pos,
-                        FALSE AS expect_val,
-                        array_concat(s.val_stack, [st.nid]) AS val_stack,
-                        array_concat(
-                            s.nodes,
-                            [leaf_num(st.nid, SAFE_CAST(st.tok AS FLOAT64))],
-                        ) AS nodes,
+                    ) THEN CAST(
+                        replace_fields(
+                            s,
+                            s.pos + 1 AS pos,
+                            FALSE AS expect_val,
+                            array_concat(s.val_stack, [st.nid]) AS val_stack,
+                            array_concat(
+                                s.nodes,
+                                [
+                                    NEW AstNode {
+                                        id: st.nid,
+                                        state: NEW ValNum { val: SAFE_CAST(st.tok AS FLOAT64) },
+                                    },
+                                ],
+                            ) AS nodes,
+                        ) AS ParseState
                     )
                     WHEN regexp_contains(st.tok, r'(?i)^[A-Z]\d+:[A-Z]\d+$') THEN apply(
                         STRUCT(
@@ -226,17 +213,29 @@ CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (if(
                             if(
                                 rg.r1 BETWEEN 0 AND num_rows - 1
                                     AND rg.r2 BETWEEN 0 AND num_rows - 1,
-                                replace_fields(
-                                    s,
-                                    s.pos + 1 AS pos,
-                                    FALSE AS expect_val,
-                                    array_concat(s.val_stack, [st.nid]) AS val_stack,
-                                    array_concat(
-                                        s.nodes,
-                                        [leaf_range(st.nid, rg.c1, rg.r1, rg.c2, rg.r2)],
-                                    ) AS nodes,
+                                CAST(
+                                    replace_fields(
+                                        s,
+                                        s.pos + 1 AS pos,
+                                        FALSE AS expect_val,
+                                        array_concat(s.val_stack, [st.nid]) AS val_stack,
+                                        array_concat(
+                                            s.nodes,
+                                            [
+                                                NEW AstNode {
+                                                    id: st.nid,
+                                                    state: NEW PendingRange {
+                                                        c1: rg.c1,
+                                                        r1: rg.r1,
+                                                        c2: rg.c2,
+                                                        r2: rg.r2,
+                                                    },
+                                                },
+                                            ],
+                                        ) AS nodes,
+                                    ) AS ParseState
                                 ),
-                                replace_fields(s, '#ERR' AS err, TRUE AS done),
+                                CAST(NEW ParseErr { err: '#ERR' } AS ParseState),
                             ),
                     )
                     WHEN regexp_contains(st.tok, r'(?i)^[A-Z]\d+$') THEN apply(
@@ -247,62 +246,68 @@ CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (if(
                         rf ->
                             if(
                                 rf.r BETWEEN 0 AND num_rows - 1,
-                                replace_fields(
-                                    s,
-                                    s.pos + 1 AS pos,
-                                    FALSE AS expect_val,
-                                    array_concat(s.val_stack, [st.nid]) AS val_stack,
-                                    array_concat(
-                                        s.nodes,
-                                        [leaf_ref(st.nid, rf.c, rf.r)],
-                                    ) AS nodes,
+                                CAST(
+                                    replace_fields(
+                                        s,
+                                        s.pos + 1 AS pos,
+                                        FALSE AS expect_val,
+                                        array_concat(s.val_stack, [st.nid]) AS val_stack,
+                                        array_concat(
+                                            s.nodes,
+                                            [
+                                                NEW AstNode {
+                                                    id: st.nid,
+                                                    state: NEW PendingRef {
+                                                        ref_col: rf.c,
+                                                        ref_row: rf.r,
+                                                    },
+                                                },
+                                            ],
+                                        ) AS nodes,
+                                    ) AS ParseState
                                 ),
-                                replace_fields(s, '#ERR' AS err, TRUE AS done),
+                                CAST(NEW ParseErr { err: '#ERR' } AS ParseState),
                             ),
                     )
-                    WHEN lower(st.tok) IN (
-                        'add',
-                        'sub',
-                        'mul',
-                        'div',
-                        'mod',
-                        'sum',
-                        'prod',
-                        'avg',
-                        'min',
-                        'max',
+                    WHEN SAFE_CAST(lower(st.tok) AS FnOp) IS NOT NULL AND st.next_tok = '(' THEN CAST(
+                        replace_fields(
+                            s,
+                            s.pos + 2 AS pos,
+                            array_concat(
+                                s.op_stack,
+                                ARRAY<OpFrame>[
+                                    NEW OpFn {
+                                        op: SAFE_CAST(lower(st.tok) AS FnOp),
+                                        arity: 1,
+                                    },
+                                ],
+                            ) AS op_stack,
+                        ) AS ParseState
                     )
-                        AND st.next_tok = '(' THEN replace_fields(
-                        s,
-                        s.pos + 2 AS pos,
-                        array_concat(
-                            s.op_stack,
-                            [NEW OpFrame { kind: 'fn', op: lower(st.tok), prec: 0, arity: 1 }],
-                        ) AS op_stack,
+                    WHEN st.tok = '(' THEN CAST(
+                        replace_fields(
+                            s,
+                            s.pos + 1 AS pos,
+                            array_concat(s.op_stack, ARRAY<OpFrame>[NEW OpParen {}]) AS op_stack,
+                        ) AS ParseState
                     )
-                    WHEN st.tok = '(' THEN replace_fields(
-                        s,
-                        s.pos + 1 AS pos,
-                        array_concat(
-                            s.op_stack,
-                            [NEW OpFrame { kind: '(', op: '(', prec: 0, arity: 0 }],
-                        ) AS op_stack,
+                    WHEN st.tok = '-' THEN CAST(
+                        replace_fields(
+                            s,
+                            s.pos + 1 AS pos,
+                            array_concat(
+                                s.op_stack,
+                                ARRAY<OpFrame>[NEW OpInfix { op: 'neg', prec: 3, arity: 1 }],
+                            ) AS op_stack,
+                        ) AS ParseState
                     )
-                    WHEN st.tok = '-' THEN replace_fields(
-                        s,
-                        s.pos + 1 AS pos,
-                        array_concat(
-                            s.op_stack,
-                            [NEW OpFrame { kind: 'op', op: 'neg', prec: 3, arity: 1 }],
-                        ) AS op_stack,
-                    )
-                    WHEN st.tok = '+' THEN replace_fields(s, s.pos + 1 AS pos)
-                    ELSE replace_fields(s, '#ERR' AS err, TRUE AS done)
+                    WHEN st.tok = '+' THEN CAST(replace_fields(s, s.pos + 1 AS pos) AS ParseState)
+                    ELSE CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
                 END,
                 -- Expecting an infix operator, comma, closing paren, or EOF
                 if(
                     st.nops > 0
-                        AND st.top.kind = 'op'
+                        AND st.top IS OpInfix
                         AND (st.tok IS NULL
                             OR st.tok IN (',', ')')
                             OR (st.tok IN ('+', '-', '*', '/')
@@ -311,83 +316,102 @@ CREATE FUNCTION step_parse(s ParseState) RETURNS ParseState AS (if(
                     CASE
                         WHEN st.tok IS NULL THEN if(
                             st.nops = 0 AND array_length(s.val_stack) = 1,
-                            replace_fields(s, TRUE AS done),
-                            replace_fields(s, '#ERR' AS err, TRUE AS done),
+                            CAST(
+                                NEW ParseDone {
+                                    nodes: s.nodes,
+                                    root_id: s.val_stack[safe_offset(0)],
+                                } AS ParseState
+                            ),
+                            CAST(NEW ParseErr { err: '#ERR' } AS ParseState),
                         )
-                        WHEN st.tok IN ('+', '-', '*', '/') THEN replace_fields(
-                            s,
-                            s.pos + 1 AS pos,
-                            TRUE AS expect_val,
-                            array_concat(
-                                s.op_stack,
-                                [
-                                    NEW OpFrame {
-                                        kind: 'op',
-                                        op: CASE st.tok
-                                            WHEN '+' THEN 'add'
-                                            WHEN '-' THEN 'sub'
-                                            WHEN '*' THEN 'mul'
-                                            ELSE 'div'
-                                        END,
-                                        prec: if(st.tok IN ('*', '/'), 2, 1),
-                                        arity: 2,
-                                    },
-                                ],
-                            ) AS op_stack,
-                        )
-                        WHEN st.tok = ',' THEN if(
-                            st.nops > 0 AND st.top.kind = 'fn',
+                        WHEN st.tok IN ('+', '-', '*', '/') THEN CAST(
                             replace_fields(
                                 s,
                                 s.pos + 1 AS pos,
                                 TRUE AS expect_val,
                                 array_concat(
-                                    array_remove_last_n(s.op_stack, 1),
-                                    [replace_fields(st.top, st.top.arity + 1 AS arity)],
+                                    s.op_stack,
+                                    ARRAY<OpFrame>[
+                                        NEW OpInfix {
+                                            op: CASE st.tok
+                                                WHEN '+' THEN 'add'
+                                                WHEN '-' THEN 'sub'
+                                                WHEN '*' THEN 'mul'
+                                                ELSE 'div'
+                                            END,
+                                            prec: if(st.tok IN ('*', '/'), 2, 1),
+                                            arity: 2,
+                                        },
+                                    ],
                                 ) AS op_stack,
-                            ),
-                            replace_fields(s, '#ERR' AS err, TRUE AS done),
+                            ) AS ParseState
                         )
-                        WHEN st.tok = ')' THEN CASE
-                            WHEN st.nops = 0 THEN replace_fields(s, '#ERR' AS err, TRUE AS done)
-                            WHEN st.top.kind = '(' THEN replace_fields(
-                                s,
-                                s.pos + 1 AS pos,
-                                array_remove_last_n(s.op_stack, 1) AS op_stack,
+                        WHEN st.tok = ',' THEN CASE
+                            WHEN st.nops > 0 AND st.top IS OpFn THEN CAST(
+                                replace_fields(
+                                    s,
+                                    s.pos + 1 AS pos,
+                                    TRUE AS expect_val,
+                                    array_concat(
+                                        array_remove_last_n(s.op_stack, 1),
+                                        ARRAY<OpFrame>[
+                                            replace_fields(st.top, st.top.arity + 1 AS arity),
+                                        ],
+                                    ) AS op_stack,
+                                ) AS ParseState
                             )
-                            WHEN st.top.kind = 'fn' THEN if(
-                                (st.top.op IN ('add', 'sub', 'mul', 'div', 'mod')
-                                    AND st.top.arity != 2)
-                                    OR array_length(s.val_stack) < st.top.arity,
-                                replace_fields(s, '#ERR' AS err, TRUE AS done),
+                            ELSE CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
+                        END
+                        WHEN st.tok = ')' THEN CASE
+                            WHEN st.nops = 0 THEN CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
+                            WHEN st.top IS OpParen THEN CAST(
                                 replace_fields(
                                     s,
                                     s.pos + 1 AS pos,
                                     array_remove_last_n(s.op_stack, 1) AS op_stack,
-                                    array_concat(
-                                        array_remove_last_n(s.val_stack, st.top.arity),
-                                        [st.nid],
-                                    ) AS val_stack,
-                                    array_concat(
-                                        s.nodes,
-                                        [
-                                            call_node(
-                                                st.nid,
-                                                st.top.op,
-                                                array_last_n(s.val_stack, st.top.arity),
-                                            ),
-                                        ],
-                                    ) AS nodes,
+                                ) AS ParseState
+                            )
+                            WHEN st.top IS OpFn THEN if(
+                                (st.top.op IN ('add', 'sub', 'mul', 'div', 'mod')
+                                    AND st.top.arity != 2)
+                                    OR array_length(s.val_stack) < st.top.arity,
+                                CAST(NEW ParseErr { err: '#ERR' } AS ParseState),
+                                CAST(
+                                    replace_fields(
+                                        s,
+                                        s.pos + 1 AS pos,
+                                        array_remove_last_n(s.op_stack, 1) AS op_stack,
+                                        array_concat(
+                                            array_remove_last_n(s.val_stack, st.top.arity),
+                                            [st.nid],
+                                        ) AS val_stack,
+                                        array_concat(
+                                            s.nodes,
+                                            [
+                                                NEW AstNode {
+                                                    id: st.nid,
+                                                    state: NEW PendingCall {
+                                                        op: st.top.op,
+                                                        child_ids: array_last_n(
+                                                            s.val_stack,
+                                                            st.top.arity,
+                                                        ),
+                                                    },
+                                                },
+                                            ],
+                                        ) AS nodes,
+                                    ) AS ParseState
                                 ),
                             )
-                            ELSE replace_fields(s, '#ERR' AS err, TRUE AS done)
+                            ELSE CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
                         END
-                        ELSE replace_fields(s, '#ERR' AS err, TRUE AS done)
+                        ELSE CAST(NEW ParseErr { err: '#ERR' } AS ParseState)
                     END,
                 ),
             ),
-    ),
-));
+    )
+    ELSE s
+END);
 
 -- Table function: parses a sheet of `(col, row, raw)` cells into a flat typed AST node table.
 CREATE TABLE FUNCTION parse_formulas(
@@ -405,195 +429,177 @@ CREATE TABLE FUNCTION parse_formulas(
         raw AS raw,
         1 AS id,
         TRUE AS is_root,
-        if(is_number(raw), 'num', 'text') AS kind,
-        '' AS op,
-        ARRAY<INT64>[] AS child_ids,
-        CAST(NULL AS INT64) AS ref_col,
-        CAST(NULL AS INT64) AS ref_row,
-        CAST(NULL AS INT64) AS c2,
-        CAST(NULL AS INT64) AS r2,
-        if(is_number(raw), SAFE_CAST(trim(raw) AS FLOAT64), CAST(NULL AS FLOAT64)) AS val,
-        '' AS err,
-        TRUE AS done,
+        if(
+            is_number(raw),
+            CAST(NEW ValNum { val: SAFE_CAST(trim(raw) AS FLOAT64) } AS NodeState),
+            CAST(NEW ValText {} AS NodeState),
+        ) AS state,
     |> UNION ALL (
-        -- Formula cells run the shunting-yard stack in parallel per cell until `done`.
+        -- Formula cells run the shunting-yard stack in parallel per cell until done or errored.
         FROM src
         |> WHERE starts_with(raw, '=')
         |> SELECT
             col AS col,
             row AS row,
             raw AS raw,
-            NEW ParseState {
-                tokens: tokenize_formula(trim(substr(raw, 2))),
-                pos: 0,
-                expect_val: TRUE,
-                op_stack: ARRAY<OpFrame>[],
-                val_stack: ARRAY<INT64>[],
-                nodes: ARRAY<AstNode>[],
-                err: '',
-                done: FALSE,
-            } AS st,
+            CAST(
+                NEW ParseRunning {
+                    tokens: tokenize_formula(trim(substr(raw, 2))),
+                    pos: 0,
+                    expect_val: TRUE,
+                    op_stack: ARRAY<OpFrame>[],
+                    val_stack: ARRAY<INT64>[],
+                    nodes: ARRAY<AstNode>[],
+                } AS ParseState
+            ) AS st,
         |> RECURSIVE UNION ALL WITH DEPTH AS step MAX 64 (
-            |> WHERE NOT st.done
+            |> WHERE st IS ParseRunning
             |> SET st = step_parse(st)
            )
-        |> WHERE st.done OR step = 64
+        |> WHERE NOT (st IS ParseRunning) OR step = 64
         |> SELECT
             col,
             row,
             raw,
-            if(
-                st.err != '' OR NOT st.done OR array_length(st.val_stack) != 1,
-                [
-                    NEW AstNode {
-                        id: 1,
-                        kind: 'err',
-                        op: '',
-                        child_ids: ARRAY<INT64>[],
-                        ref_col: CAST(NULL AS INT64),
-                        ref_row: CAST(NULL AS INT64),
-                        c2: CAST(NULL AS INT64),
-                        r2: CAST(NULL AS INT64),
-                        val: CAST(NULL AS FLOAT64),
-                        err: '#ERR',
-                        done: TRUE,
-                    },
-                ],
-                st.nodes,
-            ) AS ast_nodes,
-            if(
-                st.err != '' OR NOT st.done OR array_length(st.val_stack) != 1,
-                1,
-                st.val_stack[safe_offset(0)],
-            ) AS root_id,
+            CASE
+                WHEN st IS ParseDone THEN st.nodes
+                WHEN st IS ParseErr THEN [NEW AstNode { id: 1, state: NEW ValErr { err: st.err } }]
+                ELSE [NEW AstNode { id: 1, state: NEW ValErr { err: '#ERR' } }]
+            END AS ast_nodes,
+            CASE WHEN st IS ParseDone THEN st.root_id ELSE 1 END AS root_id,
         |> CROSS JOIN UNNEST(ast_nodes) AS n
-        |> SELECT
-            col,
-            row,
-            raw,
-            n.id AS id,
-            n.id = root_id AS is_root,
-            n.kind AS kind,
-            n.op AS op,
-            n.child_ids AS child_ids,
-            n.ref_col AS ref_col,
-            n.ref_row AS ref_row,
-            n.c2 AS c2,
-            n.r2 AS r2,
-            n.val AS val,
-            n.err AS err,
-            n.done AS done,
+        |> SELECT col, row, raw, n.id AS id, n.id = root_id AS is_root, n.state AS state
        )
 );
 
 -- Evaluates one AST node bottom-up using the current sheet-wide node snapshot (no regexes).
-CREATE FUNCTION eval_node(n EvalNode, nodes ARRAY<EvalNode>) RETURNS EvalNode AS (if(
-    n.done OR n.err != '',
-    n,
-    CASE n.kind
-        WHEN 'ref' THEN apply(
-            array_find(nodes, x -> x.is_root AND x.col = n.ref_col AND x.row = n.ref_row),
-            ref ->
-                CASE
-                    WHEN ref IS NULL THEN replace_fields(n, 0.0 AS val, TRUE AS done)
-                    WHEN ref.err != '' THEN replace_fields(n, ref.err AS err, TRUE AS done)
-                    WHEN NOT ref.done THEN n
-                    WHEN ref.val IS NULL THEN replace_fields(n, '#ERR' AS err, TRUE AS done)
-                    ELSE replace_fields(n, ref.val AS val, TRUE AS done)
-                END,
-        )
-        WHEN 'range' THEN apply(
-            array_filter(
-                nodes,
-                x ->
-                    x.is_root
-                        AND x.col BETWEEN least(n.ref_col, n.c2) AND greatest(n.ref_col, n.c2)
-                        AND x.row BETWEEN least(n.ref_row, n.r2) AND greatest(n.ref_row, n.r2),
-            ),
-            in_range ->
-                CASE
-                    WHEN array_includes(in_range, x -> x.err != '') THEN replace_fields(
-                        n,
-                        array_find(in_range, x -> x.err != '').err AS err,
-                        TRUE AS done,
-                    )
-                    WHEN array_includes(in_range, x -> NOT x.done) THEN n
-                    ELSE replace_fields(
-                        n,
-                        array_transform(
-                            array_filter(in_range, x -> x.val IS NOT NULL),
-                            x -> x.val,
-                        ) AS range_vals,
-                        TRUE AS done,
-                    )
-                END,
-        )
-        WHEN 'call' THEN apply(
-            array_transform(
-                n.child_ids,
-                cid -> array_find(nodes, x -> x.col = n.col AND x.row = n.row AND x.id = cid),
-            ),
-            kids ->
-                CASE
-                    WHEN array_includes(kids, k -> k.err != '') THEN replace_fields(
-                        n,
-                        array_find(kids, k -> k.err != '').err AS err,
-                        TRUE AS done,
-                    )
-                    WHEN array_includes(kids, k -> NOT k.done) THEN n
-                    WHEN n.op = 'neg' THEN if(
-                        kids[safe_offset(0)].kind = 'range',
-                        replace_fields(n, '#ERR' AS err, TRUE AS done),
-                        replace_fields(n, -kids[safe_offset(0)].val AS val, TRUE AS done),
-                    )
-                    WHEN n.op IN ('add', 'sub', 'mul', 'div', 'mod') THEN if(
-                        kids[safe_offset(0)].kind = 'range' OR kids[safe_offset(1)].kind = 'range',
-                        replace_fields(n, '#ERR' AS err, TRUE AS done),
-                        if(
-                            n.op IN ('div', 'mod') AND kids[safe_offset(1)].val = 0.0,
-                            replace_fields(n, '#DIV/0' AS err, TRUE AS done),
-                            replace_fields(
-                                n,
-                                CASE n.op
-                                    WHEN 'add' THEN kids[safe_offset(0)].val
-                                        + kids[safe_offset(1)].val
-                                    WHEN 'sub' THEN kids[safe_offset(0)].val
-                                        - kids[safe_offset(1)].val
-                                    WHEN 'mul' THEN kids[safe_offset(0)].val
-                                        * kids[safe_offset(1)].val
-                                    WHEN 'div' THEN kids[safe_offset(0)].val
-                                        / kids[safe_offset(1)].val
-                                    ELSE kids[safe_offset(0)].val
-                                        - floor(
-                                            kids[safe_offset(0)].val / kids[safe_offset(1)].val,
-                                        )
-                                            * kids[safe_offset(1)].val
-                                END AS val,
-                                TRUE AS done,
-                            ),
+CREATE FUNCTION eval_node(n EvalNode, nodes ARRAY<EvalNode>) RETURNS EvalNode AS (CASE
+    WHEN n.state IS PendingRef THEN apply(
+        array_find(
+            nodes,
+            x -> x.is_root AND x.col = n.state.ref_col AND x.row = n.state.ref_row,
+        ),
+        ref ->
+            CASE
+                WHEN ref IS NULL THEN replace_fields(n, NEW ValNum { val: 0.0 } AS state)
+                WHEN ref.state IS ValErr THEN replace_fields(n, ref.state AS state)
+                WHEN ref.state IS ValNum THEN replace_fields(n, ref.state AS state)
+                WHEN ref.state IS ValText | ValRange THEN replace_fields(
+                    n,
+                    NEW ValErr { err: '#ERR' } AS state,
+                )
+                ELSE n
+            END,
+    )
+    WHEN n.state IS PendingRange THEN apply(
+        array_filter(
+            nodes,
+            x ->
+                x.is_root
+                    AND x.col BETWEEN least(n.state.c1, n.state.c2)
+                        AND greatest(n.state.c1, n.state.c2)
+                    AND x.row BETWEEN least(n.state.r1, n.state.r2)
+                        AND greatest(n.state.r1, n.state.r2),
+        ),
+        in_range ->
+            CASE
+                WHEN array_includes(in_range, x -> x.state IS ValErr) THEN replace_fields(
+                    n,
+                    array_find(in_range, x -> x.state IS ValErr).state AS state,
+                )
+                WHEN array_includes(
+                    in_range,
+                    x -> x.state IS PendingRef | PendingRange | PendingCall,
+                ) THEN n
+                ELSE replace_fields(
+                    n,
+                    NEW ValRange {
+                        vals: array_transform(
+                            array_filter(in_range, x -> x.state IS ValNum),
+                            x -> CASE WHEN x.state IS ValNum THEN x.state.val ELSE 0.0 END,
                         ),
-                    )
-                    ELSE replace_fields(
-                        n,
-                        agg_nums(
-                            n.op,
+                    } AS state,
+                )
+            END,
+    )
+    WHEN n.state IS PendingCall THEN apply(
+        array_transform(
+            n.state.child_ids,
+            cid -> array_find(nodes, x -> x.col = n.col AND x.row = n.row AND x.id = cid),
+        ),
+        kids ->
+            CASE
+                WHEN array_includes(kids, k -> k.state IS ValErr) THEN replace_fields(
+                    n,
+                    array_find(kids, k -> k.state IS ValErr).state AS state,
+                )
+                WHEN array_includes(
+                    kids,
+                    k -> k.state IS PendingRef | PendingRange | PendingCall,
+                ) THEN n
+                WHEN n.state.op = 'neg' THEN apply(
+                    kids[safe_offset(0)].state,
+                    a ->
+                        CASE
+                            WHEN a IS ValNum THEN replace_fields(
+                                n,
+                                NEW ValNum { val: -a.val } AS state,
+                            )
+                            ELSE replace_fields(n, NEW ValErr { err: '#ERR' } AS state)
+                        END,
+                )
+                WHEN n.state.op IN ('add', 'sub', 'mul', 'div', 'mod') THEN apply(
+                    STRUCT(kids[safe_offset(0)].state AS a, kids[safe_offset(1)].state AS b),
+                    ab ->
+                        CASE
+                            WHEN ab.a IS ValNum AND ab.b IS ValNum THEN if(
+                                n.state.op IN ('div', 'mod') AND ab.b.val = 0.0,
+                                replace_fields(n, NEW ValErr { err: '#DIV/0' } AS state),
+                                replace_fields(
+                                    n,
+                                    NEW ValNum {
+                                        val: CASE n.state.op
+                                            WHEN 'add' THEN ab.a.val + ab.b.val
+                                            WHEN 'sub' THEN ab.a.val - ab.b.val
+                                            WHEN 'mul' THEN ab.a.val * ab.b.val
+                                            WHEN 'div' THEN ab.a.val / ab.b.val
+                                            ELSE ab.a.val
+                                                - floor(ab.a.val / ab.b.val) * ab.b.val
+                                        END,
+                                    } AS state,
+                                ),
+                            )
+                            ELSE replace_fields(n, NEW ValErr { err: '#ERR' } AS state)
+                        END,
+                )
+                ELSE replace_fields(
+                    n,
+                    NEW ValNum {
+                        val: agg_nums(
+                            n.state.op,
                             (kids)
                                 .array_reduce(
                                     ARRAY<FLOAT64>[],
                                     (acc, k) ->
-                                        array_concat(
-                                            acc,
-                                            if(k.kind = 'range', k.range_vals, [k.val]),
-                                        ),
+                                        CASE
+                                            WHEN k.state IS ValRange THEN array_concat(
+                                                acc,
+                                                k.state.vals,
+                                            )
+                                            WHEN k.state IS ValNum THEN array_concat(
+                                                acc,
+                                                [k.state.val],
+                                            )
+                                            ELSE acc
+                                        END,
                                 ),
-                        ) AS val,
-                        TRUE AS done,
-                    )
-                END,
-        )
-        ELSE n
-    END,
-));
+                        ),
+                    } AS state,
+                )
+            END,
+    )
+    ELSE n
+END);
 
 -- Table function: evaluates a flat AST node table to a fixpoint and returns one row per cell.
 CREATE TABLE FUNCTION eval_formulas(
@@ -602,40 +608,11 @@ CREATE TABLE FUNCTION eval_formulas(
     row COLUMN<INT64> OF src DEFAULT row,
     id COLUMN<INT64> OF src DEFAULT id,
     is_root COLUMN<BOOL> OF src DEFAULT is_root,
-    kind COLUMN<STRING> OF src DEFAULT kind,
-    op COLUMN<STRING> OF src DEFAULT op,
-    child_ids COLUMN<ARRAY<INT64>> OF src DEFAULT child_ids,
-    ref_col COLUMN<INT64> OF src DEFAULT ref_col,
-    ref_row COLUMN<INT64> OF src DEFAULT ref_row,
-    c2 COLUMN<INT64> OF src DEFAULT c2,
-    r2 COLUMN<INT64> OF src DEFAULT r2,
-    val COLUMN<FLOAT64> OF src DEFAULT val,
-    err COLUMN<STRING> OF src DEFAULT err,
-    done COLUMN<BOOL> OF src DEFAULT done,
+    state COLUMN<NodeState> OF src DEFAULT state,
 ) AS (
     FROM src
     |> AGGREGATE ifnull(
-        array_agg(
-            -- Compact short strings into fresh inline StringViews before the fixpoint loop
-            -- so Arrow doesn't carry parser StringView data buffers across recursive steps.
-            NEW EvalNode {
-                id: id,
-                kind: concat(kind, ''),
-                op: concat(op, ''),
-                child_ids: child_ids,
-                ref_col: ref_col,
-                ref_row: ref_row,
-                c2: c2,
-                r2: r2,
-                val: val,
-                err: concat(err, ''),
-                done: done,
-                col: col,
-                row: row,
-                is_root: is_root,
-                range_vals: ARRAY<FLOAT64>[],
-            },
-        ),
+        array_agg(NEW EvalNode { col: col, row: row, id: id, is_root: is_root, state: state }),
         ARRAY<EvalNode>[],
        ) AS nodes
     |> EXTEND TRUE AS changed
@@ -654,14 +631,14 @@ CREATE TABLE FUNCTION eval_formulas(
         n.col,
         n.row,
         CASE
-            WHEN n.err != '' THEN n.err
-            WHEN n.kind = 'range' THEN '#ERR'
-            WHEN NOT n.done THEN '#CYCLE'
-            WHEN n.val IS NOT NULL THEN format_num(n.val)
-            ELSE CAST(NULL AS STRING)
+            WHEN n.state IS ValErr THEN CAST(n.state.err AS STRING)
+            WHEN n.state IS ValNum THEN format_num(n.state.val)
+            WHEN n.state IS ValText THEN CAST(NULL AS STRING)
+            WHEN n.state IS ValRange THEN '#ERR'
+            ELSE '#CYCLE'
         END AS display,
-        n.val IS NOT NULL AND n.err = '' AND n.done AND n.kind != 'range' AS is_num,
-        n.err != '' OR NOT n.done OR n.kind = 'range' AS is_err,
+        n.state IS ValNum AS is_num,
+        NOT (n.state IS ValNum | ValText) AS is_err,
 );
 
 CREATE FUNCTION upsert_cell(
@@ -720,8 +697,7 @@ DECLARE model Model DEFAULT NEW Model {
     ],
     sel_col: 1,
     sel_row: 1,
-    edit_col: CAST(NULL AS INT64),
-    edit_row: CAST(NULL AS INT64),
+    edit: NEW EditIdle {},
     scroll_col: 0,
     scroll_row: 0,
 };
@@ -730,26 +706,36 @@ DECLARE model Model DEFAULT NEW Model {
 -- 3. Intent (Cell Editor Submit Stream + Grid Clicks, Keys & Scroll Controls)
 -- ============================================================================
 
+CREATE TYPE Dir AS 'left' | 'right' | 'up' | 'down';
+CREATE TYPE ButtonAction AS 'edit' | 'clear' | Dir;
+
+CREATE TYPE SubmitCell AS STRUCT<kind 'submit', text STRING>;
+CREATE TYPE SelectCell AS STRUCT<kind 'select', col INT64, row INT64>;
+CREATE TYPE StartEditCell AS STRUCT<kind 'start_edit', col INT64, row INT64>;
+CREATE TYPE ScrollIntent AS STRUCT<kind 'scroll', dir Dir>;
+CREATE TYPE MoveIntent AS STRUCT<kind 'move', dir Dir>;
+CREATE TYPE EditSelected AS STRUCT<kind 'edit'>;
+CREATE TYPE ClearSelected AS STRUCT<kind 'clear'>;
+CREATE TYPE EnterKey AS STRUCT<kind 'enter_key'>;
+CREATE TYPE CancelEdit AS STRUCT<kind 'cancel_edit'>;
+CREATE TYPE Intent AS SubmitCell | SelectCell | StartEditCell | ScrollIntent | MoveIntent | EditSelected | ClearSelected | EnterKey | CancelEdit;
+
 CREATE STREAM cell_submits (value STRING);
-CREATE STREAM button_actions (value STRING);
+CREATE STREAM button_actions (value ButtonAction);
 
 CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM cell_submits
-            |> SELECT
-                'submit' AS action,
-                CAST(NULL AS INT64) AS c,
-                CAST(NULL AS INT64) AS r,
-                value AS text,
+            |> SELECT CAST(NEW SubmitCell { text: value } AS Intent) AS intent
         ),
         (
             FROM button_actions
-            |> SELECT
-                value AS action,
-                CAST(NULL AS INT64) AS c,
-                CAST(NULL AS INT64) AS r,
-                CAST(NULL AS STRING) AS text,
+            |> SELECT CASE value
+                WHEN 'edit' THEN CAST(NEW EditSelected {} AS Intent)
+                WHEN 'clear' THEN CAST(NEW ClearSelected {} AS Intent)
+                ELSE CAST(NEW ScrollIntent { dir: value } AS Intent)
+               END AS intent
         ),
         (
             FROM avenger.events
@@ -763,17 +749,20 @@ CREATE STREAM intents AS (
                         'ArrowLeft',
                         'ArrowRight',
                     ))
-            |> SELECT
-                CASE
-                    WHEN type = 'double_click' THEN 'start_edit'
-                    WHEN type = 'click' THEN 'select'
-                    WHEN key = 'Escape' THEN 'cancel_edit'
-                    WHEN key = 'Enter' THEN 'enter_key'
-                    ELSE key
-                END AS action,
-                keys.cell.col AS c,
-                keys.cell.row AS r,
-                CAST(NULL AS STRING) AS text,
+            |> SELECT CASE
+                WHEN type = 'double_click' THEN CAST(
+                    NEW StartEditCell { col: keys.cell.col, row: keys.cell.row } AS Intent
+                )
+                WHEN type = 'click' THEN CAST(
+                    NEW SelectCell { col: keys.cell.col, row: keys.cell.row } AS Intent
+                )
+                WHEN key = 'Escape' THEN CAST(NEW CancelEdit {} AS Intent)
+                WHEN key = 'Enter' THEN CAST(NEW EnterKey {} AS Intent)
+                WHEN key = 'ArrowLeft' THEN CAST(NEW MoveIntent { dir: 'left' } AS Intent)
+                WHEN key = 'ArrowRight' THEN CAST(NEW MoveIntent { dir: 'right' } AS Intent)
+                WHEN key = 'ArrowUp' THEN CAST(NEW MoveIntent { dir: 'up' } AS Intent)
+                ELSE CAST(NEW MoveIntent { dir: 'down' } AS Intent)
+               END AS intent
         ),
     )
 );
@@ -786,142 +775,119 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.action
-            WHEN 'select' THEN if(
-                e.c IS NOT NULL AND e.r IS NOT NULL,
+        CASE
+            WHEN e.intent IS SelectCell THEN if(
+                e.intent.col IS NOT NULL AND e.intent.row IS NOT NULL,
                 replace_fields(
                     s,
-                    e.c AS sel_col,
-                    e.r AS sel_row,
-                    CAST(NULL AS INT64) AS edit_col,
-                    CAST(NULL AS INT64) AS edit_row,
+                    e.intent.col AS sel_col,
+                    e.intent.row AS sel_row,
+                    NEW EditIdle {} AS edit,
                 ),
                 s,
             )
-            WHEN 'start_edit' THEN if(
-                e.c IS NOT NULL AND e.r IS NOT NULL,
+            WHEN e.intent IS StartEditCell THEN if(
+                e.intent.col IS NOT NULL AND e.intent.row IS NOT NULL,
                 replace_fields(
                     s,
-                    e.c AS sel_col,
-                    e.r AS sel_row,
-                    e.c AS edit_col,
-                    e.r AS edit_row,
+                    e.intent.col AS sel_col,
+                    e.intent.row AS sel_row,
+                    NEW Editing { col: e.intent.col, row: e.intent.row } AS edit,
                 ),
                 s,
             )
-            WHEN 'edit' THEN replace_fields(
+            WHEN e.intent IS EditSelected THEN replace_fields(
                 s,
-                s.sel_col AS edit_col,
-                s.sel_row AS edit_row,
+                NEW Editing { col: s.sel_col, row: s.sel_row } AS edit,
                 clamp_scroll(s.sel_col, s.scroll_col, vis_cols, num_cols) AS scroll_col,
                 clamp_scroll(s.sel_row, s.scroll_row, vis_rows, num_rows) AS scroll_row,
             )
-            WHEN 'clear' THEN replace_fields(
+            WHEN e.intent IS ClearSelected THEN replace_fields(
                 s,
                 upsert_cell(s.cells, s.sel_col, s.sel_row, '') AS cells,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
+                NEW EditIdle {} AS edit,
             )
-            WHEN 'enter_key' THEN if(
-                s.edit_col IS NULL,
+            WHEN e.intent IS EnterKey THEN if(
+                s.edit IS EditIdle,
                 replace_fields(
                     s,
-                    s.sel_col AS edit_col,
-                    s.sel_row AS edit_row,
+                    NEW Editing { col: s.sel_col, row: s.sel_row } AS edit,
                     clamp_scroll(s.sel_col, s.scroll_col, vis_cols, num_cols) AS scroll_col,
                     clamp_scroll(s.sel_row, s.scroll_row, vis_rows, num_rows) AS scroll_row,
                 ),
                 s,
             )
-            WHEN 'cancel_edit' THEN replace_fields(
-                s,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
-            )
-            WHEN 'submit' THEN if(
-                s.edit_col IS NOT NULL AND s.edit_row IS NOT NULL,
-                replace_fields(
+            WHEN e.intent IS CancelEdit THEN replace_fields(s, NEW EditIdle {} AS edit)
+            WHEN e.intent IS SubmitCell THEN CASE
+                WHEN s.edit IS Editing THEN replace_fields(
                     s,
-                    upsert_cell(s.cells, s.edit_col, s.edit_row, ifnull(e.text, '')) AS cells,
-                    CAST(NULL AS INT64) AS edit_col,
-                    CAST(NULL AS INT64) AS edit_row,
-                ),
-                s,
-            )
-            WHEN 'left' THEN replace_fields(
-                s,
-                greatest(0, s.scroll_col - 3) AS scroll_col,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
-            )
-            WHEN 'right' THEN replace_fields(
-                s,
-                least(num_cols - vis_cols, s.scroll_col + 3) AS scroll_col,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
-            )
-            WHEN 'up' THEN replace_fields(
-                s,
-                greatest(0, s.scroll_row - 5) AS scroll_row,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
-            )
-            WHEN 'down' THEN replace_fields(
-                s,
-                least(num_rows - vis_rows, s.scroll_row + 5) AS scroll_row,
-                CAST(NULL AS INT64) AS edit_col,
-                CAST(NULL AS INT64) AS edit_row,
-            )
-            WHEN 'ArrowLeft' THEN if(
-                s.edit_col IS NULL,
-                apply(
-                    greatest(0, s.sel_col - 1),
-                    nc ->
-                        replace_fields(
-                            s,
-                            nc AS sel_col,
-                            clamp_scroll(nc, s.scroll_col, vis_cols, num_cols) AS scroll_col,
-                        ),
-                ),
-                s,
-            )
-            WHEN 'ArrowRight' THEN if(
-                s.edit_col IS NULL,
-                apply(
-                    least(num_cols - 1, s.sel_col + 1),
-                    nc ->
-                        replace_fields(
-                            s,
-                            nc AS sel_col,
-                            clamp_scroll(nc, s.scroll_col, vis_cols, num_cols) AS scroll_col,
-                        ),
-                ),
-                s,
-            )
-            WHEN 'ArrowUp' THEN if(
-                s.edit_col IS NULL,
-                apply(
-                    greatest(0, s.sel_row - 1),
-                    nr ->
-                        replace_fields(
-                            s,
-                            nr AS sel_row,
-                            clamp_scroll(nr, s.scroll_row, vis_rows, num_rows) AS scroll_row,
-                        ),
-                ),
-                s,
-            )
-            WHEN 'ArrowDown' THEN if(
-                s.edit_col IS NULL,
-                apply(
-                    least(num_rows - 1, s.sel_row + 1),
-                    nr ->
-                        replace_fields(
-                            s,
-                            nr AS sel_row,
-                            clamp_scroll(nr, s.scroll_row, vis_rows, num_rows) AS scroll_row,
-                        ),
-                ),
+                    upsert_cell(s.cells, s.edit.col, s.edit.row, ifnull(e.intent.text, '')) AS cells,
+                    NEW EditIdle {} AS edit,
+                )
+                ELSE s
+            END
+            WHEN e.intent IS ScrollIntent THEN CASE e.intent.dir
+                WHEN 'left' THEN replace_fields(
+                    s,
+                    greatest(0, s.scroll_col - 3) AS scroll_col,
+                    NEW EditIdle {} AS edit,
+                )
+                WHEN 'right' THEN replace_fields(
+                    s,
+                    least(num_cols - vis_cols, s.scroll_col + 3) AS scroll_col,
+                    NEW EditIdle {} AS edit,
+                )
+                WHEN 'up' THEN replace_fields(
+                    s,
+                    greatest(0, s.scroll_row - 5) AS scroll_row,
+                    NEW EditIdle {} AS edit,
+                )
+                ELSE replace_fields(
+                    s,
+                    least(num_rows - vis_rows, s.scroll_row + 5) AS scroll_row,
+                    NEW EditIdle {} AS edit,
+                )
+            END
+            WHEN e.intent IS MoveIntent THEN if(
+                s.edit IS EditIdle,
+                CASE e.intent.dir
+                    WHEN 'left' THEN apply(
+                        greatest(0, s.sel_col - 1),
+                        nc ->
+                            replace_fields(
+                                s,
+                                nc AS sel_col,
+                                clamp_scroll(nc, s.scroll_col, vis_cols, num_cols) AS scroll_col,
+                            ),
+                    )
+                    WHEN 'right' THEN apply(
+                        least(num_cols - 1, s.sel_col + 1),
+                        nc ->
+                            replace_fields(
+                                s,
+                                nc AS sel_col,
+                                clamp_scroll(nc, s.scroll_col, vis_cols, num_cols) AS scroll_col,
+                            ),
+                    )
+                    WHEN 'up' THEN apply(
+                        greatest(0, s.sel_row - 1),
+                        nr ->
+                            replace_fields(
+                                s,
+                                nr AS sel_row,
+                                clamp_scroll(nr, s.scroll_row, vis_rows, num_rows) AS scroll_row,
+                            ),
+                    )
+                    ELSE apply(
+                        least(num_rows - 1, s.sel_row + 1),
+                        nr ->
+                            replace_fields(
+                                s,
+                                nr AS sel_row,
+                                clamp_scroll(nr, s.scroll_row, vis_rows, num_rows) AS scroll_row,
+                            ),
+                    )
+                END,
                 s,
             )
             ELSE s
@@ -955,13 +921,15 @@ CREATE TABLE evaluated AS (
 -- ============================================================================
 
 DECLARE edit_seed STRING DEFAULT '';
-SET edit_seed = coalesce(
-    (
-        FROM evaluated
-        |> WHERE col = model.edit_col AND row = model.edit_row
-        |> SELECT raw
-    ),
-    '',
+SET edit_seed = (
+    FROM one_row
+    |> CASE
+        WHEN model.edit IS Editing THEN (
+            |> LEFT JOIN evaluated AS ev ON ev.col = model.edit.col AND ev.row = model.edit.row
+            |> SELECT ifnull(ev.raw, '')
+        )
+        ELSE (|> SELECT '')
+    END
 );
 
 DECLARE sel_raw STRING DEFAULT '';
@@ -1040,10 +1008,9 @@ FROM (
                 g.c_idx AS col,
                 g.r_idx AS row,
                 g.c_idx = model.sel_col AND g.r_idx = model.sel_row AS is_sel,
-                coalesce(
-                    g.c_idx = model.edit_col AND g.r_idx = model.edit_row,
-                    FALSE,
-                ) AS is_edit,
+                model.edit IS Editing
+                    AND g.c_idx = model.edit.col
+                    AND g.r_idx = model.edit.row AS is_edit,
                 ifnull(ev.display, '') AS disp,
                 ifnull(ev.is_num, FALSE) AS cell_num,
                 ifnull(ev.is_err, FALSE) AS cell_err,
@@ -1111,24 +1078,33 @@ FROM (
             |> SELECT row, col, cell_view
             |> UNION ALL (
                 FROM one_row
-                |> WHERE model.edit_col IS NOT NULL
-                    AND model.edit_row IS NOT NULL
-                    AND model.edit_col BETWEEN model.scroll_col AND model.scroll_col + vis_cols - 1
-                    AND model.edit_row BETWEEN model.scroll_row AND model.scroll_row + vis_rows - 1
-                |> SELECT
-                    model.edit_row AS row,
-                    model.edit_col AS col,
-                    layout(
-                        text_input(
-                            value => edit_seed,
-                            on_submit => &cell_submits,
-                            id => 'editor',
-                            update => 'submit',
-                            autofocus => TRUE,
-                            title => '',
-                        ),
-                        classes => ['cell-editor'],
-                    ) AS cell_view,
+                |> CASE
+                    WHEN model.edit IS Editing
+                        AND model.edit.col BETWEEN model.scroll_col AND model.scroll_col + vis_cols - 1
+                        AND model.edit.row BETWEEN model.scroll_row AND model.scroll_row + vis_rows - 1 THEN (
+                        |> SELECT
+                            model.edit.row AS row,
+                            model.edit.col AS col,
+                            layout(
+                                text_input(
+                                    value => edit_seed,
+                                    on_submit => &cell_submits,
+                                    id => 'editor',
+                                    update => 'submit',
+                                    autofocus => TRUE,
+                                    title => '',
+                                ),
+                                classes => ['cell-editor'],
+                            ) AS cell_view,
+                    )
+                    ELSE (
+                        |> WHERE FALSE
+                        |> SELECT
+                            CAST(NULL AS INT64) AS row,
+                            CAST(NULL AS INT64) AS col,
+                            layout(text_box('')) AS cell_view,
+                    )
+                END
                )
             |> AGGREGATE hconcat_agg(cell_view, gap => 0 ORDER BY col) AS cells_row GROUP BY row
         ) AS body
@@ -1195,7 +1171,7 @@ FROM (
             &button_actions,
             value => 'edit',
             id => 'edit_btn',
-            disabled => model.edit_col IS NOT NULL,
+            disabled => model.edit IS Editing,
         ),
         button(
             'Clear',

@@ -20,7 +20,9 @@ CREATE FUNCTION parse_flight_date(text STRING) RETURNS DATE AS (if(
 -- 2. Model
 -- ============================================================================
 
-CREATE TYPE Model AS STRUCT<flight_kind STRING, start_text STRING, return_text STRING, booked_message STRING,>;
+CREATE TYPE FlightKind AS 'one-way flight' | 'return flight';
+
+CREATE TYPE Model AS STRUCT<flight_kind FlightKind, start_text STRING, return_text STRING, booked_message STRING,>;
 
 DECLARE model Model DEFAULT NEW Model {
     flight_kind: 'one-way flight',
@@ -30,10 +32,16 @@ DECLARE model Model DEFAULT NEW Model {
 };
 
 -- ============================================================================
--- 3. Intent (Component Output Streams -> Tagged `STREAM_MERGE`)
+-- 3. Intent (Component Output Streams -> Typed Union `STREAM_MERGE`)
 -- ============================================================================
 
-CREATE STREAM flight_kind_changes (value STRING);
+CREATE TYPE SetKind AS STRUCT<kind 'set_kind', flight_kind FlightKind>;
+CREATE TYPE SetStart AS STRUCT<kind 'set_start', text STRING>;
+CREATE TYPE SetReturn AS STRUCT<kind 'set_return', text STRING>;
+CREATE TYPE Book AS STRUCT<kind 'book'>;
+CREATE TYPE Intent AS SetKind | SetStart | SetReturn | Book;
+
+CREATE STREAM flight_kind_changes (value FlightKind);
 CREATE STREAM start_edits (value STRING);
 CREATE STREAM return_edits (value STRING);
 CREATE STREAM book_clicks (value BOOL);
@@ -42,19 +50,19 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM flight_kind_changes
-            |> SELECT 'set_kind' AS action, value AS text
+            |> SELECT CAST(NEW SetKind { flight_kind: value } AS Intent) AS intent
         ),
         (
             FROM start_edits
-            |> SELECT 'set_start' AS action, value AS text
+            |> SELECT CAST(NEW SetStart { text: value } AS Intent) AS intent
         ),
         (
             FROM return_edits
-            |> SELECT 'set_return' AS action, value AS text
+            |> SELECT CAST(NEW SetReturn { text: value } AS Intent) AS intent
         ),
         (
             FROM book_clicks
-            |> SELECT 'book' AS action, CAST(NULL AS STRING) AS text
+            |> SELECT CAST(NEW Book {} AS Intent) AS intent
         ),
     )
 );
@@ -67,15 +75,23 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.action
-            WHEN 'set_kind' THEN replace_fields(
+        CASE
+            WHEN e.intent IS SetKind THEN replace_fields(
                 s,
-                coalesce(e.text, s.flight_kind) AS flight_kind,
+                coalesce(e.intent.flight_kind, s.flight_kind) AS flight_kind,
                 '' AS booked_message,
             )
-            WHEN 'set_start' THEN replace_fields(s, e.text AS start_text, '' AS booked_message)
-            WHEN 'set_return' THEN replace_fields(s, e.text AS return_text, '' AS booked_message)
-            WHEN 'book' THEN if(
+            WHEN e.intent IS SetStart THEN replace_fields(
+                s,
+                e.intent.text AS start_text,
+                '' AS booked_message,
+            )
+            WHEN e.intent IS SetReturn THEN replace_fields(
+                s,
+                e.intent.text AS return_text,
+                '' AS booked_message,
+            )
+            WHEN e.intent IS Book THEN if(
                 parse_flight_date(s.start_text) IS NOT NULL
                     AND (s.flight_kind != 'return flight'
                         OR (parse_flight_date(s.return_text) IS NOT NULL
@@ -132,7 +148,7 @@ FROM one_row
     dropdown(
         model.flight_kind,
         &flight_kind_changes,
-        domain => ['one-way flight', 'return flight'],
+        domain => ARRAY<FlightKind>['one-way flight', 'return flight'],
         title => '',
         id => 'flight_kind',
     ) AS kind_select,

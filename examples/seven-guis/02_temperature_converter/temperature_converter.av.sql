@@ -33,8 +33,12 @@ CREATE TYPE Model AS STRUCT<celsius STRING, fahrenheit STRING>;
 DECLARE model Model DEFAULT NEW Model { celsius: '', fahrenheit: '' };
 
 -- ============================================================================
--- 3. Intent (Component Output Streams -> Tagged `STREAM_MERGE`)
+-- 3. Intent (Component Output Streams -> Typed Union `STREAM_MERGE`)
 -- ============================================================================
+
+CREATE TYPE SetCelsius AS STRUCT<kind 'celsius', text STRING>;
+CREATE TYPE SetFahrenheit AS STRUCT<kind 'fahrenheit', text STRING>;
+CREATE TYPE Intent AS SetCelsius | SetFahrenheit;
 
 CREATE STREAM celsius_edits (value STRING);
 CREATE STREAM fahrenheit_edits (value STRING);
@@ -43,11 +47,11 @@ CREATE STREAM intents AS (
     FROM stream_merge(
         (
             FROM celsius_edits
-            |> SELECT 'celsius' AS field, value AS text
+            |> SELECT CAST(NEW SetCelsius { text: value } AS Intent) AS intent
         ),
         (
             FROM fahrenheit_edits
-            |> SELECT 'fahrenheit' AS field, value AS text
+            |> SELECT CAST(NEW SetFahrenheit { text: value } AS Intent) AS intent
         ),
     )
 );
@@ -60,22 +64,21 @@ SET model = stream_reduce(
     intents,
     avenger.previous.model,
     (s, e) ->
-        CASE e.field
-            WHEN 'celsius' THEN NEW Model {
-                celsius: e.text,
+        CASE
+            WHEN e.intent IS SetCelsius THEN NEW Model {
+                celsius: e.intent.text,
                 fahrenheit: coalesce(
-                    format_temp(parse_temp(e.text) * 9.0 / 5.0 + 32.0),
+                    format_temp(parse_temp(e.intent.text) * 9.0 / 5.0 + 32.0),
                     s.fahrenheit,
                 ),
             }
-            WHEN 'fahrenheit' THEN NEW Model {
+            ELSE NEW Model {
                 celsius: coalesce(
-                    format_temp((parse_temp(e.text) - 32.0) * 5.0 / 9.0),
+                    format_temp((parse_temp(e.intent.text) - 32.0) * 5.0 / 9.0),
                     s.celsius,
                 ),
-                fahrenheit: e.text,
+                fahrenheit: e.intent.text,
             }
-            ELSE s
         END,
 );
 

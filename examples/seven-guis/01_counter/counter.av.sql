@@ -15,7 +15,9 @@ DECLARE model Model DEFAULT NEW Model { count: 0 };
 -- 2. Intent
 -- ============================================================================
 
-CREATE STREAM intents (value STRING);
+CREATE TYPE Intent AS 'increment';
+
+CREATE STREAM intents (value Intent);
 
 -- ============================================================================
 -- 3. Update (Reducer)
