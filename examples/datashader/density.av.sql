@@ -1,4 +1,4 @@
-IMPORT STYLESHEET 'styles/main.css';
+IMPORT STYLESHEET 'main.css';
 IMPORT MODULE avenger.controls.dropdown;
 IMPORT MODULE avenger.raster.mark_datashade;
 
