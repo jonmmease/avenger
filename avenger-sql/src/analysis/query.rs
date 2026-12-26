@@ -155,6 +155,11 @@ impl Pass<'_> {
             let input = rows.clone();
             rows = self.pipe(rows, &operator);
             self.record_operator(operator.syntax().text_range(), Some(&input), &rows);
+            if let Some(narrow) = self.narrowing_stack.last_mut() {
+                if !narrow.is_empty() {
+                    shadow_pipe_operator_narrowings(narrow, &operator, &input, &rows);
+                }
+            }
         }
         rows
     }
@@ -1391,6 +1396,7 @@ impl Pass<'_> {
                         marked: false,
                         raster_cell: false,
                         restyle_allowed: false,
+                        narrowings: None,
                     };
                     self.place(on.syntax().text_range(), PlaceKind::Filter, &scope, None);
                     on.expr()
@@ -3708,4 +3714,110 @@ impl Pass<'_> {
 /// The description of the column of `options`.
 fn described(options: Option<&ColumnOptions>) -> Option<Arc<str>> {
     (options?.description.as_deref()).map(Arc::from)
+}
+
+fn diff_columns(input: &Rows, output: &Rows, roots: &mut Vec<String>) {
+    for in_col in &input.columns {
+        if in_col.name.is_empty() {
+            continue;
+        }
+        let unchanged = output.columns.iter().any(|out_col| {
+            out_col.column == in_col.column && out_col.name.eq_ignore_ascii_case(&in_col.name)
+        });
+        if !unchanged {
+            roots.push(in_col.name.clone());
+        }
+    }
+    for out_col in &output.columns {
+        if out_col.name.is_empty() {
+            continue;
+        }
+        let unchanged = input.columns.iter().any(|in_col| {
+            in_col.column == out_col.column && in_col.name.eq_ignore_ascii_case(&out_col.name)
+        });
+        if !unchanged {
+            roots.push(out_col.name.clone());
+        }
+    }
+    for in_var in &input.vars {
+        if !in_var.name.is_empty() && !output.vars.contains(in_var) {
+            roots.push(in_var.name.clone());
+        }
+    }
+    for out_var in &output.vars {
+        if !out_var.name.is_empty() && !input.vars.contains(out_var) {
+            roots.push(out_var.name.clone());
+        }
+    }
+}
+
+/// Shadow pipe `CASE` narrowings for any column/range-variable root overwritten, dropped,
+/// renamed, or replaced by `operator`.
+fn shadow_pipe_operator_narrowings(
+    narrow: &mut super::narrow::Narrowings,
+    operator: &ast::PipeOperator,
+    input: &Rows,
+    output: &Rows,
+) {
+    let mut roots: Vec<String> = Vec::new();
+    match operator {
+        ast::PipeOperator::PipeWhere(_)
+        | ast::PipeOperator::PipeOrderBy(_)
+        | ast::PipeOperator::PipeLimit(_)
+        | ast::PipeOperator::PipeDistinct(_)
+        | ast::PipeOperator::PipeSample(_)
+        | ast::PipeOperator::PipeWith(_) => return,
+        ast::PipeOperator::PipeSet(_)
+        | ast::PipeOperator::PipeDrop(_)
+        | ast::PipeOperator::PipeRename(_)
+        | ast::PipeOperator::PipeExtend(_)
+        | ast::PipeOperator::PipeCase(_)
+        | ast::PipeOperator::PipeIf(_) => {
+            diff_columns(input, output, &mut roots);
+        }
+        ast::PipeOperator::PipeAs(_) => {
+            for var in &input.vars {
+                roots.push(var.name.clone());
+            }
+            for var in &output.vars {
+                roots.push(var.name.clone());
+            }
+        }
+        ast::PipeOperator::PipeJoin(op) => {
+            let right_or_full = op
+                .join_op()
+                .is_some_and(|j| j.right_kw().is_some() || j.full_kw().is_some());
+            if right_or_full {
+                for col in &input.columns {
+                    if !col.name.is_empty() {
+                        roots.push(col.name.clone());
+                    }
+                }
+                for var in &input.vars {
+                    roots.push(var.name.clone());
+                }
+            }
+            for col in output.columns.iter().skip(input.columns.len()) {
+                if !col.name.is_empty() {
+                    roots.push(col.name.clone());
+                }
+            }
+            for var in output.vars.iter().skip(input.vars.len()) {
+                roots.push(var.name.clone());
+            }
+        }
+        _ => {
+            // Row-replacing operators (SELECT, AGGREGATE, PIVOT, UNPIVOT, CALL, SET OP, etc.):
+            // shadow all input and output column/range-var names (leaving unshadowed script vars).
+            for col in input.columns.iter().chain(&output.columns) {
+                if !col.name.is_empty() {
+                    roots.push(col.name.clone());
+                }
+            }
+            for var in input.vars.iter().chain(&output.vars) {
+                roots.push(var.name.clone());
+            }
+        }
+    }
+    narrow.shadow(roots.iter().map(String::as_str));
 }

@@ -475,10 +475,14 @@ impl Groups {
                         if value.is_some() {
                             return exec_err!("{MORE_THAN_ONE_ELEMENT}");
                         }
-                        value = Some(ScalarValue::try_from_array(batch.column(0), row)?);
+                        value = Some(avenger_datafusion_shared::scalar_from_array(
+                            batch.column(0).as_ref(),
+                            row,
+                        )?);
                     }
                 }
                 match value {
+                    Some(value) if value.data_type() == *data_type => Ok(value),
                     Some(value) => value.cast_to(data_type),
                     None => ScalarValue::try_new_null(data_type),
                 }
