@@ -659,3 +659,90 @@ async fn column_dependent_dimensions_are_rejected() {
         "{err}"
     );
 }
+
+/// `Rasterize::expressions` resolves each axis domain once and returns the domain expressions and
+/// wrapped raster aggregate expressions for embedding in an enclosing aggregate plan, including
+/// auto-fitted temporal (`TimeScale`) axes.
+#[tokio::test]
+async fn expressions_exposes_resolved_domains_and_temporal_autofit() {
+    use avenger_scales::scales::time::TimeScale;
+
+    let ts = Arc::new(
+        arrow::array::TimestampMicrosecondArray::from(vec![
+            Some(0_i64),
+            Some(1_000_000),
+            Some(2_500_000),
+            Some(4_000_000),
+        ])
+        .with_timezone("UTC"),
+    );
+    let df = frame(vec![
+        ("t", ts as ArrayRef),
+        ("y", floats(&[0.5, 1.5, 1.5, 2.5].map(Some))),
+    ]);
+    let ctx = context();
+    let input = df.into_unoptimized_plan();
+
+    let query = Rasterize::new(RasterAxis::new(col("t"), Arc::new(TimeScale), lit(4_i64)))
+        .with_y(RasterAxis::new(col("y"), Arc::new(LinearScale), lit(2_i64)))
+        .aggregate(count(lit(1)).alias("n"));
+
+    let planned = query.expressions(&input).unwrap();
+    assert!(planned.y_domain.is_some());
+    assert_eq!(planned.aggregates.len(), 1);
+    // Embedded aggregate expressions are unaliased `Expr::AggregateFunction`s.
+    assert!(matches!(planned.aggregates[0], Expr::AggregateFunction(_)));
+
+    let plan = LogicalPlanBuilder::from(input)
+        .aggregate(
+            Vec::<Expr>::new(),
+            vec![planned.aggregates[0].clone().alias("n")],
+        )
+        .unwrap()
+        .project(vec![
+            planned.x_domain.alias("x_domain"),
+            planned.y_domain.unwrap().alias("y_domain"),
+            col("n"),
+        ])
+        .unwrap()
+        .build()
+        .unwrap();
+    let batches = ctx
+        .execute_logical_plan(plan)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+
+    let x_dom = batches[0].column(0).as_list::<i32>();
+    assert_eq!(
+        x_dom.value_type(),
+        DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+    );
+    let x_vals = x_dom
+        .value(0)
+        .as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
+        .values()
+        .to_vec();
+    assert_eq!(x_vals, vec![0, 4_000_000]);
+
+    let y_dom = batches[0].column(1).as_list::<i32>();
+    assert_eq!(y_dom.value_type(), DataType::Float64);
+    let y_vals = y_dom
+        .value(0)
+        .as_primitive::<arrow::datatypes::Float64Type>()
+        .values()
+        .to_vec();
+    assert_eq!(y_vals, vec![0.5, 2.5]);
+
+    let counts = batches[0].column(2).as_list::<i32>().value(0);
+    // 4 × 2 grid over t in [0, 4s], y in [0.5, 2.5]:
+    // row 0 (top, y in [1.5, 2.5]): (t=1s, y=1.5)->col 1, (t=2.5s, y=1.5)->col 2, (t=4s, y=2.5)->col 3
+    // Wait: y=1.5 maps to py = (2.5 - 1.5)/(2.5 - 0.5)*2 = 1.0 -> row 1!
+    // (t=4s, y=2.5) -> py = 0.0 -> row 0, col 3.
+    assert_eq!(
+        counts.as_primitive::<Int64Type>().values().to_vec(),
+        vec![0, 0, 0, 1, 1, 1, 1, 0]
+    );
+}

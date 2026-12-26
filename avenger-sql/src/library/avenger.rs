@@ -159,7 +159,7 @@ pub(super) fn functions() -> Vec<Function> {
     for marker in [datum(), value()] {
         functions.push(marker.family(Family::Constructor));
     }
-    for transform in [bin(), timeunit(), lump(), impute()] {
+    for transform in [bin(), timeunit(), lump(), impute(), rasterize()] {
         functions.push(transform.family(Family::Transform));
     }
     functions.push(selected());
@@ -1451,6 +1451,97 @@ fn impute() -> Function {
         "FROM UNNEST([STRUCT('a' AS g, 1 AS k, 10 AS v), STRUCT('a', 2, 20), STRUCT('b', 1, \
          5)]) |> SELECT * |> CALL impute(k, [g], v, value => 0)",
         "g | k | v\n'a' | 1 | 10\n'a' | 2 | 20\n'b' | 1 | 5\n'b' | 2 | 0",
+    )
+}
+
+fn rasterize() -> Function {
+    Function::aggregate(
+        "rasterize",
+        "Bins rows into a 1D or 2D pixel grid through axis scales and aggregates each cell.",
+    )
+    .without_where()
+    .without_window()
+    .description(
+        "Computes a single aggregate over each pixel cell of a 1D (`x`, `width`) or 2D (`x`, \
+         `width`, `y`, `height`) grid inside `|> AGGREGATE`, composing directly with `GROUP BY`, \
+         scalar aggregates, and additional `rasterize(...)` calls in a single scan (sharing \
+         identical auto-fitted axis domains). The first positional argument is a direct aggregate \
+         such as `COUNT(*)` or `AVG(v)`, returning `values: ARRAY<T>`. Inside the cell \
+         aggregate, `MIN_BY`, `MAX_BY`, and `ANY_VALUE(... HAVING MIN/MAX ...)` select per-cell \
+         extreme values. Rows outside an axis domain or with `NULL`/`NaN` coordinates count \
+         nowhere; rows at the upper edge land in the last cell. In 2D grids, row 0 is at the \
+         upper end of `y_domain`. A `0` dimension emits an empty `[]` array and a `NULL` \
+         dimension emits `NULL`. Structural type aliases (`Raster1D`, `Raster2D`, `RasterScale`) \
+         live in `avenger.raster`.",
+    )
+    .param(
+        "aggregate",
+        "A direct aggregate expression such as `COUNT(*)` or `AVG(v)`. `DISTINCT` aggregates are \
+         not supported.",
+    )
+    .param(
+        "x",
+        "The horizontal coordinate expression evaluated on each input row.",
+    )
+    .param(
+        "width",
+        "The grid width in pixels (a constant or variable expression, cast to `INT64`). `0` \
+         emits empty arrays, `NULL` emits `NULL` arrays, and negative values fail.",
+    )
+    .param(
+        "x_domain",
+        "The horizontal axis domain as a two-element `ARRAY` constant or variable. When omitted, \
+         the domain auto-fits to the input rows.",
+    )
+    .param(
+        "x_scale",
+        "The horizontal scale: `'linear'`, `'log'`, `'sqrt'`, `'pow'`, `'symlog'`, or `'time'`, \
+         or a constant `STRUCT` such as `STRUCT('log' AS type, 2.0 AS base)` or `RasterScale`. \
+         Defaults to `'time'` for `DATE`/`DATETIME`/`TIMESTAMP` and `'linear'` otherwise. \
+         `'sqrt'` normalizes to `type = 'pow', exponent = 0.5`.",
+    )
+    .param(
+        "y",
+        "The vertical coordinate expression evaluated on each input row (2D rasters; requires \
+         `height`).",
+    )
+    .param(
+        "height",
+        "The grid height in pixels (2D rasters; a constant or variable expression cast to \
+         `INT64`; requires `y`).",
+    )
+    .param(
+        "y_domain",
+        "The vertical axis domain as a two-element `ARRAY` constant or variable (requires `y` \
+         and `height`). Auto-fits when omitted.",
+    )
+    .param(
+        "y_scale",
+        "The vertical scale: `'linear'`, `'log'`, `'sqrt'`, `'pow'`, `'symlog'`, or `'time'`, \
+         or a constant `STRUCT` (requires `y` and `height`). Defaults to `'time'` for temporal \
+         values and `'linear'` otherwise.",
+    )
+    .form(
+        "(aggregate: ANY, x => ANY, width => INT64[, x_domain => ARRAY<ANY>][, x_scale => \
+         ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')]) -> STRUCT<width INT64, \
+         x_domain ARRAY<ANY>, x_scale STRUCT<type STRING, base FLOAT64, exponent FLOAT64, \
+         constant FLOAT64>, values ARRAY<ANY>>",
+        planned_by_the_pass,
+    )
+    .form(
+        "(aggregate: ANY, x => ANY, width => INT64, y => ANY, height => INT64[, x_domain => \
+         ARRAY<ANY>][, x_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', 'time')][, \
+         y_domain => ARRAY<ANY>][, y_scale => ONEOF('linear', 'log', 'sqrt', 'pow', 'symlog', \
+         'time')]) -> STRUCT<width INT64, height INT64, x_domain ARRAY<ANY>, x_scale STRUCT<type \
+         STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, y_domain ARRAY<ANY>, y_scale \
+         STRUCT<type STRING, base FLOAT64, exponent FLOAT64, constant FLOAT64>, values \
+         ARRAY<ANY>>",
+        planned_by_the_pass,
+    )
+    .example(
+        "FROM UNNEST([0.5, 0.5, 2.5, 3.5]) AS x |> AGGREGATE rasterize(COUNT(*), x => x, width \
+         => 4, x_domain => [0.0, 4.0]) AS r |> SELECT r.width, r.values",
+        "width | values\n4 | [2, 0, 1, 1]",
     )
 }
 

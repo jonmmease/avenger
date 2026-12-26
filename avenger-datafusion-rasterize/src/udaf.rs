@@ -176,8 +176,22 @@ impl RasterizeUdaf {
         ordering: Vec<SortOptions>,
         ignore_nulls: bool,
     ) -> Self {
+        let mut name = format!("rasterize_{}", inner.name());
+        if !ordering.is_empty() {
+            name.push('_');
+            for sort in &ordering {
+                name.push(if sort.descending { 'd' } else { 'a' });
+                name.push(if sort.nulls_first { 'f' } else { 'l' });
+            }
+        }
+        if ignore_nulls {
+            name.push_str("_ignore_nulls");
+        }
+        if max_cells != DEFAULT_MAX_CELLS {
+            name.push_str(&format!("_max{max_cells}"));
+        }
         Self {
-            name: format!("rasterize_{}", inner.name()),
+            name,
             inner,
             binned_y,
             max_cells,
