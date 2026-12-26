@@ -23,6 +23,7 @@ use crate::{
         self, axis, conditional_value, encoding, legend, navigation_limits, polar_layer, scale,
         selection_domain, Channel, LegendForm,
     },
+    raster,
     resolve::scale_channel,
     span,
 };
@@ -134,6 +135,13 @@ impl Checker<'_> {
     pub(super) fn layer(&self, layer: LayerRef, table: &RecordBatch, path: &str) -> Result<()> {
         let mark = layer.mark().expect(REQUIRED);
         let mark_path = format!("{path}.{}", mark.name());
+        let raster_transpose = matches!(
+            layer,
+            LayerRef::Cartesian(proto::CartesianLayer {
+                mark: Some(proto::cartesian_layer::Mark::Raster(spec)),
+                ..
+            }) if raster::is_transposed(spec)
+        );
         for (channel, encoding) in mark.encodings() {
             let path = format!("{mark_path}.{}", channel.field_name());
             if layer.kind().direct_position(channel)
@@ -177,7 +185,18 @@ impl Checker<'_> {
                 }
             }
             spans(mark, channel, encoding, table, &path)?;
-            self.encoding(encoding, channel, layer.kind(), table, &path)?;
+            self.encoding(
+                encoding,
+                channel,
+                mark.mark_type(),
+                raster_transpose,
+                layer.kind(),
+                table,
+                &path,
+            )?;
+        }
+        if mark.mark_type() == MarkType::Raster {
+            validate_raster(mark, table, &mark_path)?;
         }
         if mark.mark_type() == MarkType::Rect {
             if layer.kind() == CoordKind::Canvas {
@@ -307,6 +326,24 @@ impl Checker<'_> {
         })
     }
 
+    fn encoding_value_type(
+        &self,
+        encoding: &proto::Encoding,
+        mark_type: MarkType,
+        channel: Channel,
+        raster_transpose: bool,
+        table: &RecordBatch,
+        path: &str,
+    ) -> Result<DataType> {
+        let ty = self.value_type(encoding, table, path)?;
+        if mark_type == MarkType::Raster {
+            let effective = raster::effective_axis_channel(channel, raster_transpose);
+            Ok(raster::channel_values_type(&ty, effective))
+        } else {
+            Ok(ty)
+        }
+    }
+
     fn scaled_arm_type(
         &self,
         value: &conditional_value::Kind,
@@ -387,16 +424,20 @@ impl Checker<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encoding(
         &self,
         encoding: &proto::Encoding,
         channel: Channel,
+        mark_type: MarkType,
+        raster_transpose: bool,
         kind: CoordKind,
         table: &RecordBatch,
         path: &str,
     ) -> Result<()> {
         let value = encoding.kind.as_ref().expect(REQUIRED);
-        let value_type = self.value_type(encoding, table, path)?;
+        let value_type =
+            self.encoding_value_type(encoding, mark_type, channel, raster_transpose, table, path)?;
         if channel == Channel::Geometry {
             let geoarrow = match value {
                 encoding::Kind::DirectField(name) => (table.schema().field_with_name(name).ok())
@@ -409,6 +450,20 @@ impl Checker<'_> {
                     path,
                     "a `geometry` encoding is a column of GeoArrow geometries, whose field names a \
                      `geoarrow` extension type",
+                ));
+            }
+        }
+        if channel == Channel::Raster {
+            let ok = match value {
+                encoding::Kind::DirectField(name) | encoding::Kind::ScaledField(name) => {
+                    raster::is_raster_2d(column(table, name, path)?.data_type())
+                }
+                _ => false,
+            };
+            if !ok {
+                return Err(fail(
+                    path,
+                    "a `raster` encoding must be a column of Raster2D structs",
                 ));
             }
         }
@@ -1380,6 +1435,47 @@ impl TextProps<'_> {
         }
         Ok(())
     }
+}
+
+/// Checks that a `RasterMark` has grid geometry (either a `Raster2D` column or explicit `x`, `x2`,
+/// `y`, `y2`, `width`, `height`) and at least one grid-valued (`List` or `Raster2D`) encoding on
+/// `fill`, `color`, or `opacity`.
+fn validate_raster(mark: &dyn MarkMessage, table: &RecordBatch, path: &str) -> Result<()> {
+    let has_raster_source = raster::grid_source_field(mark, table).is_some();
+    if !has_raster_source {
+        for ch in [
+            Channel::X,
+            Channel::X2,
+            Channel::Y,
+            Channel::Y2,
+            Channel::Width,
+            Channel::Height,
+        ] {
+            if mark.encoding(ch).is_none() {
+                return Err(fail(
+                    path,
+                    format!(
+                        "a raster mark without a Raster2D column requires `{}`",
+                        ch.field_name()
+                    ),
+                ));
+            }
+        }
+    }
+    let has_grid_data = [Channel::Fill, Channel::Color, Channel::Opacity]
+        .into_iter()
+        .any(|ch| {
+            mark.encoding(ch)
+                .is_some_and(|enc| raster::encoding_is_grid(enc, table))
+        });
+    if !has_grid_data {
+        return Err(fail(
+            path,
+            "a raster mark requires a grid column (a list or Raster2D) on `fill`, `color`, or \
+             `opacity`",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks that a rect without the second channel of a position spans the band of that position

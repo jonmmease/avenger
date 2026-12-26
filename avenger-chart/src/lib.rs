@@ -59,6 +59,7 @@ pub mod layer;
 pub mod lump;
 mod merge;
 mod normalize;
+pub mod raster;
 mod read;
 pub mod resolve;
 pub mod results;

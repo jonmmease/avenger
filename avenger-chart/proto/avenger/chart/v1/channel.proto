@@ -176,4 +176,8 @@ enum Channel {
   // The order of the rows of each series of a line or an area along its path, ascending, without
   // a scale. Values: numbers, strings, dates, or timestamps, with `NULL` last.
   CHANNEL_ORDER = 34;
+  // A 2D pixel raster struct (such as `Raster2D` from `rasterize()`), supplying default grid
+  // dimensions (`width`, `height`), axis domains and scale hints (`x_domain`, `x_scale`,
+  // `y_domain`, `y_scale`), and cell `values` when omitted from `fill`/`color` or `opacity`.
+  CHANNEL_RASTER = 35;
 }
