@@ -147,17 +147,80 @@ fn dot_completions_offer_shared_fields_and_narrowed_fields_never_internal_tags()
 }
 
 #[test]
-fn new_constructor_completions_exclude_unions_and_mark_auto_filled_literals() {
+fn new_constructor_completions_support_struct_unions_and_mark_auto_filled_literals() {
     let header = "
         CREATE TYPE Circle AS STRUCT<kind 'circle', r FLOAT64>;
         CREATE TYPE Rect AS STRUCT<kind 'rect', w FLOAT64>;
         CREATE TYPE Shape AS Circle | Rect;
+        CREATE TYPE Align AS 'left' | 'right';
+        CREATE TYPE Scalar AS INT64 | STRING;
     ";
-    // `NEW $0` offers struct aliases (`Circle`, `Rect`) but NOT union alias `Shape`.
+    // `NEW $0` offers struct aliases (`Circle`, `Rect`) AND struct-bearing union `Shape`,
+    // while excluding pure string enum `Align` and scalar union `Scalar`.
     let c = complete(&format!("{header} FROM one_row |> SELECT NEW $0"));
     let types = labels(&c, CompletionKind::Type);
-    assert!(types.contains(&"Circle") && types.contains(&"Rect"), "{types:?}");
-    assert!(!types.contains(&"Shape"), "union alias should not appear after NEW: {types:?}");
+    assert!(
+        types.contains(&"Circle") && types.contains(&"Rect") && types.contains(&"Shape"),
+        "{types:?}"
+    );
+    assert!(
+        !types.contains(&"Align") && !types.contains(&"Scalar"),
+        "non-struct unions should not appear after NEW: {types:?}"
+    );
+
+    // `NEW Shape { $0 }` offers `kind` (merged literal detail, NOT auto-filled), `r`, and `w`.
+    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Shape {{ $0 }}"));
+    let shape_fields: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.kind == CompletionKind::Field)
+        .collect();
+    let kind_item = shape_fields
+        .iter()
+        .find(|i| i.label == "kind")
+        .expect("kind field");
+    assert!(
+        shape_fields.iter().any(|i| i.label == "r")
+            && shape_fields.iter().any(|i| i.label == "w"),
+        "expected r and w on NEW Shape: {shape_fields:?}"
+    );
+    assert!(
+        kind_item
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("'circle'") && d.contains("'rect'") && !d.contains("auto-filled")),
+        "unexpected kind detail on union NEW: {:?}",
+        kind_item
+    );
+
+    // Generic union with bare Ty::Var variant appears in `NEW $0`.
+    let c = complete(
+        "CREATE TYPE Maybe<T> AS T | 'none';
+         FROM one_row |> SELECT NEW $0",
+    );
+    let types = labels(&c, CompletionKind::Type);
+    assert!(types.contains(&"Maybe"), "expected Maybe in NEW completions: {types:?}");
+
+    // Nested braced completion inside a union merges fields from all matching variants.
+    let c = complete(
+        "CREATE TYPE U AS
+            STRUCT<kind 'a', payload INT64>
+            | STRUCT<kind 'b', payload STRUCT<x FLOAT64>>
+            | STRUCT<kind 'c', payload STRUCT<y STRING>>;
+         FROM one_row |> SELECT NEW U { payload: { $0 } }",
+    );
+    let nested = labels(&c, CompletionKind::Field);
+    assert!(
+        nested.contains(&"x") && nested.contains(&"y"),
+        "expected merged nested union payload fields: {nested:?}"
+    );
+
+    // `NEW Shape { kind: 'circle', $0 }` narrows to Circle and offers `r` (not `w` or `kind`).
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT NEW Shape {{ kind: 'circle', $0 }}"
+    ));
+    let narrowed = labels(&c, CompletionKind::Field);
+    assert_eq!(narrowed, vec!["r"]);
 
     // `NEW Circle { $0 }` ranks required `r` before auto-filled `kind` and labels `kind` as auto-filled.
     let c = complete(&format!("{header} FROM one_row |> SELECT NEW Circle {{ $0 }}"));
