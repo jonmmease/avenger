@@ -471,8 +471,9 @@ pub fn main() -> ExitCode {
         return quarto2_engine_main();
     }
     let output = Output::new(cli.json);
-    // The futures of a loaded project are not `Send`, so they run on this thread.
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    // `block_on` keeps the non-`Send` project futures on this thread while spawned DataFusion and
+    // query-graph partition tasks run in parallel across worker threads.
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
