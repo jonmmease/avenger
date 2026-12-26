@@ -473,8 +473,8 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5) AS chart
     );
 }
 
-#[test]
-fn density_example_analyzes_without_diagnostics() {
+#[tokio::test]
+async fn density_example_analyzes_without_diagnostics() {
     let path = format!(
         "{}/../examples/datashader/density.av.sql",
         env!("CARGO_MANIFEST_DIR")
@@ -486,6 +486,10 @@ fn density_example_analyzes_without_diagnostics() {
         "{:?}",
         analysis.diagnostics
     );
+    let batches = analysis.run(&session()).await.unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let eval = eval_chart(chart);
+    assert_eq!(find_images(&eval.scene).len(), 1);
 }
 
 #[tokio::test]
