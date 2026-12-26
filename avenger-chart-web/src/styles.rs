@@ -74,6 +74,23 @@ pub fn load(project: &ProjectStyles) -> (LoadedStyles, Vec<PageDiagnostic>) {
     let source = |path: &str| (paths.iter()).position(|known| known.as_str() == path);
     let mut found = Vec::new();
     let mut extra_diagnostics = Vec::new();
+    let mut load_entry = |entry: &str, options: ParseOptions| -> Sheet {
+        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
+            let path = resolve_import(url, base.unwrap_or(entry))?;
+            let (index, text) = (source(&path).zip(project.files.get(&path)))
+                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
+            Ok(Loaded {
+                url: path,
+                source: SourceId(index as u32),
+                text: text.clone(),
+            })
+        };
+        let text = project.files.get(entry).cloned().unwrap_or_default();
+        let entry_source = SourceId(source(entry).unwrap_or(paths.len()) as u32);
+        let (sheet, diags) = Sheet::load(&text, Some(entry), entry_source, options, &mut loader);
+        found.extend(diags);
+        sheet
+    };
     let mut components = Vec::new();
     for entry in &project.components {
         let scope = match &entry.component {
@@ -101,60 +118,17 @@ pub fn load(project: &ProjectStyles) -> (LoadedStyles, Vec<PageDiagnostic>) {
             scope: Some(scope),
             ..Default::default()
         };
-        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
-            let path = resolve_import(url, base.unwrap_or(&entry.entry))?;
-            let (index, text) = (source(&path).zip(project.files.get(&path)))
-                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
-            Ok(Loaded {
-                url: path,
-                source: SourceId(index as u32),
-                text: text.clone(),
-            })
-        };
-        let text = project
-            .files
-            .get(&entry.entry)
-            .cloned()
-            .unwrap_or_default();
-        let entry_source = SourceId(source(&entry.entry).unwrap_or(paths.len()) as u32);
-        let (sheet, diags) =
-            Sheet::load(&text, Some(&entry.entry), entry_source, options, &mut loader);
-        found.extend(diags);
-        components.push(sheet);
+        components.push(load_entry(&entry.entry, options));
     }
-    let author = if project.entry.is_empty() {
-        None
-    } else {
-        let options = ParseOptions {
-            allow_import: true,
-            ..Default::default()
-        };
-        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
-            let path = resolve_import(url, base.unwrap_or(&project.entry))?;
-            let (index, text) = (source(&path).zip(project.files.get(&path)))
-                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
-            Ok(Loaded {
-                url: path,
-                source: SourceId(index as u32),
-                text: text.clone(),
-            })
-        };
-        let entry_text = project
-            .files
-            .get(&project.entry)
-            .cloned()
-            .unwrap_or_default();
-        let entry_source = SourceId(source(&project.entry).unwrap_or(paths.len()) as u32);
-        let (sheet, diags) = Sheet::load(
-            &entry_text,
-            Some(&project.entry),
-            entry_source,
-            options,
-            &mut loader,
-        );
-        found.extend(diags);
-        Some(sheet)
-    };
+    let author = (!project.entry.is_empty()).then(|| {
+        load_entry(
+            &project.entry,
+            ParseOptions {
+                allow_import: true,
+                ..Default::default()
+            },
+        )
+    });
     let mut diagnostics: Vec<PageDiagnostic> = extra_diagnostics;
     diagnostics.extend((found.into_iter()).filter_map(|diagnostic| {
         let path = paths.get(diagnostic.span.source.0 as usize)?;

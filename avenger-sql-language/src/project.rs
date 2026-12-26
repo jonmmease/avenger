@@ -317,15 +317,7 @@ impl Project {
                 ));
             }
         }
-        let root = file.document.root();
-        let declared_sheets = avenger_sql::analysis::module_stylesheet(&root)
-            .into_iter()
-            .chain(
-                avenger_sql::analysis::declared_component_stylesheets(&root)
-                    .into_iter()
-                    .map(|(_, _, css, range)| (css, range)),
-            );
-        for (url, range) in declared_sheets {
+        for (url, range) in declared_stylesheets(&file.document.root()) {
             if !avenger_style::resolve_import(&url, path)
                 .is_ok_and(|resolved| self.all_styles.contains(&resolved))
             {
@@ -623,15 +615,7 @@ impl Project {
                 });
             }
         }
-        let root = document.root();
-        let declared_sheets = avenger_sql::analysis::module_stylesheet(&root)
-            .into_iter()
-            .chain(
-                avenger_sql::analysis::declared_component_stylesheets(&root)
-                    .into_iter()
-                    .map(|(_, _, css, range)| (css, range)),
-            );
-        for (url, origin) in declared_sheets {
+        for (url, origin) in declared_stylesheets(&document.root()) {
             if origin.contains(offset) {
                 let resolved = avenger_style::resolve_import(&url, path).ok()?;
                 if self.all_styles.contains(&resolved) {
@@ -1115,5 +1099,17 @@ fn uris(document: &Document) -> Vec<(TextRange, String)> {
             let literal = ast::Literal::cast(token.parent()?)?;
             Some((literal.range(), literal.string_value()?))
         })
+        .collect()
+}
+
+/// Module-level and component/tool-level `OPTIONS (stylesheet = '...')` paths in `root`.
+fn declared_stylesheets(root: &avenger_sql_syntax::SyntaxNode) -> Vec<(String, TextRange)> {
+    avenger_sql::analysis::module_stylesheet(root)
+        .into_iter()
+        .chain(
+            avenger_sql::analysis::declared_component_stylesheets(root)
+                .into_iter()
+                .map(|(_, _, css, range)| (css, range)),
+        )
         .collect()
 }

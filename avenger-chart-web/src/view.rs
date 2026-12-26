@@ -20,7 +20,7 @@ use avenger_eventstream::scene::ModifiersState;
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
 use avenger_image::{ImageCache, ImageCacheOptions};
 use avenger_selection::Clause;
-use avenger_style::{ColorScheme, Sheet};
+use avenger_style::ColorScheme;
 use avenger_typst_label::{LabelEngine, RegisteredFont};
 use avenger_wgpu::{
     canvas::CanvasConfig,

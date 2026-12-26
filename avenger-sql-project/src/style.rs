@@ -361,52 +361,18 @@ impl ProjectFiles {
         let indices: BTreeMap<&str, usize> = (sources.iter().enumerate())
             .map(|(index, path)| (path.as_str(), index))
             .collect();
-        // The text of each stylesheet that the entry stylesheet reaches through its imports, or
-        // why it does not read, by path, read before the load, whose loader does not await.
-        let mut texts = BTreeMap::from([(entry.clone(), Ok(entry_text.clone()))]);
-        let mut pending = vec![(entry.clone(), entry_text.clone())];
-        while let Some((path, text)) = pending.pop() {
-            let (stylesheet, _) = Stylesheet::parse(&text, SourceId(0), options.clone());
-            for import in &stylesheet.imports {
-                let Ok(import) = resolve_import(&import.url, &path) else {
-                    continue;
-                };
-                if let Some(&range) = origins.get(&path) {
-                    origins.entry(import.clone()).or_insert(range);
-                }
-                if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
-                    continue;
-                }
-                let text = self.source().read_text(&import).await;
-                let text = text.map_err(|error| error.to_string());
-                if let Ok(text) = &text {
-                    pending.push((import.clone(), text.clone()));
-                }
-                texts.insert(import, text);
-            }
-        }
         let mut reached = BTreeSet::new();
-        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
-            let path = resolve_import(url, base.unwrap_or(entry))?;
-            let index = (indices.get(path.as_str()))
-                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
-            let text = (texts.get(&path))
-                .ok_or_else(|| format!("the stylesheet '{path}' was not read"))?
-                .clone()?;
-            reached.insert(path.clone());
-            Ok(Loaded {
-                url: path,
-                source: SourceId(*index as u32),
-                text,
-            })
-        };
-        let (sheet, mut diagnostics) = Sheet::load(
-            &entry_text,
-            Some(entry),
-            SourceId(entry_index as u32),
-            options,
-            &mut loader,
-        );
+        let (sheet, mut diagnostics) = self
+            .load_sheet_tree(
+                entry,
+                entry_index,
+                &entry_text,
+                options,
+                &indices,
+                &mut reached,
+                &mut origins,
+            )
+            .await;
         let component_sheets = self
             .load_component_sheets(
                 &sources,
@@ -560,53 +526,18 @@ impl ProjectFiles {
             if let Some(range) = entry.range {
                 origins.entry(resolved.clone()).or_insert(range);
             }
-            let mut texts = BTreeMap::from([(resolved.clone(), Ok(entry_text.clone()))]);
-            let mut pending = vec![(resolved.clone(), entry_text.clone())];
-            while let Some((path, text)) = pending.pop() {
-                let (stylesheet, _) = Stylesheet::parse(&text, SourceId(0), options.clone());
-                for import in &stylesheet.imports {
-                    let Ok(import) = resolve_import(&import.url, &path) else {
-                        continue;
-                    };
-                    if let Some(&range) = origins.get(&path) {
-                        origins.entry(import.clone()).or_insert(range);
-                    }
-                    if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
-                        continue;
-                    }
-                    let text = self
-                        .source()
-                        .read_text(&import)
-                        .await
-                        .map_err(|error| error.to_string());
-                    if let Ok(text) = &text {
-                        pending.push((import.clone(), text.clone()));
-                    }
-                    texts.insert(import, text);
-                }
-            }
             reached.insert(resolved.clone());
-            let mut loader = |url: &str, current: Option<&str>| -> Result<Loaded, String> {
-                let path = resolve_import(url, current.unwrap_or(&resolved))?;
-                let index = (indices.get(path.as_str()))
-                    .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
-                let text = (texts.get(&path))
-                    .ok_or_else(|| format!("the stylesheet '{path}' was not read"))?
-                    .clone()?;
-                reached.insert(path.clone());
-                Ok(Loaded {
-                    url: path,
-                    source: SourceId(*index as u32),
-                    text,
-                })
-            };
-            let (sheet, diags) = Sheet::load(
-                &entry_text,
-                Some(&resolved),
-                SourceId(entry_index as u32),
-                options,
-                &mut loader,
-            );
+            let (sheet, diags) = self
+                .load_sheet_tree(
+                    &resolved,
+                    entry_index,
+                    &entry_text,
+                    options,
+                    &indices,
+                    reached,
+                    origins,
+                )
+                .await;
             diagnostics.extend(diags);
             loaded.push(LoadedComponentSheet {
                 module: entry.module,
@@ -618,5 +549,64 @@ impl ProjectFiles {
             });
         }
         loaded
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn load_sheet_tree(
+        &self,
+        entry: &str,
+        entry_index: usize,
+        entry_text: &str,
+        options: ParseOptions,
+        indices: &BTreeMap<&str, usize>,
+        reached: &mut BTreeSet<String>,
+        origins: &mut BTreeMap<String, TextRange>,
+    ) -> (Sheet, Vec<Diagnostic>) {
+        let mut texts = BTreeMap::from([(entry.to_string(), Ok(entry_text.to_string()))]);
+        let mut pending = vec![(entry.to_string(), entry_text.to_string())];
+        while let Some((path, text)) = pending.pop() {
+            let (stylesheet, _) = Stylesheet::parse(&text, SourceId(0), options.clone());
+            for import in &stylesheet.imports {
+                let Ok(import) = resolve_import(&import.url, &path) else {
+                    continue;
+                };
+                if let Some(&range) = origins.get(&path) {
+                    origins.entry(import.clone()).or_insert(range);
+                }
+                if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
+                    continue;
+                }
+                let text = self
+                    .source()
+                    .read_text(&import)
+                    .await
+                    .map_err(|error| error.to_string());
+                if let Ok(text) = &text {
+                    pending.push((import.clone(), text.clone()));
+                }
+                texts.insert(import, text);
+            }
+        }
+        let mut loader = |url: &str, base: Option<&str>| -> Result<Loaded, String> {
+            let path = resolve_import(url, base.unwrap_or(entry))?;
+            let index = (indices.get(path.as_str()))
+                .ok_or_else(|| format!("the project has no stylesheet '{path}'"))?;
+            let text = (texts.get(&path))
+                .ok_or_else(|| format!("the stylesheet '{path}' was not read"))?
+                .clone()?;
+            reached.insert(path.clone());
+            Ok(Loaded {
+                url: path,
+                source: SourceId(*index as u32),
+                text,
+            })
+        };
+        Sheet::load(
+            entry_text,
+            Some(entry),
+            SourceId(entry_index as u32),
+            options,
+            &mut loader,
+        )
     }
 }

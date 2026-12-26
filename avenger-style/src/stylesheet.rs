@@ -709,44 +709,48 @@ enum ScopeMode {
     Component,
 }
 
-fn contains_root(selector: &selectors::parser::Selector<Selectors>) -> bool {
+fn any_selector_component(
+    selector: &selectors::parser::Selector<Selectors>,
+    pred: &impl Fn(&selectors::parser::Component<Selectors>) -> bool,
+) -> bool {
     use selectors::parser::Component;
-    selector.iter_raw_match_order().any(|component| match component {
-        Component::Root => true,
-        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
-            list.slice().iter().any(contains_root)
-        }
-        Component::Has(relatives) => relatives.iter().any(|r| contains_root(&r.selector)),
-        Component::NthOf(nth) => nth.selectors().iter().any(contains_root),
-        _ => false,
+    selector.iter_raw_match_order().any(|component| {
+        pred(component)
+            || match component {
+                Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                    list.slice().iter().any(|s| any_selector_component(s, pred))
+                }
+                Component::Has(relatives) => relatives
+                    .iter()
+                    .any(|r| any_selector_component(&r.selector, pred)),
+                Component::NthOf(nth) => nth
+                    .selectors()
+                    .iter()
+                    .any(|s| any_selector_component(s, pred)),
+                _ => false,
+            }
     })
 }
 
-fn contains_parent_selector(selector: &selectors::parser::Selector<Selectors>) -> bool {
-    use selectors::parser::Component;
-    selector.iter_raw_match_order().any(|component| match component {
-        Component::ParentSelector => true,
-        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
-            list.slice().iter().any(contains_parent_selector)
-        }
-        Component::Has(relatives) => relatives
-            .iter()
-            .any(|r| contains_parent_selector(&r.selector)),
-        Component::NthOf(nth) => nth.selectors().iter().any(contains_parent_selector),
-        _ => false,
-    })
+fn contains_root(selector: &selectors::parser::Selector<Selectors>) -> bool {
+    any_selector_component(selector, &|c| matches!(c, selectors::parser::Component::Root))
 }
 
 fn parent_in_functional_pseudo(selector: &selectors::parser::Selector<Selectors>) -> bool {
     use selectors::parser::Component;
+    let is_parent = |c: &Component<Selectors>| matches!(c, Component::ParentSelector);
     selector.iter_raw_match_order().any(|component| match component {
-        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
-            list.slice().iter().any(contains_parent_selector)
-        }
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => list
+            .slice()
+            .iter()
+            .any(|s| any_selector_component(s, &is_parent)),
         Component::Has(relatives) => relatives
             .iter()
-            .any(|r| contains_parent_selector(&r.selector)),
-        Component::NthOf(nth) => nth.selectors().iter().any(contains_parent_selector),
+            .any(|r| any_selector_component(&r.selector, &is_parent)),
+        Component::NthOf(nth) => nth
+            .selectors()
+            .iter()
+            .any(|s| any_selector_component(s, &is_parent)),
         _ => false,
     })
 }
