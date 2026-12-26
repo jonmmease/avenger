@@ -2940,8 +2940,7 @@ impl Pass<'_> {
             having_inputs: (!grouping).then_some(&inputs),
             ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
         };
-        let saved_aggregate_input = std::mem::replace(&mut self.aggregate_input, rows.plan.clone());
-        let saved_raster_domains = std::mem::take(&mut self.raster_domains);
+        let saved_raster_domains = self.raster_domains.replace(Vec::new());
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -3004,8 +3003,8 @@ impl Pass<'_> {
                 raster_axes,
             });
         }
-        self.aggregate_input = saved_aggregate_input;
-        let raster_domains = std::mem::replace(&mut self.raster_domains, saved_raster_domains);
+        let raster_domains =
+            std::mem::replace(&mut self.raster_domains, saved_raster_domains).unwrap_or_default();
         // Hoist auto-fitted `rasterize(...)` axis domains to a single shared 1-row aggregate
         // qualifier, replacing temporary placeholders in the items immediately so none escape.
         let dom_alias = (!raster_domains.is_empty()).then(|| {

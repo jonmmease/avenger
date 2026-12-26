@@ -247,15 +247,6 @@ impl RasterAxis {
     }
 }
 
-/// The resolved domain expressions and wrapped raster aggregate expressions for a [`Rasterize`]
-/// query, for embedding into an enclosing aggregate plan.
-#[derive(Debug, Clone)]
-pub struct PlannedRaster {
-    pub x_domain: Expr,
-    pub y_domain: Option<Expr>,
-    pub aggregates: Vec<Expr>,
-}
-
 /// Rasterizes a DataFusion [`LogicalPlan`]'s or [`DataFrame`]'s rows: bins them into a grid of
 /// pixel cells and aggregates the rows of each cell.
 ///
@@ -317,9 +308,35 @@ impl Rasterize {
         self
     }
 
-    /// Resolve each axis's domain once against `input` and wrap each inner aggregate in a
-    /// [`RasterizeUdaf`] expression, for embedding into an enclosing aggregate plan.
-    pub fn expressions(&self, input: &LogicalPlan) -> Result<PlannedRaster> {
+    /// Wrap each inner aggregate in a [`RasterizeUdaf`] expression for embedding into an enclosing
+    /// aggregate plan.
+    ///
+    /// Requires every configured axis to have an explicit domain (e.g. from [`RasterAxis::with_domain`]
+    /// or a hoisted [`RasterAxis::domain_fit`] column).
+    pub fn aggregate_exprs(&self) -> Result<Vec<Expr>> {
+        let x_domain = self.x.domain.as_ref().ok_or_else(|| {
+            datafusion::common::plan_datafusion_err!("raster axis requires an explicit domain")
+        })?;
+        let y_domain = match &self.y {
+            Some(y) => Some(y.domain.as_ref().ok_or_else(|| {
+                datafusion::common::plan_datafusion_err!("raster axis requires an explicit domain")
+            })?),
+            None => None,
+        };
+        let binned_y = self.y.is_some();
+        let mut pixels = vec![self.x.pixels(x_domain.clone(), false)?];
+        let mut dims = vec![self.x.size.clone()];
+        if let (Some(y), Some(y_dom)) = (&self.y, y_domain) {
+            pixels.push(y.pixels(y_dom.clone(), true)?);
+            dims.push(y.size.clone());
+        }
+        self.aggregates
+            .iter()
+            .map(|aggregate| raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims))
+            .collect()
+    }
+
+    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
         let x_domain = self.x.resolve_domain(input)?;
         let y_domain = self
             .y
@@ -327,39 +344,26 @@ impl Rasterize {
             .map(|y| y.resolve_domain(input))
             .transpose()?;
         let binned_y = self.y.is_some();
-        let mut pixels = vec![self.x.pixels(x_domain.clone(), false)?];
+        let mut pixels = vec![self.x.pixels(x_domain, false)?];
         let mut dims = vec![self.x.size.clone()];
-        if let (Some(y), Some(y_dom)) = (&self.y, &y_domain) {
-            pixels.push(y.pixels(y_dom.clone(), true)?);
+        if let (Some(y), Some(y_dom)) = (&self.y, y_domain) {
+            pixels.push(y.pixels(y_dom, true)?);
             dims.push(y.size.clone());
         }
-        let aggregates = self
-            .aggregates
+        self.aggregates
             .iter()
-            .map(|aggregate| raster_aggregate(aggregate, binned_y, self.max_cells, &pixels, &dims))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(PlannedRaster {
-            x_domain,
-            y_domain,
-            aggregates,
-        })
-    }
-
-    fn build_aggregates(&self, input: &LogicalPlan) -> Result<Vec<Expr>> {
-        let planned = self.expressions(input)?;
-        Ok(self
-            .aggregates
-            .iter()
-            .zip(planned.aggregates)
             .enumerate()
-            .map(|(index, (original, agg))| {
+            .map(|(index, original)| {
                 let alias_name = match original {
                     Expr::Alias(alias) => alias.name.clone(),
                     _ => format!("__raster_{index}"),
                 };
-                agg.alias(alias_name)
+                Ok(
+                    raster_aggregate(original, binned_y, self.max_cells, &pixels, &dims)?
+                        .alias(alias_name),
+                )
             })
-            .collect())
+            .collect()
     }
 
     /// `input`'s rows aggregated by the group-by expressions, returning a [`LogicalPlan`] whose
