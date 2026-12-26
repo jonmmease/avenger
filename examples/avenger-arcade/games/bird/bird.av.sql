@@ -20,10 +20,10 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
-CREATE TYPE PhaseReady AS STRUCT<kind 'ready'>;
-CREATE TYPE PhasePlaying AS STRUCT<kind 'playing', spawn_dist FLOAT64>;
-CREATE TYPE PhaseOver AS STRUCT<kind 'over', crash_age FLOAT64>;
-CREATE TYPE BirdPhase AS PhaseReady | PhasePlaying | PhaseOver;
+CREATE TYPE BirdPhase AS
+    STRUCT<kind 'ready'>
+    | STRUCT<kind 'playing', spawn_dist FLOAT64>
+    | STRUCT<kind 'over', crash_age FLOAT64>;
 
 CREATE TYPE WingState AS 'always' | 'up' | 'down';
 
@@ -168,8 +168,8 @@ SET flapped = stream_reduce(intents, FALSE, (s, e) -> TRUE) OPTIONS (every = 'fr
 DECLARE start_round BOOL DEFAULT FALSE;
 SET start_round = tick.now IS NOT NULL
     AND flapped
-    AND (avenger.previous.game.phase IS PhaseReady
-        OR (avenger.previous.game.phase IS PhaseOver
+    AND (avenger.previous.game.phase.kind = 'ready'
+        OR (avenger.previous.game.phase.kind = 'over'
             AND avenger.previous.game.phase.crash_age >= crash_lockout));
 
 DECLARE scroll_speed FLOAT64 DEFAULT 105.0;
@@ -187,7 +187,7 @@ SET scroll_speed = if(
 -- to ground after crash.
 CREATE TABLE bird (pos types.Pose, vel types.Vec2, flap_age FLOAT64) AS (
     FROM avenger.previous.bird
-    |> WHERE NOT start_round AND avenger.previous.game.phase IS PhasePlaying
+    |> WHERE NOT start_round AND avenger.previous.game.phase.kind = 'playing'
     |> SET
         vel.y = if(flapped, -flap_speed, vel.y),
         flap_age = if(flapped, 0.0, flap_age + tick.dt),
@@ -201,7 +201,7 @@ CREATE TABLE bird (pos types.Pose, vel types.Vec2, flap_age FLOAT64) AS (
         pos.angle = math.clamp(atan2(vel.y, 175.0), -0.55, 1.25),
     |> UNION ALL (
         FROM avenger.previous.bird
-        |> WHERE NOT start_round AND avenger.previous.game.phase IS PhaseOver
+        |> WHERE NOT start_round AND avenger.previous.game.phase.kind = 'over'
         |> CALL physics.apply_gravity(gravity, tick.dt)
         |> SET vel.y = least(vel.y, max_fall)
         |> CALL physics.integrate_y(tick.dt)
@@ -215,7 +215,7 @@ CREATE TABLE bird (pos types.Pose, vel types.Vec2, flap_age FLOAT64) AS (
     |> UNION ALL (
         FROM one_row
         |> WHERE start_round
-            OR avenger.previous.game.phase IS PhaseReady
+            OR avenger.previous.game.phase.kind = 'ready'
             OR NOT EXISTS (FROM avenger.previous.bird)
         |> EXTEND if(start_round, -flap_speed, 0.0) AS init_vy
         |> SELECT
@@ -234,7 +234,7 @@ CREATE TABLE pipes (id INT64, pos types.Vec2, gap_h FLOAT64, scored BOOL) AS (
     FROM avenger.previous.pipes
     |> WHERE NOT start_round
     |> CALL physics.scroll_left(
-        if(avenger.previous.game.phase IS PhasePlaying, scroll_speed, 0.0),
+        if(avenger.previous.game.phase.kind = 'playing', scroll_speed, 0.0),
         tick.dt,
        )
     |> WHERE pos.x > -pipe_width - 8.0
@@ -242,7 +242,7 @@ CREATE TABLE pipes (id INT64, pos types.Vec2, gap_h FLOAT64, scored BOOL) AS (
     |> UNION ALL (
         FROM one_row
         |> WHERE NOT start_round
-            AND avenger.previous.game.phase IS PhasePlaying
+            AND avenger.previous.game.phase.kind = 'playing'
             AND avenger.previous.game.phase.spawn_dist + scroll_speed * tick.dt >= pipe_spacing
         |> EXTEND greatest(base_gap - avenger.previous.game.score * 0.7, min_gap) AS gh
         |> SELECT
@@ -260,7 +260,7 @@ CREATE TABLE pipes (id INT64, pos types.Vec2, gap_h FLOAT64, scored BOOL) AS (
 DECLARE crashed BOOL DEFAULT FALSE;
 SET crashed = tick.now IS NOT NULL
     AND NOT start_round
-    AND avenger.previous.game.phase IS PhasePlaying
+    AND avenger.previous.game.phase.kind = 'playing'
     AND 0
         < (
             FROM bird AS b
@@ -284,13 +284,13 @@ SET crashed = tick.now IS NOT NULL
 CREATE TABLE clouds (id INT64, pos types.Vec2, scale FLOAT64) AS (
     FROM avenger.previous.clouds
     |> CALL physics.scroll_left(
-        if(avenger.previous.game.phase IS PhaseOver, 6.0, 18.0),
+        if(avenger.previous.game.phase.kind = 'over', 6.0, 18.0),
         tick.dt,
        )
     |> WHERE pos.x > -40.0
     |> UNION ALL (
         FROM avenger.previous.clouds
-        |> WHERE pos.x - if(avenger.previous.game.phase IS PhaseOver, 6.0, 18.0) * tick.dt <= -40.0
+        |> WHERE pos.x - if(avenger.previous.game.phase.kind = 'over', 6.0, 18.0) * tick.dt <= -40.0
         |> SELECT
             id,
             NEW types.Vec2 { x: field_width + 38.0, y: 38.0 + rand() * 72.0 } AS pos,
@@ -314,7 +314,7 @@ CREATE TABLE clouds (id INT64, pos types.Vec2, scale FLOAT64) AS (
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: NEW PhaseReady {},
+    phase: { kind: 'ready' },
     score: 0,
     best: 0,
     scroll_offset: 0.0,
@@ -333,19 +333,21 @@ SET game = (
             0,
         ) AS gained,
         CASE
-            WHEN old.phase IS PhasePlaying THEN old.phase.spawn_dist + scroll_speed * tick.dt
+            WHEN old.phase.kind = 'playing' THEN old.phase.spawn_dist + scroll_speed * tick.dt
             ELSE 0.0
         END AS next_dist,
     |> EXTEND if(start_round, 0, old.score + gained) AS next_score
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN start_round THEN NEW PhasePlaying { spawn_dist: pipe_spacing * 0.45 }
-            WHEN crashed THEN NEW PhaseOver { crash_age: tick.dt }
-            WHEN old.phase IS PhasePlaying THEN NEW PhasePlaying {
+            WHEN start_round THEN { kind: 'playing', spawn_dist: pipe_spacing * 0.45 }
+            WHEN crashed THEN { kind: 'over', crash_age: tick.dt }
+            WHEN old.phase.kind = 'playing' THEN {
+                kind: 'playing',
                 spawn_dist: if(next_dist >= pipe_spacing, next_dist - pipe_spacing, next_dist),
             }
-            WHEN old.phase IS PhaseOver THEN NEW PhaseOver {
+            WHEN old.phase.kind = 'over' THEN {
+                kind: 'over',
                 crash_age: old.phase.crash_age + tick.dt,
             }
             ELSE old.phase
@@ -353,7 +355,7 @@ SET game = (
         next_score AS score,
         greatest(old.best, next_score) AS best,
         if(
-            old.phase IS PhaseOver,
+            old.phase.kind = 'over',
             old.scroll_offset,
             math.wrap(old.scroll_offset + scroll_speed * tick.dt, 24.0),
         ) AS scroll_offset,
@@ -587,14 +589,16 @@ BEGIN
     ) CROSS JOIN (
         FROM one_row
         |> SELECT ui.render_overlay(
-            CASE
-                WHEN game.phase IS PhaseReady THEN NEW ui.OverlayCard {
+            CASE game.phase.kind
+                WHEN 'ready' THEN {
+                    kind: 'card',
                     title: 'Bird',
                     subtitle: 'Click or press Space to fly',
                     hint: 'Avoid the pipes',
                     accent: '#facc15',
                 }
-                WHEN game.phase IS PhaseOver THEN NEW ui.OverlayCard {
+                WHEN 'over' THEN {
+                    kind: 'card',
                     title: 'Game Over',
                     subtitle: concat(
                         'Score ',
@@ -605,7 +609,7 @@ BEGIN
                     hint: 'Click or Space to retry',
                     accent: '#f87171',
                 }
-                ELSE NEW ui.OverlayHidden {}
+                ELSE { kind: 'hidden' }
             END,
             field_width,
             field_height,

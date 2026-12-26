@@ -672,12 +672,13 @@ BEGIN
             ui.render_overlay(
                 if(
                     game.phase = 'over',
-                    NEW ui.OverlayBanner {
+                    {
+                        kind: 'banner',
                         title: 'Game over',
                         subtitle: 'Press Enter to play again',
                         backdrop: FALSE,
                     },
-                    NEW ui.OverlayHidden {},
+                    { kind: 'hidden' },
                 ),
                 field_width,
                 field_height,

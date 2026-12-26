@@ -1045,19 +1045,22 @@ BEGIN
         FROM one_row
         |> SELECT ui.render_overlay(
             CASE game.phase
-                WHEN 'ready' THEN NEW ui.OverlayCard {
+                WHEN 'ready' THEN {
+                    kind: 'card',
                     title: 'BRICKS',
                     subtitle: 'Click or Space to play',
                     hint: 'Mouse or ←/→ move · P pause',
                     accent: '#38bdf8',
                 }
-                WHEN 'paused' THEN NEW ui.OverlayCard {
+                WHEN 'paused' THEN {
+                    kind: 'card',
                     title: 'PAUSED',
                     subtitle: 'Press P to resume',
                     hint: 'Press Enter or R to restart',
                     accent: '#facc15',
                 }
-                WHEN 'over' THEN NEW ui.OverlayCard {
+                WHEN 'over' THEN {
+                    kind: 'card',
                     title: 'GAME OVER',
                     subtitle: concat(
                         'Score ',
@@ -1068,7 +1071,7 @@ BEGIN
                     hint: 'Press Enter or R to play again',
                     accent: '#f87171',
                 }
-                ELSE NEW ui.OverlayHidden {}
+                ELSE { kind: 'hidden' }
             END,
             field_width,
             field_height,

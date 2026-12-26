@@ -19,9 +19,9 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
-CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
-CREATE TYPE PhaseOver AS STRUCT<kind 'over', reason 'bomb' | 'missed'>;
-CREATE TYPE SlicePhase AS PhasePlaying | PhaseOver;
+CREATE TYPE SlicePhase AS
+    STRUCT<kind 'playing'>
+    | STRUCT<kind 'over', reason 'bomb' | 'missed'>;
 
 CREATE TYPE PieceKind AS 'orange' | 'melon' | 'lemon' | 'berry' | 'bomb';
 
@@ -174,20 +174,20 @@ SET pointer = stream_reduce(
 -- ============================================================================
 
 DECLARE restarted BOOL DEFAULT FALSE;
-SET restarted = avenger.previous.game.phase IS PhaseOver AND pointer.released;
+SET restarted = avenger.previous.game.phase.kind = 'over' AND pointer.released;
 
 CREATE TABLE trail (stroke INT64, seq INT64, pos types.Vec2, seen TIMESTAMP) AS (
     FROM avenger.previous.trail AS old
     |> WHERE tick.now IS NOT NULL
         AND NOT restarted
-        AND avenger.previous.game.phase IS PhasePlaying
+        AND avenger.previous.game.phase.kind = 'playing'
         AND old.stroke = pointer.stroke
         AND timestamp_diff(tick.now, old.seen, MILLISECOND) < blade_life * 1000
     |> SELECT old.stroke, old.seq, old.pos, old.seen
     |> UNION ALL (
         FROM stream_new(intents)
         |> WHERE NOT restarted
-            AND avenger.previous.game.phase IS PhasePlaying
+            AND avenger.previous.game.phase.kind = 'playing'
             AND action IN ('press', 'move')
             AND x IS NOT NULL
             AND pointer.pressed
@@ -197,7 +197,7 @@ CREATE TABLE trail (stroke INT64, seq INT64, pos types.Vec2, seen TIMESTAMP) AS 
     |> UNION ALL (
         FROM one_row
         |> WHERE NOT restarted
-            AND avenger.previous.game.phase IS PhasePlaying
+            AND avenger.previous.game.phase.kind = 'playing'
             AND pointer.pressed
             AND NOT pointer.moved
             AND pointer.pos.x IS NOT NULL
@@ -241,7 +241,7 @@ CREATE TABLE sweeps AS (
 
 DECLARE bombed BOOL DEFAULT FALSE;
 SET bombed = tick.now IS NOT NULL
-    AND avenger.previous.game.phase IS PhasePlaying
+    AND avenger.previous.game.phase.kind = 'playing'
     AND NOT restarted
     AND 0
         < (
@@ -258,7 +258,7 @@ CREATE TABLE cuts AS (
     |> WHERE tick.now IS NOT NULL
         AND NOT bombed
         AND NOT restarted
-        AND avenger.previous.game.phase IS PhasePlaying
+        AND avenger.previous.game.phase.kind = 'playing'
     |> JOIN outlines ON outlines.kind = piece.kind
     |> WHERE NOT outlines.is_bomb
     |> JOIN sweeps AS blade ON blade.piece = piece.id
@@ -310,7 +310,7 @@ FROM avenger.previous.pieces AS piece
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: NEW PhasePlaying {},
+    phase: { kind: 'playing' },
     score: 0,
     best: 0,
     lives: 3,
@@ -332,7 +332,7 @@ SET game = (
             0,
         ) AS sliced_whole,
         if(
-            old.phase IS PhasePlaying,
+            old.phase.kind = 'playing',
             ifnull(
                 (
                     FROM avenger.previous.pieces AS p
@@ -360,9 +360,10 @@ SET game = (
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN restarted THEN NEW PhasePlaying {}
-            WHEN old.phase IS PhasePlaying AND bombed THEN NEW PhaseOver { reason: 'bomb' }
-            WHEN old.phase IS PhasePlaying AND next_lives <= 0 THEN NEW PhaseOver {
+            WHEN restarted THEN { kind: 'playing' }
+            WHEN old.phase.kind = 'playing' AND bombed THEN { kind: 'over', reason: 'bomb' }
+            WHEN old.phase.kind = 'playing' AND next_lives <= 0 THEN {
+                kind: 'over',
                 reason: 'missed',
             }
             ELSE old.phase
@@ -430,7 +431,7 @@ CREATE TABLE pieces (
                 |> WHERE whole
                 |> AGGREGATE count(*)
             ) AS in_air,
-        |> WHERE game.phase IS PhasePlaying
+        |> WHERE game.phase.kind = 'playing'
             AND in_air < most_whole
             AND rand() < least(base_toss_rate + game.score * 0.006, 1.3) * tick.dt
         |> EXTEND
@@ -568,7 +569,8 @@ FROM (
         ) AS hud,
         ui.render_overlay(
             CASE
-                WHEN game.phase IS PhaseOver THEN NEW ui.OverlayBanner {
+                WHEN game.phase.kind = 'over' THEN {
+                    kind: 'banner',
                     title: 'Game Over',
                     subtitle: concat(
                         if(game.phase.reason = 'bomb', 'Sliced a bomb!', 'Missed 3 fruits'),
@@ -578,7 +580,7 @@ FROM (
                     ),
                     backdrop: FALSE,
                 }
-                ELSE NEW ui.OverlayHidden {}
+                ELSE { kind: 'hidden' }
             END,
             field_width,
             field_height,
@@ -589,7 +591,7 @@ FROM (
         ) AS overlay,
 ) CROSS JOIN (
     FROM one_row
-    |> WHERE game.phase IS PhasePlaying AND game.combo_age < combo_life AND game.combo_shown >= 3
+    |> WHERE game.phase.kind = 'playing' AND game.combo_age < combo_life AND game.combo_shown >= 3
     |> AGGREGATE mark_canvas_text(
         x => field_width / 2.0,
         y => 34.0,

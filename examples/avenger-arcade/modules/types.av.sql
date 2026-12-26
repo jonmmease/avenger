@@ -13,10 +13,10 @@ CREATE PUBLIC TYPE Callout AS STRUCT<label STRING, pos Vec2, vel Vec2, age FLOAT
 CREATE PUBLIC TYPE RingBurst AS STRUCT<pos Body, age FLOAT64>;
 
 -- Shared pointer/drag gesture state (closed discriminated union; idle carries no coordinates).
-CREATE PUBLIC TYPE DragIdle AS STRUCT<kind 'idle'>;
-CREATE PUBLIC TYPE DragPulling AS STRUCT<kind 'pulling', origin Vec2, pos Vec2>;
-CREATE PUBLIC TYPE DragReleased AS STRUCT<kind 'released', origin Vec2, pos Vec2>;
-CREATE PUBLIC TYPE DragState AS DragIdle | DragPulling | DragReleased;
+CREATE PUBLIC TYPE DragState AS
+    STRUCT<kind 'idle'>
+    | STRUCT<kind 'pulling', origin Vec2, pos Vec2>
+    | STRUCT<kind 'released', origin Vec2, pos Vec2>;
 
 -- Shared base fields for GameState reducers (parameterized Phase: string enum or tagged union)
 -- and single frame clock.

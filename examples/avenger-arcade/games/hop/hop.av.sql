@@ -18,10 +18,10 @@ IMPORT MODULE ui;
 -- 1. Types, Constants & Static World Config
 -- ============================================================================
 
-CREATE TYPE PhasePlaying AS STRUCT<kind 'playing'>;
-CREATE TYPE PhaseCleared AS STRUCT<kind 'cleared', rest FLOAT64>;
-CREATE TYPE PhaseWon AS STRUCT<kind 'won'>;
-CREATE TYPE HopPhase AS PhasePlaying | PhaseCleared | PhaseWon;
+CREATE TYPE HopPhase AS
+    STRUCT<kind 'playing'>
+    | STRUCT<kind 'cleared', rest FLOAT64>
+    | STRUCT<kind 'won'>;
 
 CREATE TYPE PieceKind AS 'rock' | 'plank' | 'spring' | 'thorn';
 
@@ -387,12 +387,12 @@ SET restart_run = (tick.now IS NOT NULL
             FROM avenger.previous.runner
             |> AGGREGATE count(*)
         ))
-    OR (avenger.previous.game.phase IS PhaseWon AND controls.restart);
+    OR (avenger.previous.game.phase.kind = 'won' AND controls.restart);
 
 DECLARE load_level BOOL DEFAULT FALSE;
 SET load_level = restart_run
-    OR (avenger.previous.game.phase IS PhasePlaying AND controls.reset_level)
-    OR (avenger.previous.game.phase IS PhaseCleared
+    OR (avenger.previous.game.phase.kind = 'playing' AND controls.reset_level)
+    OR (avenger.previous.game.phase.kind = 'cleared'
         AND (avenger.previous.game.phase.rest + tick.dt >= clear_pause
             OR controls.jump_pressed
             OR controls.restart));
@@ -400,7 +400,7 @@ SET load_level = restart_run
 DECLARE next_level INT64 DEFAULT 1;
 SET next_level = CASE
     WHEN restart_run THEN 1
-    WHEN avenger.previous.game.phase IS PhaseCleared AND load_level THEN avenger.previous.game.level + 1
+    WHEN avenger.previous.game.phase.kind = 'cleared' AND load_level THEN avenger.previous.game.level + 1
     ELSE avenger.previous.game.level
 END;
 
@@ -453,7 +453,7 @@ CREATE TABLE runner (
     |> LEFT JOIN lifts AS riding ON riding.id = old.lift_id
     |> EXTEND
         if(
-            avenger.previous.game.phase IS PhasePlaying,
+            avenger.previous.game.phase.kind = 'playing',
             run_speed * (if(controls.run_right, 1.0, 0.0) - if(controls.run_left, 1.0, 0.0)),
             0.0,
         ) AS wanted,
@@ -483,7 +483,7 @@ CREATE TABLE runner (
         if(aim_x = old.pos.x OR wall_x IS NULL, aim_x, wall_x - side * half_width) AS next_x,
         if(aim_x = old.pos.x OR wall_x IS NULL, run, 0.0) AS next_vx,
     |> EXTEND
-        next_buf > 0 AND next_coyote > 0 AND avenger.previous.game.phase IS PhasePlaying AS did_jump,
+        next_buf > 0 AND next_coyote > 0 AND avenger.previous.game.phase.kind = 'playing' AS did_jump,
     |> EXTEND CASE
         WHEN did_jump THEN -jump_speed
         WHEN old.vel.y < -60.0 AND NOT controls.jump_held AND NOT old.sprung THEN least(
@@ -585,7 +585,7 @@ CREATE TABLE runner (
         lift_floor,
         ground_y,
         static_hurt,
-    |> EXTEND avenger.previous.game.phase IS PhasePlaying AND (static_hurt OR saw_hurt) AS did_hurt
+    |> EXTEND avenger.previous.game.phase.kind = 'playing' AND (static_hurt OR saw_hurt) AS did_hurt
     |> SELECT
         NEW types.Vec2 {
             x: if(did_hurt, start_x, next_x),
@@ -658,7 +658,7 @@ CREATE TABLE coins (id INT64, pos types.Vec2, taken BOOL) AS (
 -- ============================================================================
 
 DECLARE game GameState DEFAULT NEW GameState {
-    phase: NEW PhasePlaying {},
+    phase: { kind: 'playing' },
     level: 1,
     falls: 0,
     timer: 0.0,
@@ -691,15 +691,16 @@ SET game = (
             FALSE,
         ) AS fell,
     |> EXTEND
-        NOT load_level AND old.phase IS PhasePlaying AND coins_left = 0 AND at_flag AS just_cleared,
-        if(restart_run, 0.0, old.timer + if(old.phase IS PhasePlaying, tick.dt, 0.0)) AS next_timer,
+        NOT load_level AND old.phase.kind = 'playing' AND coins_left = 0 AND at_flag AS just_cleared,
+        if(restart_run, 0.0, old.timer + if(old.phase.kind = 'playing', tick.dt, 0.0)) AS next_timer,
     |> SELECT replace_fields(
         old,
         CASE
-            WHEN load_level THEN NEW PhasePlaying {}
-            WHEN just_cleared AND next_level >= total_levels THEN NEW PhaseWon {}
-            WHEN just_cleared THEN NEW PhaseCleared { rest: tick.dt }
-            WHEN old.phase IS PhaseCleared THEN NEW PhaseCleared {
+            WHEN load_level THEN { kind: 'playing' }
+            WHEN just_cleared AND next_level >= total_levels THEN { kind: 'won' }
+            WHEN just_cleared THEN { kind: 'cleared', rest: tick.dt }
+            WHEN old.phase.kind = 'cleared' THEN {
+                kind: 'cleared',
                 rest: old.phase.rest + tick.dt,
             }
             ELSE old.phase
@@ -890,7 +891,7 @@ BEGIN
                 STRUCT(
                     'center',
                     CASE
-                        WHEN NOT (game.phase IS PhasePlaying) THEN ''
+                        WHEN NOT (game.phase.kind = 'playing') THEN ''
                         WHEN have = all_coins THEN 'Flag unlocked!'
                         ELSE 'Collect all coins to unlock the flag'
                     END,
@@ -934,13 +935,15 @@ BEGIN
     ) CROSS JOIN (
         FROM one_row
         |> SELECT ui.render_overlay(
-            CASE
-                WHEN game.phase IS PhaseCleared THEN NEW ui.OverlayBanner {
+            CASE game.phase.kind
+                WHEN 'cleared' THEN {
+                    kind: 'banner',
                     title: concat('Level ', CAST(game.level AS STRING), ' cleared!'),
                     subtitle: 'Next level...',
                     backdrop: FALSE,
                 }
-                WHEN game.phase IS PhaseWon THEN NEW ui.OverlayBanner {
+                WHEN 'won' THEN {
+                    kind: 'banner',
                     title: 'Course complete!',
                     subtitle: concat(
                         'Time ',
@@ -956,7 +959,7 @@ BEGIN
                     ),
                     backdrop: FALSE,
                 }
-                ELSE NEW ui.OverlayHidden {}
+                ELSE { kind: 'hidden' }
             END,
             field_width,
             field_height,

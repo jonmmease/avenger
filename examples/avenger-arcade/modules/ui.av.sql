@@ -2,21 +2,10 @@ MODULE ui;
 
 -- Discriminated union for game state overlays (eliminates parallel `CASE game.phase` switches
 -- and dummy `''` strings when hidden).
-CREATE PUBLIC TYPE OverlayHidden AS STRUCT<kind 'hidden'>;
-CREATE PUBLIC TYPE OverlayCard AS STRUCT<
-    kind 'card',
-    title STRING,
-    subtitle STRING,
-    hint STRING,
-    accent STRING,
->;
-CREATE PUBLIC TYPE OverlayBanner AS STRUCT<
-    kind 'banner',
-    title STRING,
-    subtitle STRING,
-    backdrop BOOL,
->;
-CREATE PUBLIC TYPE Overlay AS OverlayHidden | OverlayCard | OverlayBanner;
+CREATE PUBLIC TYPE Overlay AS
+    STRUCT<kind 'hidden'>
+    | STRUCT<kind 'card', title STRING, subtitle STRING, hint STRING, accent STRING>
+    | STRUCT<kind 'banner', title STRING, subtitle STRING, backdrop BOOL>;
 
 -- Shared top 3-column HUD strip plot (composes directly inside `layer(...)`).
 CREATE PUBLIC FUNCTION hud_strip(
@@ -65,8 +54,8 @@ CREATE PUBLIC FUNCTION hud_strip(
        )
 ));
 
--- Unified overlay renderer accepting an `Overlay` discriminated union (`OverlayHidden`,
--- `OverlayCard`, or `OverlayBanner`) using pipe CASE narrowing.
+-- Unified overlay renderer accepting an `Overlay` discriminated union (`'hidden'`,
+-- `'card'`, or `'banner'`) using pipe CASE narrowing.
 CREATE PUBLIC FUNCTION render_overlay(
     overlay Overlay,
     width FLOAT64,
@@ -81,7 +70,7 @@ CREATE PUBLIC FUNCTION render_overlay(
 ) AS ((
     FROM one_row
     |> CASE
-        WHEN overlay IS OverlayCard THEN (
+        WHEN overlay.kind = 'card' THEN (
             |> AGGREGATE
                 layer(
                     mark_canvas_rect(
@@ -135,7 +124,7 @@ CREATE PUBLIC FUNCTION render_overlay(
                     ),
                 ) AS _plot
         )
-        WHEN overlay IS OverlayBanner THEN (
+        WHEN overlay.kind = 'banner' THEN (
             |> AGGREGATE
                 layer(
                     mark_canvas_rect(
