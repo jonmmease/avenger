@@ -24,18 +24,36 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// connections, and negotiates HTTP/2 where the server offers it, so one connection carries
 /// concurrent fetches.
 pub struct ReqwestImageFetcher {
-    client: Client,
+    client: Option<Client>,
+}
+
+impl Drop for ReqwestImageFetcher {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            // `reqwest::blocking::Client` owns a Tokio runtime, which panics if dropped on a
+            // thread inside another Tokio runtime context.
+            let _ = std::thread::spawn(move || drop(client)).join();
+        }
+    }
 }
 
 impl ReqwestImageFetcher {
     /// A fetcher that sends `user_agent` and gives up on a response after `timeout`.
     pub fn new(user_agent: &str, timeout: Duration) -> Result<Self, AvengerImageError> {
-        Ok(Self {
-            client: Client::builder()
+        let user_agent = user_agent.to_owned();
+        // `reqwest::blocking::Client` owns a Tokio runtime, which panics if constructed and
+        // dropped on a thread inside another Tokio runtime context.
+        let client = std::thread::spawn(move || {
+            Client::builder()
                 .user_agent(user_agent)
                 .timeout(timeout)
                 .use_rustls_tls()
-                .build()?,
+                .build()
+        })
+        .join()
+        .map_err(|_| AvengerImageError::Fetcher("failed to initialize HTTP client".into()))??;
+        Ok(Self {
+            client: Some(client),
         })
     }
 }
@@ -46,7 +64,11 @@ impl ImageFetcher for ReqwestImageFetcher {
         url: &str,
         validators: &Validators,
     ) -> Result<FetchResponse, AvengerImageError> {
-        let mut request = self.client.get(url);
+        let mut request = self
+            .client
+            .as_ref()
+            .expect("client is present until drop")
+            .get(url);
         if let Some(etag) = &validators.etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
