@@ -77,6 +77,14 @@ BEGIN
   DECLARE full_y ARRAY<STRING>;
   DECLARE x_dom ARRAY<STRING>;
   DECLARE y_dom ARRAY<STRING>;
+  DECLARE raw_w INT64;
+  DECLARE raw_h INT64;
+  DECLARE snap_steps STRUCT<dx FLOAT64, dy FLOAT64>;
+  DECLARE snap_dx FLOAT64;
+  DECLARE snap_dy FLOAT64;
+  DECLARE prev_res FLOAT64;
+  DECLARE snapped_x STRUCT<dom ARRAY<STRING>, bins INT64>;
+  DECLARE snapped_y STRUCT<dom ARRAY<STRING>, bins INT64>;
   DECLARE grid_w INT64;
   DECLARE grid_h INT64;
   DECLARE zt BOOL;
@@ -131,10 +139,182 @@ BEGIN
     |> AGGREGATE IF(MIN(y) IS NULL, NULL, [CAST(MIN(y) AS STRING), CAST(MAX(y) AS STRING)])
   );
 
-  SET x_dom = COALESCE(vp_x, full_x);
-  SET y_dom = COALESCE(vp_y, full_y);
-  SET grid_w = GREATEST(1, LEAST(max_width, CAST(CEIL(plot_w * COALESCE(resolution, 1.0)) AS INT64)));
-  SET grid_h = GREATEST(1, LEAST(max_height, CAST(CEIL(plot_h * COALESCE(resolution, 1.0)) AS INT64)));
+  SET raw_w = GREATEST(1, LEAST(max_width, CAST(CEIL(plot_w * COALESCE(resolution, 1.0)) AS INT64)));
+  SET raw_h = GREATEST(1, LEAST(max_height, CAST(CEIL(plot_h * COALESCE(resolution, 1.0)) AS INT64)));
+  SET snap_steps = (
+    FROM one_row
+    |> EXTEND
+         COALESCE(resolution, 1.0) AS res,
+         avenger.previous.prev_res AS prev_r,
+         avenger.previous.snap_dx AS prev_dx,
+         avenger.previous.snap_dy AS prev_dy,
+         IF(vp_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_x[OFFSET(0)] AS FLOAT64)) AS vx0,
+         IF(vp_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_x[OFFSET(1)] AS FLOAT64)) AS vx1,
+         IF(vp_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_y[OFFSET(0)] AS FLOAT64)) AS vy0,
+         IF(vp_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_y[OFFSET(1)] AS FLOAT64)) AS vy1,
+         plot_w * COALESCE(resolution, 1.0) AS target_w,
+         plot_h * COALESCE(resolution, 1.0) AS target_h
+    |> EXTEND vx1 - vx0 AS span_x, vy1 - vy0 AS span_y
+    |> EXTEND
+         span_x / GREATEST(1.0, target_w) AS raw_x,
+         span_y / GREATEST(1.0, target_h) AS raw_y,
+         span_x / CAST(GREATEST(1, max_width - 2) AS FLOAT64) AS min_x,
+         span_y / CAST(GREATEST(1, max_height - 2) AS FLOAT64) AS min_y
+    |> EXTEND
+         GREATEST(raw_x, min_x) AS base_x,
+         GREATEST(raw_y, min_y) AS base_y,
+         IF(res = prev_r AND prev_dx > 0.0, prev_dx, CAST(NULL AS FLOAT64)) AS valid_px,
+         IF(res = prev_r AND prev_dy > 0.0, prev_dy, CAST(NULL AS FLOAT64)) AS valid_py
+    |> EXTEND
+         span_x > 0.0 AND base_x > 0.0 AS ok_x,
+         span_y > 0.0 AND base_y > 0.0 AS ok_y,
+         IF(valid_px IS NOT NULL AND span_x > 0.0 AND base_x > 0.0, LN(base_x / valid_px) / LN(2.0), CAST(NULL AS FLOAT64)) AS err_x,
+         IF(valid_py IS NOT NULL AND span_y > 0.0 AND base_y > 0.0, LN(base_y / valid_py) / LN(2.0), CAST(NULL AS FLOAT64)) AS err_y
+    |> EXTEND
+         0.5 * (err_x + err_y) AS avg_err,
+         valid_px IS NOT NULL AND valid_py IS NOT NULL AND ABS(err_y - err_x) <= 0.015 AS aspect_ok,
+         IF(
+           valid_px IS NOT NULL AND valid_py IS NOT NULL AND ok_x AND ok_y,
+           GREATEST(CEIL(LN(min_x / valid_px) / LN(2.0)), CEIL(LN(min_y / valid_py) / LN(2.0))),
+           CAST(NULL AS FLOAT64)
+         ) AS min_dk
+    |> EXTEND
+         aspect_ok AND valid_px >= min_x AND valid_py >= min_y AND ABS(avg_err) <= 0.55 AS keep_both,
+         IF(aspect_ok, GREATEST(min_dk, ROUND(avg_err)), CAST(NULL AS FLOAT64)) AS delta_k
+    |> SELECT CASE
+         WHEN ok_x AND ok_y THEN CASE
+           WHEN keep_both THEN STRUCT(valid_px AS dx, valid_py AS dy)
+           WHEN aspect_ok THEN STRUCT(valid_px * POW(2.0, delta_k) AS dx, valid_py * POW(2.0, delta_k) AS dy)
+           ELSE STRUCT(base_x AS dx, base_y AS dy)
+         END
+         WHEN ok_x OR ok_y THEN STRUCT(
+           IF(ok_x, IF(valid_px IS NOT NULL AND valid_px >= min_x AND ABS(err_x) <= 0.55, valid_px, IF(valid_px IS NOT NULL, valid_px * POW(2.0, GREATEST(CEIL(LN(min_x / valid_px) / LN(2.0)), ROUND(err_x))), base_x)), CAST(NULL AS FLOAT64)) AS dx,
+           IF(ok_y, IF(valid_py IS NOT NULL AND valid_py >= min_y AND ABS(err_y) <= 0.55, valid_py, IF(valid_py IS NOT NULL, valid_py * POW(2.0, GREATEST(CEIL(LN(min_y / valid_py) / LN(2.0)), ROUND(err_y))), base_y)), CAST(NULL AS FLOAT64)) AS dy
+         )
+         ELSE STRUCT(CAST(NULL AS FLOAT64) AS dx, CAST(NULL AS FLOAT64) AS dy)
+       END
+  );
+  SET snap_dx = snap_steps.dx;
+  SET snap_dy = snap_steps.dy;
+  SET snapped_x = (
+    FROM one_row
+    |> EXTEND
+         snap_dx AS step,
+         avenger.previous.snap_dx AS prev_step,
+         avenger.previous.x_dom AS prev_dom,
+         avenger.previous.grid_w AS prev_bins,
+         IF(vp_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_x[OFFSET(0)] AS FLOAT64)) AS v0,
+         IF(vp_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_x[OFFSET(1)] AS FLOAT64)) AS v1,
+         IF(full_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(full_x[OFFSET(0)] AS FLOAT64)) AS f0,
+         IF(full_x IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(full_x[OFFSET(1)] AS FLOAT64)) AS f1,
+         IF(avenger.previous.x_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(avenger.previous.x_dom[OFFSET(0)] AS FLOAT64)) AS p0,
+         IF(avenger.previous.x_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(avenger.previous.x_dom[OFFSET(1)] AS FLOAT64)) AS p1
+    |> EXTEND v1 - v0 AS span, GREATEST(v0, f0) AS vis_lo, LEAST(v1, f1) AS vis_hi, v0 > f0 OR v1 < f1 AS is_zoomed, COALESCE(navigate, TRUE) AS nav_on
+    |> EXTEND
+         IF(nav_on AND is_zoomed, 0.15 * span, 0.0) AS pad,
+         IF(
+           nav_on AND is_zoomed AND step > 0.0 AND span * 1.35 / step <= CAST(max_width - 2 AS FLOAT64),
+           0.05 * span,
+           0.0
+         ) AS refill_margin
+    |> EXTEND GREATEST(v0 - refill_margin, f0) AS need_lo, LEAST(v1 + refill_margin, f1) AS need_hi
+    |> EXTEND
+         step > 0.0 AND prev_step > 0.0 AND step = prev_step
+           AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_width
+           AND p0 IS NOT NULL AND p1 IS NOT NULL AND vis_lo < vis_hi
+           AND p0 <= need_lo + step * 1e-6 AND p1 >= need_hi - step * 1e-6
+           AND NOT (v0 > 0.0 AND f0 > 0.0 AND p0 <= 0.0)
+           AND (is_zoomed OR (p0 >= v0 AND p1 <= v1)) AS can_reuse
+    |> EXTEND
+         IF(step > 0.0, FLOOR(GREATEST(v0 - pad, f0) / step) * step, CAST(NULL AS FLOAT64)) AS s0_pad,
+         IF(step > 0.0, CEIL(LEAST(v1 + pad, f1) / step) * step, CAST(NULL AS FLOAT64)) AS s1_pad_raw,
+         IF(step > 0.0, FLOOR(vis_lo / step) * step, CAST(NULL AS FLOAT64)) AS s0_tight,
+         IF(step > 0.0, CEIL(vis_hi / step) * step, CAST(NULL AS FLOAT64)) AS s1_tight_raw
+    |> EXTEND
+         IF(s1_pad_raw <= s0_pad, s0_pad + step, s1_pad_raw) AS s1_pad,
+         IF(s1_tight_raw <= s0_tight, s0_tight + step, s1_tight_raw) AS s1_tight
+    |> EXTEND
+         IF(step > 0.0, CAST(ROUND((s1_pad - s0_pad) / step) AS INT64), CAST(NULL AS INT64)) AS n_pad,
+         IF(step > 0.0, CAST(ROUND((s1_tight - s0_tight) / step) AS INT64), CAST(NULL AS INT64)) AS n_tight
+    |> EXTEND n_pad IS NOT NULL AND n_pad >= 1 AND n_pad <= max_width AS use_pad
+    |> EXTEND
+         IF(use_pad, s0_pad, s0_tight) AS s0,
+         IF(use_pad, s1_pad, s1_tight) AS s1,
+         IF(use_pad, n_pad, n_tight) AS n
+    |> SELECT IF(
+         can_reuse,
+         STRUCT(prev_dom AS dom, prev_bins AS bins),
+         IF(
+           step > 0.0 AND vis_lo < vis_hi AND n IS NOT NULL AND n >= 1 AND n <= max_width
+             AND NOT (v0 > 0.0 AND f0 > 0.0 AND s0 <= 0.0)
+             AND (is_zoomed OR (s0 >= v0 AND s1 <= v1)),
+           STRUCT([CAST(s0 AS STRING), CAST(s1 AS STRING)] AS dom, n AS bins),
+           STRUCT(COALESCE(vp_x, full_x) AS dom, raw_w AS bins)
+         )
+       )
+  );
+  SET snapped_y = (
+    FROM one_row
+    |> EXTEND
+         snap_dy AS step,
+         avenger.previous.snap_dy AS prev_step,
+         avenger.previous.y_dom AS prev_dom,
+         avenger.previous.grid_h AS prev_bins,
+         IF(vp_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_y[OFFSET(0)] AS FLOAT64)) AS v0,
+         IF(vp_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(vp_y[OFFSET(1)] AS FLOAT64)) AS v1,
+         IF(full_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(full_y[OFFSET(0)] AS FLOAT64)) AS f0,
+         IF(full_y IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(full_y[OFFSET(1)] AS FLOAT64)) AS f1,
+         IF(avenger.previous.y_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(avenger.previous.y_dom[OFFSET(0)] AS FLOAT64)) AS p0,
+         IF(avenger.previous.y_dom IS NULL, CAST(NULL AS FLOAT64), SAFE_CAST(avenger.previous.y_dom[OFFSET(1)] AS FLOAT64)) AS p1
+    |> EXTEND v1 - v0 AS span, GREATEST(v0, f0) AS vis_lo, LEAST(v1, f1) AS vis_hi, v0 > f0 OR v1 < f1 AS is_zoomed, COALESCE(navigate, TRUE) AS nav_on
+    |> EXTEND
+         IF(nav_on AND is_zoomed, 0.15 * span, 0.0) AS pad,
+         IF(
+           nav_on AND is_zoomed AND step > 0.0 AND span * 1.35 / step <= CAST(max_height - 2 AS FLOAT64),
+           0.05 * span,
+           0.0
+         ) AS refill_margin
+    |> EXTEND GREATEST(v0 - refill_margin, f0) AS need_lo, LEAST(v1 + refill_margin, f1) AS need_hi
+    |> EXTEND
+         step > 0.0 AND prev_step > 0.0 AND step = prev_step
+           AND prev_bins IS NOT NULL AND prev_bins >= 1 AND prev_bins <= max_height
+           AND p0 IS NOT NULL AND p1 IS NOT NULL AND vis_lo < vis_hi
+           AND p0 <= need_lo + step * 1e-6 AND p1 >= need_hi - step * 1e-6
+           AND NOT (v0 > 0.0 AND f0 > 0.0 AND p0 <= 0.0)
+           AND (is_zoomed OR (p0 >= v0 AND p1 <= v1)) AS can_reuse
+    |> EXTEND
+         IF(step > 0.0, FLOOR(GREATEST(v0 - pad, f0) / step) * step, CAST(NULL AS FLOAT64)) AS s0_pad,
+         IF(step > 0.0, CEIL(LEAST(v1 + pad, f1) / step) * step, CAST(NULL AS FLOAT64)) AS s1_pad_raw,
+         IF(step > 0.0, FLOOR(vis_lo / step) * step, CAST(NULL AS FLOAT64)) AS s0_tight,
+         IF(step > 0.0, CEIL(vis_hi / step) * step, CAST(NULL AS FLOAT64)) AS s1_tight_raw
+    |> EXTEND
+         IF(s1_pad_raw <= s0_pad, s0_pad + step, s1_pad_raw) AS s1_pad,
+         IF(s1_tight_raw <= s0_tight, s0_tight + step, s1_tight_raw) AS s1_tight
+    |> EXTEND
+         IF(step > 0.0, CAST(ROUND((s1_pad - s0_pad) / step) AS INT64), CAST(NULL AS INT64)) AS n_pad,
+         IF(step > 0.0, CAST(ROUND((s1_tight - s0_tight) / step) AS INT64), CAST(NULL AS INT64)) AS n_tight
+    |> EXTEND n_pad IS NOT NULL AND n_pad >= 1 AND n_pad <= max_height AS use_pad
+    |> EXTEND
+         IF(use_pad, s0_pad, s0_tight) AS s0,
+         IF(use_pad, s1_pad, s1_tight) AS s1,
+         IF(use_pad, n_pad, n_tight) AS n
+    |> SELECT IF(
+         can_reuse,
+         STRUCT(prev_dom AS dom, prev_bins AS bins),
+         IF(
+           step > 0.0 AND vis_lo < vis_hi AND n IS NOT NULL AND n >= 1 AND n <= max_height
+             AND NOT (v0 > 0.0 AND f0 > 0.0 AND s0 <= 0.0)
+             AND (is_zoomed OR (s0 >= v0 AND s1 <= v1)),
+           STRUCT([CAST(s0 AS STRING), CAST(s1 AS STRING)] AS dom, n AS bins),
+           STRUCT(COALESCE(vp_y, full_y) AS dom, raw_h AS bins)
+         )
+       )
+  );
+  SET prev_res = COALESCE(resolution, 1.0);
+  SET x_dom = snapped_x.dom;
+  SET y_dom = snapped_y.dom;
+  SET grid_w = snapped_x.bins;
+  SET grid_h = snapped_y.bins;
   SET zt = COALESCE(zero_transparent, opacity IS NULL);
 
   FROM GROUP ROWS

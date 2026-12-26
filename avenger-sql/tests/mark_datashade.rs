@@ -467,9 +467,30 @@ FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.5) AS chart
     }
     let batches = updated.run(&session()).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
-    assert_eq!(
-        raster_info(&chart),
-        (400, 250, vec![10.0, 50.0], vec![1.5, 3.5])
+    let (w, h, xdom, ydom) = raster_info(&chart);
+    let dx = (xdom[1] - xdom[0]) / w as f64;
+    let dy = (ydom[1] - ydom[0]) / h as f64;
+    assert!((dx - 0.1).abs() < 1e-9, "expected dx=0.1, got {dx}");
+    assert!((dy - 0.008).abs() < 1e-9, "expected dy=0.008, got {dy}");
+    let cell_w_px = dx / (40.0 / 800.0);
+    let cell_h_px = dy / (2.0 / 500.0);
+    assert!(
+        (cell_w_px - cell_h_px).abs() < 1e-9,
+        "expected square screen cells, got {cell_w_px}x{cell_h_px}px"
+    );
+    assert!(
+        (xdom[0] - 4.0).abs() < 1e-9 && (xdom[1] - 56.0).abs() < 1e-9 && w == 520,
+        "expected 15% overscan x domain [4.0, 56.0] with w=520, got {xdom:?} (w={w})"
+    );
+    assert!(
+        (ydom[0] - 1.2).abs() < 1e-9 && (ydom[1] - 3.8).abs() < 1e-9 && h == 325,
+        "expected 15% overscan y domain [1.2, 3.8] with h=325, got {ydom:?} (h={h})"
+    );
+    let x_idx = xdom[0] / dx;
+    let y_idx = ydom[0] / dy;
+    assert!(
+        (x_idx - x_idx.round()).abs() < 1e-9 && (y_idx - y_idx.round()).abs() < 1e-9,
+        "expected snapped domain on cell lattice, got {xdom:?}, {ydom:?}"
     );
 }
 
@@ -490,6 +511,18 @@ async fn density_example_analyzes_without_diagnostics() {
     let chart = first_chart(&batches[0], "chart");
     let eval = eval_chart(chart);
     assert_eq!(find_images(&eval.scene).len(), 1);
+
+    let cat_path = format!(
+        "{}/../examples/datashader/categorical.av.sql",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let cat_sql = std::fs::read_to_string(&cat_path).expect("read categorical.av.sql");
+    let cat_analysis = pass::analysis(&cat_sql);
+    assert!(
+        cat_analysis.diagnostics.is_empty(),
+        "{:?}",
+        cat_analysis.diagnostics
+    );
 }
 
 #[tokio::test]
@@ -561,9 +594,32 @@ FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y)) A
     }
     let batches = updated.run(&session()).await.unwrap();
     let chart = first_chart(&batches[0], "chart");
-    assert_eq!(
-        raster_info(&chart),
-        (500, 300, vec![2.0, 20.0], vec![1.0, 3.0])
+    let (w, h, xdom, ydom) = raster_info(&chart);
+    let dx = (xdom[1] - xdom[0]) / w as f64;
+    let dy = (ydom[1] - ydom[0]) / h as f64;
+    assert!(
+        (dx - 18.0 / 500.0).abs() < 1e-9 && (dy - 2.0 / 300.0).abs() < 1e-9,
+        "expected cell steps (0.036, 0.00666...), got ({dx}, {dy})"
+    );
+    let cell_w_px = dx / (18.0 / 500.0);
+    let cell_h_px = dy / (2.0 / 300.0);
+    assert!(
+        (cell_w_px - cell_h_px).abs() < 1e-9,
+        "expected square screen cells, got {cell_w_px}x{cell_h_px}px"
+    );
+    assert!(
+        xdom[0] <= 2.0 + 1e-9 && xdom[1] >= 20.0 - 1e-9,
+        "expected x overscan coverage for [2, 20], got {xdom:?}"
+    );
+    assert!(
+        ydom[0] <= 1.0 + 1e-9 && ydom[1] >= 3.0 - 1e-9,
+        "expected y overscan coverage for [1, 3], got {ydom:?}"
+    );
+    let x_idx = xdom[0] / dx;
+    let y_idx = ydom[0] / dy;
+    assert!(
+        (x_idx - x_idx.round()).abs() < 1e-9 && (y_idx - y_idx.round()).abs() < 1e-9,
+        "expected snapped domain on cell lattice, got {xdom:?}, {ydom:?}"
     );
 
     // Outer navigate() does not conflict with mark_datashade's own navigate().
@@ -639,4 +695,111 @@ async fn create_mark_rejects_invalid_options_placements_and_bodies() {
             "expected runtime error for {label}, got: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn mark_datashade_snapped_square_grid_and_static_no_overscan() {
+    let catalog = catalog_with("pts", points_batch());
+    let run_viewport = |sql: &str, x0: &str, x1: &str, y0: &str, y1: &str| {
+        let sql = sql.to_owned();
+        let (x0, x1, y0, y1) = (x0.to_owned(), x1.to_owned(), y0.to_owned(), y1.to_owned());
+        let catalog = catalog.clone();
+        async move {
+            let mut updated = analysis_in(&catalog, &sql);
+            assert!(updated.diagnostics.is_empty(), "{:?}", updated.diagnostics);
+            let event = Event {
+                ty: event_types::VIEWPORT.into(),
+                mark_id: Some("mark_datashade_1.raster".into()),
+                size_marks: vec![Some("mark_datashade_1.raster".into())],
+                size_widths: vec![Some(440.0)],
+                size_heights: vec![Some(340.0)],
+                plot_widths: vec![Some(400.0)],
+                plot_heights: vec![Some(300.0)],
+                pixel_ratio: Some(1.0),
+                domain_marks: vec![Some("mark_datashade_1.raster".into())],
+                domain_texts: vec![
+                    Some(vec![Some(x0), Some(x1)]),
+                    Some(vec![Some(y0), Some(y1)]),
+                ],
+                ..Default::default()
+            };
+            let input = pass::event_batch(&[event.clone()]);
+            let input_with_origin = pass::event_batch_with_origin(&[event]);
+            for stmt in &mut updated.statements {
+                let plan = match &mut stmt.plan {
+                    StatementPlan::Variable { plan, .. } | StatementPlan::Insert { plan, .. } => {
+                        plan
+                    }
+                    _ => continue,
+                };
+                *plan = replace_held(plan, |provider| match provider {
+                    Held::NewEvents(ne) if ne.stream.is_none() => Some(if ne.with_origin {
+                        input_with_origin.clone()
+                    } else {
+                        input.clone()
+                    }),
+                    _ => None,
+                })
+                .unwrap();
+            }
+            let batches = updated.run(&session()).await.unwrap();
+            raster_info(&first_chart(&batches[0], "chart"))
+        }
+    };
+
+    // Interactive mode (default): anchors `(dx, dy)` to the plot aspect ratio so cells are 1:1
+    // square on screen, snaps to the cell lattice, and adds 15% overscan while zoomed in.
+    let nav_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25) AS chart
+";
+    let (zw1, zh1, zxdom1, zydom1) = run_viewport(nav_sql, "10.0", "50.0", "1.5", "3.5").await;
+    let zdx1 = (zxdom1[1] - zxdom1[0]) / zw1 as f64;
+    let zdy1 = (zydom1[1] - zydom1[0]) / zh1 as f64;
+    let cell_w_px1 = zdx1 / (40.0 / 400.0);
+    let cell_h_px1 = zdy1 / (2.0 / 300.0);
+    assert!(
+        (cell_w_px1 - cell_h_px1).abs() < 1e-9,
+        "expected square screen cells, got {cell_w_px1}x{cell_h_px1}px"
+    );
+    assert!(
+        zxdom1[0] <= 4.0 + 1e-9 && zxdom1[1] >= 56.0 - 1e-9,
+        "expected 15% overscan around [10, 50], got {zxdom1:?}"
+    );
+    let zidx1 = zxdom1[0] / zdx1;
+    assert!(
+        (zidx1 - zidx1.round()).abs() < 1e-9,
+        "expected snapped domain on cell lattice, got {zxdom1:?} (dx={zdx1})"
+    );
+
+    let (zw2, zh2, zxdom2, zydom2) = run_viewport(nav_sql, "10.17", "55.17", "1.5", "3.75").await;
+    let zdx2 = (zxdom2[1] - zxdom2[0]) / zw2 as f64;
+    let zdy2 = (zydom2[1] - zydom2[0]) / zh2 as f64;
+    let cell_w_px2 = zdx2 / (45.0 / 400.0);
+    let cell_h_px2 = zdy2 / (2.25 / 300.0);
+    assert!(
+        (cell_w_px2 - cell_h_px2).abs() < 1e-9,
+        "expected square screen cells after pan/zoom, got {cell_w_px2}x{cell_h_px2}px"
+    );
+
+    // Static mode (`navigate => FALSE`): snaps cleanly to the lattice without 15% overscan.
+    let static_sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE mark_datashade(x, y, resolution => 0.25, navigate => FALSE) AS chart
+";
+    let (sw, sh, sxdom, sydom) = run_viewport(static_sql, "10.0", "50.0", "1.5", "3.5").await;
+    let sdx = (sxdom[1] - sxdom[0]) / sw as f64;
+    let sdy = (sydom[1] - sydom[0]) / sh as f64;
+    assert!(
+        (sdx - 0.4).abs() < 1e-9 && (sdy - 2.0 / 75.0).abs() < 1e-9,
+        "expected target steps (0.4, 2/75), got ({sdx}, {sdy})"
+    );
+    assert!(
+        sxdom[0] <= 10.0 + 1e-9 && sxdom[0] > 10.0 - sdx - 1e-9,
+        "expected no overscan on static lower x bound, got {sxdom:?} (dx={sdx})"
+    );
+    assert!(
+        sxdom[1] >= 50.0 - 1e-9 && sxdom[1] < 50.0 + sdx + 1e-9,
+        "expected no overscan on static upper x bound, got {sxdom:?} (dx={sdx})"
+    );
 }
