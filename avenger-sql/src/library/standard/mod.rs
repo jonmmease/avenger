@@ -462,17 +462,16 @@ pub struct ComponentOption {
     pub doc: &'static str,
 }
 
-/// Components have a guide side. Tools draw directly on their host plot.
-pub fn component_options(is_tool: bool) -> &'static [ComponentOption] {
+/// Components have a guide side. Tools and marks draw directly on their plot.
+pub fn component_options(kind: ast::ComponentKind) -> &'static [ComponentOption] {
     const OPTIONS: &[ComponentOption] = &[
         ComponentOption { name: "id", ty: "STRING", doc: "Local instance ID. Give a nonempty string literal without whitespace or dots." },
         ComponentOption { name: "classes", ty: "ARRAY<STRING>", doc: "CSS classes on this instance. Give a constant list of nonempty names without whitespace." },
         ComponentOption { name: "orient", ty: "STRING", doc: "Side of the host plot in controls. Use 'bottom', 'top', 'left' or 'right'." },
     ];
-    if is_tool {
-        &OPTIONS[..2]
-    } else {
-        OPTIONS
+    match kind {
+        ast::ComponentKind::Component => OPTIONS,
+        ast::ComponentKind::Tool | ast::ComponentKind::Mark => &OPTIONS[..2],
     }
 }
 
@@ -490,9 +489,10 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         .iter()
         .flat_map(|list| list.parameters())
         .any(|param| param.reads_rows() || param.is_aggregate_param());
-    let family = match create.is_tool() {
-        true => Family::Tool,
-        false => Family::Component,
+    let family = match create.kind() {
+        ast::ComponentKind::Tool => Family::Tool,
+        ast::ComponentKind::Mark => Family::Mark,
+        ast::ComponentKind::Component => Family::Component,
     };
     let function = match reads_rows {
         true => {
@@ -557,7 +557,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
             false => format!("{comma}{arg}"),
         });
     }
-    for option in component_options(create.is_tool()) {
+    for option in component_options(create.kind()) {
         let comma = if args.is_empty() { "" } else { ", " };
         args.push(format!("[{comma}{} => {}]", option.name, option.ty));
         function = function.param(option.name, option.doc);
@@ -584,10 +584,7 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
     for (arg, is_target) in signature.args.iter_mut().zip(writes) {
         arg.writes = is_target;
     }
-    let noun = match create.is_tool() {
-        true => "tool",
-        false => "component",
-    };
+    let noun = create.kind().noun();
     let unplanned = name.clone();
     function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
         Err(CallError::call(format!(

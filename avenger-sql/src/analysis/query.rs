@@ -922,7 +922,7 @@ impl Pass<'_> {
         let Some(instance) = self
             .instance
             .map(|i| &self.instances[i])
-            .filter(|i| i.definition.as_ref().is_some_and(|d| d.is_tool))
+            .filter(|i| i.definition.as_ref().is_some_and(|d| d.is_tool()))
         else {
             return target.is_null();
         };

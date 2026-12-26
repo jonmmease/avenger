@@ -487,3 +487,152 @@ fn density_example_analyzes_without_diagnostics() {
         analysis.diagnostics
     );
 }
+
+#[tokio::test]
+async fn mark_datashade_layers_with_marks_and_updates_from_shared_viewport() {
+    let catalog = catalog_with("pts", points_batch());
+    let sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y)) AS chart
+";
+    let analysis = analysis_in(&catalog, sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.viewport_subscription,
+        ViewportSubscription::Ids(["mark_datashade_1.raster".into()].into())
+    );
+    let batches = analysis.run(&session()).await.unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    let resolved = chart.resolve();
+    assert_eq!(
+        resolved.tree.plots.len(),
+        1,
+        "layered mark_datashade and mark_symbol should merge into one plot"
+    );
+    assert_eq!(
+        raster_info(&chart),
+        (600, 400, vec![1.0, 100.0], vec![1.0, 4.0])
+    );
+    assert_eq!(find_images(&eval_chart(chart).scene).len(), 1);
+
+    // Viewport event on the layered plot updates the nested mark_datashade grid and domain.
+    let mut updated = analysis_in(&catalog, sql);
+    assert!(updated.diagnostics.is_empty(), "{:?}", updated.diagnostics);
+    let event = Event {
+        ty: event_types::VIEWPORT.into(),
+        mark_id: Some("mark_datashade_1.raster".into()),
+        size_marks: vec![Some("mark_datashade_1.raster".into())],
+        size_widths: vec![Some(520.0)],
+        size_heights: vec![Some(340.0)],
+        plot_widths: vec![Some(500.0)],
+        plot_heights: vec![Some(300.0)],
+        pixel_ratio: Some(1.0),
+        domain_marks: vec![Some("mark_datashade_1.raster".into())],
+        domain_texts: vec![
+            Some(vec![Some("2.0".into()), Some("20.0".into())]),
+            Some(vec![Some("1.0".into()), Some("3.0".into())]),
+        ],
+        ..Default::default()
+    };
+    let input = pass::event_batch(&[event.clone()]);
+    let input_with_origin = pass::event_batch_with_origin(&[event]);
+    for stmt in &mut updated.statements {
+        let plan = match &mut stmt.plan {
+            StatementPlan::Variable { plan, .. } | StatementPlan::Insert { plan, .. } => plan,
+            _ => continue,
+        };
+        *plan = replace_held(plan, |provider| match provider {
+            Held::NewEvents(ne) if ne.stream.is_none() => Some(if ne.with_origin {
+                input_with_origin.clone()
+            } else {
+                input.clone()
+            }),
+            _ => None,
+        })
+        .unwrap();
+    }
+    let batches = updated.run(&session()).await.unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    assert_eq!(
+        raster_info(&chart),
+        (500, 300, vec![2.0, 20.0], vec![1.0, 3.0])
+    );
+
+    // Outer navigate() does not conflict with mark_datashade's own navigate().
+    let sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+IMPORT MODULE avenger.tools.navigate;
+FROM pts |> AGGREGATE layer(mark_datashade(x, y), mark_symbol(x => x, y => y), tools => [navigate()]) AS chart
+";
+    let batches = run_in(&session(), &catalog, sql).await.unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    assert_eq!(find_images(&eval_chart(chart).scene).len(), 1);
+
+    // Two layered mark_datashade instances keep isolated IDs and deduplicate navigate().
+    let sql = "
+IMPORT MODULE avenger.raster.mark_datashade;
+FROM pts |> AGGREGATE layer(mark_datashade(x, y, id => 'a'), mark_datashade(x, y, id => 'b')) AS chart
+";
+    let batches = run_in(&session(), &catalog, sql).await.unwrap();
+    let chart = first_chart(&batches[0], "chart");
+    assert_eq!(find_images(&eval_chart(chart).scene).len(), 2);
+}
+
+#[tokio::test]
+async fn create_mark_rejects_invalid_options_placements_and_bodies() {
+    let catalog = catalog_with("pts", points_batch());
+
+    for (sql, want) in [
+        (
+            "CREATE MARK m() OPTIONS (orient = 'left') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;",
+            "takes no `orient`",
+        ),
+        (
+            "CREATE MARK m() OPTIONS (focusable = TRUE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;",
+            "takes no `focusable`",
+        ),
+        (
+            "CREATE MARK m() OPTIONS (inherit_scales = ['color']) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;",
+            "only a component can request `inherit_scales`",
+        ),
+        (
+            "CREATE MARK m() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+             FROM one_row |> AGGREGATE m(orient => 'left') AS chart;",
+            "takes no `orient`",
+        ),
+        (
+            "CREATE MARK m() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+             FROM one_row |> AGGREGATE mark_text(text => 'a', tools => [m()]) AS chart;",
+            "is a mark, not a tool",
+        ),
+        (
+            "CREATE MARK m() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+             FROM one_row |> AGGREGATE mark_text(text => 'a', controls => [m()]) AS chart;",
+            "is a mark, not a component",
+        ),
+    ] {
+        let analysis = analysis_in(&catalog, sql);
+        assert!(
+            analysis.diagnostics.iter().any(|d| d.message.contains(want)),
+            "expected `{want}` in {:?} for:\n{sql}",
+            analysis.diagnostics
+        );
+    }
+
+    // Runtime check: a mark must return a plot without controls.
+    for (body, label) in [
+        ("FROM one_row |> SELECT layout(text_box('hi')) AS chart;", "layout"),
+        ("FROM one_row |> AGGREGATE mark_text(text => 'a', controls => [text_box('hi')]) AS chart;", "controls"),
+    ] {
+        let sql = format!("CREATE MARK m() BEGIN {body} END; FROM one_row |> SELECT m() AS chart;");
+        let err = run_in(&session(), &catalog, &sql).await.unwrap_err().join(" ");
+        assert!(
+            err.contains("a mark must return a plot without controls"),
+            "expected runtime error for {label}, got: {err}"
+        );
+    }
+}

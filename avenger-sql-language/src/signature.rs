@@ -239,7 +239,7 @@ impl From<&ast::CreateComponentStmt> for Header {
         Header {
             path: create.path(),
             window: false,
-            call_options: avenger_sql::library::standard::component_options(create.is_tool()),
+            call_options: avenger_sql::library::standard::component_options(create.kind()),
             generics: create.generic_list(),
             aliases: Vec::new(),
             params: create.param_list(),
