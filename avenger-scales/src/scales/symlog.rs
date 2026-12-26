@@ -437,10 +437,9 @@ impl ScaleImpl for SymlogScale {
             (domain_start, domain_end)
         };
         let max_abs = u.abs().max(v.abs());
-        let t_span = symlog_transform(v, constant) - symlog_transform(u, constant);
 
-        // Stay linear inside/near the linear threshold and when zoomed into a narrow interval.
-        if max_abs <= 10.0 * constant || t_span < 2.0 {
+        // Stay linear strictly inside the linear core `[-constant, constant]`.
+        if max_abs <= constant {
             return Ok(array::tick_array(array::ticks(
                 domain_start,
                 domain_end,
@@ -449,22 +448,33 @@ impl ScaleImpl for SymlogScale {
         }
 
         let has_zero = u <= 0.0 && v >= 0.0;
-        let min_exp = constant.log10().ceil().clamp(-308.0, 308.0) as i32;
+        let min_exp = constant.log10().floor().clamp(-308.0, 308.0) as i32;
+        let base_exp = constant.log10().ceil().clamp(-308.0, 308.0) as i32;
         let target = count.max(2.0);
         let max_ticks = target * 1.25;
 
         let mut chosen = None;
-        for (multipliers, stride) in [(&[1, 2, 5][..], 1), (&[1, 3][..], 1), (&[1][..], 1)] {
-            let candidate = collect_symlog_ticks(u, v, min_exp, has_zero, multipliers, stride);
+        for (multipliers, stride) in [(&[1, 2, 5][..], 1), (&[1, 5][..], 1), (&[1][..], 1)] {
+            let candidate = collect_symlog_ticks(
+                u,
+                v,
+                constant,
+                min_exp,
+                base_exp,
+                has_zero,
+                multipliers,
+                stride,
+            );
             if candidate.len() >= 2 && (candidate.len() as f64) <= max_ticks {
                 chosen = Some(candidate);
                 break;
             }
         }
         if chosen.is_none() {
-            let max_stride = (max_abs.log10().ceil() as i32 - min_exp).max(2);
+            let max_stride = (max_abs.log10().ceil() as i32 - base_exp).max(2);
             for stride in 2..=max_stride {
-                let candidate = collect_symlog_ticks(u, v, min_exp, has_zero, &[1], stride);
+                let candidate =
+                    collect_symlog_ticks(u, v, constant, min_exp, base_exp, has_zero, &[1], stride);
                 if (candidate.len() as f64) <= max_ticks || candidate.len() <= 2 {
                     if candidate.len() >= 2 {
                         chosen = Some(candidate);
@@ -490,16 +500,24 @@ fn pow10_mul(k: i32, exp: i32) -> f64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_symlog_ticks(
     u: f64,
     v: f64,
+    constant: f64,
     min_exp: i32,
+    base_exp: i32,
     has_zero: bool,
     multipliers: &[i32],
     stride: i32,
 ) -> Vec<f64> {
     let mut ticks = Vec::new();
-    let lo_exp = min_exp + if has_zero && stride > 1 { stride } else { 0 };
+    let min_mag = constant * (1.0 - 1e-12);
+    let lo_exp = if stride > 1 {
+        base_exp + if has_zero { stride } else { 0 }
+    } else {
+        min_exp
+    };
 
     if u < 0.0 {
         let hi_exp = (-u).log10().floor().clamp(-308.0, 308.0) as i32;
@@ -509,10 +527,10 @@ fn collect_symlog_ticks(
             lo_exp
         };
         for exp in (first_exp..=hi_exp).rev() {
-            if stride == 1 || (exp - min_exp).rem_euclid(stride) == 0 {
+            if stride == 1 || (exp - base_exp).rem_euclid(stride) == 0 {
                 for &k in multipliers.iter().rev() {
                     let val = -pow10_mul(k, exp);
-                    if val >= u && val <= v {
+                    if val >= u && val <= v && val.abs() >= min_mag {
                         ticks.push(val);
                     }
                 }
@@ -532,10 +550,10 @@ fn collect_symlog_ticks(
             lo_exp
         };
         for exp in first_exp..=hi_exp {
-            if stride == 1 || (exp - min_exp).rem_euclid(stride) == 0 {
+            if stride == 1 || (exp - base_exp).rem_euclid(stride) == 0 {
                 for &k in multipliers {
                     let val = pow10_mul(k, exp);
-                    if val >= u && val <= v {
+                    if val >= u && val <= v && val.abs() >= min_mag {
                         ticks.push(val);
                     }
                 }
@@ -982,12 +1000,17 @@ mod tests {
         );
         assert_eq!(
             ticks_for((1.0, 55_000.0), 1.0, 10.0),
-            vec![1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0, 10_000.0, 30_000.0]
+            vec![1.0, 5.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 5000.0, 10_000.0, 50_000.0]
         );
         assert_eq!(
             ticks_for((1.0, 55_000.0), 1.0, 3.0),
             vec![1.0, 100.0, 10_000.0]
         );
+
+        // Low domains stay on the nested [1, 2, 5] ladder instead of flipping to linear ticks.
+        assert_eq!(ticks_for((1.0, 13.0), 1.0, 8.0), vec![1.0, 2.0, 5.0, 10.0]);
+        assert_eq!(ticks_for((1.0, 5.0), 1.0, 8.0), vec![1.0, 2.0, 5.0]);
+        assert_eq!(ticks_for((1.0, 2.0), 1.0, 8.0), vec![1.0, 2.0]);
 
         assert_eq!(
             ticks_for((-10_000.0, 10_000.0), 1.0, 10.0),
