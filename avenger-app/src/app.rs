@@ -717,6 +717,8 @@ pub struct Scenes<'a> {
     requested: &'a [Option<Level>],
     /// Tracks scenes set or cleared during this build.
     changed: Vec<bool>,
+    /// Tracks scenes acknowledged during this build (changed or explicitly kept).
+    handled: Vec<bool>,
     size: [f32; 2],
     text_engine: &'a LabelEngine,
 }
@@ -761,6 +763,7 @@ impl Scenes<'_> {
         }
         self.graphs[index] = Arc::new(built.scene);
         self.changed[index] = true;
+        self.handled[index] = true;
         Ok(())
     }
 
@@ -777,6 +780,7 @@ impl Scenes<'_> {
         self.trees[index] = SceneGraphRTree::from_scene_graph(&empty, self.text_engine);
         self.graphs[index] = Arc::new(empty);
         self.changed[index] = true;
+        self.handled[index] = true;
     }
 
     fn find(&self, name: &str) -> Result<usize, AvengerAppError> {
@@ -789,7 +793,15 @@ impl Scenes<'_> {
     pub fn paint(&mut self, name: &str) -> &mut SceneGraph {
         let index = self.index(name);
         self.changed[index] = true;
+        self.handled[index] = true;
         Arc::make_mut(&mut self.graphs[index])
+    }
+
+    /// Acknowledge a requested scene without changing its graph, tree, or GPU resources.
+    /// Panics if the scene is undeclared.
+    pub fn keep(&mut self, name: &str) {
+        let index = self.index(name);
+        self.handled[index] = true;
     }
 
     /// Return the stored hit-testing tree for `name`, including any update made in this build.
@@ -1156,6 +1168,7 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
             trees: &mut self.trees,
             requested: &requested,
             changed: vec![false; requested.len()],
+            handled: vec![false; requested.len()],
             size: self.size,
             text_engine: &self.text_engine,
         };
@@ -1181,7 +1194,7 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
             }
         }
         for (index, slot) in scenes.slots.iter().enumerate() {
-            if requested[index].is_some() && !scenes.changed[index] {
+            if requested[index].is_some() && !scenes.handled[index] {
                 eprintln!(
                     "The scene {:?} was requested, but {} neither set nor cleared it",
                     slot.name, slot.declarer

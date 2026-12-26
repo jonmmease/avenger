@@ -33,6 +33,7 @@ pub struct ChartApp {
     on_change: Option<OnChange>,
     reports: Reports,
     on_focus: Option<OnFocus>,
+    on_tooltip_request: Option<crate::tooltip::OnTooltipRequest>,
     size: [f32; 2],
     free_height: bool,
     pixel_ratio: f32,
@@ -52,6 +53,7 @@ impl ChartApp {
             on_change: None,
             reports: Reports::default(),
             on_focus: None,
+            on_tooltip_request: None,
             size: [800.0, 600.0],
             free_height: false,
             pixel_ratio: 1.0,
@@ -111,6 +113,16 @@ impl ChartApp {
         self
     }
 
+    /// Registers a callback invoked when the pointer enters or leaves a mark instance with a
+    /// deferred `tooltip(content => hit -> ...)` tool.
+    pub fn on_tooltip_request(
+        mut self,
+        on_tooltip_request: impl Fn(Option<crate::tooltip::TooltipRequest>) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_tooltip_request = Some(Arc::new(on_tooltip_request));
+        self
+    }
+
     /// The size of the app until its host sets one.
     pub fn size(mut self, size: [f32; 2]) -> Self {
         self.size = size;
@@ -161,6 +173,7 @@ impl ChartApp {
         .map_err(app_error)?;
         state.free_height = self.free_height;
         state.pixel_ratio = self.pixel_ratio;
+        state.on_tooltip_request = self.on_tooltip_request;
         state
             .capture
             .set_viewport_subscription(self.viewport_subscription);
@@ -178,9 +191,9 @@ impl ChartApp {
         #[cfg(feature = "geo")]
         let builder = builder.tool(tools::geo_navigation());
         let mut app = builder
+            .tool(selections::Focus)
             .tool(selections::brushes())
             .tool(tools::tooltips())
-            .tool(selections::Focus)
             .tool(crate::text_input::TextInputTool)
             .tool(rings::Rings)
             .tool(crate::surface::PopupTool)

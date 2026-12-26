@@ -55,6 +55,8 @@ mod selection_set;
 pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
 mod initial;
 mod set;
+mod tooltip;
+pub use tooltip::PlannedTooltip;
 mod transforms;
 mod writer;
 pub use writer::{BoundClause, PlannedWriter};
@@ -170,6 +172,7 @@ pub struct Analysis {
     /// Stylesheet imports in cascade order, including repeated imports.
     pub stylesheets: Vec<(String, TextRange)>,
     pub statements: Vec<Statement>,
+    pub tooltips: Vec<PlannedTooltip>,
     pub plan: Option<LogicalPlan>,
     pub model: Model,
     /// The reads of tables of the catalog, in the order of the text, whether the catalog holds
@@ -873,6 +876,7 @@ impl Analysis {
                     inserts,
                     changes,
                     viewport_subscription: self.viewport_subscription.clone(),
+                    tooltips: self.tooltips.clone(),
                 })
             })
             .collect()
@@ -1841,6 +1845,8 @@ pub struct PlannedQuery {
     pub changes: Vec<PlannedChanges>,
     /// Which laid-out elements this query observes via `size.<id>` or `type = 'viewport'`.
     pub viewport_subscription: avenger_chart::events::ViewportSubscription,
+    /// Deferred `tooltip(content => hit -> ...)` plans referenced by charts in this query.
+    pub tooltips: Vec<PlannedTooltip>,
 }
 
 /// A planned `INSERT [INTO]` statement ready to wire into `ChartGraph`.
@@ -2680,6 +2686,7 @@ pub fn analyze(
         instance_statements,
         stylesheets: stylesheet_imports(root),
         statements,
+        tooltips: pass.tooltips,
         plan,
         model: pass.model,
         reads: pass.reads,
@@ -2872,6 +2879,8 @@ impl<'a> Round<'a> {
 /// The state of the pass over a script.
 #[derive(Clone)]
 pub(crate) struct Pass<'a> {
+    tooltips: Vec<PlannedTooltip>,
+    tooltip_ctx: Option<tooltip::TooltipContext>,
     aliases: std::rc::Rc<crate::aliases::Resolver<'a>>,
     table_columns: script::table::Columns,
     type_args: generic::TypeScope,
@@ -3258,6 +3267,8 @@ impl<'a> Pass<'a> {
             subqueries: 0,
             group_rows: Vec::new(),
             caller_group_keys: Vec::new(),
+            tooltips: Vec::new(),
+            tooltip_ctx: None,
             if_references: Vec::new(),
             ended_vars: Vec::new(),
         };

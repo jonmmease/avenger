@@ -149,6 +149,18 @@ impl ResultView {
         self.links.set_on_focus(Arc::new(on_focus));
     }
 
+    /// Registers a callback invoked when a live chart requests or clears a deferred tooltip.
+    pub fn set_on_tooltip_request(
+        &mut self,
+        on_tooltip_request: impl Fn(egui::Id, Option<avenger_chart_app::TooltipRequest>, avenger_chart_app::ChartUpdates)
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.links
+            .set_on_tooltip_request(Arc::new(on_tooltip_request));
+    }
+
     /// Has `on_events` hear the events of the view's live charts while
     /// [`ResultView::capture_events`] asks for them: once in each frame of the window with
     /// events, a frame of `avenger_chart::events` with the rows of the charts' inputs, which
@@ -420,6 +432,7 @@ impl Pane {
                 env.state,
                 Some(env.links.on_change(id, ui.ctx())),
                 env.links.on_focus(id),
+                env.links.host_tooltip_request(),
                 env.links.events(),
             );
             match built {

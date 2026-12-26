@@ -204,12 +204,34 @@ async function respond(request) {
       const session = { graph, charts: [], revision: 0, dirty: false };
       sessions.set(id, session);
       reply.readsEvents = graph.readsEvents;
+      reply.hasTooltips = !!graph.hasTooltips;
       reply.inputDriven = graph.hasInputStatements;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
       reportStreamErrors(session, reply);
     } else if (kind === "step") {
       await step(sessions.get(id), request, reply);
+    } else if (kind === "tooltip") {
+      const session = sessions.get(id);
+      if (!session) {
+        self.postMessage({ version, kind, id, sequence, failed: "tooltip" });
+        return;
+      }
+      try {
+        const chart = await session.graph.tooltip(request.chart, request.slot, request.params);
+        self.postMessage(
+          { version, kind, id, sequence, chart: chart ?? null },
+          chart ? [chart.buffer] : [],
+        );
+        return;
+      } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError || error?.name === "AvengerJavaScriptError" || error?.name === "AvengerWasmError") {
+          throw error;
+        }
+        console.warn("avenger-query: graph tooltip failed", error);
+        self.postMessage({ version, kind, id, sequence, failed: "tooltip" });
+        return;
+      }
     } else if (kind === "close") {
       close(id);
     } else {

@@ -302,6 +302,48 @@ impl MarkCall {
         self.layer_options.clone().into_parts().0.keys
     }
 
+    /// The columns captured by deferred `tooltip(content => ...)` tools declared on this mark.
+    pub fn tooltip_captures(&self) -> Vec<String> {
+        let mut columns = Vec::new();
+        for tool in self.plot.clone().into_parts().0.tools {
+            let Some(proto::tool::Kind::Tooltip(tooltip)) = tool.kind else {
+                continue;
+            };
+            let Some(content) = tooltip.content else {
+                continue;
+            };
+            for capture in content.captures {
+                if !columns.contains(&capture.column) {
+                    columns.push(capture.column);
+                }
+            }
+        }
+        columns
+    }
+
+    /// Marks captures for `added` columns (those appended to the mark table solely for tooltip
+    /// capture) as `internal = true` so default tooltip inference excludes them.
+    pub fn set_internal_tooltip_captures(&mut self, added: &[String]) {
+        if added.is_empty() {
+            return;
+        }
+        let (mut plot, parts) = std::mem::take(&mut self.plot).into_parts();
+        for tool in &mut plot.tools {
+            let Some(proto::tool::Kind::Tooltip(tooltip)) = &mut tool.kind else {
+                continue;
+            };
+            let Some(content) = &mut tooltip.content else {
+                continue;
+            };
+            for capture in &mut content.captures {
+                if added.iter().any(|col| col == &capture.column) {
+                    capture.internal = true;
+                }
+            }
+        }
+        self.plot = builder(plot, parts);
+    }
+
     /// Sets the options of the mark's plot from `arg`, a fragment of the options of its
     /// coordinate system or an argument that converts to one, such as
     /// `geo(projection => 'mercator')` for a geo plot.

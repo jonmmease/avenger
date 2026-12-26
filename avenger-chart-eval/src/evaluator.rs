@@ -269,6 +269,17 @@ pub struct EvaluatedScale {
 /// rounds the width up, and stays at a width that the answer drifts from by a little.
 const FOLLOWED_WIDTH: f32 = 8.0;
 
+/// A chart evaluated as a detached tooltip body: its measured size, passive interior marks, and
+/// computed root surface styling from `Element::Tooltip`.
+pub struct EvaluatedTooltip {
+    pub size: [f32; 2],
+    pub marks: Vec<SceneMark>,
+    pub fill: [f32; 4],
+    pub stroke: [f32; 4],
+    pub stroke_width: f32,
+    pub corner_radius: f32,
+}
+
 /// A chart prepared for evaluation at any size: its resolved models, its style tree, its drawn rows
 /// and selection states, and what the computed styles of the last host inputs give.
 ///
@@ -277,6 +288,7 @@ const FOLLOWED_WIDTH: f32 = 8.0;
 /// the styles, and a resize within a breakpoint only solves the layout and fits the position
 /// scales again.
 pub struct ChartEvaluator {
+    root: avenger_style::Element,
     chart: Chart,
     cascade: Arc<Cascade>,
     engine: LabelEngine,
@@ -347,6 +359,15 @@ impl PreparedChart {
     /// registry of the evaluator that installs it. It fails for an empty chart, which this version
     /// of the evaluator does not draw, and for a chart with a geo plot without the `geo` feature.
     pub fn new(chart: Chart, engine: &LabelEngine, registry: &Registry) -> Result<Self> {
+        Self::new_with_root(avenger_style::Element::Chart, chart, engine, registry)
+    }
+
+    fn new_with_root(
+        root: avenger_style::Element,
+        chart: Chart,
+        engine: &LabelEngine,
+        registry: &Registry,
+    ) -> Result<Self> {
         if matches!(chart.root().node, Some(Node::Empty(_))) {
             return Err(EvalError::Unsupported("an empty chart".into()));
         }
@@ -399,7 +420,8 @@ impl PreparedChart {
             let kinds = (resolved.scales.iter())
                 .map(|group| fit_kind(&group.spec, registry))
                 .collect::<Result<Vec<_>>>()?;
-            let (tree, nodes, mut warnings) = tree::build(&chart, &resolved, &kinds);
+            let (tree, nodes, mut warnings) =
+                tree::build_with_root(root, &chart, &resolved, &kinds);
             // The position channels of each layer whose scale fits categories.
             let mut categorical: Vec<Vec<Channel>> = vec![Vec::new(); resolved.tree.layers.len()];
             for (group, kind) in resolved.scales.iter().zip(&kinds) {
@@ -459,7 +481,43 @@ impl ChartEvaluator {
         engine: LabelEngine,
         registry: Registry,
     ) -> Result<Self> {
-        let prepared = PreparedChart::new(chart, &engine, &registry)?;
+        Self::from_prepared(
+            avenger_style::Element::Chart,
+            PreparedChart::new(chart, &engine, &registry)?,
+            cascade,
+            engine,
+            registry,
+        )
+    }
+
+    /// Prepares a detached passive tooltip chart rooted at `Element::Tooltip`.
+    pub fn new_tooltip(
+        chart: Chart,
+        cascade: Arc<Cascade>,
+        engine: LabelEngine,
+        registry: Registry,
+    ) -> Result<Self> {
+        Self::from_prepared(
+            avenger_style::Element::Tooltip,
+            PreparedChart::new_with_root(
+                avenger_style::Element::Tooltip,
+                chart,
+                &engine,
+                &registry,
+            )?,
+            cascade,
+            engine,
+            registry,
+        )
+    }
+
+    fn from_prepared(
+        root: avenger_style::Element,
+        prepared: PreparedChart,
+        cascade: Arc<Cascade>,
+        engine: LabelEngine,
+        registry: Registry,
+    ) -> Result<Self> {
         let PreparedChart {
             chart,
             tree,
@@ -473,6 +531,7 @@ impl ChartEvaluator {
             plot_groups,
         } = prepared;
         Ok(Self {
+            root,
             chart,
             cascade,
             engine,
@@ -503,6 +562,22 @@ impl ChartEvaluator {
             #[cfg(feature = "geo")]
             resolver: None,
         })
+    }
+
+    /// The cascade of the evaluator's stylesheet table.
+    pub fn cascade(&self) -> &Arc<Cascade> {
+        &self.cascade
+    }
+
+    /// The custom scale registry of the evaluator.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The image resolver of the host, when configured for geo plots.
+    #[cfg(feature = "geo")]
+    pub fn image_resolver(&self) -> Option<&Arc<dyn avenger_image::ImageResolver>> {
+        self.resolver.as_ref()
     }
 
     /// Loads the tiles of the chart's geo plots through `resolver`, the image resolver of the host.
@@ -614,6 +689,72 @@ impl ChartEvaluator {
         panel: &PanelRequest,
     ) -> Result<EvaluatedChart> {
         self.evaluate_panel(host, Chart::resolve, Some(panel))
+    }
+
+    /// Evaluate a detached passive tooltip chart at its natural size, constraining width to
+    /// `max_size[0]` when overflowing and clipping any residual overflow to `max_size`.
+    pub fn evaluate_tooltip(
+        &mut self,
+        host: &HostInputs,
+        max_size: [f32; 2],
+    ) -> Result<EvaluatedTooltip> {
+        let natural_host = HostInputs {
+            width: None,
+            height: None,
+            preferences: host.preferences.clone(),
+            theme: host.theme.clone(),
+        };
+        let mut evaluated = self.evaluate(&natural_host)?;
+        if max_size[0] > 0.0 && evaluated.scene.width > max_size[0] {
+            evaluated = self.evaluate(&HostInputs {
+                width: Some(max_size[0]),
+                ..natural_host
+            })?;
+        }
+        let width = evaluated.scene.width.min(max_size[0].max(1.0));
+        let height = evaluated.scene.height.min(max_size[1].max(1.0));
+        let mut marks = evaluated.scene.marks;
+        set_passive(&mut marks);
+        if evaluated.scene.width > width + OVERFLOW_TOLERANCE
+            || evaluated.scene.height > height + OVERFLOW_TOLERANCE
+        {
+            marks = vec![SceneGroup {
+                name: "tooltip_clip".to_string(),
+                interactive: Some(false),
+                clip: Clip::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                },
+                marks,
+                ..Default::default()
+            }
+            .into()];
+        }
+        let root_style = &self.styles.as_ref().expect("the styles are computed")[self.nodes.chart];
+        let fill = style_color(root_style, Property::Background);
+        let (stroke, stroke_width) = match root_style.keyword(Property::BorderStyle) {
+            Some(line) if line != "none" => {
+                let w = style_number(root_style, Property::BorderWidth);
+                let c = root_style.color(Property::BorderColor).unwrap_or([0.0; 4]);
+                if w > 0.0 && c[3] > 0.0 {
+                    (c, w)
+                } else {
+                    ([0.0; 4], 0.0)
+                }
+            }
+            _ => ([0.0; 4], 0.0),
+        };
+        let corner_radius = style_number(root_style, Property::BorderRadius);
+        Ok(EvaluatedTooltip {
+            size: [width, height],
+            marks,
+            fill,
+            stroke,
+            stroke_width,
+            corner_radius,
+        })
     }
 
     fn evaluate_panel(
@@ -810,13 +951,15 @@ impl ChartEvaluator {
             InteractionScene::new(self, &resolved, styles, host, &prepared.lowered, &solution)
         });
         let mut marks: Vec<SceneMark> = Vec::new();
-        marks.extend(backdrop(
-            "background",
-            &styles[self.nodes.chart],
-            [0.0, 0.0, canvas.width, canvas.height],
-            dynamic,
-            BorderPaint::Centered,
-        ));
+        if self.root != avenger_style::Element::Tooltip {
+            marks.extend(backdrop(
+                "background",
+                &styles[self.nodes.chart],
+                [0.0, 0.0, canvas.width, canvas.height],
+                dynamic,
+                BorderPaint::Centered,
+            ));
+        }
         let mut parts = Vec::new();
         for (id, key, name) in &prepared.lowered.items {
             if let Some(region) = solution.region(key) {
@@ -2630,6 +2773,29 @@ fn backdrop(
         }
         .into(),
     )
+}
+
+/// Recursively mark every node in a detached tooltip scene as noninteractive.
+fn set_passive(marks: &mut [SceneMark]) {
+    for mark in marks {
+        match mark {
+            SceneMark::Arc(m) => m.interactive = Some(false),
+            SceneMark::Area(m) => m.interactive = Some(false),
+            SceneMark::Path(m) => m.interactive = Some(false),
+            SceneMark::Symbol(m) => m.interactive = Some(false),
+            SceneMark::Line(m) => m.interactive = Some(false),
+            SceneMark::Trail(m) => m.interactive = Some(false),
+            SceneMark::Rect(m) => m.interactive = Some(false),
+            SceneMark::Rule(m) => m.interactive = Some(false),
+            SceneMark::Text(m) => Arc::make_mut(m).interactive = Some(false),
+            SceneMark::Image(m) => Arc::make_mut(m).interactive = Some(false),
+            SceneMark::MeshImage(m) => Arc::make_mut(m).interactive = Some(false),
+            SceneMark::Group(g) => {
+                g.interactive = Some(false);
+                set_passive(&mut g.marks);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

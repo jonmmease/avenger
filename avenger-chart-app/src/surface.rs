@@ -342,7 +342,7 @@ pub(crate) struct PopupTool;
 impl Tool<ChartAppState> for PopupTool {
     type State = ();
     fn install(&self, tool: &mut ToolInstall<'_, ChartAppState, ()>) {
-        tool.scene(SCENE, 6);
+        tool.scene(SCENE, 7);
         tool.stream(
             SCENE,
             EventStreamConfig {

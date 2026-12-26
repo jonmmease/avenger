@@ -770,7 +770,7 @@ pub(crate) async fn run(
     inputs: &Inputs,
     statement_time: Option<DateTime<Utc>>,
 ) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[], 0..0, statement_time).await?;
+    let resolved = resolve(graph, inputs, &[], &[], statement_time).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -798,7 +798,7 @@ pub(crate) async fn resolve(
     graph: &QueryGraph,
     inputs: &Inputs,
     extra: &[(usize, BTreeSet<usize>)],
-    deferred: std::ops::Range<usize>,
+    deferred: &[std::ops::Range<usize>],
     statement_time: Option<DateTime<Utc>>,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
@@ -859,7 +859,7 @@ pub(crate) async fn resolve(
     let mut requests: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
     let mut needed = vec![false; count];
     for (position, top) in nodes.tops.iter().enumerate() {
-        if deferred.contains(&position) {
+        if deferred.iter().any(|range| range.contains(&position)) {
             continue;
         }
         needed[*top] = true;

@@ -654,6 +654,7 @@ fn calls_in<'c>(
     }
     (node.descendants().filter_map(ast::CallExpr::cast))
         .filter(|call| active.contains(call.syntax()))
+        .filter(|call| !super::tooltip::in_tooltip_content_lambda(call.syntax()))
         .filter_map(|call| Some((called_component(&call, callables)?, call)))
         .collect()
 }
@@ -1395,11 +1396,13 @@ impl super::Pass<'_> {
                     None => None,
                 }
             } else {
-                 match parameter.expr() {
+                match parameter.expr() {
                     Some(default) => {
                         let want = match (&ty, &open_bound, &pattern) {
                             (_, Some(bound), _) => ParamTy::Value(bound.clone()),
-                            (_, None, Some(p)) if p.contains_open_struct() => ParamTy::Value(p.clone()),
+                            (_, None, Some(p)) if p.contains_open_struct() => {
+                                ParamTy::Value(p.clone())
+                            }
                             (Some(ty), _, _) => match Ty::of_field(ty) {
                                 Some(want) => ParamTy::Value(want),
                                 None => {

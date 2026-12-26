@@ -364,6 +364,24 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
         fields.push(data_field(&column, &key, schema)?);
         data.push(column);
     }
+    // Deferred tooltip captures are also carried on the mark table. Columns added solely for
+    // tooltip capture are marked `internal = true` so default tooltip inference excludes them.
+    let mut added_internal = Vec::new();
+    for capture in mark.tooltip_captures() {
+        if fields.iter().any(|field| *field.name() == capture) {
+            continue;
+        }
+        let Ok((qualifier, field)) = schema.qualified_field_with_unqualified_name(&capture) else {
+            return plan_err!(
+                "{name}(): `{capture}` captured by tooltip content is not a column of the rows of the mark"
+            );
+        };
+        let column = Expr::Column(Column::new(qualifier.cloned(), field.name()));
+        fields.push(data_field(&column, &capture, schema)?);
+        data.push(column);
+        added_internal.push(capture);
+    }
+    mark.set_internal_tooltip_captures(&added_internal);
     // A mark whose channels read no column takes a constant, whose rows count its instances.
     if fields.is_empty() {
         data.push(datafusion::logical_expr::lit(true));

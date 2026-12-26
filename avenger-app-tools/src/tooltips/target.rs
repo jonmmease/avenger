@@ -42,6 +42,8 @@ pub struct InstanceTarget {
     pub(crate) titles: HashMap<(String, String), String>,
     pub(crate) values: Option<FieldValues>,
     pub(crate) swatch: bool,
+    pub(crate) tag: Option<usize>,
+    pub(crate) excluded_columns: Vec<String>,
 }
 
 impl InstanceTarget {
@@ -68,6 +70,8 @@ impl InstanceTarget {
             titles: HashMap::new(),
             values: None,
             swatch: true,
+            tag: None,
+            excluded_columns: Vec::new(),
         }
     }
 
@@ -133,6 +137,26 @@ impl InstanceTarget {
     /// the parts of a struct, where it gives any.
     pub fn with_values(mut self, values: FieldValues) -> Self {
         self.values = Some(values);
+        self
+    }
+
+    /// Associates a host-defined tag (such as a custom tooltip slot index) with this target.
+    pub fn with_tag(mut self, tag: usize) -> Self {
+        self.tag = Some(tag);
+        self
+    }
+
+    /// Returns the host-defined tag attached via [`Self::with_tag`], if any.
+    pub fn tag(&self) -> Option<usize> {
+        self.tag
+    }
+
+    /// Excludes capture-only internal columns from default tooltip row inference.
+    pub fn with_excluded_columns(
+        mut self,
+        columns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.excluded_columns = columns.into_iter().map(Into::into).collect();
         self
     }
 

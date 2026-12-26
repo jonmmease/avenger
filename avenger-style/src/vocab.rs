@@ -33,6 +33,7 @@ macro_rules! elements {
 
 elements! {
     Chart = "chart",
+    Tooltip = "tooltip",
     Title = "title",
     Subtitle = "subtitle",
     Plot = "plot",
@@ -104,7 +105,7 @@ impl Element {
     pub fn parts(self) -> &'static [Element] {
         use Element::*;
         match self {
-            Chart => with_views!(Title),
+            Chart | Tooltip => with_views!(Title),
             Title => &[Subtitle],
             Plot => &[
                 Title,

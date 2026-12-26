@@ -804,6 +804,12 @@ impl Pass<'_> {
         definition: TextRange,
         unread: bool,
     ) -> Rows {
+        if self.tooltip_ctx.is_some() {
+            self.error(
+                path_range,
+                "A tooltip content expression cannot read `avenger.events`",
+            );
+        }
         use avenger_chart::events;
         let provider = Arc::new(datafusion::datasource::empty::EmptyTable::new(
             avenger_streaming::EventQueue::numbered_schema(&events::schema())

@@ -5,7 +5,7 @@
 //! query worker holds one, and the tests run one natively.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
 
@@ -17,6 +17,7 @@ use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_query_graph::chart_graph::{ChartGraph, ChartRun, NextTick};
 use avenger_selection::{Clause, Condition, Focus};
+use datafusion_common::{ParamValues, ScalarValue};
 
 /// A document's graph with what its runs read: the clauses that the changes of
 /// its views wrote, and the latest focus of its views.
@@ -49,6 +50,15 @@ pub struct Tick {
     clauses: BTreeMap<String, Vec<Clause>>,
 }
 
+/// A read-only deferred custom tooltip evaluation snapshot.
+pub struct TooltipRun {
+    graph: ChartGraph,
+    chart: usize,
+    slot: u32,
+    params: ParamValues,
+    clauses: BTreeMap<String, Vec<Clause>>,
+}
+
 impl GraphSession {
     /// Reads the file `bytes` of a baked graph, and compiles its plans in a baked graph's
     /// session. It fails for bytes of no file, or of a file whose plans name a function or a
@@ -78,6 +88,28 @@ impl GraphSession {
     /// frames of its views to the graph.
     pub fn reads_events(&self) -> bool {
         self.graph.reads_events()
+    }
+
+    /// Whether the graph contains any deferred custom tooltip plans.
+    pub fn has_tooltips(&self) -> bool {
+        self.graph.has_tooltips()
+    }
+
+    /// Prepares a read-only deferred custom tooltip evaluation for `(chart, slot)` with an
+    /// optional 1-row Arrow IPC stream of captured hit parameters.
+    pub fn tooltip(
+        &self,
+        chart: usize,
+        slot: u32,
+        params: Option<&[u8]>,
+    ) -> Result<TooltipRun, String> {
+        Ok(TooltipRun {
+            graph: self.graph.clone(),
+            chart,
+            slot,
+            params: decode_tooltip_params(params)?,
+            clauses: self.clauses.clone(),
+        })
     }
 
     fn decode_frames<'a>(
@@ -312,6 +344,61 @@ impl Tick {
             .await
             .map_err(RunError::from)
     }
+}
+
+impl TooltipRun {
+    /// Runs the deferred tooltip plan and returns the first chart bytes, if any.
+    pub async fn run(self) -> Result<Option<Vec<u8>>, RunError> {
+        let batches = self
+            .graph
+            .run_tooltip(self.chart, self.slot, self.params, &self.clauses)
+            .await?;
+        let batch = match batches.iter().find(|batch| batch.num_rows() > 0) {
+            Some(batch) => batch,
+            None => return Ok(None),
+        };
+        let schema = batch.schema();
+        let Some(column) = schema
+            .fields()
+            .iter()
+            .position(|field| is_chart_field(field))
+        else {
+            return Ok(None);
+        };
+        Ok(chart_bytes(batch.column(column).as_ref()))
+    }
+}
+
+fn decode_tooltip_params(bytes: Option<&[u8]>) -> Result<ParamValues, String> {
+    let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
+        return Ok(ParamValues::Map(HashMap::new()));
+    };
+    let reader = StreamReader::try_new(bytes, None).map_err(|error| error.to_string())?;
+    let mut batches = Vec::new();
+    for batch in reader {
+        batches.push(batch.map_err(|error| error.to_string())?);
+    }
+    let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    if total_rows == 0 {
+        return Ok(ParamValues::Map(HashMap::new()));
+    }
+    if total_rows != 1 {
+        return Err(format!(
+            "tooltip params stream must contain 0 or 1 row, got {total_rows}"
+        ));
+    }
+    let batch = batches
+        .into_iter()
+        .find(|batch| batch.num_rows() == 1)
+        .expect("verified total_rows == 1");
+    let schema = batch.schema();
+    let mut map = HashMap::with_capacity(batch.num_columns());
+    for (index, field) in schema.fields().iter().enumerate() {
+        let scalar = ScalarValue::try_from_array(batch.column(index).as_ref(), 0)
+            .map_err(|error| error.to_string())?;
+        map.insert(field.name().clone(), scalar.into());
+    }
+    Ok(ParamValues::Map(map))
 }
 
 impl RunInputs {

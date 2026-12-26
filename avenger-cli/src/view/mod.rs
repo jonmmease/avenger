@@ -125,12 +125,60 @@ pub(crate) struct Sink {
     closed: Arc<AtomicBool>,
     events: crossbeam_channel::Receiver<WindowEvent>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
+    tooltips: crossbeam_channel::Receiver<TooltipMsg>,
     ticks: crossbeam_channel::Receiver<()>,
 }
 
 /// The focus that a live chart of the window reported: the id of the chart, and the selection
 /// that is about to move there, or `None` when none is.
 pub(crate) type ChartFocus = (u64, Option<avenger_selection::Focus>);
+
+/// A deferred tooltip request emitted by a live chart, paired with its update handle.
+pub(crate) type TooltipMsg = (
+    u64,
+    Option<avenger_chart_app::TooltipRequest>,
+    avenger_chart_app::ChartUpdates,
+);
+
+/// Runs a deferred tooltip request read-only against `graph` and decodes its `CHART` output.
+pub(crate) async fn run_tooltip_reply(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    chart_idx: usize,
+    req: avenger_chart_app::TooltipRequest,
+    clauses: &std::collections::BTreeMap<String, Vec<avenger_selection::Clause>>,
+) -> avenger_chart_app::TooltipReply {
+    use datafusion::common::{ParamValues, ScalarValue};
+    let result = async {
+        let params: Vec<_> = req
+            .params
+            .iter()
+            .map(|(name, arr)| {
+                ScalarValue::try_from_array(arr, 0)
+                    .map(|s| (name.clone(), s))
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        let batches = graph
+            .run_tooltip(chart_idx, req.slot, ParamValues::from(params), clauses)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(batch) = batches
+            .first()
+            .filter(|b| b.num_rows() > 0 && b.num_columns() > 0)
+        else {
+            return Ok(None);
+        };
+        avenger_chart::charts_from_arrow(batch.column(0), avenger_chart::Decode::Auto)
+            .map(|mut charts| charts.pop().flatten())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    avenger_chart_app::TooltipReply {
+        generation: req.generation,
+        slot: req.slot,
+        result,
+    }
+}
 
 impl Sink {
     /// Sends `message` to the window and wakes it, or `false` when the window closed.
@@ -309,6 +357,16 @@ impl Window {
             view.set_on_events(on_events.clone());
             column.set_on_events(on_events);
         }
+        let (tip_tx, tip_rx) = crossbeam_channel::unbounded();
+        {
+            let on_tip = move |chart: egui::Id,
+                               req: Option<avenger_chart_app::TooltipRequest>,
+                               updates: avenger_chart_app::ChartUpdates| {
+                let _ = tip_tx.send((chart.value(), req, updates));
+            };
+            view.set_on_tooltip_request(on_tip.clone());
+            column.set_on_tooltip_request(on_tip);
+        }
         let (batches, incoming) = crossbeam_channel::unbounded();
         let (ticks, ticked) = crossbeam_channel::bounded(1);
         {
@@ -321,6 +379,7 @@ impl Window {
                 events: window_events,
                 batches: incoming,
                 foci,
+                tooltips: tip_rx,
                 ticks: ticked,
             };
             std::thread::Builder::new()
@@ -774,9 +833,19 @@ fn follow(chart: String, sink: Sink) {
         return;
     };
     let mut changes = Vec::new();
+    let tooltip_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .ok();
+    let mut tooltip_tasks: std::collections::HashMap<u64, tokio::task::JoinHandle<()>> =
+        Default::default();
     while !sink.closed() {
         let wait = match watch.changed() {
             Burst::Ended(events) => {
+                for (_, task) in tooltip_tasks.drain() {
+                    task.abort();
+                }
                 let paths: Vec<PathBuf> = events.iter().map(|path| canonical(path)).collect();
                 // The charts of a new version of a file lay out at the sizes of their content.
                 let root = session.watched_directory();
@@ -843,6 +912,25 @@ fn follow(chart: String, sink: Sink) {
                 let mut foci: Vec<ChartFocus> = focus.into_iter().collect();
                 foci.extend(sink.foci().try_iter());
                 runtime.block_on(session.focused(foci));
+            }
+            recv(sink.tooltips) -> tip => {
+                if let Ok((chart_id, req, updates)) = tip {
+                    if let Some(prev) = tooltip_tasks.remove(&chart_id) {
+                        prev.abort();
+                    }
+                    if let (Some(req), Some(graph), Some(rt)) =
+                        (req, session.graph().cloned(), tooltip_rt.as_ref())
+                    {
+                        let clauses = session.clauses();
+                        let ctx = sink.ctx.clone();
+                        let handle = rt.spawn(async move {
+                            let reply = run_tooltip_reply(&graph, 0, req, &clauses).await;
+                            updates.send_tooltip(reply);
+                            ctx.request_repaint();
+                        });
+                        tooltip_tasks.insert(chart_id, handle);
+                    }
+                }
             }
             recv(sink.ticks()) -> _ => framed = true,
             default(wait) => {}

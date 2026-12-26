@@ -95,6 +95,16 @@ impl AppBuild<ChartAppState> for ChartBuild {
         }
         tools::write_moved(state, None);
         state.report(ChartChange::default());
+        if let Some(reply) = state.updates.take_tooltip_reply() {
+            let mut async_state = state
+                .tooltip_async
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if reply.generation == async_state.generation {
+                async_state.ready = Some(reply);
+                async_state.dirty = true;
+            }
+        }
         if !scenes.requested(CHART_SCENE) {
             state.interaction.paint(scenes, state.keyboard.as_ref());
             return Ok(());
@@ -173,7 +183,14 @@ impl AppBuild<ChartAppState> for ChartBuild {
     }
 
     fn needs_paint(&self, state: &ChartAppState) -> bool {
-        state.interaction.dirty || state.interaction.recheck
+        state.updates.has_tooltip_reply()
+            || state
+                .tooltip_async
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .dirty
+            || state.interaction.dirty
+            || state.interaction.recheck
     }
 
     fn cursor(&self, state: &ChartAppState) -> Option<avenger_common::cursor::CursorIcon> {

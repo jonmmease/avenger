@@ -42,7 +42,7 @@ use avenger_style::ColorScheme;
 use crate::{
     state::{ChartAppState, ChartChange, FocusDimension, SelectionFocus},
     tools::label,
-    BRUSH_SCENE, CHART_SCENE, TOOLTIP_SCENE,
+    BRUSH_SCENE, CHART_SCENE,
 };
 
 /// The area of a box or a lasso: the identity of its plot and the name of its selection.
@@ -325,16 +325,16 @@ impl Tool<ChartAppState> for Focus {
             debounce: Some(DebounceConfig::new(REST)),
             ..on(&[SceneGraphEventType::CursorMoved])
         };
-        tool.stream(TOOLTIP_SCENE, rest, FollowFocus::Rest);
+        tool.stream(BRUSH_SCENE, rest, FollowFocus::Rest);
         let press = on(&[SceneGraphEventType::MouseDown]);
-        tool.stream(TOOLTIP_SCENE, press, FollowFocus::Press);
+        tool.stream(BRUSH_SCENE, press, FollowFocus::Press);
         let release = on(&[
             SceneGraphEventType::MouseUp,
             SceneGraphEventType::MouseCancel,
         ]);
-        tool.stream(TOOLTIP_SCENE, release, FollowFocus::Release);
+        tool.stream(BRUSH_SCENE, release, FollowFocus::Release);
         let leave = on(&[SceneGraphEventType::CursorLeft]);
-        tool.stream(TOOLTIP_SCENE, leave, FollowFocus::Leave);
+        tool.stream(BRUSH_SCENE, leave, FollowFocus::Leave);
     }
 }
 

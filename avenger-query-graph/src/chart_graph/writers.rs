@@ -693,7 +693,7 @@ impl ChartGraph {
         if self.has_guests() {
             return Ok(());
         }
-        let _pass = self.serial.lock().await;
+        let _pass = self.serial.read().await;
         let snapshot = {
             let held = self.held();
             held.ticked

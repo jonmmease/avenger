@@ -102,6 +102,29 @@ message Tooltip {
   bool hide_swatch = 7;
   // The names of the modes in which the tooltip is active, as for `Navigate.modes`.
   repeated string modes = 8;
+  // Deferred component content evaluated by the host for each hovered hit.
+  // Mutually exclusive with `title`, `fields`, and `hide_swatch`.
+  TooltipContent content = 9;
+}
+
+// Deferred tooltip content referencing a host-executed plan slot and the columns
+// captured from the hovered instance row (or facet partition).
+message TooltipContent {
+  // The host plan slot index for this tooltip's deferred chart expression.
+  uint32 slot = 1;
+  // The columns captured from the hovered mark row and bound to plan parameters.
+  repeated TooltipCapture captures = 2;
+}
+
+// One column captured from a hovered instance row for a deferred tooltip plan.
+message TooltipCapture {
+  // The column name on the hovered layer's table or facet partition.
+  string column = 1 [(avenger.chart.v1.required) = true];
+  // The placeholder parameter name inside the deferred tooltip plan.
+  string param = 2 [(avenger.chart.v1.required) = true];
+  // Whether this column was added to the mark solely for tooltip capture and
+  // should be excluded from default tooltip row inference.
+  bool internal = 3;
 }
 
 // How a nearest instance's distance from the pointer is measured.

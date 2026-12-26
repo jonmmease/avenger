@@ -634,8 +634,17 @@ impl Pass<'_> {
             ast::Expr::TypedLiteral(literal) => self.typed_literal(literal),
             ast::Expr::IntervalExpr(interval) => self.interval(interval, scope),
             ast::Expr::ParamExpr(param) => self.param(param),
-            ast::Expr::PathExpr(path) => self.path(&path.path()?, scope),
+            ast::Expr::PathExpr(path) => {
+                let p = path.path()?;
+                if let Some(res) = self.tooltip_path_expr(&p, scope) {
+                    return res;
+                }
+                self.path(&p, scope)
+            }
             ast::Expr::FieldExpr(field) => {
+                if let Some(res) = self.tooltip_field_expr(field, scope) {
+                    return res;
+                }
                 let open_bound = field
                     .expr()
                     .and_then(|inner| self.expr_open_bound(&inner, scope));
@@ -3763,6 +3772,9 @@ impl Pass<'_> {
             super::script::Found::One(_)
         ) || self.instances.iter().any(instance_path);
         if names.len() > 1 && component {
+            if self.tooltip_ctx.is_some() {
+                return self.inline_tooltip_component(&names, call, scope);
+            }
             return self.component_call(&names.join("."), call, scope);
         }
         // A Rust-implemented tool (`avenger.tools`) or widget control (`avenger.controls`) that
@@ -3781,6 +3793,16 @@ impl Pass<'_> {
         let (safe, name_range, function, fills, builtin_used) = if let Some(builtin) =
             imported_builtin
         {
+            if self.tooltip_ctx.is_some() && super::tooltip::is_forbidden_in_tooltip(builtin.name) {
+                self.error(
+                    range,
+                    format!(
+                        "`{}` cannot be used inside a tooltip content expression",
+                        names.join(".")
+                    ),
+                );
+                return None;
+            }
             if builtin.is_widget() {
                 let module: Vec<String> = builtin.module.iter().map(|s| (*s).to_string()).collect();
                 let function = library.standard_builtin(&module, builtin.name)?;
@@ -3912,8 +3934,27 @@ impl Pass<'_> {
                         }
                     }
                     match library.get(&name) {
-                        Some(function) => (function, None),
-                        None if component => return self.component_call(&name, call, scope),
+                        Some(function) => {
+                            if self.tooltip_ctx.is_some()
+                                && super::tooltip::is_forbidden_in_tooltip(&function.name)
+                            {
+                                self.error(
+                                    range,
+                                    format!(
+                                        "`{}` cannot be used inside a tooltip content expression",
+                                        function.name
+                                    ),
+                                );
+                                return None;
+                            }
+                            (function, None)
+                        }
+                        None if component => {
+                            if self.tooltip_ctx.is_some() {
+                                return self.inline_tooltip_component(&names, call, scope);
+                            }
+                            return self.component_call(&name, call, scope);
+                        }
                         None => {
                             if let Some((module, canonical)) =
                                 library.unique_module_export(None, &name)
@@ -4334,6 +4375,9 @@ impl Pass<'_> {
         let mut seen_tools = false;
         let mut seen_controls = false;
         let mut layer_positional = 0usize;
+        let mut pending_tooltips: Vec<(ast::CallExpr, TextRange)> = Vec::new();
+        let mut pending_tools_arg: Option<(Option<String>, TextRange, TextRange, Vec<Expr>)> = None;
+        let mut tooltip_extras: Vec<String> = Vec::new();
         let single_call_name = |expr: &ast::Expr| -> Option<String> {
             let ast::Expr::CallExpr(call) = expr else {
                 return None;
@@ -4485,6 +4529,14 @@ impl Pass<'_> {
             // `tools => [...]` on a mark or a `layer` accepts both built-in plot tools
             // (`navigate`, `tooltip`, `select`) and SQL `CREATE TOOL` calls.
             if is_plot_host && param_is(library::avenger::TOOLS) {
+                if self.tooltip_ctx.is_some() {
+                    self.error(
+                        arg_range,
+                        "A tooltip content expression cannot attach nested `tools => [...]`",
+                    );
+                    ok = false;
+                    continue;
+                }
                 if seen_tools {
                     self.error(arg_range, "Duplicate named argument: tools");
                     ok = false;
@@ -4522,6 +4574,27 @@ impl Pass<'_> {
                                     None => ok = false,
                                 }
                                 continue;
+                            }
+                            if let ast::Expr::CallExpr(elem_call) = &elem {
+                                if super::tooltip::is_tooltip_call_syntax(elem_call)
+                                    && super::tooltip::has_content_arg(elem_call)
+                                {
+                                    let is_builtin_tooltip = call_names(&elem)
+                                        .and_then(|ns| self.imported_builtin(&ns))
+                                        .is_some_and(|b| b.is_tool() && b.name == "tooltip");
+                                    if is_builtin_tooltip {
+                                        if is_layer {
+                                            self.error(
+                                                elem_range,
+                                                "`tooltip(content => ...)` attaches to a mark, not `layer(...)`",
+                                            );
+                                            ok = false;
+                                        } else {
+                                            pending_tooltips.push((elem_call.clone(), elem_range));
+                                        }
+                                        continue;
+                                    }
+                                }
                             }
                             if let Some(wname) = widget_call_name(self, &elem) {
                                 self.report(
@@ -4577,7 +4650,14 @@ impl Pass<'_> {
                                 sql: sql_ranges,
                             });
                         }
-                        if !builtin_tools.is_empty() {
+                        if !pending_tooltips.is_empty() {
+                            pending_tools_arg = Some((
+                                named,
+                                arg_range,
+                                array.syntax().text_range(),
+                                builtin_tools,
+                            ));
+                        } else if !builtin_tools.is_empty() {
                             let array_range = array.syntax().text_range();
                             match self.common(
                                 builtin_tools,
@@ -4914,6 +4994,42 @@ impl Pass<'_> {
         // A mark whose select tool writes clauses owns them by its id, which the call generates
         // when it writes none.
         if function.family == library::Family::Mark {
+            if let Some((named, arg_range, array_range, mut builtin_tools)) =
+                pending_tools_arg.take()
+            {
+                for (tip_call, tip_range) in pending_tooltips.drain(..) {
+                    let slot_before = self.tooltips.len();
+                    match self.tooltip_content_call(&tip_call, tip_range, &written, arg_scope) {
+                        Some(expr) => {
+                            for tip in &self.tooltips[slot_before..] {
+                                for (col, _, _) in &tip.captures {
+                                    if !tooltip_extras.contains(col) {
+                                        tooltip_extras.push(col.clone());
+                                    }
+                                }
+                            }
+                            builtin_tools.push(expr);
+                        }
+                        None => ok = false,
+                    }
+                }
+                if !builtin_tools.is_empty() {
+                    match self.common(
+                        builtin_tools,
+                        array_range,
+                        "The elements of an array",
+                        arg_scope,
+                    ) {
+                        Some((elements, ty)) => {
+                            let list_ty = Ty::Array(Box::new(ty)).arrow();
+                            args.push((named, Arg::Value(cast(make_array(elements), list_ty))));
+                            ranges.push(arg_range);
+                            strings.push(None);
+                        }
+                        None => ok = false,
+                    }
+                }
+            }
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.mark_keys(list.as_ref(), &written, arg_scope.schema);
             self.mark_selections(
@@ -5541,6 +5657,7 @@ impl Pass<'_> {
                         }
                         if self.liftings.len() > lifted_before {
                             if let Some(lifting) = self.liftings.last_mut() {
+                                lifting.extras = tooltip_extras;
                                 lifting.printed.controls = controls_printed;
                                 lifting.printed.tools = tools_printed;
                             }

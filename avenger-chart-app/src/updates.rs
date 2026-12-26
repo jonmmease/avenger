@@ -215,6 +215,7 @@ struct Queue {
 #[derive(Clone, Default)]
 pub struct ChartUpdates {
     queue: Arc<Mutex<Queue>>,
+    tooltip_reply: Arc<Mutex<Option<crate::tooltip::TooltipReply>>>,
     task: Task<u64, Arc<Mutex<Option<PreparedUpdate>>>>,
 }
 
@@ -527,6 +528,35 @@ impl ChartUpdates {
             }
         }
         applied
+    }
+
+    /// Delivers a deferred tooltip reply without rebuilding Layer 0 (`CHART_SCENE`).
+    pub fn send_tooltip(&self, reply: crate::tooltip::TooltipReply) {
+        {
+            let mut slot = self
+                .tooltip_reply
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *slot = Some(reply);
+        }
+        let waker = self.queue().waker.clone();
+        if let Some(waker) = waker {
+            waker.request(Refresh::Redraw);
+        }
+    }
+
+    pub(crate) fn has_tooltip_reply(&self) -> bool {
+        self.tooltip_reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    pub(crate) fn take_tooltip_reply(&self) -> Option<crate::tooltip::TooltipReply> {
+        self.tooltip_reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     fn queue(&self) -> MutexGuard<'_, Queue> {

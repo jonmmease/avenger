@@ -164,6 +164,8 @@ pub(crate) struct Lifting {
     /// Whether the call draws a path whose measure stacks over `position`, which fills the keys
     /// that a series lacks with zero.
     pub fill: bool,
+    /// Extra columns captured by deferred tooltips on a row-preserving lifted mark.
+    pub extras: Vec<String>,
     /// The text of the call, which the printer of the stages reads.
     pub printed: PrintedCall,
 }
@@ -327,6 +329,11 @@ fn display(expr: &Expr) -> String {
         Expr::Column(column) => column.name.clone(),
         expr => expr.human_display().to_string(),
     }
+}
+
+/// Whether `expr` holds an aggregate function.
+pub(super) fn expr_aggregates(expr: &Expr) -> bool {
+    aggregates(expr)
 }
 
 /// Whether `expr` holds an aggregate function.
@@ -811,6 +818,7 @@ impl Pass<'_> {
             windows: partitions,
             aggregating,
             fill,
+            extras: Vec::new(),
             printed,
         });
         true
@@ -1073,6 +1081,24 @@ pub(crate) fn branch(
     }
     for (index, key) in staged_order.iter().enumerate() {
         projection.push(key.clone().alias(format!("__order_{index}")));
+    }
+    let mut extra_named: Vec<(Expr, String)> = Vec::new();
+    if !lifting.aggregating {
+        for extra in &lifting.extras {
+            if !named.iter().any(|(_, n)| n == extra)
+                && !extra_named.iter().any(|(_, n)| n == extra)
+            {
+                if let Ok((rel, field)) = plan.schema().qualified_field_with_unqualified_name(extra)
+                {
+                    let col = Expr::Column(Column::new(rel.cloned(), field.name()));
+                    projection.push(col.clone().alias(extra.clone()));
+                    extra_named.push((col, extra.clone()));
+                }
+            }
+        }
+    }
+    for (col, name) in &extra_named {
+        named.push((col, name.clone()));
     }
     let kept = (restored.is_some()).then(|| Expr::Column(Column::from_name(KEPT)));
     if kept.is_some() {

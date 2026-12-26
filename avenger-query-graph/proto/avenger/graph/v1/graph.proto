@@ -48,6 +48,22 @@ message ChartGraphFile {
   // Viewport subscription for `type = 'viewport'` capture on baked graphs.
   bool viewport_all = 18;
   repeated string viewport_ids = 19;
+  // Deferred tooltip plans evaluated read-only on hover without modifying chart outputs.
+  repeated TooltipPlanFile tooltips = 20;
+}
+
+// A deferred tooltip content plan evaluated read-only on hover.
+message TooltipPlanFile {
+  // Index into `ChartGraphFile.charts`.
+  uint32 chart = 1;
+  // Slot index matching `avenger.chart.v1.TooltipContent.slot`.
+  uint32 slot = 2;
+  // Encoded `datafusion_common.Schema` of the plan output.
+  bytes schema = 3;
+  // Encoded `datafusion.LogicalPlanNode` above `ChartGraphFile.tables`.
+  bytes plan = 4;
+  // Placeholder names (without `$`) bound from the hovered mark row at execution time.
+  repeated string params = 5;
 }
 
 // A table that the plans scan.

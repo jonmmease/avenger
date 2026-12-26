@@ -404,3 +404,29 @@ component[module="avenger.controls"][type=color_picker] component.compact { disp
   component[module="avenger.controls"][type=color_picker] component#apply layout.button text-box { color: CanvasText !important; }
   component[module="avenger.controls"][type=color_picker] mark[role=color-cursor] { stroke: Highlight !important; }
 }
+
+/* Default tooltip surface and generated key-value body. */
+tooltip {
+  background: env(background, white);
+  color: env(foreground, contrast-color(env(background, white)));
+  font-family: env(font-family, Lato, sans-serif);
+  font-size: 1.2rem;
+  padding: 7;
+  border: 1 solid color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 30%, env(background, white));
+  border-radius: 4;
+}
+tooltip plot > plot-area { contain-intrinsic-width: 160; contain-intrinsic-height: 80; }
+tooltip layout.tooltip-body { flex-direction: column; gap: 3; }
+tooltip layout.tooltip-header { flex-direction: row; align-items: center; gap: 8; }
+tooltip layout.tooltip-swatch { width: 10; height: 10; border-radius: 2; flex-shrink: 0; }
+tooltip text-box.tooltip-title { font-weight: bold; min-width: 0; }
+tooltip layout.tooltip-rows { display: grid; grid-template-columns: auto auto; row-gap: 3; column-gap: 8; align-items: center; }
+tooltip text-box.tooltip-label { color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 65%, env(background, white)); min-width: 0; }
+tooltip text-box.tooltip-value { text-align: end; min-width: 0; }
+@media (forced-colors: active) {
+  tooltip {
+    background: Canvas !important;
+    border-color: CanvasText !important;
+    color: CanvasText !important;
+  }
+}

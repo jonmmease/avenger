@@ -38,8 +38,8 @@ pub use boxes::FocusRing;
 pub use error::{EvalError, EvalWarning};
 pub use evaluator::{
     ChartEvaluator, EvaluatedChart, EvaluatedLayer, EvaluatedPlot, EvaluatedScale,
-    EvaluatedViewport, FocusDefinition, FocusTool, Hit, InteractionScene, PanelFrame, PanelRequest,
-    PreparedChart,
+    EvaluatedTooltip, EvaluatedViewport, FocusDefinition, FocusTool, Hit, InteractionScene,
+    PanelFrame, PanelRequest, PreparedChart,
 };
 pub use geo::{ProjectionNavigation, ProjectionView};
 pub use lumps::lump_label_values;

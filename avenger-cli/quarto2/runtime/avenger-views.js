@@ -3,7 +3,6 @@
 export class ViewGroup {
   elements = new Set();
   selections = new Map();
-  variables = new Map();
   // Custom renderers supply IDs in the low half of the u32 range.
   nextFocus = 0x80000000;
 
@@ -36,13 +35,12 @@ export class ViewGroup {
   }
 
   change(from, change) {
-    if (!change.selections.length && !change.variables.length) return;
+    if (!change.selections.length) return;
     const bytes = change.bytes.slice();
     // Share SQL-written selections only after the worker merges the gesture.
     const local = change.selections.filter(name => !this.session?.writes.has(name));
     for (const name of local) this.selections.set(name, bytes);
-    for (const name of change.variables) this.variables.set(name, bytes);
-    if (local.length || change.variables.length) {
+    if (local.length) {
       for (const other of [...this.elements]) {
         if (other === from || !other.view || !this.elements.has(other)) continue;
         try {
@@ -70,10 +68,7 @@ export class ViewGroup {
   // Replay only the last change for each name, then the accepted SQL state.
   apply(view) {
     for (const [name, bytes] of this.selections) {
-      view.setState(bytes, { selections: [name], variables: false, modes: false, views: false });
-    }
-    for (const [name, bytes] of this.variables) {
-      view.setState(bytes, { selections: false, variables: [name], modes: false, views: false });
+      view.setState(bytes, { selections: [name], modes: false, views: false });
     }
     this.session?.applyState(view);
   }

@@ -174,6 +174,40 @@ export class ChartView {
         }
     }
     /**
+     * Delivers a deferred custom tooltip reply without rebuilding the base chart layer.
+     * @param {number} generation
+     * @param {number} slot
+     * @param {Uint8Array | number[] | null} [chart]
+     * @param {string | null} [error]
+     */
+    setTooltipReply(generation, slot, chart, error) {
+        const val3 = +generation;
+        const val4 = +slot;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = isLikeNone(chart) ? 0 : passArray8ToWasm0(chart, wasm.__wbindgen_export);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(error) ? 0 : passStringToWasm0(error, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.chartview_setTooltipReply(this.__wbg_ptr, val3, val4, ptr0, len0, ptr1, len1);
+    }
+    /**
+     * Updates which laid-out elements emit `type = 'viewport'` rows via `onEvents`.
+     * @param {boolean} all
+     * @param {string[] | null} [ids]
+     */
+    setViewportSubscription(all, ids) {
+        const val2 = +all;
+        var ptr0 = isLikeNone(ids) ? 0 : passArrayJsValueToWasm0(ids, wasm.__wbindgen_export);
+        var len0 = WASM_VECTOR_LEN;
+        wasm.chartview_setViewportSubscription(this.__wbg_ptr, val2, ptr0, len0);
+    }
+    /**
      * The bytes of a change message of the chart's state: the clauses of each of its selections,
      * the value of each of its variables, the modes that are on, and the domain of each scale
      * that a pan or a zoom moved, or the parts of `parts`. `setState` applies it, such as to the view of the same chart after a
@@ -371,6 +405,14 @@ export class WorkerGraph {
         return ret !== 0;
     }
     /**
+     * Whether the graph contains deferred custom tooltip plans.
+     * @returns {boolean}
+     */
+    get hasTooltips() {
+        const ret = wasm.workergraph_hasTooltips(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Reads the file `bytes` of a baked graph, and compiles its plans in a baked graph's session.
      * Throws for bytes of no file, or of a file whose plans name a function or a node that the
      * library lacks.
@@ -519,6 +561,22 @@ export class WorkerGraph {
     get ticksEachFrame() {
         const ret = wasm.workergraph_ticksEachFrame(this.__wbg_ptr);
         return ret !== 0;
+    }
+    /**
+     * Evaluates the deferred custom tooltip plan for `(chart, slot)` with an optional 1-row
+     * Arrow IPC stream of captured hit parameters.
+     * @param {number} chart
+     * @param {number} slot
+     * @param {Uint8Array | number[] | null} [params]
+     * @returns {Promise<any>}
+     */
+    tooltip(chart, slot, params) {
+        const val2 = +chart;
+        const val3 = +slot;
+        var ptr0 = isLikeNone(params) ? 0 : passArray8ToWasm0(params, wasm.__wbindgen_export);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.workergraph_tooltip(this.__wbg_ptr, val2, val3, ptr0, len0);
+        return ret;
     }
     /**
      * Submit frames, current inputs and an optional clock as one operation.
@@ -1467,7 +1525,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_149099(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_149271(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1501,7 +1559,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_149099(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_149271(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -2361,28 +2419,28 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 69545, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_149111);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 69521, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_149283);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 69726, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_150861);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 69702, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_151037);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 69923, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_151964);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 69982, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_152688);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 69923, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_151964_34);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 69982, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_152688_38);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 69359, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_147429);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 69335, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_147601);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -2425,30 +2483,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_147429(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_147429(arg0, arg1);
+function __wasm_bindgen_func_elem_147601(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_147601(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_150861(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_150861(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_151037(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_151037(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_151964(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_151964(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_152688(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_152688(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_151964_34(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_151964_34(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_152688_38(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_152688_38(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_149099(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_149099(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_149271(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_149271(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_149111(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_149283(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_149111(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_149283(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

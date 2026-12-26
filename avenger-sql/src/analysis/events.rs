@@ -263,6 +263,7 @@ pub(super) fn written_ids(
         for call in (statement.syntax().descendants())
             .filter_map(ast::CallExpr::cast)
             .filter(|c| active.contains(c.syntax()))
+            .filter(|c| !super::tooltip::in_tooltip_content_lambda(c.syntax()))
         {
             let names = call.path().and_then(|path| path.names());
             let part = match names.as_deref() {
@@ -283,7 +284,10 @@ pub(super) fn written_ids(
                 // alias (`widgets.listbox`, `widgets.text_field`).
                 Some([_, name])
                     if allow_internal_widgets
-                        && matches!(name.to_ascii_lowercase().as_str(), "listbox" | "text_field") =>
+                        && matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "listbox" | "text_field"
+                        ) =>
                 {
                     Some(Part::Mark)
                 }

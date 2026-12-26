@@ -29,6 +29,11 @@ impl SceneData {
         self.rows.get(mark)
     }
 
+    /// Whether no mark has rows in this scene.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Arc<RecordBatch>)> {
         self.rows.iter().map(|(name, rows)| (name.as_str(), rows))
     }

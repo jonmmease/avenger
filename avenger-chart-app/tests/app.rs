@@ -190,9 +190,9 @@ fn first_car(app: &AvengerApp<ChartAppState>, plot: usize, cars: &RecordBatch) -
     [plot.rect[0] + x.value(0), plot.rect[1] + y.value(0)]
 }
 
-/// The tooltip scene's marks: the third scene, above the chart and the brushes.
+/// The tooltip scene's marks, above the focus rings and below popups.
 fn tooltip_marks(app: &AvengerApp<ChartAppState>) -> &[SceneMark] {
-    &app.scenes()[2].marks
+    &app.scenes()[4].marks
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2209,4 +2209,42 @@ async fn offsetting_an_absolute_plot_preserves_the_projection_origin_of_its_brus
         }
         expected = Some(ends);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tooltip_author_css_styles_tooltip_box() {
+    let usa = cars_of(&["USA"]);
+    let symbols = CartesianLayer::symbol(usa.clone(), SymbolMark::builder().x("weight").y("mpg"))
+        .tools([Tooltip::builder().nearest(true).max_radius(10.0)]);
+    let chart = Chart::builder(Plot::cartesian([symbols])).build().unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.send(ChartUpdate::styles(cascade_with(
+        "tooltip { background: #123456; }",
+    )));
+    app.refresh().await;
+
+    let car = first_car(&app, 0, &usa);
+    let changes = app
+        .update(&moved(car), avenger_common::time::Instant::now())
+        .await;
+    assert!(!changes.scenes.contains(&0), "{:?}", changes.scenes);
+    fn box_fill(marks: &[SceneMark]) -> Option<[f32; 4]> {
+        marks.iter().find_map(|m| match m {
+            SceneMark::Path(p) if p.name == "tooltip_box" => match p.fill.value() {
+                avenger_common::value::ScalarOrArrayValue::Scalar(
+                    avenger_color::ColorOrGradient::Color(c),
+                ) => Some(*c),
+                _ => None,
+            },
+            SceneMark::Group(g) => box_fill(&g.marks),
+            _ => None,
+        })
+    }
+    let fill = box_fill(tooltip_marks(&app)).expect("tooltip_box path mark");
+    assert!(
+        (fill[0] - 0x12 as f32 / 255.0).abs() < 0.01
+            && (fill[1] - 0x34 as f32 / 255.0).abs() < 0.01
+            && (fill[2] - 0x56 as f32 / 255.0).abs() < 0.01,
+        "{fill:?}"
+    );
 }
