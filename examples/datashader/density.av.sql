@@ -4,10 +4,10 @@ IMPORT MODULE avenger.raster.mark_datashade;
 
 DECLARE res_scale FLOAT64 DEFAULT 0.5 WITH STREAM;
 
--- Multi-scale 200k-point Gaussian mixture plus a sharp ring to make pan, zoom, and resolution clear.
+-- Multi-scale 10M-point Gaussian mixture plus a sharp ring to make pan, zoom, and resolution clear.
 CREATE TABLE points AS (
-  FROM UNNEST(GENERATE_ARRAY(1, 500)) AS a
-  CROSS JOIN UNNEST(GENERATE_ARRAY(1, 400)) AS b
+  FROM UNNEST(GENERATE_ARRAY(1, 4000)) AS a
+  CROSS JOIN UNNEST(GENERATE_ARRAY(1, 2500)) AS b
   |> SELECT
        GREATEST(1e-12, RAND()) AS u1,
        RAND() AS u2,
