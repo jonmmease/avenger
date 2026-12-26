@@ -264,6 +264,8 @@ pub const STD_VEGALITE: SourceId = SourceId(u32::MAX - 2);
 /// stylesheet, and the rule of a transparent chart.
 pub const CHART_BASE: SourceId = SourceId(u32::MAX - 3);
 pub const CHART_TRANSPARENT: SourceId = SourceId(u32::MAX - 4);
+/// The source id of an embedded standard-library module or component stylesheet.
+pub const STD_COMPONENT: SourceId = SourceId(u32::MAX - 6);
 
 /// The text of `std:base.css`.
 pub const BASE_CSS: &str = include_str!("std/base.css");

@@ -7,6 +7,7 @@ use avenger_sql::catalog::same_path;
 use avenger_sql_syntax::TextRange;
 use avenger_style::{
     resolve_import, Diagnostic, Loaded, ParseOptions, Sheet, SourceId, Stylesheet, StylesheetScope,
+    STD_COMPONENT,
 };
 
 use crate::{
@@ -123,44 +124,21 @@ impl ProjectFiles {
             .filter(|(url, _)| seen.insert(url.clone()))
             .collect();
         let mut components = Vec::new();
+        let mut seen_components = BTreeSet::new();
         for path in analysis.project().files() {
             let Some(doc) = analysis.project().document(path) else {
                 continue;
             };
-            let root = doc.root();
-            let module_names = self
-                .modules()
-                .iter()
-                .find(|m| m.path == path)
-                .map(|m| m.names.join(".").to_ascii_lowercase());
-            if let (Some(mod_name), Some((css_path, range))) = (
-                module_names.as_ref(),
-                avenger_sql::analysis::module_stylesheet(&root),
-            ) {
-                components.push((
-                    Some(path.to_string()),
-                    ComponentStylesheet {
-                        module: Some(mod_name.clone()),
-                        component: None,
-                        is_tool: false,
-                        path: css_path,
-                        range: Some(range),
-                    },
-                ));
-            }
-            for (name, is_tool, css_path, range) in
-                avenger_sql::analysis::declared_component_stylesheets(&root)
-            {
-                components.push((
-                    Some(path.to_string()),
-                    ComponentStylesheet {
-                        module: module_names.clone(),
-                        component: Some(name.to_ascii_lowercase()),
-                        is_tool,
-                        path: css_path,
-                        range: Some(range),
-                    },
-                ));
+            for (decl_path, entry) in self.declared_component_stylesheets(path, &doc.root()) {
+                let key = (
+                    entry.module.clone(),
+                    entry.component.clone(),
+                    entry.is_tool,
+                    entry.path.clone(),
+                );
+                if seen_components.insert(key) {
+                    components.push((decl_path, entry));
+                }
             }
         }
         Ok(self
@@ -178,6 +156,65 @@ impl ProjectFiles {
         let imports =
             avenger_sql::analysis::stylesheet_imports(&avenger_sql_syntax::parse(script).syntax());
         self.check_styles(imports).await?.for_render()
+    }
+
+    /// Collects module-level and component/tool-level stylesheets declared in the syntax tree of
+    /// `path`, with their SQL option ranges for diagnostics.
+    pub fn declared_component_stylesheets(
+        &self,
+        path: &str,
+        root: &avenger_sql_syntax::SyntaxNode,
+    ) -> Vec<(Option<String>, ComponentStylesheet)> {
+        let mut components = Vec::new();
+        let module_names = self
+            .modules()
+            .iter()
+            .find(|m| m.path == path)
+            .map(|m| m.names.join(".").to_ascii_lowercase());
+        if let (Some(mod_name), Some((css_path, range))) = (
+            module_names.as_ref(),
+            avenger_sql::analysis::module_stylesheet(root),
+        ) {
+            components.push((
+                Some(path.to_string()),
+                ComponentStylesheet {
+                    module: Some(mod_name.clone()),
+                    component: None,
+                    is_tool: false,
+                    path: css_path,
+                    range: Some(range),
+                },
+            ));
+        }
+        for (name, is_tool, css_path, range) in
+            avenger_sql::analysis::declared_component_stylesheets(root)
+        {
+            components.push((
+                Some(path.to_string()),
+                ComponentStylesheet {
+                    module: module_names.clone(),
+                    component: Some(name.to_ascii_lowercase()),
+                    is_tool,
+                    path: css_path,
+                    range: Some(range),
+                },
+            ));
+        }
+        components
+    }
+
+    /// Loads and checks the module-level and component/tool-level stylesheets declared in `path`.
+    pub async fn load_declared_styles(
+        &self,
+        path: &str,
+        analysis: &crate::Analysis,
+    ) -> Result<CheckedStyles, ProjectError> {
+        let Some(doc) = analysis.project().document(path) else {
+            return self.check_styles_with_components(Vec::new(), Vec::new()).await;
+        };
+        let components = self.declared_component_stylesheets(path, &doc.root());
+        self.check_styles_with_components(Vec::new(), components)
+            .await
     }
 
     /// Loads the author imports and used module/component default stylesheets for `path`.
@@ -245,6 +282,7 @@ impl ProjectFiles {
                         &mut reached,
                         &mut component_diagnostics,
                         &mut import_errors,
+                        &mut origins,
                     )
                     .await;
                 let unreached = sources
@@ -376,6 +414,7 @@ impl ProjectFiles {
                 &mut reached,
                 &mut diagnostics,
                 &mut import_errors,
+                &mut origins,
             )
             .await;
         let unreached = (sources.iter())
@@ -419,6 +458,7 @@ impl ProjectFiles {
         reached: &mut BTreeSet<String>,
         diagnostics: &mut Vec<Diagnostic>,
         import_errors: &mut Vec<(TextRange, String)>,
+        origins: &mut BTreeMap<String, TextRange>,
     ) -> Vec<LoadedComponentSheet> {
         let indices: BTreeMap<&str, usize> = sources
             .iter()
@@ -462,7 +502,7 @@ impl ProjectFiles {
                     let mut no_files =
                         |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
                     let (sheet, diags) =
-                        Sheet::load(text, None, SourceId(u32::MAX - 16), options, &mut no_files);
+                        Sheet::load(text, None, STD_COMPONENT, options, &mut no_files);
                     debug_assert!(diags.is_empty(), "{diags:#?}");
                     let std_entry = format!("std:{mod_name}/{}", entry.path);
                     loaded.push(LoadedComponentSheet {
@@ -517,6 +557,9 @@ impl ProjectFiles {
                     continue;
                 }
             };
+            if let Some(range) = entry.range {
+                origins.entry(resolved.clone()).or_insert(range);
+            }
             let mut texts = BTreeMap::from([(resolved.clone(), Ok(entry_text.clone()))]);
             let mut pending = vec![(resolved.clone(), entry_text.clone())];
             while let Some((path, text)) = pending.pop() {
@@ -525,6 +568,9 @@ impl ProjectFiles {
                     let Ok(import) = resolve_import(&import.url, &path) else {
                         continue;
                     };
+                    if let Some(&range) = origins.get(&path) {
+                        origins.entry(import.clone()).or_insert(range);
+                    }
                     if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
                         continue;
                     }

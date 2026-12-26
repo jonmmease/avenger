@@ -617,6 +617,36 @@ fn computation_order() -> &'static [Property] {
     })
 }
 
+fn resolve_customs(
+    custom_winners: &BTreeMap<&str, Source<'_>>,
+    parent_customs: Option<&Arc<BTreeMap<String, String>>>,
+    envs: &[&Env],
+) -> Arc<BTreeMap<String, String>> {
+    match (custom_winners.is_empty(), parent_customs) {
+        (true, Some(customs)) => customs.clone(),
+        (_, parent_customs) => {
+            let mut inherited = parent_customs
+                .map(|customs| (**customs).clone())
+                .unwrap_or_default();
+            let mut specified: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+            for (name, source) in custom_winners {
+                if let Source::Sheet(declaration, env) = source {
+                    match &declaration.value {
+                        Declared::Tokens(text) => {
+                            specified.insert(name, (text.as_str(), *env));
+                        }
+                        Declared::Wide(Wide::Initial) => {
+                            inherited.remove(*name);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Arc::new(custom_properties(&specified, inherited, envs))
+        }
+    }
+}
+
 impl Computer<'_> {
     fn node(&mut self, node: NodeId, matched: &[Matched]) {
         let data = self.tree.node(node);
@@ -626,29 +656,7 @@ impl Computer<'_> {
         // `inherit` and `unset` keep the parent's value, and `initial` removes it. A node without
         // declarations of custom properties shares its parent's.
         let parent_customs = parent.map(|parent| self.customs[parent].clone());
-        let customs = match (custom_winners.is_empty(), parent_customs) {
-            (true, Some(customs)) => customs,
-            (_, parent_customs) => {
-                let mut inherited = parent_customs
-                    .map(|customs| (*customs).clone())
-                    .unwrap_or_default();
-                let mut specified: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
-                for (name, source) in &custom_winners {
-                    if let Source::Sheet(declaration, env) = source {
-                        match &declaration.value {
-                            Declared::Tokens(text) => {
-                                specified.insert(name, (text.as_str(), *env));
-                            }
-                            Declared::Wide(Wide::Initial) => {
-                                inherited.remove(*name);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Arc::new(custom_properties(&specified, inherited, self.envs))
-            }
-        };
+        let mut customs = resolve_customs(&custom_winners, parent_customs.as_ref(), self.envs);
 
         let mut style = ComputedStyle {
             important: Vec::new(),
@@ -675,7 +683,23 @@ impl Computer<'_> {
                     let unforced = matched
                         .iter()
                         .filter(|declaration| !is_forced_origin_important(declaration.rank));
-                    properties = winners(unforced).0;
+                    let (unforced_props, unforced_customs) = winners(unforced);
+                    properties = unforced_props;
+                    if matched.iter().any(|declaration| {
+                        is_forced_origin_important(declaration.rank)
+                            && matches!(
+                                declaration.source,
+                                Source::Sheet(
+                                    Declaration {
+                                        name: Name::Custom(_),
+                                        ..
+                                    },
+                                    _
+                                )
+                            )
+                    }) {
+                        customs = resolve_customs(&unforced_customs, parent_customs.as_ref(), self.envs);
+                    }
                 }
             }
             if matches!(properties[*property as usize],Some(Source::Sheet(d,_)) if d.important) {

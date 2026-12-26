@@ -23,7 +23,7 @@ pub use computed::{Computed, ComputedStyle, ComputedStyles, Paint, StyleWarning}
 pub use host::{ColorScheme, Contrast, HostInputs, HostTheme, Preferences};
 pub use import::{resolve_import, stylesheet_path};
 pub use palette::{Palette, ScaleKind};
-pub use table::{Env, Loaded, Loader, Origin, Sheet, StyleTable};
+pub use table::{Env, Loaded, Loader, Origin, Sheet, StyleTable, STD_COMPONENT};
 pub use tree::{AttributeValue, Node, NodeId, StyleTree};
 
 pub use properties::{Property, Shorthand};

@@ -73,12 +73,23 @@ pub fn load(project: &ProjectStyles) -> (LoadedStyles, Vec<PageDiagnostic>) {
     let paths: Vec<&String> = project.files.keys().collect();
     let source = |path: &str| (paths.iter()).position(|known| known.as_str() == path);
     let mut found = Vec::new();
+    let mut extra_diagnostics = Vec::new();
     let mut components = Vec::new();
     for entry in &project.components {
         let scope = match &entry.component {
-            None => StylesheetScope::Module {
-                module: entry.module.clone().unwrap_or_default(),
-            },
+            None => {
+                let Some(module) = entry.module.clone() else {
+                    extra_diagnostics.push(PageDiagnostic {
+                        severity: "error",
+                        message: "module stylesheet entry is missing `module`".to_string(),
+                        file: entry.entry.clone(),
+                        line: 1,
+                        column: 1,
+                    });
+                    continue;
+                };
+                StylesheetScope::Module { module }
+            }
             Some(type_name) => StylesheetScope::Component {
                 is_tool: entry.is_tool,
                 module: entry.module.clone(),
@@ -144,22 +155,21 @@ pub fn load(project: &ProjectStyles) -> (LoadedStyles, Vec<PageDiagnostic>) {
         found.extend(diags);
         Some(sheet)
     };
-    let diagnostics = (found.into_iter())
-        .filter_map(|diagnostic| {
-            let path = paths.get(diagnostic.span.source.0 as usize)?;
-            let (line, column) = line_column(&project.files[*path], diagnostic.span.start);
-            Some(PageDiagnostic {
-                severity: match diagnostic.severity {
-                    Severity::Error => "error",
-                    Severity::Warning => "warning",
-                },
-                message: diagnostic.message,
-                file: (*path).clone(),
-                line,
-                column,
-            })
+    let mut diagnostics: Vec<PageDiagnostic> = extra_diagnostics;
+    diagnostics.extend((found.into_iter()).filter_map(|diagnostic| {
+        let path = paths.get(diagnostic.span.source.0 as usize)?;
+        let (line, column) = line_column(&project.files[*path], diagnostic.span.start);
+        Some(PageDiagnostic {
+            severity: match diagnostic.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            },
+            message: diagnostic.message,
+            file: (*path).clone(),
+            line,
+            column,
         })
-        .collect();
+    }));
     (LoadedStyles { components, author }, diagnostics)
 }
 

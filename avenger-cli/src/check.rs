@@ -116,6 +116,10 @@ async fn check_project(
     };
 
     let mut reports = Vec::new();
+    let checks_modules = project
+        .paths
+        .iter()
+        .any(|(_, role)| matches!(role, Role::Module(_)));
     for (path, role) in &project.paths {
         let file = project.root.join(path);
         if *role == Role::Stylesheet {
@@ -125,8 +129,11 @@ async fn check_project(
             continue;
         }
         if matches!(role, Role::ChartScript | Role::Document) {
-            reports.extend(imported_styles(project, &analysis, path, &file).await?);
+            reports.extend(imported_styles(project, &analysis, path, &file, checks_modules).await?);
             read_chart_files(&mut analysis, &loader, path).await?;
+        }
+        if matches!(role, Role::Module(_)) {
+            reports.extend(declared_styles(project, &analysis, path, &file).await?);
         }
         reports.extend(check_file(&analysis, &loader, path, role, &file, run, reads).await);
     }
@@ -143,12 +150,35 @@ async fn check_project(
     Ok(reports)
 }
 
+/// Report CSS problems for module-level and component-level stylesheets declared in a module.
+async fn declared_styles(
+    project: &ProjectSelection,
+    analysis: &Analysis,
+    path: &str,
+    file: &Path,
+) -> Result<Vec<Report>, String> {
+    let Some(doc) = analysis.project().document(path) else {
+        return Ok(vec![]);
+    };
+    let files = &project.files;
+    if files.declared_component_stylesheets(path, &doc.root()).is_empty() {
+        return Ok(vec![]);
+    }
+    let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+    let styles = files
+        .load_declared_styles(path, analysis)
+        .await
+        .map_err(|e| error(&e))?;
+    collect_checked_style_reports(project, analysis, path, file, doc, styles).await
+}
+
 /// Report CSS problems even when the user selected only the importing script.
 async fn imported_styles(
     project: &ProjectSelection,
     analysis: &Analysis,
     path: &str,
     file: &Path,
+    checks_modules: bool,
 ) -> Result<Vec<Report>, String> {
     let Some(doc) = analysis.project().document(path) else {
         return Ok(vec![]);
@@ -160,13 +190,32 @@ async fn imported_styles(
     if imports.is_empty() && !has_components {
         return Ok(vec![]);
     }
-    let mut reports = vec![];
     let files = &project.files;
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
     let styles = files
         .load_document_styles(path, analysis)
         .await
         .map_err(|e| error(&e))?;
+    let mut reports = collect_checked_style_reports(project, analysis, path, file, doc, styles).await?;
+    if checks_modules {
+        // Errors from module-declared stylesheets have range 0..0 on the caller and are reported
+        // at their real OPTIONS range when checking the module file itself.
+        reports.retain(|r| !(r.source == "style" && r.path == file && r.range.as_ref().is_some_and(|rg| rg.bytes == (0, 0))));
+    }
+    Ok(reports)
+}
+
+async fn collect_checked_style_reports(
+    project: &ProjectSelection,
+    analysis: &Analysis,
+    path: &str,
+    file: &Path,
+    doc: &avenger_sql_language::Document,
+    styles: avenger_sql_project::CheckedStyles,
+) -> Result<Vec<Report>, String> {
+    let mut reports = vec![];
+    let files = &project.files;
+    let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
     let stylesheet = &styles.stylesheet;
     let paths: std::collections::BTreeSet<_> = stylesheet
         .diagnostics

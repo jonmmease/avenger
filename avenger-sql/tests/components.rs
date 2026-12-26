@@ -5407,31 +5407,54 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
         }
     }
 
-    // Standard control usage collects module sheet once before component sheets (including nested calls).
+    // Standard control usage collects module sheet once before component sheets (including aliases).
     let script = "
-        IMPORT MODULE avenger.controls.checkbox;
+        IMPORT MODULE avenger.controls.checkbox AS cb;
         IMPORT MODULE avenger.controls.slider;
+        IMPORT MODULE avenger.tools.crosshair;
+        CREATE COMPONENT wrapper() OPTIONS (stylesheet = 'local/wrapper.css') BEGIN
+            DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
+            FROM one_row |> SELECT cb(flag, &flag) AS chart;
+        END;
         DECLARE b BOOL DEFAULT FALSE WITH STREAM;
         DECLARE n INT64 DEFAULT 5 WITH STREAM;
-        FROM one_row |> AGGREGATE hconcat(checkbox(b, &b), slider(n, &n, domain => [0, 10]), checkbox(b, &b, id => 'c2')) AS chart
+        FROM one_row |> AGGREGATE hconcat(wrapper(), slider(n, &n, domain => [0, 10]), cb(b, &b, id => 'c2')) AS chart
     ";
     let analysis = pass::analysis(script);
     assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
     let summary: Vec<_> = analysis
         .component_stylesheets
         .iter()
-        .map(|s| (s.module.as_deref(), s.component.as_deref(), s.path.as_str()))
+        .map(|s| {
+            (
+                s.module.as_deref(),
+                s.component.as_deref(),
+                s.is_tool,
+                s.path.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         summary,
         vec![
-            (Some("avenger.controls"), None, "controls/common.css"),
-            (Some("avenger.controls"), Some("checkbox"), "controls/checkbox.css"),
-            (Some("avenger.controls"), Some("slider"), "controls/slider.css"),
+            (Some("avenger.controls"), None, false, "controls/common.css"),
+            (
+                Some("avenger.controls"),
+                Some("checkbox"),
+                false,
+                "controls/checkbox.css"
+            ),
+            (None, Some("wrapper"), false, "local/wrapper.css"),
+            (
+                Some("avenger.controls"),
+                Some("slider"),
+                false,
+                "controls/slider.css"
+            ),
         ]
     );
 
-    // Invalid and duplicate stylesheet options produce diagnostics.
+    // Invalid and duplicate stylesheet options produce diagnostics (components, tools, and modules).
     let empty_err = pass::errors(
         "CREATE COMPONENT bad() OPTIONS (stylesheet = '') BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;",
     );
@@ -5447,5 +5470,31 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
     assert!(
         dup_err.iter().any(|(m, _)| m.contains("twice")),
         "{dup_err:?}"
+    );
+    let bad_mod_cat = pass::catalog().with_module(
+        &["team", "bad"],
+        "MODULE team.bad OPTIONS (stylesheet = '');",
+    );
+    let mod_empty = pass::analysis_in(&bad_mod_cat, "IMPORT MODULE team.bad;");
+    assert!(
+        mod_empty
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("cannot be empty")),
+        "{:?}",
+        mod_empty.diagnostics
+    );
+    let dup_mod_cat = pass::catalog().with_module(
+        &["team", "dup"],
+        "MODULE team.dup OPTIONS (stylesheet = 'a.css', stylesheet = 'b.css');",
+    );
+    let mod_dup = pass::analysis_in(&dup_mod_cat, "IMPORT MODULE team.dup;");
+    assert!(
+        mod_dup
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("twice")),
+        "{:?}",
+        mod_dup.diagnostics
     );
 }

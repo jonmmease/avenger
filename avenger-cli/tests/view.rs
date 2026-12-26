@@ -1783,3 +1783,36 @@ async fn input_driven_initializers_survive_chart_and_project_reload() {
     assert_eq!(rows(&changed[0]).await, 2);
     assert_eq!(session.next_tick(), None);
 }
+
+#[tokio::test]
+async fn editing_a_module_to_call_a_styled_component_restyles_the_view() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("modules/team")).unwrap();
+    std::fs::write(
+        root.join("modules/team/ui.av.sql"),
+        "MODULE team.ui;
+         CREATE PUBLIC COMPONENT panel() BEGIN
+             FROM one_row |> SELECT text_box('plain') AS chart;
+         END;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("charts/use_panel.av.sql"),
+        "IMPORT MODULE team.ui;
+         FROM one_row |> SELECT ui.panel() AS chart;\n",
+    )
+    .unwrap();
+    let script = root.join("charts/use_panel.av.sql");
+    let (mut session, first) = Session::open(script.to_str().unwrap()).await.unwrap();
+    assert_eq!(kinds(&[first]), ["ran"]);
+
+    // Module edit introduces a styled component call without changing module-level OPTIONS.
+    let updated = "MODULE team.ui;
+        IMPORT MODULE avenger.controls.slider;
+        CREATE PUBLIC COMPONENT panel() BEGIN
+            DECLARE n INT64 DEFAULT 5 WITH STREAM;
+            FROM one_row |> AGGREGATE slider(n, &n, domain => [0, 10]) AS chart;
+        END;\n";
+    let outcomes = edit(&mut session, &root, "modules/team/ui.av.sql", updated).await;
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+}

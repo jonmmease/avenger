@@ -4155,7 +4155,9 @@ impl super::Pass<'_> {
         }
         if let Some((path, opt_range)) = &definition.stylesheet {
             let exists = (self.component_stylesheets.iter()).any(|entry| {
-                entry.module == module && entry.component.as_deref() == Some(type_name.as_str())
+                entry.module == module
+                    && entry.component.as_deref() == Some(type_name.as_str())
+                    && entry.is_tool == definition.is_tool
             });
             if !exists {
                 self.component_stylesheets.push(super::ComponentStylesheet {

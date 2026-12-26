@@ -818,14 +818,26 @@ fn module_and_component_stylesheet_guardrails() {
         "{diags:#?}"
     );
 
-    // Module and component reject std:base.css, std:reset.css, and non-forced-colors !important.
+    // Module and component reject all std: imports and non-forced-colors !important.
     for scope in [module_scope.clone(), component_scope.clone()] {
-        for banned in ["std:base.css", "std:reset.css"] {
+        for banned in ["std:base.css", "std:reset.css", "std:vegalite.css"] {
             let (_, diags) = parse_scoped(&format!("@import '{banned}';"), scope.clone());
             assert!(
                 diags.iter().any(|d| d.message.contains("cannot be imported")),
                 "{banned}: {diags:#?}"
             );
+        }
+        for escape in [
+            ":not(&) { fill: red; }",
+            ":is(&, mark) { fill: red; }",
+            "& ~ plot { background: red; }",
+            "& + mark { fill: red; }",
+            "chart:has(&) { background: red; }",
+            "layout { :root:has(&) { background: red; } }",
+            "layout { :not(&) { fill: red; } }",
+        ] {
+            let (_, diags) = parse_scoped(escape, scope.clone());
+            assert!(!diags.is_empty(), "expected scope rejection for: {escape}");
         }
         let (_, diags) = parse_scoped("mark { fill: red !important; }", scope.clone());
         assert!(

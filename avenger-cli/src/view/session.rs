@@ -1166,6 +1166,23 @@ impl Session {
         let mut data = Vec::new();
         let mut changes = Vec::new();
         let mut reading = Vec::new();
+        let component_keys = |doc: Option<&avenger_sql_language::Document>| {
+            doc.and_then(|doc| doc.analysis())
+                .map(|a| {
+                    a.component_stylesheets
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.module.clone(),
+                                s.component.clone(),
+                                s.is_tool,
+                                s.path.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         for path in paths {
             if *path == self.target.file {
                 let doc_before = self
@@ -1174,23 +1191,6 @@ impl Session {
                     .project()
                     .document(&self.target.script);
                 let before = doc_before.and_then(|doc| style_edit(doc.parse()));
-                let component_keys = |doc: Option<&avenger_sql_language::Document>| {
-                    doc.and_then(|doc| doc.analysis())
-                        .map(|a| {
-                            a.component_stylesheets
-                                .iter()
-                                .map(|s| {
-                                    (
-                                        s.module.clone(),
-                                        s.component.clone(),
-                                        s.is_tool,
-                                        s.path.clone(),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                };
                 let before_components = component_keys(doc_before);
                 if let Err(error) = self.own_text_changed(path) {
                     return vec![Outcome::Failed(vec![error])];
@@ -1254,29 +1254,18 @@ impl Session {
                                 return self.reopen().await;
                             };
                             let target = &mut self.target;
-                            let module_css = |syntax: &avenger_sql_syntax::SyntaxNode| {
-                                (
-                                    avenger_sql::analysis::module_stylesheet(syntax)
-                                        .map(|(p, _)| p),
-                                    avenger_sql::analysis::declared_component_stylesheets(syntax)
-                                        .into_iter()
-                                        .map(|(n, t, p, _)| (n, t, p))
-                                        .collect::<Vec<_>>(),
-                                )
-                            };
-                            let old_css = target
-                                .analysis
-                                .project()
-                                .document(&relative)
-                                .map(|doc| module_css(&doc.root()));
-                            let new_css =
-                                Some(module_css(&avenger_sql_syntax::parse_module(&text).syntax()));
+                            let before_components = component_keys(
+                                target.analysis.project().document(&target.script),
+                            );
                             match target.loader.reload(&relative, text.clone()).await {
                                 Ok((tables, state)) => {
                                     target.analysis.project_mut().set_texts([(relative, text)]);
                                     target.analysis.apply(&state);
                                     changes.extend(tables);
-                                    restyle |= old_css != new_css;
+                                    let after_components = component_keys(
+                                        target.analysis.project().document(&target.script),
+                                    );
+                                    restyle |= before_components != after_components;
                                 }
                                 // A new module, which the loader lacks, changes the
                                 // project's files.

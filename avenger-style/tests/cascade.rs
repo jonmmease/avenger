@@ -1801,4 +1801,130 @@ fn component_forced_colors_important_and_adjust_none() {
     );
     let s = styles(&table, &unadjusted_tree, &forced_host);
     assert_eq!(hex(s[mark].color(Property::Fill)), "#cc0000");
+
+    // forced-color-adjust: none also suppresses Component! forced-colors custom properties.
+    let (mod_custom, custom_diags) = Stylesheet::parse(
+        "mark { --accent: #112233; fill: var(--accent); }
+         @media (forced-colors: active) { mark { --accent: #ffee00 !important; } }",
+        SourceId(20),
+        ParseOptions {
+            scope: Some(StylesheetScope::Module {
+                module: "team.ui".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(custom_diags.is_empty(), "{custom_diags:#?}");
+    let custom_table = StyleTable::new().with_component(mod_custom, Env::new());
+    let s = styles(&custom_table, &tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#ffee00");
+    let s = styles(&custom_table, &unadjusted_tree, &forced_host);
+    assert_eq!(hex(s[mark].color(Property::Fill)), "#112233");
+}
+
+#[test]
+fn component_and_module_scope_isolation_tools_local_and_import_propagation() {
+    use avenger_style::{Loaded, Sheet, StylesheetScope};
+
+    let parse_scoped = |css: &str, scope: StylesheetScope, id: u32| {
+        let (sheet, diags) = Stylesheet::parse(
+            css,
+            SourceId(id),
+            ParseOptions {
+                allow_import: true,
+                scope: Some(scope),
+                ..Default::default()
+            },
+        );
+        assert!(diags.is_empty(), "{diags:#?}");
+        sheet
+    };
+
+    // Imported sheet inherits module scope via Sheet::load.
+    let mut loader = |url: &str, _base: Option<&str>| -> Result<Loaded, String> {
+        if url == "shared.css" {
+            Ok(Loaded {
+                url: "shared.css".into(),
+                source: SourceId(31),
+                text: "mark { fill: #00aa00; }".into(),
+            })
+        } else {
+            Err(format!("missing {url}"))
+        }
+    };
+    let (mod_a, diags) = Sheet::load(
+        "@import 'shared.css';",
+        Some("mod_a.css"),
+        SourceId(30),
+        ParseOptions {
+            allow_import: true,
+            scope: Some(StylesheetScope::Module {
+                module: "mod.a".into(),
+            }),
+            ..Default::default()
+        },
+        &mut loader,
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    // Script-local component stylesheet (module: None) and tool stylesheet (is_tool: true).
+    let local_comp = parse_scoped(
+        "mark { fill: #aa00aa; }",
+        StylesheetScope::Component {
+            is_tool: false,
+            module: None,
+            type_name: "local_card".into(),
+        },
+        32,
+    );
+    let tool_sheet = parse_scoped(
+        "mark { stroke: #ff5500; }",
+        StylesheetScope::Component {
+            is_tool: true,
+            module: Some("mod.a".into()),
+            type_name: "cross".into(),
+        },
+        33,
+    );
+
+    let table = StyleTable::new()
+        .with_component(mod_a, Env::new())
+        .with_component(local_comp, Env::new())
+        .with_component(tool_sheet, Env::new());
+
+    let mut tree = StyleTree::new(Element::Chart);
+    let comp_a = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_a, "module", "mod.a");
+    tree.set_attribute(comp_a, "type", "card");
+    let plot_a = tree.add(comp_a, Element::Plot);
+    tree.set_attribute(plot_a, "type", "cartesian");
+    let mark_a = tree.add(plot_a, Element::Mark);
+    tree.set_attribute_forms(mark_a, "type", "rect", "rect");
+    let comp_b = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_b, "module", "mod.b");
+    tree.set_attribute(comp_b, "type", "card");
+    let plot_b = tree.add(comp_b, Element::Plot);
+    tree.set_attribute(plot_b, "type", "cartesian");
+    let mark_b = tree.add(plot_b, Element::Mark);
+    tree.set_attribute_forms(mark_b, "type", "rect", "rect");
+    let comp_local = tree.add(tree.root(), Element::Component);
+    tree.set_attribute(comp_local, "type", "local_card");
+    let plot_local = tree.add(comp_local, Element::Plot);
+    tree.set_attribute(plot_local, "type", "cartesian");
+    let mark_local = tree.add(plot_local, Element::Mark);
+    tree.set_attribute_forms(mark_local, "type", "rect", "rect");
+    let tool = tree.add(plot_a, Element::Tool);
+    tree.set_attribute(tool, "module", "mod.a");
+    tree.set_attribute(tool, "type", "cross");
+    let tool_mark = tree.add(tool, Element::Mark);
+    tree.set_attribute_forms(tool_mark, "type", "line", "line");
+
+    let s = styles(&table, &tree, &HostInputs::sized(400.0, 300.0));
+    // Cross-module isolation: mod.a matches mod.a, not mod.b.
+    assert_eq!(hex(s[mark_a].color(Property::Fill)), "#00aa00");
+    assert_ne!(s[mark_b].color(Property::Fill), s[mark_a].color(Property::Fill));
+    // Script-local component stylesheet matches only when [module] is absent.
+    assert_eq!(hex(s[mark_local].color(Property::Fill)), "#aa00aa");
+    // Tool stylesheet targets tool[module="mod.a"][type="cross"].
+    assert_eq!(hex(s[tool_mark].color(Property::Stroke)), "#ff5500");
 }

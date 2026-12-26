@@ -484,8 +484,7 @@ fn at_prelude<'i>(
                         .with_help(format!("load `{url}` through the host")),
                 ));
             }
-            if out.options.scope.is_some() && matches!(url.as_str(), "std:base.css" | "std:reset.css")
-            {
+            if out.options.scope.is_some() && url.starts_with("std:") {
                 return Err(out.error(
                     span,
                     Problem::new(format!(
@@ -651,8 +650,14 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_, '_> {
             Some(StylesheetScope::Component { .. }) => ScopeMode::Component,
             None => ScopeMode::None,
         };
-        selectors(self.out, self.context.parent.as_ref(), scope_mode, input)
-            .map_err(ParseError::custom)
+        selectors(
+            self.out,
+            self.context.parent.as_ref(),
+            scope_mode,
+            self.out.options.scope.is_some(),
+            input,
+        )
+        .map_err(ParseError::custom)
     }
 
     fn parse_block(
@@ -712,8 +717,97 @@ fn contains_root(selector: &selectors::parser::Selector<Selectors>) -> bool {
             list.slice().iter().any(contains_root)
         }
         Component::Has(relatives) => relatives.iter().any(|r| contains_root(&r.selector)),
+        Component::NthOf(nth) => nth.selectors().iter().any(contains_root),
         _ => false,
     })
+}
+
+fn contains_parent_selector(selector: &selectors::parser::Selector<Selectors>) -> bool {
+    use selectors::parser::Component;
+    selector.iter_raw_match_order().any(|component| match component {
+        Component::ParentSelector => true,
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+            list.slice().iter().any(contains_parent_selector)
+        }
+        Component::Has(relatives) => relatives
+            .iter()
+            .any(|r| contains_parent_selector(&r.selector)),
+        Component::NthOf(nth) => nth.selectors().iter().any(contains_parent_selector),
+        _ => false,
+    })
+}
+
+fn parent_in_functional_pseudo(selector: &selectors::parser::Selector<Selectors>) -> bool {
+    use selectors::parser::Component;
+    selector.iter_raw_match_order().any(|component| match component {
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+            list.slice().iter().any(contains_parent_selector)
+        }
+        Component::Has(relatives) => relatives
+            .iter()
+            .any(|r| contains_parent_selector(&r.selector)),
+        Component::NthOf(nth) => nth.selectors().iter().any(contains_parent_selector),
+        _ => false,
+    })
+}
+
+fn has_sibling_combinator_after_parent(
+    selector: &selectors::parser::Selector<Selectors>,
+) -> bool {
+    use selectors::parser::{Combinator, Component};
+    let mut compound_has_parent = false;
+    for component in selector.iter_raw_parse_order_from(0) {
+        match component {
+            Component::ParentSelector => compound_has_parent = true,
+            Component::Combinator(combinator) => {
+                if compound_has_parent
+                    && matches!(combinator, Combinator::NextSibling | Combinator::LaterSibling)
+                {
+                    return true;
+                }
+                compound_has_parent = false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn check_scoped_list(
+    out: &mut Output<'_>,
+    list: &SelectorList<Selectors>,
+    span: Span,
+    top_level: bool,
+) -> Result<(), Reported> {
+    if list.slice().iter().any(parent_in_functional_pseudo) {
+        return Err(out.error(
+            span,
+            Problem::new(
+                "`&` is not valid inside :is(), :where(), :not(), :has(), or :nth-child(... of ...) in a module or component stylesheet",
+            ),
+        ));
+    }
+    if top_level {
+        if list
+            .slice()
+            .iter()
+            .any(|selector| !selector.has_parent_selector())
+        {
+            return Err(out.error(
+                span,
+                Problem::new("selectors in a module or component stylesheet must stay within scope"),
+            ));
+        }
+        if list.slice().iter().any(has_sibling_combinator_after_parent) {
+            return Err(out.error(
+                span,
+                Problem::new(
+                    "sibling combinators (+ or ~) after `&` are not valid in a module or component stylesheet",
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_token_root_selector(selector: &selectors::parser::Selector<Selectors>) -> bool {
@@ -761,6 +855,7 @@ fn selectors(
     out: &mut Output<'_>,
     parent: Option<&SelectorList<Selectors>>,
     scope_mode: ScopeMode,
+    in_scoped_sheet: bool,
     input: &mut Parser<'_>,
 ) -> Result<RulePrelude, Reported> {
     let start = input.position().byte_index();
@@ -833,6 +928,7 @@ fn selectors(
                             .with_help("define shared :root custom properties in a module stylesheet"),
                     ));
                 }
+                check_scoped_list(out, &list, span, true)?;
                 let parent = parent.expect("component scope has a parent selector");
                 list.replace_parent_selector(parent)
             }
@@ -845,27 +941,39 @@ fn selectors(
                         ),
                     ));
                 }
+                check_scoped_list(out, &list, span, true)?;
                 let scope = out
                     .scope_selector
                     .as_ref()
                     .expect("module scope has a scope selector");
                 list.replace_parent_selector(scope)
             }
-            ScopeMode::None => match parent {
-                Some(parent) => list.replace_parent_selector(parent),
-                None => {
-                    if list
-                        .slice()
-                        .iter()
-                        .any(|selector| selector.has_parent_selector())
-                    {
-                        return Err(
-                            out.error(span, Problem::new("`&` is valid only in a nested rule"))
-                        );
+            ScopeMode::None => {
+                if in_scoped_sheet {
+                    if list.slice().iter().any(contains_root) {
+                        return Err(out.error(
+                            span,
+                            Problem::new(":root is not valid inside a nested rule of a module or component stylesheet"),
+                        ));
                     }
-                    list
+                    check_scoped_list(out, &list, span, false)?;
                 }
-            },
+                match parent {
+                    Some(parent) => list.replace_parent_selector(parent),
+                    None => {
+                        if list
+                            .slice()
+                            .iter()
+                            .any(|selector| selector.has_parent_selector())
+                        {
+                            return Err(
+                                out.error(span, Problem::new("`&` is valid only in a nested rule"))
+                            );
+                        }
+                        list
+                    }
+                }
+            }
         }
     };
     let end = input.position().byte_index();
@@ -1032,6 +1140,7 @@ impl<'i> QualifiedRuleParser<'i> for BodyParser<'_, '_> {
             self.out,
             self.context.parent.as_ref(),
             ScopeMode::None,
+            self.out.options.scope.is_some(),
             input,
         )
         .map_err(ParseError::custom)

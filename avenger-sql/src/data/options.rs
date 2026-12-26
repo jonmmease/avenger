@@ -224,9 +224,9 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "stylesheet",
         ty: OptionType::String,
         required: false,
-        places: &[OptionPlace::Module],
+        places: &[OptionPlace::Module, OptionPlace::Component],
         formats: &Format::ALL,
-        meaning: "The path of a module-level default stylesheet, relative to the module file.",
+        meaning: "The path of a module-level or component-level default stylesheet, relative to the declaring file.",
         values: &[],
     },
     FileOption {
@@ -1107,15 +1107,13 @@ pub(crate) fn description(
     reader.description().map(|(text, _)| text)
 }
 
-/// The options of a `MODULE` statement: its description and optional default stylesheet path.
+/// The options of a `MODULE` statement.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModuleOptions {
     pub description: Option<String>,
-    #[allow(dead_code)]
-    pub stylesheet: Option<(String, TextRange)>,
 }
 
-/// Reads `description` and `stylesheet` from `OPTIONS (...)` of a `MODULE` statement.
+/// Reads `description` and validates `stylesheet` from `OPTIONS (...)` of a `MODULE` statement.
 pub(crate) fn module_options(
     options: Option<&ast::Options>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1125,18 +1123,12 @@ pub(crate) fn module_options(
         reader.read(options.syntax(), "a module");
     }
     let description = reader.description().map(|(text, _)| text);
-    let stylesheet = reader.string("stylesheet").and_then(|(text, range)| {
+    if let Some((text, range)) = reader.string("stylesheet") {
         if text.is_empty() {
             reader.error(range, "the `stylesheet` path cannot be empty");
-            None
-        } else {
-            Some((text, range))
         }
-    });
-    ModuleOptions {
-        description,
-        stylesheet,
     }
+    ModuleOptions { description }
 }
 
 /// The options that the `OPTIONS (...)` of a column set, as its syntax writes them: each is

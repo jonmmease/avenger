@@ -32,26 +32,34 @@ impl Drop for ReqwestImageFetcher {
         if let Some(client) = self.client.take() {
             // `reqwest::blocking::Client` owns a Tokio runtime, which panics if dropped on a
             // thread inside another Tokio runtime context.
-            let _ = std::thread::spawn(move || drop(client)).join();
+            if let Ok(handle) = std::thread::Builder::new().spawn(move || drop(client)) {
+                let _ = handle.join();
+            }
         }
     }
 }
 
 impl ReqwestImageFetcher {
     /// A fetcher that sends `user_agent` and gives up on a response after `timeout`.
+    /// Callers should invoke [`ImageFetcher::fetch`] from a non-Tokio thread.
     pub fn new(user_agent: &str, timeout: Duration) -> Result<Self, AvengerImageError> {
         let user_agent = user_agent.to_owned();
         // `reqwest::blocking::Client` owns a Tokio runtime, which panics if constructed and
         // dropped on a thread inside another Tokio runtime context.
-        let client = std::thread::spawn(move || {
-            Client::builder()
-                .user_agent(user_agent)
-                .timeout(timeout)
-                .use_rustls_tls()
-                .build()
-        })
-        .join()
-        .map_err(|_| AvengerImageError::Fetcher("failed to initialize HTTP client".into()))??;
+        let handle = std::thread::Builder::new()
+            .spawn(move || {
+                Client::builder()
+                    .user_agent(user_agent)
+                    .timeout(timeout)
+                    .use_rustls_tls()
+                    .build()
+            })
+            .map_err(|error| {
+                AvengerImageError::Fetcher(format!("failed to spawn HTTP client thread: {error}"))
+            })?;
+        let client = handle
+            .join()
+            .map_err(|_| AvengerImageError::Fetcher("failed to initialize HTTP client".into()))??;
         Ok(Self {
             client: Some(client),
         })
