@@ -2687,7 +2687,7 @@ fn radio_wraps_and_clicks_the_label_to_clear() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
          DECLARE n INT64 WITH STREAM;
-         FROM one_row |> AGGREGATE radio(n, &n, domain => [30, 10, 20],
+         FROM one_row |> SELECT radio(n, &n, domain => [30, 10, 20],
              clear_label => 'All', title => '') AS chart",
         "key Tab
 key ArrowRight
@@ -2744,7 +2744,7 @@ fn sql_slider_snaps_from_the_low_end_and_escape_restores_null() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.slider;
          DECLARE n INT64 WITH STREAM;
-         FROM one_row |> AGGREGATE slider(n, &n, domain => [1, 23], step => 3) AS chart",
+         FROM one_row |> SELECT slider(n, &n, domain => [1, 23], step => 3) AS chart",
         "move 21 28
 down
 move 150 28
@@ -2781,7 +2781,7 @@ fn range_edits(initial: &str, options: &str, script: &str) -> serde_json::Value 
         &format!(
             "IMPORT MODULE avenger.controls.range_slider;
          DECLARE n STRUCT<low INT64, high INT64> DEFAULT {initial} WITH STREAM;
-         FROM one_row |> AGGREGATE range_slider(n, &n, {options}) AS chart"
+         FROM one_row |> SELECT range_slider(n, &n, {options}) AS chart"
         ),
         script,
     );
@@ -2875,7 +2875,7 @@ fn checkboxes_preserve_null_until_a_toggle_and_write_in_domain_order() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.*;
          DECLARE picked ARRAY<INT64> WITH STREAM;
-         FROM one_row |> AGGREGATE checkboxes(picked, &picked,
+         FROM one_row |> SELECT checkboxes(picked, &picked,
              domain => [30, 10, NULL, 30, 20], title => '') AS chart",
         "key Tab
 key ArrowLeft
@@ -3173,7 +3173,7 @@ fn dropdown_long_labels_fit_the_same_trigger_and_empty_lists_skip_focus() {
     let sql="IMPORT MODULE avenger.controls.dropdown;
         DECLARE empty STRING WITH STREAM;
         DECLARE picked STRING WITH STREAM;
-        FROM one_row |> AGGREGATE layout(
+        FROM one_row |> SELECT layout(
           dropdown(empty,&empty,domain=>ARRAY<STRING>[],id=>'empty'),
           dropdown(picked,&picked,domain=>['A very long option that cannot possibly fit in one field without truncation'],id=>'field'),
           flex_direction=>'column',align_items=>'start',gap=>8
@@ -3704,7 +3704,7 @@ fn slider_drag_updates_value_with_previous_tick_bounds() {
     let trace = replay(
         "IMPORT MODULE avenger.controls.slider;
          DECLARE n INT64 DEFAULT 10 WITH STREAM;
-         FROM one_row |> AGGREGATE slider(n, &n, domain => [0, 20], step => 2) AS chart",
+         FROM one_row |> SELECT slider(n, &n, domain => [0, 20], step => 2) AS chart",
         "move 21 28
 down
 move 150 28

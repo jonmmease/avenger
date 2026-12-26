@@ -4,7 +4,7 @@ DECLARE market STRING DEFAULT 'Pacific' WITH STREAM;
 DECLARE query STRING DEFAULT '' WITH STREAM;
 
 FROM one_row
-|> AGGREGATE layout(
+|> SELECT layout(
   dropdown(market, &market, domain => ['Atlantic', 'Central', 'Mountain', 'Pacific'],
            clear_label => 'All markets', title => 'Market', id => 'market'),
   text_input(query, &query, title => 'Search', placeholder => 'Enter a name'),

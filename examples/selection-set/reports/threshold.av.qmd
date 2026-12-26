@@ -11,7 +11,7 @@ DECLARE minimum INT64 DEFAULT 3 WITH STREAM;
 DECLARE picked SELECTION;
 
 FROM one_row
-|> AGGREGATE slider(minimum, &minimum, domain => [0, 6], step => 1, title => 'Minimum score') AS control;
+|> SELECT slider(minimum, &minimum, domain => [0, 6], step => 1, title => 'Minimum score') AS control;
 
 SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
 ```

@@ -26,7 +26,7 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{
-        argument_list, component_detail, host_array_of, member_sort, merge, reads_rows,
+        argument_list, component_detail, host_array_of, member_sort, merge, requires_rows,
         sql_parameters, AliasContext, CompletionItem, CompletionKind, Completions, HostArray,
     },
     hover::{component_header, create_header, describe, parameter_notes, typed, Hover},
@@ -1243,7 +1243,7 @@ impl Project {
                     !constructor
                 }
             })
-            .filter(|export| rows || !self.export_reads_rows(export))
+            .filter(|export| rows || !self.export_requires_rows(export))
             .filter(|export| match self.export_is_tool(export) {
                 Some(is_tool) => is_tool == in_tools,
                 None => !in_tools && !in_controls,
@@ -1277,8 +1277,8 @@ impl Project {
         }
     }
 
-    /// Whether `export` names a component or tool that takes a row parameter.
-    fn export_reads_rows(&self, export: &Export) -> bool {
+    /// Whether `export` names a component or tool that requires an aggregate context.
+    fn export_requires_rows(&self, export: &Export) -> bool {
         if export.is_type {
             return false;
         }
@@ -1289,7 +1289,7 @@ impl Project {
             return function.kind == avenger_sql::library::FunctionKind::Aggregate;
         }
         (self.exported_member(&export.item)).is_some_and(|member| {
-            matches!(&member.statement, Statement::Component(create) if reads_rows(create))
+            matches!(&member.statement, Statement::Component(create) if requires_rows(create))
         })
     }
 
@@ -1320,7 +1320,11 @@ impl Project {
         else {
             return;
         };
-        let parameters = sql_parameters(&create, &list, before.text_range().end());
+        let in_aggregate = document
+            .model()
+            .place_at(before.text_range().start())
+            .is_some_and(|place| place.aggregates);
+        let parameters = sql_parameters(&create, &list, before.text_range().end(), in_aggregate);
         let labels: Vec<(String, CompletionKind)> = (completions.items.iter())
             .map(|item| (item.label.to_lowercase(), item.kind))
             .collect();

@@ -475,16 +475,16 @@ fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<
         Some(end) => (&text[..=end], text[end + 2..].trim()),
         None => (text.trim_end(), ""),
     };
-    let reads_rows = create
+    let requires_rows = create
         .param_list()
         .iter()
         .flat_map(|list| list.parameters())
-        .any(|param| param.reads_rows());
+        .any(|param| param.reads_rows() && param.expr().is_none());
     let family = match create.is_tool() {
         true => Family::Tool,
         false => Family::Component,
     };
-    let function = match reads_rows {
+    let function = match requires_rows {
         true => {
             let mut function = Function::aggregate(&name, summary).without_where();
             function.clauses.having = false;

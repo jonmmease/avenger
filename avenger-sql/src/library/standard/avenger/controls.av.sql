@@ -224,7 +224,7 @@ CREATE PUBLIC COMPONENT dropdown<T>(
 )
 OPTIONS (
   at_least_one_of = ['col', 'domain'],
-  description = 'Choose a value from a popup list. Use dropdown(kind, &kind, species) or dropdown(kind, &kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
+  description = 'Choose a value from a popup list. Use dropdown(kind, &kind, species) in AGGREGATE or dropdown(kind, &kind, domain => [\'Adelie\', \'Gentoo\']) in SELECT.'
 )
 BEGIN
   DECLARE choices ARRAY<STRUCT<val T, caption STRING, section STRING, locked BOOL>>;
@@ -316,7 +316,7 @@ CREATE PUBLIC COMPONENT radio<T>(
 OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
-  description = 'Choose one item with a click or the arrow keys. Supply a column or a domain. Use radio(kind, &kind, species) or radio(kind, &kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
+  description = 'Choose one item with a click or the arrow keys. Supply a column or a domain. Use radio(kind, &kind, species) in AGGREGATE or radio(kind, &kind, domain => [\'Adelie\', \'Gentoo\']) in SELECT.'
 )
 BEGIN
   DECLARE choices ARRAY<T>;
@@ -399,7 +399,7 @@ OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
   activation_keys = ['Space'],
-  description = 'Check any number of items from a column or domain. Click a box or label, or use the arrow keys to move and Space to toggle. Use checkboxes(kinds, &kinds, species) or checkboxes(kinds, &kinds, domain => [1, 2]) in AGGREGATE.'
+  description = 'Check any number of items from a column or domain. Click a box or label, or use the arrow keys to move and Space to toggle. Use checkboxes(kinds, &kinds, species) in AGGREGATE or checkboxes(kinds, &kinds, domain => [1, 2]) in SELECT.'
 )
 BEGIN
   DECLARE choices ARRAY<T>;

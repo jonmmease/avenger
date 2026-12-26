@@ -1119,6 +1119,70 @@ fn imported_choice_controls_complete_in_aggregates_and_hosted_controls() {
 }
 
 #[test]
+fn dual_mode_controls_complete_in_select_without_row_parameters() {
+    let mut project = project();
+    // Dual-mode imported controls complete in SELECT; required-row local components stay hidden.
+    let select_body = "IMPORT MODULE avenger.controls.*;\n\
+        CREATE COMPONENT fitted(col INT64) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => col) AS chart; END;\n\
+        CREATE FUNCTION adder(x INT64, y INT64) AS (x + y);\n\
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;\n\
+        FROM one_row |> SELECT ";
+    project.add(TYPING, FileRole::Chart, select_body);
+    let cursor = at(&project, TYPING, "SELECT ", 0, "SELECT ".len());
+    let items = project.completions(TYPING, cursor).items;
+    assert!(items.iter().any(|i| i.label == "slider"), "{items:?}");
+    assert!(items.iter().any(|i| i.label == "range_slider"), "{items:?}");
+    assert!(!items.iter().any(|i| i.label == "fitted"), "{items:?}");
+
+    // Named-argument completion in SELECT omits row parameters like `col`.
+    let select_args = "IMPORT MODULE avenger.controls.*;\n\
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;\n\
+        FROM one_row |> SELECT slider(n, &n, ) AS chart";
+    project.add(TYPING, FileRole::Chart, select_args);
+    let cursor = at(&project, TYPING, "slider(n, &n, ", 0, "slider(n, &n, ".len());
+    let items = project.completions(TYPING, cursor).items;
+    for expected in ["domain", "step", "title", "readout"] {
+        assert!(
+            items.iter().any(|i| i.label == expected),
+            "SELECT slider args lack {expected}: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        !items.iter().any(|i| i.label == "col"),
+        "SELECT slider args should omit col: {:?}",
+        items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // AGGREGATE still offers `col`.
+    let agg_args = "IMPORT MODULE avenger.controls.*;\n\
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;\n\
+        FROM penguins |> AGGREGATE slider(n, &n, ) AS chart";
+    project.add(TYPING, FileRole::Chart, agg_args);
+    let cursor = at(&project, TYPING, "slider(n, &n, ", 0, "slider(n, &n, ".len());
+    let items = project.completions(TYPING, cursor).items;
+    assert!(
+        items.iter().any(|i| i.label == "col"),
+        "AGGREGATE slider args should include col: {:?}",
+        items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // Scalar SQL functions still offer their parameter names in SELECT.
+    let fn_args = "CREATE FUNCTION adder(x INT64, y INT64) AS (x + y);\n\
+        FROM one_row |> SELECT adder()";
+    project.add(TYPING, FileRole::Chart, fn_args);
+    let cursor = at(&project, TYPING, "adder(", 1, "adder(".len());
+    let items = project.completions(TYPING, cursor).items;
+    for expected in ["x", "y"] {
+        assert!(
+            items.iter().any(|i| i.label == expected),
+            "SELECT adder args lack {expected}: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn imported_checkbox_completes_component_options_and_plain_label() {
     let mut project = project();
     let text = "IMPORT MODULE avenger.controls.*;

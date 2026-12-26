@@ -8,7 +8,7 @@ IMPORT MODULE avenger.controls.*;
 
 FROM (
     FROM one_row
-    |> AGGREGATE slider(max_mass, &max_mass, domain => [2500, 6500], step => 100,
+    |> SELECT slider(max_mass, &max_mass, domain => [2500, 6500], step => 100,
                         title => 'Maximum mass (g)') AS control
 ) CROSS JOIN (
     FROM penguins

@@ -960,6 +960,9 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         input.kind,
         CompletionKind::Function(FunctionRole::Component)
     );
+    // Optional-row controls also complete in SELECT.
+    assert!(item(&completions, "slider").is_some());
+    assert!(item(&completions, "range_slider").is_some());
     // A component's options complete by name, after its arguments.
     let completions = complete_project(&mut project, &script("text_input(f, &f, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);

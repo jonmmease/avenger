@@ -4514,8 +4514,8 @@ impl Pass<'_> {
                             if let Some(call) = tool {
                                 needs_rows |= self
                                     .call_instance(call)
-                                    .and_then(|i| self.instances[i].definition.as_ref())
-                                    .is_some_and(|d| d.params.iter().any(|p| p.row));
+                                    .and_then(|i| self.bindings[i].as_ref())
+                                    .is_some_and(|b| b.uses_rows);
                                 sql_ranges.push(elem_range);
                                 match self.expr(&elem, scope) {
                                     Some(expr) => attached.push((expr, elem_range)),

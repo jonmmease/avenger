@@ -217,6 +217,7 @@ pub(crate) struct Header {
     pub(crate) params: Option<ast::ParamList>,
     pub(crate) returns: Option<ast::ReturnsClause>,
     pub(crate) options: Option<ast::Options>,
+    pub(crate) is_component: bool,
 }
 
 impl From<&ast::CreateFunctionStmt> for Header {
@@ -230,6 +231,7 @@ impl From<&ast::CreateFunctionStmt> for Header {
             params: create.param_list(),
             returns: create.returns_clause(),
             options: create.options(),
+            is_component: false,
         }
     }
 }
@@ -245,6 +247,7 @@ impl From<&ast::CreateComponentStmt> for Header {
             params: create.param_list(),
             returns: None,
             options: create.options(),
+            is_component: true,
         }
     }
 }

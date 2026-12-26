@@ -136,6 +136,15 @@ impl Pass<'_> {
         let Some(definition) = &self.instances[instance].definition else {
             return;
         };
+        if self.bindings[instance]
+            .as_ref()
+            .is_some_and(|b| !b.uses_rows)
+            && definition.params.iter().any(|p| p.row)
+        {
+            let at = self.instances[instance].range();
+            self.project_empty_input(instance, at);
+            return;
+        }
         let reason = if definition.state_rows {
             let mut next = Some(instance);
             while let Some(i) = next {
@@ -252,6 +261,88 @@ impl Pass<'_> {
             .rows
             .insert(instance, Rows::new(plan, cols, Vec::new()));
         self.resume_deferred(instance);
+        Some(())
+    }
+
+    /// Synthesize a zero-row `GROUP ROWS` relation for a component instance that declares
+    /// optional row parameters but whose call omitted all of them.
+    fn project_empty_input(&mut self, instance: usize, at: TextRange) -> Option<()> {
+        let definition = self.instances[instance].definition.clone()?;
+        let empty = datafusion::common::DFSchema::empty();
+        let scope = super::expr::Scope::constant(&empty, "a component argument");
+        let mut columns = Vec::new();
+        let mut records = Vec::new();
+        let mut fields = Vec::new();
+        let mut row_bounds = Vec::new();
+        for param in definition.params.iter().filter(|p| p.row) {
+            let default = param.default.clone()?;
+            let expr = if let Some(pattern) = &param.pattern {
+                let target = super::generic::concrete(self, pattern, &definition.types, at)?;
+                if target.contains_open_struct() {
+                    row_bounds.push((param.name.clone(), target.clone()));
+                    datafusion::logical_expr::cast(default, target.open_null_arrow())
+                } else {
+                    self.generic_value(default, &target, at, scope, None)?
+                }
+            } else if let Some(bound) = &param.open_bound {
+                row_bounds.push((param.name.clone(), bound.clone()));
+                datafusion::logical_expr::cast(default, bound.open_null_arrow())
+            } else {
+                default
+            };
+            let record = self.null_record(&definition.name, at);
+            fields.push(super::component::RowField {
+                param: param.name.clone(),
+                record,
+                source: None,
+            });
+            records.push((param.name.clone(), record));
+            columns.push((param.name.clone(), expr));
+        }
+        let projection = columns.into_iter().map(|(name, expr)| expr.alias(name));
+        let plan = LogicalPlanBuilder::empty(false)
+            .project(projection)
+            .and_then(|b| b.build())
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+        let cols = records
+            .iter()
+            .zip(plan.schema().columns())
+            .map(|((name, record), column)| Col {
+                name: name.clone(),
+                column,
+                definition: definition
+                    .params
+                    .iter()
+                    .find(|p| p.name == *name && definition.module.is_none())
+                    .map(|p| p.definition),
+                description: None,
+                record: Some(*record),
+                origins: Default::default(),
+                open_bound: row_bounds
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, b)| b.clone()),
+            })
+            .collect();
+        if let Some(binding) = self.bindings[instance].as_mut() {
+            binding.fields = fields;
+            for (name, bound) in row_bounds {
+                if let Some(existing) = binding
+                    .param_bounds
+                    .iter_mut()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+                {
+                    existing.1 = bound;
+                } else {
+                    binding.param_bounds.push((name, bound));
+                }
+            }
+        }
+        self.inputs.project.insert(instance);
+        self.inputs
+            .rows
+            .insert(instance, Rows::new(plan, cols, Vec::new()));
         Some(())
     }
 

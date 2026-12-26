@@ -207,7 +207,7 @@ The [species picker](../examples/quarto-events/charts/species_radio.av.sql) uses
 IMPORT MODULE avenger.controls.radio;
 DECLARE species STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE radio(species, &species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
+|> SELECT radio(species, &species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
                    clear_label => 'All', title => 'Species') AS control
 ```
 
@@ -240,7 +240,7 @@ Use `dropdown` to show a single choice in a compact field. Open it with a click,
 IMPORT MODULE avenger.controls.dropdown;
 DECLARE origin STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE dropdown(origin, &origin, domain => ['Europe', 'Japan', 'USA'],
+|> SELECT dropdown(origin, &origin, domain => ['Europe', 'Japan', 'USA'],
                       title => 'Origin', clear_label => 'All origins') AS chart
 ```
 
@@ -254,7 +254,7 @@ For multiple choices, use `checkboxes` with an array variable. Supply a column o
 IMPORT MODULE avenger.controls.checkboxes;
 DECLARE origins ARRAY<STRING> WITH STREAM;
 FROM one_row
-|> AGGREGATE checkboxes(origins, &origins, domain => ['Europe', 'Japan', 'USA'],
+|> SELECT checkboxes(origins, &origins, domain => ['Europe', 'Japan', 'USA'],
                         title => 'Origin') AS control
 ```
 
@@ -270,7 +270,7 @@ Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a co
 IMPORT MODULE avenger.controls.slider;
 DECLARE minimum INT64 DEFAULT 3 WITH STREAM;
 FROM one_row
-|> AGGREGATE slider(minimum, &minimum, domain => [0, 6], title => 'Minimum score') AS control
+|> SELECT slider(minimum, &minimum, domain => [0, 6], title => 'Minimum score') AS control
 ```
 
 Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.

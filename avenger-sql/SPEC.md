@@ -188,7 +188,7 @@ FROM heavy
 
 ## Queries
 
-A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> AGGREGATE slider(bins, &bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
+A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> SELECT slider(bins, &bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -721,7 +721,7 @@ The [species picker](../examples/quarto-events/charts/species_radio.av.sql) uses
 IMPORT MODULE avenger.controls.radio;
 DECLARE species STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE radio(species, &species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
+|> SELECT radio(species, &species, domain => ['Gentoo', 'Adelie', 'Chinstrap'],
                    clear_label => 'All', title => 'Species') AS control
 ```
 
@@ -735,7 +735,7 @@ Use `dropdown` to show a single choice in a compact field. Open it with a click,
 IMPORT MODULE avenger.controls.dropdown;
 DECLARE origin STRING WITH STREAM;
 FROM one_row
-|> AGGREGATE dropdown(origin, &origin, domain => ['Europe', 'Japan', 'USA'],
+|> SELECT dropdown(origin, &origin, domain => ['Europe', 'Japan', 'USA'],
                       title => 'Origin', clear_label => 'All origins') AS chart
 ```
 
@@ -754,7 +754,7 @@ For multiple choices, use `checkboxes` with an array variable. Supply a column o
 IMPORT MODULE avenger.controls.checkboxes;
 DECLARE origins ARRAY<STRING> WITH STREAM;
 FROM one_row
-|> AGGREGATE checkboxes(origins, &origins, domain => ['Europe', 'Japan', 'USA'],
+|> SELECT checkboxes(origins, &origins, domain => ['Europe', 'Japan', 'USA'],
                         title => 'Origin') AS control
 ```
 
@@ -770,7 +770,7 @@ Use the SQL component `slider` for an `INT64` or `FLOAT64` variable. Supply a co
 IMPORT MODULE avenger.controls.slider;
 DECLARE minimum INT64 DEFAULT 3 WITH STREAM;
 FROM one_row
-|> AGGREGATE slider(minimum, &minimum, domain => [0, 6], title => 'Minimum score') AS control
+|> SELECT slider(minimum, &minimum, domain => [0, 6], title => 'Minimum score') AS control
 ```
 
 Fitting the bounds leaves the variable unchanged. The thumb stays on the rail even if the value falls outside the bounds. The readout shows the stored value. For `NULL`, the thumb starts at the lower bound and the readout shows `—`.
@@ -996,7 +996,7 @@ FROM UNNEST([STRUCT('Apples' AS fruit, apples AS n), ('Pears', pears)])
 ```
 
 - A component or tool can require alternatives with `OPTIONS (at_least_one_of = ['col', 'domain'])`. List at least two distinct optional input parameters. A call must supply one or more of them. Analysis checks which arguments are present, so a supplied expression can evaluate to NULL or have no input rows.
-- A parameter without a mode, or with `IN`, is an input. With `NOT AGGREGATE` it accepts any scalar expression (with `avenger.previous.<param>` giving its start-of-tick value). With `STREAM (col TYPE, ...)` it accepts a stream (named stream, `avenger.events`, `STREAM_CHANGES(...)`, `STREAM_MERGE(...)`, or an inline stream query; `DEFAULT NULL` binds an empty stream when omitted). Without `NOT AGGREGATE` or `STREAM`, it is a row parameter read through `FROM GROUP ROWS`.
+- A parameter without a mode, or with `IN`, is an input. With `NOT AGGREGATE` it accepts any scalar expression (with `avenger.previous.<param>` giving its start-of-tick value). With `STREAM (col TYPE, ...)` it accepts a stream (named stream, `avenger.events`, `STREAM_CHANGES(...)`, `STREAM_MERGE(...)`, or an inline stream query; `DEFAULT NULL` binds an empty stream when omitted). Without `NOT AGGREGATE` or `STREAM`, it is a row parameter read through `FROM GROUP ROWS`. A call requires `|> AGGREGATE` only when it supplies at least one row parameter. When a component declares only optional (`DEFAULT NULL`) row parameters and a call omits all of them, the call is a scalar expression valid in `|> SELECT`, `|> EXTEND`, and nested inside aggregate calls (such as `controls => [...]` or `layout(...)`), and `FROM GROUP ROWS` inside that instance binds to a zero-row relation with the declared row-parameter columns. Passing any row parameter (even a constant literal, variable, or explicit `NULL`) requires `|> AGGREGATE`.
 - `OUT name STREAM (col TYPE, ...) [DEFAULT NULL]` is a writable stream output parameter. The call passes a writable stream or `WITH STREAM` variable with `&`. The body emits rows with `INSERT INTO name ...` or forwards `&name` to child components. Multiple writers can target the same writable stream, ordered by event provenance. Non-stream scalar `OUT` and variable `INOUT` parameters are not supported.
 - `INOUT name SELECTION [DEFAULT NULL]` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a `WHERE`, a restyle, and `selected`. The body can also assign a predicate to the target with `SET`. Several instances can write one selection. With `DEFAULT NULL`, omitting `&name` binds a private empty selection local to that instance.
 - `id` names the instance, as a nonempty string literal without whitespace or dots. Ids ignore case, so two ids that differ only in case are an error. A call without an `id` takes one that names the component and its number, such as `counter_1`, and skips the ids that the script writes. The marks and the widgets of the view have ids qualified by the instance, as `apples.button`, and so do its plots, axes, legends, and compositions. Each component or tool ID has one defining call per scope, even across Quarto cells. Several charts can read its outputs. Separate parent instances can each name a child `button`. A call above its definition is an error. So is a facet of charts that show one instance in two panels, as the charts of the rows of an `EXTEND` that calls a component, when the query runs.
@@ -1024,7 +1024,7 @@ The caption displays **Mass (g)**. Row arguments use the same title as a mark ch
 
 - A variable or selection passed as `&show_grid` gives `'show_grid'`, even while its value is NULL. If a wrapper passes `&enabled` to another wrapper which passes `&target` to a child, the child still sees `'show_grid'`. A private variable keeps its local name.
 - A variable passed to a `NOT AGGREGATE` parameter also supplies its name. Forwarding that parameter as `n`, `(n)` or `x((n))` preserves the name. Literals, NULL, omitted defaults and omitted `OUT` targets give SQL NULL. An explicit empty title stays empty. For a label override, `COALESCE(label, ARGUMENT_TITLE(target))` preserves `label => ''`.
-- Reading the title alone does not read or set a target, consume scale or axis options, or require `FROM GROUP ROWS`. A component with a row parameter still belongs in `AGGREGATE`. Ordinary functions cannot inspect the arguments of a surrounding component.
+- Reading the title alone does not read or set a target, consume scale or axis options, or require `FROM GROUP ROWS`. A call that supplies a row parameter belongs in `AGGREGATE`. Ordinary functions cannot inspect the arguments of a surrounding component.
 
 #### Reading the rows of a component or tool
 

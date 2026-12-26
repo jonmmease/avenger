@@ -679,12 +679,12 @@ async fn omitted_row_arguments_supply_null_on_each_input_row() {
     for (generics, ty) in [("", "INT64"), ("<T>", "T")] {
         let script = format!(
             "DECLARE result INT64 WITH STREAM;
-             CREATE COMPONENT count_missing{generics}(n {ty} NOT AGGREGATE, OUT on_change STREAM (value {ty}), v {ty} DEFAULT NULL)
+             CREATE COMPONENT count_missing{generics}(n {ty} NOT AGGREGATE, OUT on_change STREAM (value {ty}), k INT64, v {ty} DEFAULT NULL)
              BEGIN
                INSERT INTO on_change FROM GROUP ROWS |> WHERE v IS NULL |> AGGREGATE COUNT(*) AS value;
                FROM one_row |> SELECT text_box(CAST(n AS STRING)) AS chart;
              END;
-             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(result, &result) AS chart;
+             FROM UNNEST([1, 2, 3]) AS i |> AGGREGATE count_missing(result, &result, i) AS chart;
              FROM one_row |> SELECT result"
         );
         let result = pass::table_text(&script).await;
@@ -725,7 +725,7 @@ fn a_temporal_slider_requires_the_native_import() {
         let errors = analysis_messages(&format!(
             "IMPORT MODULE avenger.controls.{control};
              DECLARE day {ty};
-             FROM one_row |> AGGREGATE {control}(&day, domain => [DATE '2025-01-01', DATE '2025-02-01']) AS chart"
+             FROM one_row |> SELECT {control}(&day, domain => [DATE '2025-01-01', DATE '2025-02-01']) AS chart"
         ));
         assert!(
             errors
@@ -741,7 +741,7 @@ async fn slider_bounds_must_be_finite_and_ordered() {
     for domain in ["[0.0, CAST('NaN' AS FLOAT64)]", "[2.0, 1.0]"] {
         let sql = format!(
             "IMPORT MODULE avenger.controls.slider; DECLARE n FLOAT64 WITH STREAM;
-             FROM one_row |> AGGREGATE slider(n, &n, domain => {domain}) AS chart"
+             FROM one_row |> SELECT slider(n, &n, domain => {domain}) AS chart"
         );
         let errors = pass::run(&sql).await.unwrap_err().join(" ");
         assert!(errors.contains("two finite, ordered bounds"), "{errors}");
@@ -755,7 +755,7 @@ async fn slider_readout_shows_the_target_even_outside_the_rail() {
          DECLARE n INT64 DEFAULT 120 WITH STREAM; DECLARE m INT64 WITH STREAM;
          DECLARE r STRUCT<low INT64, high INT64> DEFAULT (-2, 118) WITH STREAM;
          DECLARE unset STRUCT<low INT64, high INT64> WITH STREAM;
-         FROM one_row |> AGGREGATE layout(
+         FROM one_row |> SELECT layout(
            slider(n, &n, domain => [0, 100]), slider(m, &m, domain => [0, 100]),
            range_slider(r, &r, domain => [0, 100]), range_slider(unset, &unset, domain => [0, 100])) AS chart",
     )
@@ -5352,4 +5352,147 @@ async fn optional_inout_selection_default_null() {
             .any(|(m, _)| m.contains("reads and writes its target `sel`")),
         "{req_errors:?}"
     );
+}
+
+#[tokio::test]
+async fn dual_mode_controls_run_in_select_with_explicit_domain() {
+    let script = "IMPORT MODULE avenger.controls.*;
+        DECLARE s INT64 DEFAULT 5 WITH STREAM;
+        DECLARE r STRUCT<low INT64, high INT64> DEFAULT (2, 8) WITH STREAM;
+        DECLARE rad STRING DEFAULT 'a' WITH STREAM;
+        DECLARE chk ARRAY<STRING> DEFAULT ['a'] WITH STREAM;
+        DECLARE dd STRING DEFAULT 'a' WITH STREAM;
+        DECLARE lb STRING DEFAULT 'a' WITH STREAM;
+        DECLARE pb FLOAT64 DEFAULT 2.0 WITH STREAM;
+        FROM one_row |> SELECT
+            slider(s, &s, domain => [0, 10]) AS c1,
+            range_slider(r, &r, domain => [0, 10]) AS c2,
+            radio(rad, &rad, domain => ['a', 'b']) AS c3,
+            checkboxes(chk, &chk, domain => ['a', 'b']) AS c4,
+            dropdown(dd, &dd, domain => ['a', 'b']) AS c5,
+            listbox(lb, &lb, domain => ['a', 'b']) AS c6,
+            playback(pb, &pb, domain => [0.0, 10.0]) AS c7";
+    let batches = pass::run(script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+}
+
+#[test]
+fn standalone_aggregate_rejects_domain_only_component_calls() {
+    let sql = "IMPORT MODULE avenger.controls.slider;
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;
+        FROM one_row |> AGGREGATE slider(n, &n, domain => [0, 10]) AS chart";
+    let errors = pass::errors(sql);
+    assert!(
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("Pipe AGGREGATE cannot include non-aggregate expressions")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn select_rejects_any_supplied_row_argument() {
+    for (name, body) in [
+        (
+            "column",
+            "FROM t |> SELECT slider(v, &v, x) AS chart",
+        ),
+        (
+            "literal",
+            "FROM t |> SELECT listbox(p, &p, 'a') AS chart",
+        ),
+        (
+            "variable",
+            "FROM one_row |> SELECT slider(v, &v, cutoff) AS chart",
+        ),
+        (
+            "explicit null",
+            "FROM one_row |> SELECT slider(v, &v, col => NULL, domain => [0, 10]) AS chart",
+        ),
+    ] {
+        let sql = format!(
+            "IMPORT MODULE avenger.controls.*;
+             DECLARE v INT64 DEFAULT 5 WITH STREAM;
+             DECLARE p STRING DEFAULT 'a' WITH STREAM;
+             DECLARE cutoff INT64 DEFAULT 3;
+             {body}"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(m, _)| m.contains("reads the rows of its call, so a call goes in the items of a pipe AGGREGATE")),
+            "{name}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn omitted_all_row_arguments_bind_zero_row_group_rows() {
+    let script = "DECLARE count_out INT64 WITH STREAM;
+        DECLARE items_out ARRAY<INT64> WITH STREAM;
+        CREATE COMPONENT probe(
+            OUT count_stream STREAM (value INT64),
+            OUT items_stream STREAM (value ARRAY<INT64>),
+            v INT64 DEFAULT NULL
+        ) BEGIN
+            INSERT INTO count_stream FROM GROUP ROWS |> AGGREGATE COUNT(*) AS value;
+            INSERT INTO items_stream FROM one_row |> SELECT ARRAY(FROM GROUP ROWS |> SELECT v) AS value;
+            FROM one_row |> SELECT text_box('ok') AS chart;
+        END;
+        FROM one_row |> SELECT probe(&count_out, &items_out) AS chart;
+        FROM one_row |> SELECT count_out, ARRAY_LENGTH(items_out) AS n_items";
+    let result = pass::table_text(script).await;
+    assert!(result.contains("| 0 "), "{result}");
+    assert!(result.contains("| 0         | 0       |"), "{result}");
+}
+
+#[tokio::test]
+async fn explicit_domain_control_in_self_filtered_aggregate_has_no_feedback_cycle() {
+    let script = "IMPORT MODULE avenger.controls.slider;
+        DECLARE min_x INT64 DEFAULT 1 WITH STREAM;
+        FROM t |> WHERE x >= min_x
+        |> AGGREGATE mark_symbol(
+            x => x,
+            controls => [slider(min_x, &min_x, domain => [0, 10])]
+        ) AS chart";
+    let analysis = pass::analysis(script);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+}
+
+#[test]
+fn generic_type_only_on_omitted_row_parameter_fails_inference() {
+    let sql = "CREATE COMPONENT needs_t<T>(v T DEFAULT NULL) BEGIN
+            FROM GROUP ROWS |> AGGREGATE mark_text(text => CAST(v AS STRING)) AS chart;
+        END;
+        FROM one_row |> SELECT needs_t() AS chart";
+    let errors = pass::errors(sql);
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("Cannot infer T")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn nested_components_can_call_slider_in_select() {
+    let script = "IMPORT MODULE avenger.controls.slider;
+        DECLARE n INT64 DEFAULT 5 WITH STREAM;
+        CREATE COMPONENT scalar_host(v INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64)) BEGIN
+            FROM one_row |> SELECT slider(v, &on_change, domain => [0, 10]) AS chart;
+        END;
+        CREATE COMPONENT row_host(x INT64, v INT64 NOT AGGREGATE, OUT on_change STREAM (value INT64)) BEGIN
+            FROM GROUP ROWS |> AGGREGATE layout(
+                mark_symbol(x => x),
+                slider(v, &on_change, domain => [0, 10])
+            ) AS chart;
+        END;
+        FROM one_row |> SELECT scalar_host(n, &n) AS chart;
+        FROM t |> AGGREGATE row_host(x, n, &n) AS chart";
+    let batches = pass::run(script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
 }

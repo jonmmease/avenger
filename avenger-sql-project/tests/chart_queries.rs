@@ -10143,7 +10143,7 @@ async fn slider_keys_visit_the_next_stop_even_between_steps_and_above_float_prec
     let sql = "IMPORT MODULE avenger.controls.slider;
         DECLARE off_grid INT64 DEFAULT 8 WITH STREAM;
         DECLARE large INT64 DEFAULT 9007199254740992 WITH STREAM;
-        FROM one_row |> AGGREGATE layout(
+        FROM one_row |> SELECT layout(
           slider(off_grid, &off_grid, domain => [0, 10], step => 3, id => 'small'),
           slider(large, &large, domain => [9007199254740992, 9007199254741002], id => 'big')) AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
@@ -10226,7 +10226,7 @@ async fn radio_preserves_explicit_order_and_clears_across_graph_round_trips() {
     let (_root, project) = one_partition().await;
     let sql = "IMPORT MODULE avenger.controls.radio;
         DECLARE n INT64 WITH STREAM;
-        FROM one_row |> AGGREGATE radio(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level') AS chart";
+        FROM one_row |> SELECT radio(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level') AS chart";
     let query = project.run_chart(CHART, sql).await.unwrap();
     let key = |key: &str| Event {
         ty: types::KEY_PRESS.into(),
@@ -10280,7 +10280,7 @@ async fn a_project_copy_of_dropdown_gets_the_same_tokens_and_argument_checks() {
     project.reload_all().await.unwrap();
     let sql = "IMPORT MODULE custom;
         DECLARE n INT64 DEFAULT 9 WITH STREAM;
-        FROM one_row |> AGGREGATE custom.picker(n, &n, domain => [20, 10], id => 'local') AS chart";
+        FROM one_row |> SELECT custom.picker(n, &n, domain => [20, 10], id => 'local') AS chart";
     let q = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[q]).await {
         first_chart(&graph).await;
@@ -10320,7 +10320,7 @@ async fn dropdown_only_delivers_current_choices_to_their_owner() {
         DECLARE seen INT64 DEFAULT 0;
         CREATE STREAM public_rows AS (FROM avenger.events |> SELECT type);
         SET seen = avenger.previous.seen + (FROM STREAM_NEW(public_rows) |> AGGREGATE COUNT(*));
-        FROM one_row |> AGGREGATE layout(
+        FROM one_row |> SELECT layout(
           dropdown(n, &n, domain => [30, 10, NULL, 30, 20], clear_label => 'All', id => 'level'),
           dropdown(m, &m, domain => [30, 10, 20], id => 'other')
         ) AS chart";
