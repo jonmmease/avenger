@@ -681,6 +681,18 @@ impl Pass<'_> {
         self.coerce_to(expr, want, scope)
     }
 
+    /// `expr` as a value of the field `field` (preserving extension metadata), or `None` with
+    /// GoogleSQL's error at `range`.
+    pub(super) fn value_of_field(
+        &mut self,
+        expr: Expr,
+        field: &Field,
+        range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
+        self.value_of(expr, &Ty::of_field(field)?, range, scope)
+    }
+
     /// `expr` as a value of the type `ty`, or `None` with GoogleSQL's error at `range`.
     pub(super) fn value_of_type(
         &mut self,
@@ -701,8 +713,8 @@ impl Pass<'_> {
         scope: Scope,
     ) -> Option<Expr> {
         let found = self.observed_ty(&expr, scope)?;
-        let literal = matches!(expr, Expr::Literal(..));
-        if coercion(&found, literal, want).is_none() {
+        let input = crate::library::inference::Input::new(found.clone(), Some(&expr));
+        if input.cost(want).is_none() {
             let message = interval_mismatch(want, &found, "")
                 .unwrap_or_else(|| format!("Expected type {want}; found {found}"));
             self.error(range, message);
@@ -748,7 +760,8 @@ impl Pass<'_> {
         let value = match declare.expr() {
             Some(expr) => {
                 let at = expr.syntax().text_range();
-                let Some(planned) = self.expr(&expr, scope) else {
+                let want_ty = declared.as_ref().and_then(Ty::of_field);
+                let Some(planned) = self.typed_child(&expr, want_ty.as_ref(), scope) else {
                     return Vec::new();
                 };
                 if self.instance.is_some()
@@ -777,11 +790,7 @@ impl Pass<'_> {
                 }
             }
             None => match &declared {
-                Some(ty) if types::is_geometry(ty) => crate::library::form::null_geometry(),
-                Some(ty) => cast(
-                    Expr::Literal(ScalarValue::Null, None),
-                    ty.data_type().clone(),
-                ),
+                Some(ty) => crate::library::form::null_of_field(ty),
                 None => cast(Expr::Literal(ScalarValue::Null, None), DataType::Int64),
             },
         };
@@ -790,10 +799,7 @@ impl Pass<'_> {
             (None, Some(ty)) if *ty.data_type() != DataType::Null => ty,
             (None, _) => types::plain(DataType::Int64),
         };
-        let value = match self.type_of(&value, scope) {
-            Some(current) if current == *ty.data_type() => value,
-            _ => crate::library::form::cast_to_field(value, &ty),
-        };
+        let value = self.cast_matching_field(value, &ty, scope);
         let with_stream = declare.with_stream_clause();
         if with_stream.is_some() {
             if names.len() != 1 {
@@ -986,8 +992,12 @@ impl Pass<'_> {
             [variable] => Some(variable.ty.data_type().clone()),
             _ => None,
         };
+        let expected_ty = match variables.as_slice() {
+            [variable] => Ty::of_field(&variable.ty),
+            _ => None,
+        };
         self.place(at, PlaceKind::Variable, &scope, expected);
-        let Some(value) = self.expr(&expr, scope) else {
+        let Some(value) = self.typed_child(&expr, expected_ty.as_ref(), scope) else {
             return Vec::new();
         };
         let values: Vec<Expr> = match variables.len() {

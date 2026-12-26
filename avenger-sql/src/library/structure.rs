@@ -34,6 +34,14 @@ pub(crate) fn positional_supertype(observed: &[(Ty, Option<&Expr>)]) -> Option<T
     let Some((first, _)) = observed.iter().find(|(ty, _)| *ty != Ty::Null) else {
         return Some(Ty::Int64);
     };
+    // If any operand already has a union type that every operand coerces into, keep it.
+    let inputs: Vec<super::inference::Input> = observed
+        .iter()
+        .map(|(ty, expr)| super::inference::Input::new(ty.clone(), *expr))
+        .collect();
+    if let Some(union_ty) = super::inference::find_covering_union(&inputs) {
+        return Some(union_ty);
+    }
     match first {
         Ty::Struct(fields) => {
             let mut columns = vec![Vec::new(); fields.len()];
@@ -76,14 +84,13 @@ pub(crate) fn positional_supertype(observed: &[(Ty, Option<&Expr>)]) -> Option<T
             }
             Some(Ty::Array(Box::new(positional_supertype(&values)?)))
         }
-        _ => {
-            let values = observed
-                .iter()
-                .map(|(ty, expr)| (ty.clone(), matches!(expr, Some(Expr::Literal(..)))))
-                .collect::<Vec<_>>();
-            super::form::supertype(&values)
-        }
+        _ => super::inference::infer(&inputs),
     }
+}
+
+/// Convert `input` positionally to `target` (struct fields matched by position, not name).
+pub(super) fn convert_array(input: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
+    convert(input, target)
 }
 
 /// Evaluate the input once. The typed null carries the destination schema

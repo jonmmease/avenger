@@ -406,6 +406,24 @@ impl Pass<'_> {
         Some(field.as_ref().clone().with_name("").with_nullable(true))
     }
 
+    /// Cast `expr` to match `target` (preserving Arrow extension metadata) only when its current
+    /// Arrow type or extension metadata differs.
+    pub(super) fn cast_matching_field(&self, expr: Expr, target: &Field, scope: Scope) -> Expr {
+        if types::has_extension(target) {
+            if self.field_of(&expr, scope).as_ref().is_some_and(|f| {
+                f.data_type() == target.data_type() && f.metadata() == target.metadata()
+            }) {
+                expr
+            } else {
+                library::form::cast_to_field(expr, target)
+            }
+        } else if self.type_of(&expr, scope).as_ref() == Some(target.data_type()) {
+            expr
+        } else {
+            cast(expr, target.data_type().clone())
+        }
+    }
+
     /// The type of `expr` in `scope` as resolution sees it: preserves all Arrow extension
     /// metadata and empty-array literal polymorphism.
     pub(crate) fn observed_ty(&self, expr: &Expr, scope: Scope) -> Option<Ty> {
@@ -496,6 +514,12 @@ impl Pass<'_> {
         let current = current_field.data_type();
         if let Some(empty) = library::typed_empty(&expr, ty) {
             return Some(empty);
+        }
+        // Union / enum / literal upcasting (including ARRAY<Member> -> ARRAY<Union>).
+        if let Some(from_ty) = library::observed_field(&expr, &current_field) {
+            if let Some(upcast) = library::union::upcast_expr(expr.clone(), &from_ty, ty) {
+                return Some(upcast);
+            }
         }
         // A physical INT64 list can still stand for an untyped [] in a
         // constructor. Seal its type before inlining the enclosing struct.
@@ -3158,6 +3182,15 @@ impl Pass<'_> {
     }
 
     fn case(&mut self, case: &ast::CaseExpr, scope: Scope) -> Option<Expr> {
+        self.case_typed(case, None, scope)
+    }
+
+    fn case_typed(
+        &mut self,
+        case: &ast::CaseExpr,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
         let range = case.syntax().text_range();
         let operand = case
             .operand()
@@ -3170,13 +3203,19 @@ impl Pass<'_> {
                     .as_ref()
                     .map_or(when.syntax().text_range(), |c| c.syntax().text_range());
                 let condition = self.child(condition, scope);
-                let result = self.child(when.result(), scope);
+                let result = when
+                    .result()
+                    .and_then(|r| self.typed_child(&r, expected, scope));
                 (condition, at, result)
             })
             .collect();
         let otherwise = case
             .else_clause()
-            .map(|clause| self.child(clause.expr(), scope));
+            .map(|clause| {
+                clause
+                    .expr()
+                    .and_then(|e| self.typed_child(&e, expected, scope))
+            });
         let mut conditions = Vec::new();
         let mut results = Vec::new();
         for (condition, at, result) in whens {
@@ -3220,7 +3259,28 @@ impl Pass<'_> {
         };
         let mut values = results;
         values.extend(otherwise.clone());
-        let (mut values, ty) = self.common(values, range, "The results of CASE", scope)?;
+        let (mut values, ty) = match expected {
+            Some(target) if matches!(target, Ty::Union(_) | Ty::StringLiteral(_)) => {
+                let target_arrow = target.arrow();
+                let coerced = values
+                    .into_iter()
+                    .map(|v| {
+                        let found = self.observed_ty(&v, scope)?;
+                        let input = library::inference::Input::new(found.clone(), Some(&v));
+                        if input.cost(target).is_none() {
+                            self.error(
+                                range,
+                                format!("The results of CASE have incompatible types: expected {target}, found {found}"),
+                            );
+                            return None;
+                        }
+                        self.conform_to(v, target, &target_arrow, scope)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                (coerced, target.clone())
+            }
+            _ => self.common(values, range, "The results of CASE", scope)?,
+        };
         let otherwise = match otherwise {
             Some(_) => values.pop().expect("the ELSE value"),
             // A NULL of the results' layout, such as a host's `Utf8`.
@@ -3331,10 +3391,21 @@ impl Pass<'_> {
             }
         }
         let target = Self::refine_interval(ty.arrow(), &from);
+        // Preserve extension metadata for literal, enum, union, and nested struct/array casts.
+        let target_field = ty.field("").with_data_type(target.clone());
+        let cast_out = |val: Expr| {
+            if types::has_extension(&target_field) {
+                library::form::cast_to_field(val, &target_field)
+            } else {
+                cast(val, target.clone())
+            }
+        };
+        if from == DataType::Null && types::has_extension(&target_field) {
+            return Some(cast_out(value));
+        }
         let castable = !is_chart_expr(&value, scope.schema)
-            && Ty::of_arrow(&from).is_some_and(|source| {
-                !super::generic::has_chart(&source)
-                    && Ty::of_arrow(&target).is_some_and(|to| castable(&source, &to))
+            && Ty::of_field(&self.field_of(&value, scope)?).is_some_and(|source| {
+                !super::generic::has_chart(&source) && castable(&source, &ty)
             });
         if !castable {
             self.error(
@@ -3373,8 +3444,11 @@ impl Pass<'_> {
             _ => value,
         };
         Some(match cast_expr.safe_cast_kw() {
+            Some(_) if types::has_extension(&target_field) => {
+                cast_out(Expr::TryCast(TryCast::new(Box::new(value), target.clone())))
+            }
             Some(_) => Expr::TryCast(TryCast::new(Box::new(value), target)),
-            None => cast(value, target),
+            None => cast_out(value),
         })
     }
 
@@ -3441,11 +3515,27 @@ impl Pass<'_> {
     }
 
     fn array(&mut self, array: &ast::ArrayExpr, scope: Scope) -> Option<Expr> {
+        self.array_typed(array, None, scope)
+    }
+
+    fn array_typed(
+        &mut self,
+        array: &ast::ArrayExpr,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
         let range = array.syntax().text_range();
 
         let declared = match array.ty() {
             Some(ty) => Some(self.body_type(&ty)?),
-            None => None,
+            None => match expected {
+                Some(Ty::Array(el))
+                    if matches!(el.as_ref(), Ty::Union(_) | Ty::StringLiteral(_)) =>
+                {
+                    Some((**el).clone())
+                }
+                _ => None,
+            },
         };
         let elements: Vec<Expr> = array
             .exprs()
@@ -3457,7 +3547,7 @@ impl Pass<'_> {
                 let ty = if ty.has_general() {
                     let actual = elements
                         .iter()
-                        .map(|e| Ty::of_arrow(&self.type_of(e, scope)?))
+                        .map(|e| Ty::of_field(&self.field_of(e, scope)?))
                         .collect::<Option<Vec<_>>>()?;
                     ty.join_intervals(&actual.iter().collect::<Vec<_>>())
                 } else {
@@ -3465,8 +3555,11 @@ impl Pass<'_> {
                 };
                 let elements = (elements.into_iter())
                     .map(|element| {
-                        let source = self.call_input(&element, None, scope)?.ty;
-                        if !Self::compatible_chart_fields(&source, &ty) {
+                        let input = self.call_input(&element, None, scope)?;
+                        let source = input.ty.clone();
+                        if !Self::compatible_chart_fields(&source, &ty)
+                            || input.cost(&ty).is_none()
+                        {
                             self.error(range, format!("Array element expects {ty}, got {source}"));
                             return None;
                         }
@@ -3486,14 +3579,33 @@ impl Pass<'_> {
             );
             return None;
         }
-        let list = Ty::Array(Box::new(ty)).arrow();
-        Some(cast(make_array(elements), list))
+        let list_ty = Ty::Array(Box::new(ty));
+        let list_field = list_ty.field("");
+        Some(if types::has_extension(&list_field) {
+            library::structure::positional_field(make_array(elements), &list_field)
+        } else {
+            cast(make_array(elements), list_field.data_type().clone())
+        })
     }
 
-    /// Only explicit construction sites can give bare braces a shape.
-    fn typed_child(&mut self, expr: &ast::Expr, target: Option<&Ty>, scope: Scope) -> Option<Expr> {
+    /// Contextually type expressions when an expected type is known from an enclosing
+    /// declaration, assignment, struct field, array literal, `CASE`, `REPLACE_FIELDS`, or `CAST`.
+    pub(super) fn typed_child(
+        &mut self,
+        expr: &ast::Expr,
+        target: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
         match unparen(expr.clone())? {
             ast::Expr::BracedExpr(b) => self.constructor(&b, target, scope),
+            ast::Expr::StructExpr(s) if s.lt().is_none() => match s.braced_fields() {
+                Some(fields) => self.braced(&fields, target, scope),
+                None => self.expr(expr, scope),
+            },
+            ast::Expr::ArrayExpr(a) => self.array_typed(&a, target, scope),
+            ast::Expr::CaseExpr(c) => self.case_typed(&c, target, scope),
+            ast::Expr::WithExpr(w) => self.with_expr_typed(&w, target, scope),
+            ast::Expr::CallExpr(c) => self.call_typed(&c, target, scope),
             _ => self.expr(expr, scope),
         }
     }
@@ -3558,35 +3670,52 @@ impl Pass<'_> {
                 };
                 values[i] = Some(expr);
             }
-            if let Some(i) = values.iter().position(Option::is_none) {
-                self.error(
-                    fields
-                        .syntax()
-                        .last_token()
-                        .map_or(fields.range(), |t| t.text_range()),
-                    format!("Missing field {}", shape[i].0),
-                );
-                return None;
-            }
             for ((name, target), expr) in shape.iter().zip(values) {
-                let expr = expr?;
-                let value = self.typed_child(&expr, Some(target), scope)?;
-                let source = self.call_input(&value, None, scope)?.ty;
-                let target = target.join_intervals(&[&source]);
-                if library::form::coercion(&source, matches!(value, Expr::Literal(..)), &target)
-                    .is_none()
-                {
-                    self.error(
-                        expr.range(),
-                        format!("Field {name} expects {target}, got {source}"),
-                    );
-                    return None;
+                match (target, expr) {
+                    (Ty::StringLiteral(expected_lit), None) => {
+                        // Auto-fill omitted singleton string literal fields (e.g. `NEW Idle {}`).
+                        let lit_field = types::literal_field("", expected_lit);
+                        let value = library::form::cast_to_field(
+                            Expr::Literal(
+                                ScalarValue::Utf8View(Some(expected_lit.clone())),
+                                None,
+                            ),
+                            &lit_field,
+                        );
+                        args.extend([self.string_literal(name), value]);
+                        declared.push((name.clone(), target.clone()));
+                    }
+                    (_, None) => {
+                        self.error(
+                            fields
+                                .syntax()
+                                .last_token()
+                                .map_or(fields.range(), |t| t.text_range()),
+                            format!("Missing field {name}"),
+                        );
+                        return None;
+                    }
+                    (_, Some(expr)) => {
+                        let value = self.typed_child(&expr, Some(target), scope)?;
+                        let input = self.call_input(&value, None, scope)?;
+                        let source = input.ty.clone();
+                        let target = target.join_intervals(&[&source]);
+                        if (matches!(target, Ty::StringLiteral(_)) && source == Ty::Null)
+                            || input.cost(&target).is_none()
+                        {
+                            self.error(
+                                expr.range(),
+                                format!("Field {name} expects {target}, got {source}"),
+                            );
+                            return None;
+                        }
+                        args.extend([
+                            self.string_literal(name),
+                            self.coerce_to(value, &target, scope)?,
+                        ]);
+                        declared.push((name.clone(), target));
+                    }
                 }
-                args.extend([
-                    self.string_literal(name),
-                    self.coerce_to(value, &target, scope)?,
-                ]);
-                declared.push((name.clone(), target));
             }
         } else {
             for (name, _, expr) in inputs {
@@ -3904,6 +4033,15 @@ impl Pass<'_> {
 
     /// A call of the library through its function's forms, with its clauses and its `OVER`.
     fn call(&mut self, call: &ast::CallExpr, scope: Scope) -> Option<Expr> {
+        self.call_typed(call, None, scope)
+    }
+
+    fn call_typed(
+        &mut self,
+        call: &ast::CallExpr,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
         let range = call.syntax().text_range();
         let path = call.path()?;
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
@@ -4562,7 +4700,7 @@ impl Pass<'_> {
                 return self.array_reduce(call, function, safe, scope);
             }
             if function.name == "STREAM_REDUCE" {
-                return self.stream_reduce(call, safe, scope);
+                return self.stream_reduce(call, safe, expected, scope);
             }
             return self.array_lambda(call, function, safe, scope);
         }

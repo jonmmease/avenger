@@ -79,6 +79,7 @@ mod string;
 mod string_format;
 pub(crate) mod structure;
 pub(crate) mod subquery;
+pub(crate) mod union;
 
 use std::{
     collections::HashMap,
@@ -1589,7 +1590,15 @@ pub(crate) fn columnar(
         .iter()
         .all(|arg| matches!(arg, ColumnarValue::Scalar(_)))
     {
-        true if !out.is_empty() => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&out, 0)?)),
+        true if !out.is_empty() => Ok(ColumnarValue::Scalar(match out.data_type() {
+            DataType::List(_) => ScalarValue::List(Arc::new(
+                out.as_any()
+                    .downcast_ref::<datafusion::arrow::array::ListArray>()
+                    .expect("ListArray")
+                    .slice(0, 1),
+            )),
+            _ => ScalarValue::try_from_array(&out, 0)?,
+        })),
         _ => Ok(ColumnarValue::Array(out)),
     }
 }
@@ -1706,6 +1715,11 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     }
     if ty == Ty::Geometry && *current == DataType::Null {
         return Ok(form::null_geometry());
+    }
+    if let Some(from_ty) = observed_field(&expr, &current_field) {
+        if let Some(upcast) = union::upcast_expr(expr.clone(), &from_ty, &ty) {
+            return Ok(upcast);
+        }
     }
     if current.is_decimal() && ty == Ty::Float64 {
         return Ok(decimal::to_float(expr));

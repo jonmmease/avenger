@@ -1,6 +1,5 @@
 //! Resolve a REPLACE_FIELDS call once, including nested paths and coercions.
 use super::{
-    build::cast,
     expr::Scope,
     model::{CallForm, Definition, FieldBase},
     Pass,
@@ -16,31 +15,44 @@ use avenger_sql_syntax::{
     ast::{self, AstNode},
     TextRange,
 };
-use datafusion::{arrow::datatypes::DataType, logical_expr::Expr};
+use datafusion::{
+    arrow::datatypes::{DataType, Field},
+    logical_expr::Expr,
+};
 
 impl Pass<'_> {
     pub(super) fn resolve_replace_path(
         &mut self,
-        root_ty: &DataType,
+        root_field: &Field,
         path_range: TextRange,
         parts: &[ast::NameRef],
         existing: &[Path],
         open_bound: Option<&Ty>,
         overlap_label: &str,
-    ) -> Option<(Path, DataType)> {
-        let mut field_ty = root_ty;
+    ) -> Option<(Path, Field)> {
+        let mut current_field: &Field = root_field;
         let mut bound = open_bound.cloned();
         let mut fields = Vec::new();
         for part in parts {
             let name = part.text()?;
             let at = part.syntax().text_range();
             let next_bound = self.check_open_bound_field(bound.as_ref(), &name, at)?;
-            let DataType::Struct(children) = field_ty else {
+            if types::is_union(current_field) {
+                self.error(
+                    at,
+                    format!(
+                        "Cannot replace fields inside union type {}",
+                        types::field_name(current_field)
+                    ),
+                );
+                return None;
+            }
+            let DataType::Struct(children) = current_field.data_type() else {
                 self.error(
                     at,
                     format!(
                         "Cannot access field {name} on {}",
-                        types::googlesql_name(field_ty)
+                        types::field_name(current_field)
                     ),
                 );
                 return None;
@@ -58,18 +70,18 @@ impl Pass<'_> {
                 return None;
             }
             fields.push(index as u32);
-            field_ty = field.data_type();
+            current_field = field.as_ref();
             bound = next_bound;
             self.use_name(
                 at,
                 Definition::Field {
                     name: field.name().clone(),
-                    ty: Some(field_ty.clone()),
+                    ty: Some(current_field.data_type().clone()),
                 },
             );
             self.model.field_bases.push(FieldBase {
                 range: TextRange::new(path_range.start(), at.end()),
-                ty: field_ty.clone(),
+                ty: current_field.data_type().clone(),
             });
         }
         if fields.is_empty() {
@@ -85,23 +97,39 @@ impl Pass<'_> {
             );
             return None;
         }
-        Some((Path { fields }, field_ty.clone()))
+        Some((Path { fields }, current_field.clone()))
     }
 
     pub(super) fn coerce_replacement_value(
         &mut self,
         expr: Expr,
-        field_ty: &DataType,
+        field: &Field,
         at: TextRange,
         scope: Scope,
     ) -> Option<Expr> {
-        let expr = self.value_of_type(expr, field_ty, at, scope)?;
-        let field_ty = replacement_type(field_ty);
-        if self.type_of(&expr, scope)? == field_ty {
-            Some(expr)
-        } else {
-            Some(cast(expr, field_ty))
+        if let Some(expected_lit) = types::literal_value(field) {
+            let input = self.call_input(&expr, None, scope)?;
+            let valid = match &input.ty {
+                Ty::StringLiteral(s) => *s == expected_lit,
+                Ty::String => input.string_literal.as_deref() == Some(expected_lit.as_str()),
+                _ => false,
+            };
+            if !valid {
+                self.error(
+                    at,
+                    format!(
+                        "Cannot replace literal field {} with {}",
+                        types::format_string_literal(&expected_lit),
+                        input.ty
+                    ),
+                );
+                return None;
+            }
         }
+        let expr = self.value_of_field(expr, field, at, scope)?;
+        let target_dt = replacement_type(field.data_type());
+        let target_field = field.clone().with_data_type(target_dt);
+        Some(self.cast_matching_field(expr, &target_field, scope))
     }
 
     pub(super) fn replace_fields(&mut self, call: &ast::CallExpr, scope: Scope) -> Option<Expr> {
@@ -140,17 +168,18 @@ impl Pass<'_> {
         let root_syntax = input.expr()?;
         let open_bound = self.expr_open_bound(&root_syntax, scope);
         let root = self.expr(&root_syntax, scope)?;
-        let ty = self.type_of(&root, scope)?;
-        if !matches!(ty, DataType::Struct(_)) {
+        let root_field = self.field_of(&root, scope)?;
+        if types::is_union(&root_field) || !matches!(root_field.data_type(), DataType::Struct(_)) {
             self.error(
                 input.syntax().text_range(),
                 format!(
                     "REPLACE_FIELDS requires a STRUCT, found {}",
-                    types::googlesql_name(&ty)
+                    types::field_name(&root_field)
                 ),
             );
             return None;
         }
+        let ty = root_field.data_type().clone();
         let mut args = vec![root];
         let mut paths: Vec<Path> = Vec::new();
         for argument in arguments {
@@ -169,8 +198,8 @@ impl Pass<'_> {
             });
             let path = target.path()?;
             let parts: Vec<ast::NameRef> = path.name_refs().collect();
-            let (resolved_path, field_ty) = self.resolve_replace_path(
-                &ty,
+            let (resolved_path, field) = self.resolve_replace_path(
+                &root_field,
                 path.syntax().text_range(),
                 &parts,
                 &paths,
@@ -178,9 +207,10 @@ impl Pass<'_> {
                 &format!("REPLACE_FIELDS {}", path.syntax()),
             )?;
             let value = arg.expr()?;
-            let expr = self.expr(&value, scope)?;
+            let target_ty = Ty::of_field(&field);
+            let expr = self.typed_child(&value, target_ty.as_ref(), scope)?;
             let expr =
-                self.coerce_replacement_value(expr, &field_ty, value.syntax().text_range(), scope)?;
+                self.coerce_replacement_value(expr, &field, value.syntax().text_range(), scope)?;
             args.push(expr);
             paths.push(resolved_path);
         }
@@ -195,7 +225,7 @@ impl Pass<'_> {
             range,
             form: format!(
                 "REPLACE_FIELDS(input, value AS field.path, ...) -> {}",
-                types::googlesql_name(&ty)
+                types::field_name(&root_field)
             )
             .into(),
             index: Some(0),
