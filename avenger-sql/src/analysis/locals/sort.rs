@@ -198,7 +198,7 @@ impl Pass<'_> {
                 name,
                 qualifiers: vec![],
                 definition,
-                ty: Some(field.data_type().clone()),
+                ty: Some(field.as_ref().clone()),
                 description: None,
             };
             if let Some(at) = definition {

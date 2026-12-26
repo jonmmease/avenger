@@ -775,7 +775,7 @@ pub enum DefaultWindow {
 
 impl Function {
     /// Whether a call can supply its first argument before a dot.
-    pub fn chainable(&self, receiver: Option<&DataType>) -> bool {
+    pub fn chainable(&self, receiver: Option<&Field>) -> bool {
         if self.kind == FunctionKind::Table
             || matches!(
                 self.name.as_str(),
@@ -786,9 +786,14 @@ impl Function {
         }
         // Completion can rule out incompatible input types. Leave generic
         // inference, literal restrictions and the remaining slots to binding.
-        let input = receiver.and_then(Ty::of_arrow);
+        let input = receiver.and_then(Ty::of_field);
         if self.name == "RANGE_BUCKET"
-            && matches!(input, Some(Ty::Struct(_) | Ty::Array(_) | Ty::Chart))
+            && matches!(
+                &input,
+                Some(t)
+                    if matches!(t, Ty::Struct(_) | Ty::Array(_) | Ty::Chart)
+                        || t.is_tagged_union()
+            )
         {
             return false;
         }

@@ -17,7 +17,7 @@ use avenger_sql::{
     catalog::{import_exports, module_exports, same_path, Export},
     data::options_description,
     library::standard,
-    types::googlesql_name,
+    types::field_name,
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope},
@@ -843,7 +843,7 @@ impl Project {
                     .name_at(offset)
                     .map(|name| &name.definition)
                 {
-                    Some(Definition::Constant { ty, .. }) => ty.as_ref().map(googlesql_name),
+                    Some(Definition::Constant { ty, .. }) => ty.as_ref().map(field_name),
                     _ => None,
                 };
                 let range = TextRange::new(qualified.start(), qualified.member.end());
@@ -1085,7 +1085,7 @@ impl Project {
         })
     }
 
-    fn export_type(&self, export: &Export) -> Option<&datafusion::arrow::datatypes::DataType> {
+    fn export_type(&self, export: &Export) -> Option<&datafusion::arrow::datatypes::Field> {
         self.module_file(&export.item.module)?
             .1
             .module_analysis()?

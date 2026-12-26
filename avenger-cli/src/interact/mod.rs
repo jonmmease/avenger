@@ -5,7 +5,7 @@ mod encoder;
 mod host;
 mod input;
 mod profile;
-mod report;
+pub(crate) mod report;
 mod script;
 mod video;
 

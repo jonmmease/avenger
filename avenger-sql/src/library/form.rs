@@ -149,8 +149,44 @@ impl Ty {
         matches!(self, Ty::Union(_)) && !self.is_string_enum()
     }
 
+    /// Fields shared across every struct variant of a closed union, with their merged types.
+    /// Returns `None` when the type is not an all-struct union or has no shared compatible fields.
+    pub fn shared_fields(&self) -> Option<Vec<(String, Ty)>> {
+        let Ty::Union(variants) = self else {
+            return None;
+        };
+        let structs: Vec<&[(String, Ty)]> = variants
+            .iter()
+            .map(|v| match v {
+                Ty::Struct(fs) => Some(fs.as_slice()),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let first = *structs.first()?;
+        let mut shared = Vec::new();
+        for (name, _) in first {
+            if name.is_empty() || name.starts_with("_field_") {
+                continue;
+            }
+            let mut per_variant = Vec::with_capacity(structs.len());
+            for fs in &structs {
+                let mut matches = fs.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+                match (matches.next(), matches.next()) {
+                    (Some((_, f_ty)), None) => per_variant.push(f_ty.clone()),
+                    _ => break,
+                }
+            }
+            if per_variant.len() == structs.len() {
+                if let Some(merged) = super::union::shared_field_ty(&per_variant) {
+                    shared.push((name.clone(), merged));
+                }
+            }
+        }
+        (!shared.is_empty()).then_some(shared)
+    }
+
     /// Build a canonical, flattened, deduplicated closed union type.
-    pub(crate) fn union(raw: Vec<Ty>) -> Result<Ty, String> {
+    pub fn union(raw: Vec<Ty>) -> Result<Ty, String> {
         fn normalize_interval(ty: Ty) -> Ty {
             match ty {
                 Ty::Calendar | Ty::Fixed => Ty::Interval,

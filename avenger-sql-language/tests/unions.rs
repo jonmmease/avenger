@@ -1,0 +1,180 @@
+//! Hover and completion tests for closed union types, string enums, narrowing, and NEW auto-fill.
+
+mod common;
+
+use avenger_sql_language::{CompletionKind, Completions, Document};
+use common::{at_cursor, document, find};
+
+fn complete(text: &str) -> Completions {
+    let (document, offset) = at_cursor(text);
+    document.completions(offset)
+}
+
+fn labels(completions: &Completions, kind: CompletionKind) -> Vec<&str> {
+    completions
+        .items
+        .iter()
+        .filter(|item| item.kind == kind)
+        .map(|item| item.label.as_str())
+        .collect()
+}
+
+fn hover_at(document: &Document, needle: &str, n: usize) -> Option<String> {
+    let hover = document.hover(find(document, needle, n))?;
+    Some(hover.markdown)
+}
+
+#[test]
+fn hover_displays_union_enum_literal_and_narrowed_types() {
+    let sql = "
+        CREATE TYPE Idle AS STRUCT<kind 'idle'>;
+        CREATE TYPE Ready AS STRUCT<kind 'ready', n INT64>;
+        CREATE TYPE Status AS Idle | Ready;
+        CREATE TYPE Align AS 'left' | 'right';
+        DECLARE state Status DEFAULT NEW Idle {};
+        DECLARE align Align DEFAULT 'left';
+        FROM one_row |> SELECT
+            state AS raw_state,
+            align AS raw_align,
+            CASE WHEN state IS Ready THEN state.n ELSE 0 END AS narrowed_n;
+    ";
+    let doc = document(sql);
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+
+    // Union type alias hover shows union syntax, not internal __tag/_0/_1 storage.
+    let status_hover = hover_at(&doc, "Status", 0).expect("Status hover");
+    assert!(
+        status_hover.contains("STRUCT<kind 'idle'> | STRUCT<kind 'ready', n INT64>"),
+        "unexpected Status hover:\n{status_hover}"
+    );
+    assert!(!status_hover.contains("__tag"), "{status_hover}");
+
+    // String enum type and variable hover show literal union, not plain STRING.
+    let align_hover = hover_at(&doc, "Align", 0).expect("Align hover");
+    assert!(
+        align_hover.contains("'left' | 'right'"),
+        "unexpected Align hover:\n{align_hover}"
+    );
+    let align_var = hover_at(&doc, "align", 1).expect("align var hover");
+    assert!(
+        align_var.contains("'left' | 'right'"),
+        "unexpected align var hover:\n{align_var}"
+    );
+
+    // Variable hover shows union type cleanly.
+    let raw_var = hover_at(&doc, "state", 1).expect("raw state hover");
+    assert!(
+        raw_var.contains("STRUCT<kind 'idle'> | STRUCT<kind 'ready', n INT64>"),
+        "unexpected raw state hover:\n{raw_var}"
+    );
+    assert!(!raw_var.contains("__tag"), "{raw_var}");
+
+    // Inside `CASE WHEN state IS Ready THEN state.n`, hovering `state` shows narrowed Ready.
+    let narrowed_var = hover_at(&doc, "state", 4).expect("narrowed state hover");
+    assert!(
+        narrowed_var.contains("STRUCT<kind 'ready', n INT64>")
+            && !narrowed_var.contains("kind 'idle'"),
+        "expected narrowed Ready hover, got:\n{narrowed_var}"
+    );
+}
+
+#[test]
+fn dot_completions_offer_shared_fields_and_narrowed_fields_never_internal_tags() {
+    let header = "
+        CREATE TYPE Circle AS STRUCT<kind 'circle', id INT64, r FLOAT64>;
+        CREATE TYPE Rect AS STRUCT<kind 'rect', id INT64, w FLOAT64>;
+        CREATE TYPE Shape AS Circle | Rect;
+        DECLARE shape Shape DEFAULT NEW Circle { id: 1, r: 2.0 };
+    ";
+
+    // Un-narrowed union offers ONLY shared fields (`kind`, `id`), never `__tag`, `_0`, `_1`, `r`, `w`.
+    let c = complete(&format!("{header} FROM one_row |> SELECT shape.$0"));
+    let f = labels(&c, CompletionKind::Field);
+    assert!(f.contains(&"kind") && f.contains(&"id"), "{f:?}");
+    for forbidden in ["__tag", "_0", "_1", "r", "w"] {
+        assert!(!f.contains(&forbidden), "unexpected field `{forbidden}` in {f:?}");
+    }
+
+    // Narrowed in searched CASE offers variant-specific field `r`.
+    let c = complete(&format!(
+        "{header} FROM one_row |> SELECT CASE WHEN shape IS Circle THEN shape.$0 ELSE 0.0 END"
+    ));
+    let f = labels(&c, CompletionKind::Field);
+    assert!(f.contains(&"r") && f.contains(&"kind") && f.contains(&"id"), "{f:?}");
+    assert!(!f.contains(&"w") && !f.contains(&"__tag"), "{f:?}");
+
+    // Narrowed in pipe CASE offers `r`.
+    let c = complete(&format!(
+        "{header} FROM one_row |> CASE WHEN shape IS Circle THEN (|> SELECT shape.$0) ELSE (|> SELECT 0.0) END"
+    ));
+    let f = labels(&c, CompletionKind::Field);
+    assert!(f.contains(&"r"), "expected `r` in pipe CASE narrowing: {f:?}");
+
+    // Value-table union narrowed dot completions offer `r`.
+    let c = complete(&format!(
+        "{header} FROM UNNEST(ARRAY<Shape>[NEW Circle {{ id: 1, r: 2.0 }}, NEW Rect {{ id: 2, w: 3.0 }}]) AS s |> SELECT CASE WHEN s IS Circle THEN s.$0 ELSE 0.0 END"
+    ));
+    let f = labels(&c, CompletionKind::Field);
+    assert!(f.contains(&"r") && !f.contains(&"w"), "value-table narrowing: {f:?}");
+
+    // Partial union narrowing keeps shared fields across the remaining variants.
+    let c = complete(
+        "CREATE TYPE A AS STRUCT<kind 'a', shared INT64, only_a INT64>;
+         CREATE TYPE B AS STRUCT<kind 'b', shared INT64, only_b INT64>;
+         CREATE TYPE C AS STRUCT<kind 'c', other INT64>;
+         CREATE TYPE ABC AS A | B | C;
+         DECLARE v ABC DEFAULT NEW A { shared: 1, only_a: 2 };
+         FROM one_row |> SELECT CASE WHEN v IS A | B THEN v.$0 ELSE 0 END",
+    );
+    let f = labels(&c, CompletionKind::Field);
+    assert!(f.contains(&"shared") && f.contains(&"kind"), "{f:?}");
+    assert!(!f.contains(&"only_a") && !f.contains(&"only_b"), "{f:?}");
+
+    // Function returning a string enum preserves enum type in call hover.
+    let fn_sql = "
+        CREATE FUNCTION pick_align(flag BOOL) RETURNS 'left' | 'right' AS (
+            IF(flag, CAST('left' AS 'left' | 'right'), CAST('right' AS 'left' | 'right'))
+        );
+        FROM one_row |> SELECT pick_align(true) AS a;
+    ";
+    let doc = document(fn_sql);
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let call_hover = hover_at(&doc, "pick_align", 1).expect("pick_align hover");
+    assert!(
+        call_hover.contains("'left' | 'right'"),
+        "expected enum return type in call hover, got:\n{call_hover}"
+    );
+}
+
+#[test]
+fn new_constructor_completions_exclude_unions_and_mark_auto_filled_literals() {
+    let header = "
+        CREATE TYPE Circle AS STRUCT<kind 'circle', r FLOAT64>;
+        CREATE TYPE Rect AS STRUCT<kind 'rect', w FLOAT64>;
+        CREATE TYPE Shape AS Circle | Rect;
+    ";
+    // `NEW $0` offers struct aliases (`Circle`, `Rect`) but NOT union alias `Shape`.
+    let c = complete(&format!("{header} FROM one_row |> SELECT NEW $0"));
+    let types = labels(&c, CompletionKind::Type);
+    assert!(types.contains(&"Circle") && types.contains(&"Rect"), "{types:?}");
+    assert!(!types.contains(&"Shape"), "union alias should not appear after NEW: {types:?}");
+
+    // `NEW Circle { $0 }` ranks required `r` before auto-filled `kind` and labels `kind` as auto-filled.
+    let c = complete(&format!("{header} FROM one_row |> SELECT NEW Circle {{ $0 }}"));
+    let fields: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.kind == CompletionKind::Field)
+        .collect();
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    assert_eq!(fields[0].label, "r");
+    assert_eq!(fields[1].label, "kind");
+    assert!(
+        fields[1]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("auto-filled")),
+        "expected auto-filled detail on literal field: {:?}",
+        fields[1]
+    );
+}

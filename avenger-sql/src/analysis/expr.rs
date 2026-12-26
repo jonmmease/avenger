@@ -858,7 +858,7 @@ impl Pass<'_> {
                 let base = self.child(field.expr(), scope);
                 // The type before the `.`, whose fields an editor offers after it.
                 if let (Some(planned), Some(syntax)) = (&base, field.expr()) {
-                    if let Some(ty) = self.type_of(planned, scope) {
+                    if let Some(ty) = self.field_of(planned, scope) {
                         self.model.field_bases.push(FieldBase {
                             range: syntax.syntax().text_range(),
                             ty,
@@ -2065,6 +2065,32 @@ impl Pass<'_> {
                             )
                         },
                     )?;
+                    let narrowed_field = narrowing.narrowed_ty.field("");
+                    if let Some(last_ref) = refs.get(prefix_len - 1) {
+                        let last_range = last_ref.syntax().text_range();
+                        if let Some(use_entry) = self
+                            .model
+                            .names
+                            .iter_mut()
+                            .rev()
+                            .find(|u| u.range == last_range)
+                        {
+                            match &mut use_entry.definition {
+                                Definition::Column(col) => col.ty = Some(narrowed_field.clone()),
+                                Definition::Variable { ty, .. }
+                                | Definition::Field { ty, .. }
+                                | Definition::Constant { ty, .. } => *ty = Some(narrowed_field.clone()),
+                                _ => {}
+                            }
+                        }
+                        self.model.field_bases.push(FieldBase {
+                            range: TextRange::new(
+                                refs[0].syntax().text_range().start(),
+                                last_range.end(),
+                            ),
+                            ty: narrowed_field,
+                        });
+                    }
                     let rest_names = &names[prefix_len..];
                     let rest_refs = &refs[prefix_len..];
                     let in_join_on = scope.clause == "JOIN ON clause";
@@ -2592,7 +2618,7 @@ impl Pass<'_> {
         for (name, name_ref) in names.iter().zip(refs) {
             let at = name_ref.syntax().text_range();
             if bound.is_some() {
-                if let Some(ty) = self.type_of(&expr, scope) {
+                if let Some(ty) = self.field_of(&expr, scope) {
                     self.model.field_bases.push(FieldBase {
                         range: TextRange::new(path_range.start(), at.start()),
                         ty,
@@ -2968,11 +2994,12 @@ impl Pass<'_> {
     }
 
     pub(super) fn record_field_use(&mut self, range: TextRange, name: String, ty: &Ty) {
+        let field = ty.field(&name);
         self.use_name(
             range,
             Definition::Field {
                 name,
-                ty: Some(ty.arrow()),
+                ty: Some(field),
             },
         );
     }
@@ -3039,7 +3066,7 @@ impl Pass<'_> {
                     range,
                     Definition::Field {
                         name: field.name().clone(),
-                        ty: Some(field.data_type().clone()),
+                        ty: Some(field.as_ref().clone()),
                     },
                 );
                 let value = core::get_field(base, field.name().as_str());
