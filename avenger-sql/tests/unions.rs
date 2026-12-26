@@ -983,3 +983,118 @@ async fn udf_param_contextual_typing_previous_narrowing_insert_enum_and_subquery
     assert_eq!(batches[0].column(4).as_list::<i32>().value(0).len(), 2);
     assert_eq!(batches[0].column(5).as_list::<i32>().value(0).len(), 2);
 }
+
+#[tokio::test]
+async fn braced_union_constructors() {
+    let sql = "
+        CREATE TYPE Dir AS 'left' | 'right';
+        CREATE TYPE Intent AS
+            STRUCT<kind 'submit', text STRING>
+            | STRUCT<kind 'scroll', dir Dir>
+            | STRUCT<kind 'edit'>;
+        CREATE TYPE Val AS INT64 | STRUCT<kind 'point', x FLOAT64, y FLOAT64>;
+        CREATE TYPE Box AS STRUCT<v INT64> | STRUCT<v STRING>;
+        CREATE TYPE Result<T> AS STRUCT<kind 'ok', value T> | STRUCT<kind 'err', msg STRING>;
+        CREATE TYPE Wrapper AS STRUCT<intent Intent>;
+
+        DECLARE i Intent DEFAULT { kind: 'edit' };
+        DECLARE tag 'edit' DEFAULT 'edit';
+        CREATE FUNCTION describe(x Intent) RETURNS STRING AS (
+            CASE x.kind
+                WHEN 'submit' THEN CONCAT('submit:', x.text)
+                WHEN 'scroll' THEN CONCAT('scroll:', x.dir)
+                WHEN 'edit' THEN 'edit'
+            END
+        );
+
+        SET i = { kind: 'scroll', dir: 'left' };
+
+        FROM one_row
+        |> SELECT
+            describe(NEW Intent { kind: 'submit', text: 'hi' }) AS d_new,
+            describe(i) AS d_set,
+            describe({ kind: 'submit', text: 'arg' }) AS d_arg,
+            describe(NEW Intent { kind: tag }) AS d_var_tag,
+            describe(CAST({ kind: 'edit' } AS Intent)) AS d_cast_braced,
+            ARRAY_LENGTH(ARRAY<Intent>[{ kind: 'edit' }, { kind: 'scroll', dir: 'right' }]) AS arr_len,
+            describe(REPLACE_FIELDS(NEW Wrapper { intent: { kind: 'edit' } }, { kind: 'submit', text: 'rep' } AS intent).intent) AS d_rep,
+            CASE WHEN NEW Val { kind: 'point', x: 3.0, y: 4.0 } IS INT64 THEN 0.0 ELSE CAST(NEW Val { kind: 'point', x: 3.0, y: 4.0 } AS STRUCT<kind 'point', x FLOAT64, y FLOAT64>).x END AS mixed_x,
+            CASE WHEN NEW Box { v: 42 } IS STRUCT<v INT64> THEN 1 ELSE 0 END AS untagged_int,
+            CASE WHEN NEW Box { v: 'ok' } IS STRUCT<v STRING> THEN 1 ELSE 0 END AS untagged_str,
+            CASE (NEW Result<INT64> { kind: 'ok', value: 7 }).kind WHEN 'ok' THEN CAST(NEW Result<INT64> { kind: 'ok', value: 7 } AS STRUCT<kind 'ok', value INT64>).value ELSE 0 END AS gen_ok;
+    ";
+    let batches = pass::run(sql)
+        .await
+        .expect("braced union constructors succeed");
+    assert_eq!(batches[0].column(0).as_string_view().value(0), "submit:hi");
+    assert_eq!(batches[0].column(1).as_string_view().value(0), "scroll:left");
+    assert_eq!(batches[0].column(2).as_string_view().value(0), "submit:arg");
+    assert_eq!(batches[0].column(3).as_string_view().value(0), "edit");
+    assert_eq!(batches[0].column(4).as_string_view().value(0), "edit");
+    assert_eq!(
+        batches[0]
+            .column(5)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        2
+    );
+    assert_eq!(batches[0].column(6).as_string_view().value(0), "submit:rep");
+    assert_eq!(
+        batches[0]
+            .column(7)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0),
+        3.0
+    );
+    assert_eq!(
+        batches[0]
+            .column(8)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        1
+    );
+    assert_eq!(
+        batches[0]
+            .column(9)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        1
+    );
+    assert_eq!(
+        batches[0]
+            .column(10)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        7
+    );
+
+    let header = "
+        CREATE TYPE Dir AS 'left' | 'right';
+        CREATE TYPE Intent AS
+            STRUCT<kind 'submit', text STRING>
+            | STRUCT<kind 'edit'>;
+        CREATE TYPE Num AS STRUCT<v INT64> | STRUCT<v FLOAT64>;
+    ";
+    for (expr, expected_err) in [
+        ("NEW Intent { text: 'hi' }", "Missing discriminant field kind"),
+        ("NEW Intent {}", "Missing discriminant field kind"),
+        ("NEW Intent { kind: 'submit' }", "Missing field text"),
+        ("NEW Intent { kind: 'submit', text: 'a', extra: 1 }", "Unknown field extra"),
+        ("NEW Intent { kind: 'submit', text: 123 }", "Field text expects STRING"),
+        ("NEW Intent { kind: 'bogus' }", "No variant"),
+        ("NEW Dir { kind: 'left' }", "NEW requires a struct alias or a union with a struct variant"),
+        ("NEW Num { v: NULL }", "Ambiguous braced constructor"),
+    ] {
+        let errs = pass::errors(&format!("{header} FROM one_row |> SELECT {expr};"));
+        assert!(
+            errs.iter().any(|(msg, _)| msg.contains(expected_err)),
+            "for `{expr}`, expected `{expected_err}`, got {errs:?}"
+        );
+    }
+    let errs = pass::errors(&format!("{header} DECLARE d Dir DEFAULT {{ kind: 'left' }}; FROM one_row |> SELECT d;"));
+    assert!(
+        errs.iter()
+            .any(|(msg, _)| msg.contains("Braces require a struct or a union with a struct variant")),
+        "expected non-struct union braces error, got {errs:?}"
+    );
+}

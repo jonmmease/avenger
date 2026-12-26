@@ -4064,7 +4064,7 @@ impl Pass<'_> {
             return None;
         }
         let ty = self.cast_target(&target)?;
-        let value = self.child(cast_expr.expr(), scope)?;
+        let value = self.typed_child(&cast_expr.expr()?, Some(&ty), scope)?;
         let from_field = self.field_of(&value, scope)?;
         let from = from_field.data_type().clone();
         // A geometry casts to no other type and from none: its functions read and write its
@@ -4356,81 +4356,105 @@ impl Pass<'_> {
             }
             inputs.push((name, key.range(), field.expr()?));
         }
-        let mut args = Vec::new();
-        let mut declared = Vec::new();
-        if let Some(ty) = expected {
-            let Ty::Struct(shape) = ty else {
+        match expected {
+            Some(ty @ Ty::Struct(shape)) => {
+                self.braced_struct(fields, shape, ty, inputs, scope, true)
+            }
+            Some(ty @ Ty::Union(variants)) => {
+                self.braced_union(fields, ty, variants, inputs, scope)
+            }
+            Some(ty) => {
                 self.error(fields.range(), format!("Braces require a struct, got {ty}"));
-                return None;
-            };
-            let mut positions = std::collections::HashMap::new();
-            for (i, (name, _)) in shape.iter().enumerate() {
-                if name.is_empty() || positions.insert(name.to_ascii_lowercase(), i).is_some() {
+                None
+            }
+            None => {
+                let mut args = Vec::new();
+                for (name, _, expr) in inputs {
+                    args.extend([self.string_literal(&name), self.expr(&expr, scope)?]);
+                }
+                if args.is_empty() {
                     self.error(
                         fields.range(),
-                        "A braced constructor requires unique named fields",
+                        "A struct constructor needs at least one field",
                     );
                     return None;
                 }
+                Some(self.tagged_struct(Self::constructed_struct(args, Vec::new()), scope))
             }
-            let mut values = vec![None; shape.len()];
-            for (name, at, expr) in inputs {
-                let Some(&i) = positions.get(&name.to_ascii_lowercase()) else {
-                    self.error(at, format!("Unknown field {name} in {ty}"));
+        }
+    }
+
+    fn braced_struct(
+        &mut self,
+        fields: &ast::BracedFields,
+        shape: &[(String, Ty)],
+        display_ty: &Ty,
+        inputs: Vec<(String, TextRange, ast::Expr)>,
+        scope: Scope,
+        allow_autofill: bool,
+    ) -> Option<Expr> {
+        let mut positions = std::collections::HashMap::new();
+        for (i, (name, _)) in shape.iter().enumerate() {
+            if name.is_empty() || positions.insert(name.to_ascii_lowercase(), i).is_some() {
+                self.error(
+                    fields.range(),
+                    "A braced constructor requires unique named fields",
+                );
+                return None;
+            }
+        }
+        let mut values = vec![None; shape.len()];
+        for (name, at, expr) in inputs {
+            let Some(&i) = positions.get(&name.to_ascii_lowercase()) else {
+                self.error(at, format!("Unknown field {name} in {display_ty}"));
+                return None;
+            };
+            values[i] = Some(expr);
+        }
+        let mut args = Vec::new();
+        let mut declared = Vec::new();
+        for ((name, target), expr) in shape.iter().zip(values) {
+            match (target, expr) {
+                (Ty::StringLiteral(expected_lit), None) if allow_autofill => {
+                    // Auto-fill omitted singleton string literal fields (e.g. `NEW Idle {}`).
+                    let lit_field = types::literal_field("", expected_lit);
+                    let value = library::form::cast_to_field(
+                        Expr::Literal(ScalarValue::Utf8View(Some(expected_lit.clone())), None),
+                        &lit_field,
+                    );
+                    args.extend([self.string_literal(name), value]);
+                    declared.push((name.clone(), target.clone()));
+                }
+                (_, None) => {
+                    self.error(
+                        fields
+                            .syntax()
+                            .last_token()
+                            .map_or(fields.range(), |t| t.text_range()),
+                        format!("Missing field {name}"),
+                    );
                     return None;
-                };
-                values[i] = Some(expr);
-            }
-            for ((name, target), expr) in shape.iter().zip(values) {
-                match (target, expr) {
-                    (Ty::StringLiteral(expected_lit), None) => {
-                        // Auto-fill omitted singleton string literal fields (e.g. `NEW Idle {}`).
-                        let lit_field = types::literal_field("", expected_lit);
-                        let value = library::form::cast_to_field(
-                            Expr::Literal(
-                                ScalarValue::Utf8View(Some(expected_lit.clone())),
-                                None,
-                            ),
-                            &lit_field,
-                        );
-                        args.extend([self.string_literal(name), value]);
-                        declared.push((name.clone(), target.clone()));
-                    }
-                    (_, None) => {
+                }
+                (_, Some(expr)) => {
+                    let value = self.typed_child(&expr, Some(target), scope)?;
+                    let input = self.call_input(&value, None, scope)?;
+                    let source = input.ty.clone();
+                    let target = target.join_intervals(&[&source]);
+                    if (matches!(target, Ty::StringLiteral(_)) && source == Ty::Null)
+                        || input.cost(&target).is_none()
+                    {
                         self.error(
-                            fields
-                                .syntax()
-                                .last_token()
-                                .map_or(fields.range(), |t| t.text_range()),
-                            format!("Missing field {name}"),
+                            expr.range(),
+                            format!("Field {name} expects {target}, got {source}"),
                         );
                         return None;
                     }
-                    (_, Some(expr)) => {
-                        let value = self.typed_child(&expr, Some(target), scope)?;
-                        let input = self.call_input(&value, None, scope)?;
-                        let source = input.ty.clone();
-                        let target = target.join_intervals(&[&source]);
-                        if (matches!(target, Ty::StringLiteral(_)) && source == Ty::Null)
-                            || input.cost(&target).is_none()
-                        {
-                            self.error(
-                                expr.range(),
-                                format!("Field {name} expects {target}, got {source}"),
-                            );
-                            return None;
-                        }
-                        args.extend([
-                            self.string_literal(name),
-                            self.coerce_to(value, &target, scope)?,
-                        ]);
-                        declared.push((name.clone(), target));
-                    }
+                    args.extend([
+                        self.string_literal(name),
+                        self.coerce_to(value, &target, scope)?,
+                    ]);
+                    declared.push((name.clone(), target));
                 }
-            }
-        } else {
-            for (name, _, expr) in inputs {
-                args.extend([self.string_literal(&name), self.expr(&expr, scope)?]);
             }
         }
         if args.is_empty() {
@@ -4441,6 +4465,242 @@ impl Pass<'_> {
             return None;
         }
         Some(self.tagged_struct(Self::constructed_struct(args, declared), scope))
+    }
+
+    fn braced_union(
+        &mut self,
+        fields: &ast::BracedFields,
+        ty: &Ty,
+        variants: &[Ty],
+        inputs: Vec<(String, TextRange, ast::Expr)>,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let struct_variants: Vec<(usize, &[(String, Ty)])> = variants
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| match v {
+                Ty::Struct(shape) => Some((i, shape.as_slice())),
+                _ => None,
+            })
+            .collect();
+        if struct_variants.is_empty() {
+            self.error(
+                fields.range(),
+                format!("Braces require a struct or a union with a struct variant, got {ty}"),
+            );
+            return None;
+        }
+        let valid_variants: Vec<(usize, &[(String, Ty)])> = struct_variants
+            .into_iter()
+            .filter(|(_, shape)| {
+                let mut seen = std::collections::HashSet::new();
+                !shape.is_empty()
+                    && shape
+                        .iter()
+                        .all(|(k, _)| !k.is_empty() && seen.insert(k.to_ascii_lowercase()))
+            })
+            .collect();
+        if valid_variants.is_empty() {
+            self.error(
+                fields.range(),
+                "A braced constructor requires unique named fields",
+            );
+            return None;
+        }
+
+        let supplied: std::collections::HashMap<String, (usize, Option<String>)> = inputs
+            .iter()
+            .enumerate()
+            .map(|(idx, (name, _, expr))| {
+                let lit = unparen(expr.clone()).and_then(|e| match e {
+                    ast::Expr::Literal(l) => Some(l.decoded_string()?.text),
+                    _ => None,
+                });
+                (name.to_ascii_lowercase(), (idx, lit))
+            })
+            .collect();
+
+        // Union braced constructors require every singleton string-literal discriminant field to
+        // be provided explicitly (no auto-fill), matching its expected value when literal.
+        let literal_fields_match = |shape: &[(String, Ty)]| -> bool {
+            shape.iter().all(|(fname, fty)| {
+                let Ty::StringLiteral(expected_lit) = fty else {
+                    return true;
+                };
+                match supplied.get(&fname.to_ascii_lowercase()) {
+                    None => false,
+                    Some((_, Some(actual))) => actual == expected_lit,
+                    Some((_, None)) => true,
+                }
+            })
+        };
+        let field_names_match = |shape: &[(String, Ty)]| -> bool {
+            shape.len() == supplied.len()
+                && shape
+                    .iter()
+                    .all(|(fname, _)| supplied.contains_key(&fname.to_ascii_lowercase()))
+        };
+
+        let exact: Vec<(usize, &[(String, Ty)])> = valid_variants
+            .iter()
+            .copied()
+            .filter(|(_, shape)| literal_fields_match(shape) && field_names_match(shape))
+            .collect();
+
+        if exact.len() == 1 {
+            let (tag_idx, shape) = exact[0];
+            let struct_ty = Ty::Struct(shape.to_vec());
+            let built = self.braced_struct(fields, shape, &struct_ty, inputs, scope, false)?;
+            return Some(library::union::pack(built, tag_idx, &ty.field("")));
+        }
+
+        if exact.len() > 1 {
+            // Multiple variants share the same field names (e.g. untagged struct union or a
+            // non-literal expression in a discriminant slot). Evaluate each supplied field once
+            // and pick the unique minimum-cost matching variant.
+            let mut evaluated = Vec::with_capacity(inputs.len());
+            for (name, at, expr) in inputs {
+                let lower = name.to_ascii_lowercase();
+                let first_ty = exact[0]
+                    .1
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+                    .map(|(_, t)| t);
+                let shared_ty = first_ty.filter(|ft| {
+                    exact[1..].iter().all(|(_, shape)| {
+                        shape
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+                            .is_some_and(|(_, t)| library::form::same_type(ft, t))
+                    })
+                });
+                let value = self.typed_child(&expr, shared_ty, scope)?;
+                let input = self.call_input(&value, None, scope)?;
+                evaluated.push((name, at, value, input));
+            }
+            let by_name: std::collections::HashMap<String, usize> = evaluated
+                .iter()
+                .enumerate()
+                .map(|(i, (name, ..))| (name.to_ascii_lowercase(), i))
+                .collect();
+            let variant_cost = |shape: &[(String, Ty)]| -> Option<u32> {
+                let mut total = 0u32;
+                for (fname, target) in shape {
+                    let &idx = by_name.get(&fname.to_ascii_lowercase())?;
+                    let input = &evaluated[idx].3;
+                    if matches!(target, Ty::StringLiteral(_)) && input.ty == Ty::Null {
+                        return None;
+                    }
+                    total = total.checked_add(input.cost(target)?)?;
+                }
+                Some(total)
+            };
+            if let Some((winner_pos, _)) =
+                library::form::unique_min_cost(&exact, |(_, shape)| variant_cost(shape))
+            {
+                let (tag_idx, shape) = exact[winner_pos];
+                let mut args = Vec::with_capacity(shape.len() * 2);
+                let mut declared = Vec::with_capacity(shape.len());
+                let mut slots: Vec<Option<(Expr, Ty)>> = evaluated
+                    .into_iter()
+                    .map(|(_, _, value, input)| Some((value, input.ty)))
+                    .collect();
+                for (fname, target) in shape {
+                    let idx = by_name[&fname.to_ascii_lowercase()];
+                    let (value, source) = slots[idx].take()?;
+                    let target = target.join_intervals(&[&source]);
+                    args.extend([
+                        self.string_literal(fname),
+                        self.coerce_to(value, &target, scope)?,
+                    ]);
+                    declared.push((fname.clone(), target));
+                }
+                let built = self.tagged_struct(Self::constructed_struct(args, declared), scope);
+                return Some(library::union::pack(built, tag_idx, &ty.field("")));
+            }
+            let any_compatible = exact.iter().any(|(_, shape)| variant_cost(shape).is_some());
+            if any_compatible {
+                self.error(
+                    fields.range(),
+                    format!("Ambiguous braced constructor for {ty}: matches multiple variants"),
+                );
+            } else {
+                self.error(
+                    fields.range(),
+                    format!("No variant of {ty} matches braced constructor"),
+                );
+            }
+            return None;
+        }
+
+        // No exact match. If a literal discriminant uniquely identifies one variant, run
+        // `braced_struct` on it to emit exact missing/unknown field diagnostics.
+        let discriminant_only: Vec<(usize, &[(String, Ty)])> = valid_variants
+            .iter()
+            .copied()
+            .filter(|(_, shape)| {
+                shape
+                    .iter()
+                    .any(|(_, t)| matches!(t, Ty::StringLiteral(_)))
+                    && literal_fields_match(shape)
+            })
+            .collect();
+        if discriminant_only.len() == 1 {
+            let (_, shape) = discriminant_only[0];
+            let struct_ty = Ty::Struct(shape.to_vec());
+            let _ = self.braced_struct(fields, shape, &struct_ty, inputs, scope, false);
+            return None;
+        }
+
+        // Check whether omitting a required discriminant field is the only reason no variant matched.
+        let mut missing_discriminants: Vec<String> = Vec::new();
+        for (_, shape) in &valid_variants {
+            let all_supplied_exist = supplied.keys().all(|k| {
+                shape
+                    .iter()
+                    .any(|(fname, _)| fname.eq_ignore_ascii_case(k))
+            });
+            if !all_supplied_exist {
+                continue;
+            }
+            let mut omitted_lits = Vec::new();
+            let mut all_missing_are_lits = true;
+            for (fname, fty) in *shape {
+                if !supplied.contains_key(&fname.to_ascii_lowercase()) {
+                    if matches!(fty, Ty::StringLiteral(_)) {
+                        omitted_lits.push(fname.clone());
+                    } else {
+                        all_missing_are_lits = false;
+                        break;
+                    }
+                }
+            }
+            if all_missing_are_lits && !omitted_lits.is_empty() {
+                for name in omitted_lits {
+                    if !missing_discriminants
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(&name))
+                    {
+                        missing_discriminants.push(name);
+                    }
+                }
+            }
+        }
+        if !missing_discriminants.is_empty() {
+            self.error(
+                fields.range(),
+                format!(
+                    "Missing discriminant field {} in braced constructor for {ty}",
+                    missing_discriminants.join(", ")
+                ),
+            );
+        } else {
+            self.error(
+                fields.range(),
+                format!("No variant of {ty} matches braced constructor"),
+            );
+        }
+        None
     }
 
     // DataFusion's named_struct keeps physical types but drops extension
