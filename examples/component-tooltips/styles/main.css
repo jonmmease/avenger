@@ -8,26 +8,6 @@ tooltip .tip-card {
   gap: 6;
 }
 
-tooltip .tip-header {
-  flex-direction: row;
-  align-items: center;
-  gap: 10;
-}
-
-tooltip .tip-badge {
-  flex-shrink: 0;
-}
-
-tooltip .tip-badge plot > plot-area {
-  contain-intrinsic-width: 48;
-  contain-intrinsic-height: 48;
-}
-
-tooltip .tip-sparkline plot > plot-area {
-  contain-intrinsic-width: 196;
-  contain-intrinsic-height: 52;
-}
-
 tooltip .tip-meta {
   flex-direction: column;
   gap: 1;
@@ -38,21 +18,41 @@ tooltip text-box.tip-name {
   font-weight: bold;
 }
 
-tooltip text-box.tip-total {
-  font-size: 1.15rem;
-  font-weight: 600;
-}
-
 tooltip text-box.tip-sub {
   font-size: 0.95rem;
   color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 65%, env(background, white));
 }
 
-tooltip .tip-months {
+tooltip .tip-hist-group {
+  flex-direction: column;
+  gap: 2;
+}
+
+tooltip .tip-mean-track plot > plot-area {
+  contain-intrinsic-width: 240;
+  contain-intrinsic-height: 16;
+}
+
+tooltip .tip-hist plot > plot-area {
+  contain-intrinsic-width: 240;
+  contain-intrinsic-height: 68;
+}
+
+tooltip .tip-axis-row {
   justify-content: space-between;
 }
 
 tooltip text-box.tip-axis {
   font-size: 0.85rem;
   color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 60%, env(background, white));
+}
+
+tooltip text-box.tip-section {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: color-mix(in srgb, env(foreground, contrast-color(env(background, white))) 55%, env(background, white));
+}
+
+tooltip text-box.tip-films {
+  font-size: 0.9rem;
 }
