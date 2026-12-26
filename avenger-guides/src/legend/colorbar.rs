@@ -872,4 +872,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn symlog_colorbar_spaces_ticks_across_decades() {
+        let scale =
+            avenger_scales::scales::symlog::SymlogScale::configured((1.0, 55_000.0), (0.0, 1.0))
+                .with_range(Arc::new(arrow::array::StringArray::from(vec![
+                    "#440154", "#fde725",
+                ])));
+        let cb = colorbar(&scale, GuideSide::Right, ",.0f");
+        let text = label_text(&cb.marks(240.0).group);
+        assert!(text.len() >= 4, "expected >= 4 ticks, got {text:?}");
+        assert!(
+            text.iter().any(|t| t == "1"),
+            "expected tick \"1\" in {text:?}"
+        );
+        assert!(
+            text.iter().any(|t| t == "10,000"),
+            "expected tick \"10,000\" in {text:?}"
+        );
+    }
 }

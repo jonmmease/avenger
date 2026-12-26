@@ -6,6 +6,7 @@ use arrow::{
     datatypes::{DataType, Float64Type},
 };
 use avenger_common::value::{ScalarOrArray, ScalarOrArrayValue};
+use avenger_format::PrecisionSharing;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +75,10 @@ impl SymlogScale {
 impl ScaleImpl for SymlogScale {
     fn scale_type(&self) -> &'static str {
         "symlog"
+    }
+
+    fn tick_precision_sharing(&self) -> PrecisionSharing {
+        PrecisionSharing::PerValue
     }
 
     fn summarize(
@@ -409,13 +414,136 @@ impl ScaleImpl for SymlogScale {
         count: Option<f64>,
     ) -> Result<ArrayRef, AvengerScaleError> {
         let (domain_start, domain_end) = config.numeric_interval_domain()?;
+        let constant = config.option_f64("constant", 1.0);
         let count = count.unwrap_or(10.0);
-        Ok(array::tick_array(array::ticks(
-            domain_start,
-            domain_end,
-            count,
-        )))
+
+        if !domain_start.is_finite()
+            || !domain_end.is_finite()
+            || domain_start == domain_end
+            || !constant.is_finite()
+            || constant <= 0.0
+        {
+            return Ok(array::tick_array(array::ticks(
+                domain_start,
+                domain_end,
+                count,
+            )));
+        }
+
+        let reversed = domain_end < domain_start;
+        let (u, v) = if reversed {
+            (domain_end, domain_start)
+        } else {
+            (domain_start, domain_end)
+        };
+        let max_abs = u.abs().max(v.abs());
+        let t_span = symlog_transform(v, constant) - symlog_transform(u, constant);
+
+        // Stay linear inside/near the linear threshold and when zoomed into a narrow interval.
+        if max_abs <= 10.0 * constant || t_span < 2.0 {
+            return Ok(array::tick_array(array::ticks(
+                domain_start,
+                domain_end,
+                count,
+            )));
+        }
+
+        let has_zero = u <= 0.0 && v >= 0.0;
+        let min_exp = constant.log10().ceil().clamp(-308.0, 308.0) as i32;
+        let target = count.max(2.0);
+        let max_ticks = target * 1.25;
+
+        let mut chosen = None;
+        for (multipliers, stride) in [(&[1, 2, 5][..], 1), (&[1, 3][..], 1), (&[1][..], 1)] {
+            let candidate = collect_symlog_ticks(u, v, min_exp, has_zero, multipliers, stride);
+            if candidate.len() >= 2 && (candidate.len() as f64) <= max_ticks {
+                chosen = Some(candidate);
+                break;
+            }
+        }
+        if chosen.is_none() {
+            let max_stride = (max_abs.log10().ceil() as i32 - min_exp).max(2);
+            for stride in 2..=max_stride {
+                let candidate = collect_symlog_ticks(u, v, min_exp, has_zero, &[1], stride);
+                if (candidate.len() as f64) <= max_ticks || candidate.len() <= 2 {
+                    if candidate.len() >= 2 {
+                        chosen = Some(candidate);
+                    }
+                    break;
+                }
+            }
+        }
+
+        let mut ticks = chosen.unwrap_or_else(|| array::ticks(u, v, count));
+        if reversed {
+            ticks.reverse();
+        }
+        Ok(array::tick_array(ticks))
     }
+}
+
+fn pow10_mul(k: i32, exp: i32) -> f64 {
+    if exp < 0 {
+        k as f64 / 10.0_f64.powi(-exp)
+    } else {
+        k as f64 * 10.0_f64.powi(exp)
+    }
+}
+
+fn collect_symlog_ticks(
+    u: f64,
+    v: f64,
+    min_exp: i32,
+    has_zero: bool,
+    multipliers: &[i32],
+    stride: i32,
+) -> Vec<f64> {
+    let mut ticks = Vec::new();
+    let lo_exp = min_exp + if has_zero && stride > 1 { stride } else { 0 };
+
+    if u < 0.0 {
+        let hi_exp = (-u).log10().floor().clamp(-308.0, 308.0) as i32;
+        let first_exp = if v < 0.0 {
+            lo_exp.max((-v).log10().floor().clamp(-308.0, 308.0) as i32)
+        } else {
+            lo_exp
+        };
+        for exp in (first_exp..=hi_exp).rev() {
+            if stride == 1 || (exp - min_exp).rem_euclid(stride) == 0 {
+                for &k in multipliers.iter().rev() {
+                    let val = -pow10_mul(k, exp);
+                    if val >= u && val <= v {
+                        ticks.push(val);
+                    }
+                }
+            }
+        }
+    }
+
+    if has_zero {
+        ticks.push(0.0);
+    }
+
+    if v > 0.0 {
+        let hi_exp = v.log10().floor().clamp(-308.0, 308.0) as i32;
+        let first_exp = if u > 0.0 {
+            lo_exp.max(u.log10().floor().clamp(-308.0, 308.0) as i32)
+        } else {
+            lo_exp
+        };
+        for exp in first_exp..=hi_exp {
+            if stride == 1 || (exp - min_exp).rem_euclid(stride) == 0 {
+                for &k in multipliers {
+                    let val = pow10_mul(k, exp);
+                    if val >= u && val <= v {
+                        ticks.push(val);
+                    }
+                }
+            }
+        }
+    }
+
+    ticks
 }
 
 /// Applies the symlog transform to a single value
@@ -829,6 +957,66 @@ mod tests {
 
             // Verify sign preservation
             assert_eq!(transformed.signum(), x.signum());
+        }
+    }
+
+    #[test]
+    fn test_ticks_logarithmic_regimes() {
+        let scale = SymlogScale;
+        let ticks_for = |domain: (f64, f64), constant: f64, count: f64| -> Vec<f64> {
+            let config = ScaleConfig {
+                domain: Arc::new(Float64Array::from(vec![domain.0, domain.1])),
+                range: Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                options: vec![("constant".to_string(), constant.into())]
+                    .into_iter()
+                    .collect(),
+                context: ScaleContext::default(),
+            };
+            let ticks = scale.ticks(&config, Some(count)).unwrap();
+            ticks.as_primitive::<Float64Type>().values().to_vec()
+        };
+
+        assert_eq!(
+            ticks_for((1.0, 55_000.0), 1.0, 5.0),
+            vec![1.0, 10.0, 100.0, 1000.0, 10_000.0]
+        );
+        assert_eq!(
+            ticks_for((1.0, 55_000.0), 1.0, 10.0),
+            vec![1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0, 10_000.0, 30_000.0]
+        );
+        assert_eq!(
+            ticks_for((1.0, 55_000.0), 1.0, 3.0),
+            vec![1.0, 100.0, 10_000.0]
+        );
+
+        assert_eq!(
+            ticks_for((-10_000.0, 10_000.0), 1.0, 10.0),
+            vec![-10_000.0, -1000.0, -100.0, -10.0, -1.0, 0.0, 1.0, 10.0, 100.0, 1000.0, 10_000.0]
+        );
+        assert_eq!(
+            ticks_for((-10_000.0, 10_000.0), 1.0, 4.0),
+            vec![-10_000.0, -100.0, 0.0, 100.0, 10_000.0]
+        );
+
+        // Narrow high domain stays linear.
+        assert_eq!(
+            ticks_for((10_000.0, 12_000.0), 1.0, 5.0),
+            array::ticks(10_000.0, 12_000.0, 5.0)
+        );
+
+        // Reversed domain returns descending ticks.
+        assert_eq!(
+            ticks_for((55_000.0, 1.0), 1.0, 5.0),
+            vec![10_000.0, 1000.0, 100.0, 10.0, 1.0]
+        );
+
+        // Fractional constant includes ticks down to the constant magnitude and zero.
+        let frac = ticks_for((0.0, 100.0), 0.01, 10.0);
+        for expected in [0.0, 0.01, 0.1, 1.0, 10.0, 100.0] {
+            assert!(
+                frac.iter().any(|&v| (v - expected).abs() < 1e-12),
+                "expected {expected} in {frac:?}"
+            );
         }
     }
 }
