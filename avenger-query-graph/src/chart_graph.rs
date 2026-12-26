@@ -160,7 +160,7 @@ fn value_of(bytes: &[u8]) -> Result<ScalarValue> {
         Some(batch) => {
             let batch = batch?;
             match (batch.num_columns(), batch.num_rows()) {
-                (1, 1) => ScalarValue::try_from_array(batch.column(0), 0),
+                (1, 1) => avenger_datafusion_shared::scalar_from_array(batch.column(0).as_ref(), 0),
                 _ => Err(invalid("a value of several columns or rows")),
             }
         }
@@ -172,7 +172,7 @@ fn value_of(bytes: &[u8]) -> Result<ScalarValue> {
 /// whose schema is `schema`, or a null of the column's type for no row.
 fn first_value(batches: &[RecordBatch], schema: &Schema) -> Result<ScalarValue> {
     match batches.iter().find(|batch| batch.num_rows() > 0) {
-        Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
+        Some(batch) => avenger_datafusion_shared::scalar_from_array(batch.column(0).as_ref(), 0),
         None => match schema.fields().first() {
             Some(field) => ScalarValue::try_from(field.data_type()),
             None => plan_err!("the plan of a value has no column"),

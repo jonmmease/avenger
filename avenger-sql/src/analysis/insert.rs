@@ -467,6 +467,10 @@ impl Pass<'_> {
         let actual_fields = actual_stream_fields(target, declared);
         // Validate lossless coercion for every matched column against its declared field.
         let scope = Scope::of(&rows, "INSERT INTO");
+        let projected_exprs: Option<&[Expr]> = match rows.plan.as_ref() {
+            Some(LogicalPlan::Projection(proj)) => Some(&proj.expr),
+            _ => None,
+        };
         let mut coerced_exprs: HashMap<String, Expr> = HashMap::new();
         for (lower, (idx, declared_ty)) in matched {
             let col = &rows.columns[idx];
@@ -479,7 +483,35 @@ impl Pass<'_> {
                 .unwrap_or_else(|| {
                     datafusion::arrow::datatypes::Field::new(&lower, declared_ty.clone(), true)
                 });
-            let coerced = self.value_of_field(col_expr, &target_field, at, scope)?;
+            // When the query projects a constant string literal (e.g. `SELECT ..., 'bomb' AS kind`),
+            // check literal compatibility against string-literal/enum target columns before falling
+            // back to the general column coercion check.
+            let literal_ok = projected_exprs
+                .and_then(|exprs| exprs.get(idx))
+                .map(|e| e.clone().unalias_nested().data)
+                .is_some_and(|lit_expr| {
+                    matches!(
+                        &lit_expr,
+                        Expr::Literal(
+                            ScalarValue::Utf8(Some(_))
+                                | ScalarValue::Utf8View(Some(_))
+                                | ScalarValue::LargeUtf8(Some(_)),
+                            _
+                        )
+                    ) && crate::library::Ty::of_field(&target_field).is_some_and(|want| {
+                        crate::library::inference::Input::new(
+                            crate::library::Ty::String,
+                            Some(&lit_expr),
+                        )
+                        .cost(&want)
+                        .is_some()
+                    })
+                });
+            let coerced = if literal_ok {
+                crate::library::form::cast_to_field(col_expr, &target_field)
+            } else {
+                self.value_of_field(col_expr, &target_field, at, scope)?
+            };
             coerced_exprs.insert(lower, coerced);
         }
 

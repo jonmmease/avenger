@@ -30,7 +30,7 @@ use datafusion::{
     arrow::datatypes::{DataType, Field, Schema},
     common::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, DFSchema, Result, ScalarValue, TableReference,
+        Column, DFSchema, ExprSchema, Result, ScalarValue, TableReference,
     },
     functions_aggregate::min_max::min,
     functions_window::row_number::row_number_udwf,
@@ -49,7 +49,7 @@ use super::{
     rows::{Col, RangeVar, Rows},
     Diagnostic, Pass,
 };
-use crate::library::{form::supertype, Ty};
+use crate::library::{structure::positional_supertype, Ty};
 
 /// The clause of a condition, as GoogleSQL's errors name it.
 pub(super) const CONDITION: &str = "Pipe CASE condition expression";
@@ -138,17 +138,26 @@ impl Pass<'_> {
         // are per-row, and the conditions before it select a branch for the whole input.
         let mut conditions = Vec::new();
         let mut first_per_row = None;
+        let mut branch_narrowings = Vec::with_capacity(cases.len());
+        let mut else_narrow = super::narrow::Narrowings::default();
         for (index, case) in cases.iter().enumerate() {
             let Some(condition) = &case.condition else {
+                branch_narrowings.push(else_narrow.clone());
                 if index + 1 < cases.len() {
                     conditions.push(lit(false));
                 }
                 continue;
             };
             let condition_range = condition.syntax().text_range();
-            let scope = Scope::of(&rows, CONDITION);
+            let scope = Scope {
+                narrowings: (!else_narrow.is_empty()).then_some(&else_narrow),
+                ..Scope::of(&rows, CONDITION)
+            };
             self.place(condition_range, PlaceKind::Filter, &scope, None);
             let planned = self.condition(condition, scope, CONDITION);
+            let (t_narrow, f_narrow) = self.extract_narrowings(condition, scope);
+            branch_narrowings.push(super::narrow::Narrowings::intersect(&else_narrow, &t_narrow));
+            else_narrow = super::narrow::Narrowings::intersect(&else_narrow, &f_narrow);
             let scalar = planned
                 .as_ref()
                 .and_then(|planned| self.scalar(planned, condition_range, rows.schema()));
@@ -244,7 +253,16 @@ impl Pass<'_> {
             let output = match &case.body {
                 Body::Pipeline(subpipeline) => {
                     let with_names = self.with_names.len();
+                    let branch_frame = match self.narrowing_stack.last() {
+                        Some(top) => super::narrow::Narrowings::intersect(
+                            top,
+                            &branch_narrowings[index],
+                        ),
+                        None => branch_narrowings[index].clone(),
+                    };
+                    self.narrowing_stack.push(branch_frame);
                     let output = self.operators(input, subpipeline.pipe_operators());
+                    self.narrowing_stack.pop();
                     self.with_names.truncate(with_names);
                     if index >= split {
                         self.per_row_order(subpipeline);
@@ -566,10 +584,13 @@ impl Pass<'_> {
             let mut observed = Vec::new();
             let mut arrows = Vec::new();
             for (branch, _) in branches {
-                let arrow = branch.ty(&branch.columns[index])?;
+                let field = branch
+                    .schema()
+                    .and_then(|s| s.field_from_column(&branch.columns[index].column).ok().cloned())?;
+                let arrow = field.data_type().clone();
                 arrows.push(arrow.clone());
-                match Ty::of_arrow(&arrow) {
-                    Some(ty) => observed.push((ty, false)),
+                match Ty::of_field(&field) {
+                    Some(ty) => observed.push((ty, None)),
                     None => {
                         self.error(
                             at,
@@ -581,14 +602,14 @@ impl Pass<'_> {
                     }
                 }
             }
-            match supertype(&observed) {
+            match positional_supertype(&observed) {
                 Some(ty) => {
                     let arrow = super::expr::common_arrow(&ty, &arrows);
                     types.push((ty, arrow));
                 }
                 None => {
-                    if let Some(end) =
-                        implicit.filter(|_| supertype(&observed[..observed.len() - 1]).is_some())
+                    if let Some(end) = implicit
+                        .filter(|_| positional_supertype(&observed[..observed.len() - 1]).is_some())
                     {
                         self.error(end, format!("Omitting ELSE passes through the input. Add an ELSE with a compatible type for {what}"));
                         return None;
@@ -689,6 +710,7 @@ fn leaf_rows(name: &str, plan: &LogicalPlan, rows: &Rows) -> Result<Rows> {
                 field.data_type().clone(),
                 field.is_nullable(),
             )
+            .with_metadata(field.metadata().clone())
         })
         .collect();
     let leaf = avenger_datafusion_if::leaf(name, Arc::new(Schema::new(fields)))?;

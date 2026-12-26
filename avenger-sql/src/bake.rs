@@ -228,11 +228,18 @@ fn bind(plan: LogicalPlan, variables: &HashMap<String, Bound>) -> Result<Logical
                 };
                 Ok(match variables.get(id) {
                     Some(Bound::Value(value)) => {
-                        let meta = field
-                            .as_ref()
-                            .filter(|f| !f.metadata().is_empty())
-                            .map(|f| f.metadata().clone().into());
-                        Transformed::yes(Expr::Literal(value.clone(), meta))
+                        if let Some(f) = field.as_ref().filter(|f| crate::types::has_extension(f)) {
+                            Transformed::yes(crate::library::form::cast_to_field(
+                                Expr::Literal(value.clone(), None),
+                                f,
+                            ))
+                        } else {
+                            let meta = field
+                                .as_ref()
+                                .filter(|f| !f.metadata().is_empty())
+                                .map(|f| f.metadata().clone().into());
+                            Transformed::yes(Expr::Literal(value.clone(), meta))
+                        }
                     }
                     Some(Bound::Placeholder(name)) => {
                         Transformed::yes(Expr::Placeholder(Placeholder {

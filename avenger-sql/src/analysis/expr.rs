@@ -257,6 +257,8 @@ pub(crate) struct Scope<'r> {
     /// Whether the scope is in the channels of a mark call in an item of a pipe `AGGREGATE`,
     /// where windows run on the rows, even in the arguments of an aggregate or a window.
     pub marked: bool,
+    /// Flow-sensitive union/enum narrowings active in this scope (overlay; `Scope` remains `Copy`).
+    pub narrowings: Option<&'r super::narrow::Narrowings>,
 }
 
 impl<'r> Scope<'r> {
@@ -271,6 +273,7 @@ impl<'r> Scope<'r> {
             groups: Some(&[]),
             having_inputs: None,
             marked: false,
+            narrowings: None,
         }
     }
 
@@ -287,6 +290,7 @@ impl<'r> Scope<'r> {
             groups: Some(&[]),
             having_inputs: None,
             marked: false,
+            narrowings: None,
         }
     }
 
@@ -586,16 +590,77 @@ impl Pass<'_> {
         what: &str,
         scope: Scope,
     ) -> Option<(Vec<Expr>, Ty)> {
+        self.common_or_origin(values, &[], range, what, scope)
+    }
+
+    /// Unify branch results for `CASE` or `IF`: when `expected` is a union or singleton literal,
+    /// coerce every branch directly to it; otherwise infer via `common_or_origin`.
+    fn unify_branch_results(
+        &mut self,
+        values: Vec<Expr>,
+        expected: Option<&Ty>,
+        origins: &[Ty],
+        range: TextRange,
+        what: &str,
+        scope: Scope,
+    ) -> Option<(Vec<Expr>, Ty)> {
+        match expected {
+            Some(target) if matches!(target, Ty::Union(_) | Ty::StringLiteral(_)) => {
+                let target_arrow = target.arrow();
+                let coerced = values
+                    .into_iter()
+                    .map(|v| {
+                        let found = self.observed_ty(&v, scope)?;
+                        let input = library::inference::Input::new(found.clone(), Some(&v));
+                        if input.cost(target).is_none() {
+                            self.error(
+                                range,
+                                format!("{what} have incompatible types: expected {target}, found {found}"),
+                            );
+                            return None;
+                        }
+                        self.conform_to(v, target, &target_arrow, scope)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some((coerced, target.clone()))
+            }
+            _ => self.common_or_origin(values, origins, range, what, scope),
+        }
+    }
+
+    /// Like [`Self::common`], but when normal `positional_supertype` fails and `origins` contains
+    /// an origin union from a narrowed branch, attempts origin-union re-unification per Contract C.
+    fn common_or_origin(
+        &mut self,
+        values: Vec<Expr>,
+        origins: &[Ty],
+        range: TextRange,
+        what: &str,
+        scope: Scope,
+    ) -> Option<(Vec<Expr>, Ty)> {
         let observed: Vec<_> = (values.iter())
             .map(|value| self.observed(value, scope))
             .collect::<Option<_>>()?;
-        let Some(ty) = positional_supertype(&observed) else {
-            let types: Vec<String> = observed.iter().map(|(ty, _)| ty.to_string()).collect();
-            self.error(
-                range,
-                format!("{what} have no common supertype: {}", types.join(", ")),
-            );
-            return None;
+        let ty = match positional_supertype(&observed) {
+            Some(ty) => ty,
+            None => {
+                let branch_tys: Vec<Ty> = observed.iter().map(|(ty, _)| ty.clone()).collect();
+                let reunified = origins
+                    .iter()
+                    .find_map(|origin| super::narrow::reunify_with_origin(origin, &branch_tys, &values));
+                match reunified {
+                    Some(ty) => ty,
+                    None => {
+                        let types: Vec<String> =
+                            observed.iter().map(|(ty, _)| ty.to_string()).collect();
+                        self.error(
+                            range,
+                            format!("{what} have no common supertype: {}", types.join(", ")),
+                        );
+                        return None;
+                    }
+                }
+            }
         };
         let arrows: Vec<DataType> = (values.iter())
             .map(|value| self.type_of(value, scope))
@@ -677,6 +742,54 @@ impl Pass<'_> {
             ast::Expr::FieldExpr(field) => {
                 if let Some(res) = self.tooltip_field_expr(field, scope) {
                     return res;
+                }
+                if let Some(full_path) =
+                    super::narrow::extract_path(&ast::Expr::FieldExpr(field.clone()))
+                {
+                    if let Some(effective) = self.effective_narrowings(scope) {
+                        if let Some((prefix, narrowing)) = effective.longest_prefix(&full_path) {
+                            let in_join_on = scope.clause == "JOIN ON clause";
+                            if prefix.len() == full_path.len() {
+                                let raw = self.with_narrowings_below(
+                                    &effective,
+                                    prefix,
+                                    scope,
+                                    |pass, reduced_scope| {
+                                        let base = pass.child(field.expr(), reduced_scope)?;
+                                        let name = field.name_ref()?;
+                                        let text = name.text()?;
+                                        pass.field(
+                                            base,
+                                            &text,
+                                            name.syntax().text_range(),
+                                            reduced_scope,
+                                        )
+                                    },
+                                );
+                                return raw
+                                    .map(|e| super::narrow::apply_narrowing(e, narrowing, in_join_on));
+                            } else if prefix.len() + 1 == full_path.len()
+                                && narrowing.variants.len() >= 2
+                                && narrowing.origin_ty.is_tagged_union()
+                            {
+                                let base = self.with_narrowings_below(
+                                    &effective,
+                                    prefix,
+                                    scope,
+                                    |pass, reduced_scope| pass.child(field.expr(), reduced_scope),
+                                )?;
+                                let name = field.name_ref()?;
+                                let text = name.text()?;
+                                return self.union_shared_field(
+                                    base,
+                                    &narrowing.origin_ty,
+                                    Some(&narrowing.variants),
+                                    &text,
+                                    name.syntax().text_range(),
+                                );
+                            }
+                        }
+                    }
                 }
                 let open_bound = field
                     .expr()
@@ -851,7 +964,7 @@ impl Pass<'_> {
                     (false, false) => crate::library::subquery::nullable(value),
                 };
                 Some(match types::has_extension(&field) {
-                    true => library::form::cast_to_field(value, &field),
+                    true => library::structure::positional_field(value, &field),
                     false => value,
                 })
             }
@@ -1497,9 +1610,11 @@ impl Pass<'_> {
         let mut outer = Outer::of(scope);
         outer.match_recognize = self.mr_correlated_clause();
         self.outers.push(outer);
+        let saved_narrowing = std::mem::take(&mut self.narrowing_stack);
         self.subqueries += 1;
         let rows = self.query(&query);
         self.subqueries -= 1;
+        self.narrowing_stack = saved_narrowing;
         let outer = self.outers.pop().expect("the outer of the subquery");
         if !matches!(kind, SubqueryKind::Exists) && rows.columns.iter().any(Col::passthrough) {
             self.error(
@@ -1674,6 +1789,19 @@ impl Pass<'_> {
                 ));
             }
         }
+        let value_field = if probe.is_none() {
+            value
+                .to_field(plan.schema())
+                .ok()
+                .map(|(_, f)| f)
+                .filter(|f| types::has_extension(f))
+        } else {
+            None
+        };
+        let agg_value = match &value_field {
+            Some(vf) => library::structure::positional(value, strip_list_item_metadata(vf.data_type())),
+            None => value,
+        };
         if probe.is_none() && !matches!(plan, LogicalPlan::Limit(_)) {
             // Keep constant state per key. Check cardinality only after the
             // join: duplicates on keys no outer row uses must not fail.
@@ -1686,7 +1814,7 @@ impl Pass<'_> {
                     Vec::<Expr>::new(),
                     vec![
                         count_all().unalias().alias(&n),
-                        first_value(value, vec![]).alias(&first),
+                        first_value(agg_value, vec![]).alias(&first),
                     ],
                 )
                 .and_then(|b| {
@@ -1701,9 +1829,11 @@ impl Pass<'_> {
                 .and_then(|b| b.build())
                 .map_err(|e| self.datafusion_error(range, e))
                 .ok()?;
-            return Some(library::subquery::single(Expr::ScalarSubquery(subquery(
-                plan,
-            ))));
+            let out = library::subquery::single(Expr::ScalarSubquery(subquery(plan)));
+            return Some(match &value_field {
+                Some(vf) => library::structure::positional_field(out, vf),
+                None => out,
+            });
         }
         // Keep an independent literal limit below collection so discarded
         // projections need not run. Parameters still need checked_bound after
@@ -1723,7 +1853,7 @@ impl Pass<'_> {
         };
         let values = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
-            vec![value],
+            vec![agg_value],
             false,
             None,
             order,
@@ -1735,7 +1865,11 @@ impl Pass<'_> {
             .and_then(|b| b.build());
         let plan = result.map_err(|e| self.datafusion_error(range, e)).ok()?;
         let list = Expr::ScalarSubquery(subquery(plan));
-        Some(library::subquery::read_rows(list, skip, fetch, probe))
+        let out = library::subquery::read_rows(list, skip, fetch, probe);
+        Some(match &value_field {
+            Some(vf) => library::structure::positional_field(out, vf),
+            None => out,
+        })
     }
 
     /// `ARRAY(query)`: the array of the values of the query's one column, in its order, and an
@@ -1753,8 +1887,14 @@ impl Pass<'_> {
             .help("rank the rows per key and filter them before collecting the array");
             return None;
         }
-        let empty = cast(make_array(Vec::new()), list.clone());
-        Some(cast(
+        let plain_list = match &list {
+            DataType::List(item) => {
+                DataType::List(Arc::new(Field::new_list_field(item.data_type().clone(), true)))
+            }
+            other => other.clone(),
+        };
+        let empty = cast(make_array(Vec::new()), plain_list);
+        Some(library::structure::positional(
             core::coalesce(vec![Expr::ScalarSubquery(subquery(plan)), empty]),
             list,
         ))
@@ -1774,15 +1914,26 @@ impl Pass<'_> {
             );
             return None;
         }
-        let element = rows.ty(&rows.columns[0]).and_then(|ty| Ty::of_arrow(&ty))?;
+        let element = rows.sql_type(&rows.columns[0])?;
         if matches!(element, Ty::Array(_)) {
             self.error(range, "Cannot use array subquery with column of type ARRAY because nested arrays are not supported");
             return None;
         }
         let plan = rows.plan.clone()?;
+        let col = Expr::Column(rows.columns[0].column.clone());
+        let element_field = element.field("item");
+        // DataFusion's array_agg copies the input field's extension metadata into its logical
+        // return field while its runtime accumulator builds a plain ListArray without item
+        // metadata. Strip top-level extension metadata before array_agg; callers restore
+        // `list`'s full item field via `structure::positional`.
+        let agg_input = if crate::types::has_extension(&element_field) {
+            library::structure::positional(col, strip_list_item_metadata(element_field.data_type()))
+        } else {
+            col
+        };
         let values = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
-            vec![Expr::Column(rows.columns[0].column.clone())],
+            vec![agg_input],
             false,
             None,
             rows.order.clone(),
@@ -1823,8 +1974,228 @@ impl Pass<'_> {
     pub(crate) fn path(&mut self, path: &ast::Path, scope: Scope) -> Option<Expr> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names: Vec<String> = refs.iter().map(|name| name.text()).collect::<Option<_>>()?;
+        self.path_with_narrowings(&names, &refs, path.syntax().text_range(), scope)
+    }
+
+    fn path_with_narrowings(
+        &mut self,
+        names: &[String],
+        refs: &[ast::NameRef],
+        path_range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
+        if let Some(effective) = self.effective_narrowings(scope) {
+            if let Some(full_path) = super::narrow::NarrowPath::from_names(names) {
+                if let Some((prefix, narrowing)) = effective.longest_prefix(&full_path) {
+                    let prefix_len = prefix.len();
+                    let base_expr = self.with_narrowings_below(
+                        &effective,
+                        prefix,
+                        scope,
+                        |pass, reduced_scope| {
+                            pass.path_with_narrowings(
+                                &names[..prefix_len],
+                                &refs[..prefix_len],
+                                path_range,
+                                reduced_scope,
+                            )
+                        },
+                    )?;
+                    let rest_names = &names[prefix_len..];
+                    let rest_refs = &refs[prefix_len..];
+                    let in_join_on = scope.clause == "JOIN ON clause";
+                    if narrowing.variants.len() >= 2
+                        && narrowing.origin_ty.is_tagged_union()
+                        && !rest_names.is_empty()
+                    {
+                        let expr = self.union_shared_field(
+                            base_expr,
+                            &narrowing.origin_ty,
+                            Some(&narrowing.variants),
+                            &rest_names[0],
+                            rest_refs[0].syntax().text_range(),
+                        )?;
+                        return self.field_path(
+                            expr,
+                            None,
+                            &rest_names[1..],
+                            &rest_refs[1..],
+                            path_range,
+                            scope,
+                        );
+                    }
+                    let narrowed = super::narrow::apply_narrowing(base_expr, narrowing, in_join_on);
+                    return self.field_path(
+                        narrowed,
+                        None,
+                        rest_names,
+                        rest_refs,
+                        path_range,
+                        scope,
+                    );
+                }
+            }
+        }
+        self.path_parts(names, refs, path_range, scope)
+    }
+
+    /// Resolve a `NarrowPath` to its live `Expr` in `scope` (respecting any active narrowings).
+    pub(super) fn resolve_narrow_path_expr(
+        &mut self,
+        path: &super::narrow::NarrowPath,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let mut names = Vec::with_capacity(1 + path.fields.len());
+        names.push(path.root.clone());
+        names.extend(path.fields.iter().cloned());
+        if let Some(effective) = self.effective_narrowings(scope) {
+            if let Some((prefix, narrowing)) = effective.longest_prefix(path) {
+                let prefix_len = prefix.len();
+                let base_expr = self.with_narrowings_below(
+                    &effective,
+                    prefix,
+                    scope,
+                    |pass, reduced_scope| pass.resolve_narrow_path_expr(prefix, reduced_scope),
+                )?;
+                let rest = &names[prefix_len..];
+                let in_join_on = scope.clause == "JOIN ON clause";
+                if narrowing.variants.len() >= 2
+                    && narrowing.origin_ty.is_tagged_union()
+                    && !rest.is_empty()
+                {
+                    let (mut expr, _, _) = library::union::shared_field_expr(
+                        base_expr,
+                        &narrowing.origin_ty,
+                        Some(&narrowing.variants),
+                        &rest[0],
+                    )
+                    .ok()?;
+                    for f in &rest[1..] {
+                        expr = self.field(expr, f, TextRange::default(), scope)?;
+                    }
+                    return Some(expr);
+                }
+                let mut expr = super::narrow::apply_narrowing(base_expr, narrowing, in_join_on);
+                for f in rest {
+                    expr = self.field(expr, f, TextRange::default(), scope)?;
+                }
+                return Some(expr);
+            }
+        }
+        let first = &names[0];
+        let mut found: Option<(Expr, usize)> = None;
+        if let Some(expr) = self.local_expr_by_name(first, scope) {
+            found = Some((expr, 1));
+        }
+        if found.is_none()
+            && !(self.group_rows_param(first) || (self.bodies == 0 && self.instance.is_some()))
+        {
+            if let Some(arg) = self.param_arg(first) {
+                found = Some((arg, 1));
+            }
+        }
+        if found.is_none() && names.len() >= 2 && self.table_columns.lookup(first).is_some() {
+            if let Some((expr, _)) = self.selected_column_by_name(first, TextRange::default(), scope) {
+                found = Some((expr, 1));
+            }
+        }
+        if found.is_none() {
+            let outers = std::mem::take(&mut self.outers);
+            let levels = std::iter::once((scope.columns, scope.vars, scope.schema)).chain(
+                outers
+                    .iter()
+                    .rev()
+                    .map(|o| (o.columns.as_slice(), o.vars.as_slice(), o.schema.as_ref())),
+            );
+            for (level_depth, (cols, vars, schema)) in levels.enumerate() {
+                let mut hit: Option<(Expr, usize)> = None;
+                if let Some(var) = vars
+                    .iter()
+                    .find(|v| !v.name.is_empty() && v.name.eq_ignore_ascii_case(first))
+                {
+                    if let Some(col_name) = names.get(1) {
+                        let matching: Vec<&Col> =
+                            var.columns.iter().filter(|c| c.named(col_name)).collect();
+                        if let [col] = matching.as_slice() {
+                            hit = Some((Expr::Column(col.column.clone()), 2));
+                        } else if let Some(val) = &var.value {
+                            hit = Some((Expr::Column(val.clone()), 1));
+                        }
+                    } else if let Some(val) = &var.value {
+                        hit = Some((Expr::Column(val.clone()), 1));
+                    }
+                } else {
+                    let matching: Vec<&Col> = cols
+                        .iter()
+                        .filter(|c| !c.name.is_empty() && c.named(first))
+                        .collect();
+                    let matching = if matching.is_empty() {
+                        vars.iter()
+                            .filter(|v| v.value.is_some())
+                            .flat_map(|v| v.columns.iter())
+                            .filter(|c| !c.name.is_empty() && c.named(first))
+                            .collect()
+                    } else {
+                        matching
+                    };
+                    if let [col] = matching.as_slice() {
+                        hit = Some((Expr::Column(col.column.clone()), 1));
+                    }
+                }
+                if let Some((expr, consumed)) = hit {
+                    let expr = if level_depth > 0 {
+                        outer_reference(expr, schema)?
+                    } else {
+                        expr
+                    };
+                    found = Some((expr, consumed));
+                    break;
+                }
+            }
+            self.outers = outers;
+        }
+        if found.is_none()
+            && names.len() > 2
+            && names[..2]
+                .iter()
+                .zip(super::PREVIOUS)
+                .all(|(name, part)| name.eq_ignore_ascii_case(part))
+        {
+            if let Some(value) = self
+                .previous_component_param(&names[2], TextRange::default())
+                .or_else(|| self.previous_variable(&names[2], TextRange::default()))
+            {
+                found = Some((value, 3));
+            }
+        }
+        if found.is_none() {
+            if self.bodies == 0 && self.instance.is_some() && !self.group_rows_param(first) {
+                if let Some(arg) = self.param_arg(first) {
+                    found = Some((arg, 1));
+                }
+            }
+            if found.is_none() {
+                if let Some(var) = self.variable(first, TextRange::default()) {
+                    found = Some((var, 1));
+                }
+            }
+        }
+        let (mut expr, consumed) = found?;
+        for f in &names[consumed..] {
+            expr = self.field(expr, f, TextRange::default(), scope)?;
+        }
+        Some(expr)
+    }
+
+    fn path_parts(
+        &mut self,
+        names: &[String],
+        refs: &[ast::NameRef],
+        path_range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
         let first = names.first()?.clone();
-        if let Some(value) = self.local_path(&names, &refs, scope) {
+        if let Some(value) = self.local_path(names, refs, scope) {
             return value;
         }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
@@ -1854,7 +2225,7 @@ impl Pass<'_> {
                 let too_deep =
                     (caller_column && self.outers.len() > 1) || self.captures_outer_column(&expr);
                 if aggregate || too_deep || (caller_column && self.capture_clause.is_some()) {
-                    let at = path.syntax().text_range();
+                    let at = path_range;
                     if let Some((_, range)) = self
                         .captures
                         .iter()
@@ -1879,7 +2250,7 @@ impl Pass<'_> {
                 if caller_column {
                     expr = outer_reference(expr, self.outers[0].schema.as_ref()).or_else(|| {
                         self.error(
-                            path.syntax().text_range(),
+                            path_range,
                             "Cannot resolve the caller's columns in this function subquery",
                         );
                         None
@@ -1892,7 +2263,7 @@ impl Pass<'_> {
                 bound,
                 &names[1..],
                 &refs[1..],
-                path.syntax().text_range(),
+                path_range,
                 scope,
             );
         }
@@ -1905,13 +2276,13 @@ impl Pass<'_> {
                 bound,
                 &names[1..],
                 &refs[1..],
-                path.syntax().text_range(),
+                path_range,
                 scope,
             );
         }
         // A pattern variable of a `MATCH_RECOGNIZE`.
         if let Some(handled) =
-            self.pattern_variable_path(&names, &refs, path.syntax().text_range(), scope)
+            self.pattern_variable_path(names, refs, path_range, scope)
         {
             return handled;
         }
@@ -1925,7 +2296,7 @@ impl Pass<'_> {
         }));
         let (mut found, mut depth, mut correlated) = (Lookup::Missing, 0, None);
         for (level_depth, level) in levels.enumerate() {
-            found = match self.lookup(&names, &refs, level) {
+            found = match self.lookup(names, refs, level) {
                 Lookup::Found(expr, rest, bound) if level_depth > 0 => {
                     let outer = &outers[outers.len() - level_depth];
                     // A subquery over `GROUP ROWS` runs for each group, apart from the queries
@@ -1933,17 +2304,17 @@ impl Pass<'_> {
                     let crossed = (outers[outers.len() + 1 - level_depth..].iter())
                         .any(|outer| outer.group_rows.is_some());
                     if crossed {
-                        self.error(path.syntax().text_range(), super::group_rows::ENCLOSING);
+                        self.error(path_range, super::group_rows::ENCLOSING);
                         Lookup::Failed
                     } else if let Some(read) = &outer.group_rows {
-                        let at = path.syntax().text_range();
+                        let at = path_range;
                         match self.group_key(expr, read, &names[..rest], at, scope.clause) {
                             Some(expr) => Lookup::Found(expr, rest, bound),
                             None => Lookup::Failed,
                         }
                     } else if level_depth > 1 && outer.match_recognize.is_none() {
                         self.report(
-                            path.syntax().text_range(),
+                            path_range,
                             "A subquery cannot read a column more than one query level out",
                         )
                         .help("join the column into the immediately enclosing query first");
@@ -1972,7 +2343,7 @@ impl Pass<'_> {
                 // and a subquery of its clauses reads none of its columns.
                 if depth == 0 {
                     if let Some(message) = self.mr_unaggregated(&expr, &names[..rest], scope) {
-                        self.error(path.syntax().text_range(), message);
+                        self.error(path_range, message);
                         return None;
                     }
                 }
@@ -1982,7 +2353,7 @@ impl Pass<'_> {
                         _ => "MEASURES",
                     };
                     self.error(
-                        path.syntax().text_range(),
+                        path_range,
                         format!("Correlated access to MATCH_RECOGNIZE columns in the {clause} clause is not allowed"),
                     );
                     return None;
@@ -2044,7 +2415,7 @@ impl Pass<'_> {
             }
         }
         if found.is_none() {
-            if !self.resolve_constant(&names, refs[0].syntax().text_range()) {
+            if !self.resolve_constant(names, refs[0].syntax().text_range()) {
                 return None;
             }
             for count in (1..=names.len()).rev() {
@@ -2104,7 +2475,7 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            let path = names.clone();
+            let path = names.to_vec();
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
             let message = format!("Unrecognized name: {first}");
@@ -2125,7 +2496,7 @@ impl Pass<'_> {
             bound,
             &names[rest..],
             &refs[rest..],
-            path.syntax().text_range(),
+            path_range,
             scope,
         )?;
         scope.schema?;
@@ -2524,6 +2895,32 @@ impl Pass<'_> {
         self.check_disjoint_enum_sets(probe, el_set, range)
     }
 
+    fn union_shared_field(
+        &mut self,
+        base: Expr,
+        union_ty: &Ty,
+        active_indices: Option<&[usize]>,
+        name: &str,
+        range: TextRange,
+    ) -> Option<Expr> {
+        match library::union::shared_field_expr(base, union_ty, active_indices, name) {
+            Ok((expr, res_ty, display_name)) => {
+                self.use_name(
+                    range,
+                    Definition::Field {
+                        name: display_name,
+                        ty: Some(res_ty.arrow()),
+                    },
+                );
+                Some(expr)
+            }
+            Err(message) => {
+                self.error(range, message);
+                None
+            }
+        }
+    }
+
     /// The field `name` of the struct `base`, without regard to case.
     pub(crate) fn field(
         &mut self,
@@ -2544,22 +2941,7 @@ impl Pass<'_> {
                 );
                 return None;
             };
-            return match library::union::shared_field_expr(base, &union_ty, None, name) {
-                Ok((expr, res_ty, display_name)) => {
-                    self.use_name(
-                        range,
-                        Definition::Field {
-                            name: display_name,
-                            ty: Some(res_ty.arrow()),
-                        },
-                    );
-                    Some(expr)
-                }
-                Err(message) => {
-                    self.error(range, message);
-                    None
-                }
-            };
+            return self.union_shared_field(base, &union_ty, None, name, range);
         }
         let ty = base_field.data_type().clone();
         let DataType::Struct(fields) = &ty else {
@@ -2742,6 +3124,74 @@ impl Pass<'_> {
     fn binary(&mut self, bin: &ast::BinExpr, scope: Scope) -> Option<Expr> {
         let range = bin.syntax().text_range();
         let op = bin.operator()?;
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            if let (Some(lhs_ast), Some(rhs_ast)) = (bin.lhs(), bin.rhs()) {
+                if let Some(opt) = self.try_discriminant_eq_expr(
+                    &lhs_ast,
+                    &rhs_ast,
+                    op == BinaryOp::NotEq,
+                    range,
+                    scope,
+                ) {
+                    return opt;
+                }
+            }
+        }
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let (lhs_ast, rhs_ast) = (bin.lhs()?, bin.rhs()?);
+            let lhs_range = lhs_ast.syntax().text_range();
+            let rhs_range = rhs_ast.syntax().text_range();
+            let lhs = self.expr(&lhs_ast, scope)?;
+            let (t_narrow, f_narrow) = self.extract_narrowings(&lhs_ast, scope);
+            let rhs_delta = if op == BinaryOp::And {
+                t_narrow
+            } else {
+                f_narrow
+            };
+            if !rhs_delta.is_empty() {
+                let combined = match scope.narrowings {
+                    Some(cur) => super::narrow::Narrowings::intersect(cur, &rhs_delta),
+                    None => rhs_delta,
+                };
+                let rhs_scope = Scope {
+                    narrowings: Some(&combined),
+                    ..scope
+                };
+                let rhs = self.expr(&rhs_ast, rhs_scope)?;
+                let name = if op == BinaryOp::And { "$and" } else { "$or" };
+                if scope.clause == "JOIN ON clause"
+                    || super::selection::is_read(&lhs)
+                    || super::selection::is_read(&rhs)
+                {
+                    return self.operator(
+                        name,
+                        vec![(lhs, lhs_range), (rhs, rhs_range)],
+                        range,
+                        scope,
+                    );
+                }
+                let lhs = self.boolean(lhs, lhs_range, "An operand of AND/OR", scope)?;
+                let rhs = self.boolean(rhs, rhs_range, "An operand of AND/OR", scope)?;
+                use datafusion::logical_expr::{case, lit};
+                let null_bool = Expr::Literal(ScalarValue::Boolean(None), None);
+                return if op == BinaryOp::And {
+                    case(lhs)
+                        .when(lit(true), rhs)
+                        .when(lit(false), lit(false))
+                        .otherwise(null_bool)
+                        .ok()
+                } else {
+                    case(lhs)
+                        .when(lit(true), lit(true))
+                        .when(lit(false), rhs)
+                        .otherwise(null_bool)
+                        .ok()
+                };
+            }
+            let rhs = self.expr(&rhs_ast, scope)?;
+            let name = if op == BinaryOp::And { "$and" } else { "$or" };
+            return self.operator(name, vec![(lhs, lhs_range), (rhs, rhs_range)], range, scope);
+        }
         let mut operands = self.operands([bin.lhs(), bin.rhs()], scope)?;
         // Prefer the inner column's names so it remains a bare join key.
         if op == BinaryOp::Eq
@@ -3388,30 +3838,65 @@ impl Pass<'_> {
         scope: Scope,
     ) -> Option<Expr> {
         let range = case.syntax().text_range();
-        let operand = case
-            .operand()
-            .map(|operand| (self.expr(&operand, scope), operand.syntax().text_range()));
-        let whens: Vec<(Option<Expr>, TextRange, Option<Expr>)> = case
-            .when_clauses()
-            .map(|when| {
-                let condition = when.condition();
-                let at = condition
-                    .as_ref()
-                    .map_or(when.syntax().text_range(), |c| c.syntax().text_range());
-                let condition = self.child(condition, scope);
-                let result = when
-                    .result()
-                    .and_then(|r| self.typed_child(&r, expected, scope));
-                (condition, at, result)
+        let operand_ast = case.operand();
+        let operand = operand_ast
+            .as_ref()
+            .map(|operand| (self.expr(operand, scope), operand.syntax().text_range()));
+        let mut else_narrow = scope.narrowings.cloned().unwrap_or_default();
+        let mut origin_candidates: Vec<Ty> = Vec::new();
+        let mut whens: Vec<(Option<Expr>, TextRange, Option<Expr>)> = Vec::new();
+        for when in case.when_clauses() {
+            let condition_ast = when.condition();
+            let at = condition_ast
+                .as_ref()
+                .map_or(when.syntax().text_range(), |c| c.syntax().text_range());
+            let cur_scope = Scope {
+                narrowings: (!else_narrow.is_empty()).then_some(&else_narrow),
+                ..scope
+            };
+            let condition = self.child(condition_ast.clone(), cur_scope);
+            let (t_narrow, f_narrow) = match (&operand_ast, &condition_ast) {
+                (Some(op_ast), Some(cond_ast)) => {
+                    self.extract_simple_case_when_narrowings(op_ast, cond_ast, cur_scope)
+                }
+                (None, Some(cond_ast)) => self.extract_narrowings(cond_ast, cur_scope),
+                _ => (
+                    super::narrow::Narrowings::default(),
+                    super::narrow::Narrowings::default(),
+                ),
+            };
+            let then_narrow = super::narrow::Narrowings::intersect(&else_narrow, &t_narrow);
+            let then_scope = Scope {
+                narrowings: (!then_narrow.is_empty()).then_some(&then_narrow),
+                ..scope
+            };
+            if let Some(res_ast) = when.result() {
+                if let Some(eff) = self.effective_narrowings(then_scope) {
+                    if let Some(orig) = super::narrow::branch_origin_union(&res_ast, &eff) {
+                        origin_candidates.push(orig);
+                    }
+                }
+            }
+            let result = when
+                .result()
+                .and_then(|r| self.typed_child(&r, expected, then_scope));
+            else_narrow = super::narrow::Narrowings::intersect(&else_narrow, &f_narrow);
+            whens.push((condition, at, result));
+        }
+        let else_scope = Scope {
+            narrowings: (!else_narrow.is_empty()).then_some(&else_narrow),
+            ..scope
+        };
+        let otherwise = case.else_clause().map(|clause| {
+            clause.expr().and_then(|e| {
+                if let Some(eff) = self.effective_narrowings(else_scope) {
+                    if let Some(orig) = super::narrow::branch_origin_union(&e, &eff) {
+                        origin_candidates.push(orig);
+                    }
+                }
+                self.typed_child(&e, expected, else_scope)
             })
-            .collect();
-        let otherwise = case
-            .else_clause()
-            .map(|clause| {
-                clause
-                    .expr()
-                    .and_then(|e| self.typed_child(&e, expected, scope))
-            });
+        });
         let mut conditions = Vec::new();
         let mut results = Vec::new();
         for (condition, at, result) in whens {
@@ -3458,28 +3943,14 @@ impl Pass<'_> {
         };
         let mut values = results;
         values.extend(otherwise.clone());
-        let (mut values, ty) = match expected {
-            Some(target) if matches!(target, Ty::Union(_) | Ty::StringLiteral(_)) => {
-                let target_arrow = target.arrow();
-                let coerced = values
-                    .into_iter()
-                    .map(|v| {
-                        let found = self.observed_ty(&v, scope)?;
-                        let input = library::inference::Input::new(found.clone(), Some(&v));
-                        if input.cost(target).is_none() {
-                            self.error(
-                                range,
-                                format!("The results of CASE have incompatible types: expected {target}, found {found}"),
-                            );
-                            return None;
-                        }
-                        self.conform_to(v, target, &target_arrow, scope)
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                (coerced, target.clone())
-            }
-            _ => self.common(values, range, "The results of CASE", scope)?,
-        };
+        let (mut values, ty) = self.unify_branch_results(
+            values,
+            expected,
+            &origin_candidates,
+            range,
+            "The results of CASE",
+            scope,
+        )?;
         let otherwise = match otherwise {
             Some(_) => values.pop().expect("the ELSE value"),
             // A NULL of the results' layout, such as a host's `Utf8`.
@@ -4143,6 +4614,161 @@ impl Pass<'_> {
     }
 
     /// A call of the library through its function's forms, with its clauses and its `OVER`.
+    /// Intercept `IF(condition, true_result, else_result)` so `true_result` and `else_result`
+    /// see flow-narrowed scopes derived from `condition` and support origin-union re-unification.
+    /// Returns `None` to fall back to ordinary call planning on unusual syntax/clauses or arity errors.
+    fn try_if_expr(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Option<Expr>> {
+        if call.over_clause().is_some() {
+            return None;
+        }
+        let list = call.arg_list()?;
+        if list.star_arg().is_some()
+            || list.distinct_kw().is_some()
+            || list.null_treatment().is_some()
+            || list.call_where().is_some()
+            || list.order_by().is_some()
+            || list.having_clause().is_some()
+            || list.call_limit().is_some()
+        {
+            return None;
+        }
+        let mut slots: [Option<ast::Expr>; 3] = [None, None, None];
+        let mut pos = 0usize;
+        if let Some(recv) = call.receiver() {
+            if recv.amp().is_some() || recv.replacement_path().is_some() {
+                return None;
+            }
+            slots[0] = Some(recv.expr()?);
+            pos = 1;
+        }
+        for arg in list.arguments() {
+            match arg {
+                ast::Argument::Arg(a) if a.amp().is_none() && a.replacement_path().is_none() => {
+                    if pos >= 3 || slots[pos].is_some() {
+                        return None;
+                    }
+                    slots[pos] = Some(a.expr()?);
+                    pos += 1;
+                }
+                ast::Argument::NamedArg(a) if a.amp().is_none() => {
+                    let name = a.name_ref()?.text()?;
+                    let idx = if name.eq_ignore_ascii_case("condition") {
+                        0
+                    } else if name.eq_ignore_ascii_case("true_result") {
+                        1
+                    } else if name.eq_ignore_ascii_case("else_result") {
+                        2
+                    } else {
+                        return None;
+                    };
+                    if slots[idx].is_some() {
+                        return None;
+                    }
+                    slots[idx] = Some(a.expr()?);
+                }
+                _ => return None,
+            }
+        }
+        let [Some(cond_ast), Some(then_ast), Some(else_ast)] = slots else {
+            return None;
+        };
+        let (t_narrow, f_narrow) = self.extract_narrowings(&cond_ast, scope);
+        let expects_union_or_lit =
+            matches!(expected, Some(Ty::Union(_) | Ty::StringLiteral(_)));
+        if t_narrow.is_empty() && f_narrow.is_empty() && !expects_union_or_lit {
+            return None;
+        }
+        Some(self.plan_if_narrowed(
+            call,
+            function,
+            cond_ast,
+            then_ast,
+            else_ast,
+            t_narrow,
+            f_narrow,
+            expected,
+            scope,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_if_narrowed(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        cond_ast: ast::Expr,
+        then_ast: ast::Expr,
+        else_ast: ast::Expr,
+        t_narrow: super::narrow::Narrowings,
+        f_narrow: super::narrow::Narrowings,
+        expected: Option<&Ty>,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let range = call.syntax().text_range();
+        let cond_range = cond_ast.syntax().text_range();
+        let cond = self.expr(&cond_ast, scope)?;
+        let cond = self.boolean(cond, cond_range, "IF condition", scope)?;
+        let then_narrow = match scope.narrowings {
+            Some(cur) => super::narrow::Narrowings::intersect(cur, &t_narrow),
+            None => t_narrow,
+        };
+        let else_narrow = match scope.narrowings {
+            Some(cur) => super::narrow::Narrowings::intersect(cur, &f_narrow),
+            None => f_narrow,
+        };
+        let then_scope = Scope {
+            narrowings: (!then_narrow.is_empty()).then_some(&then_narrow),
+            ..scope
+        };
+        let else_scope = Scope {
+            narrowings: (!else_narrow.is_empty()).then_some(&else_narrow),
+            ..scope
+        };
+        let mut origin_candidates = Vec::new();
+        if let Some(eff) = self.effective_narrowings(then_scope) {
+            if let Some(orig) = super::narrow::branch_origin_union(&then_ast, &eff) {
+                origin_candidates.push(orig);
+            }
+        }
+        if let Some(eff) = self.effective_narrowings(else_scope) {
+            if let Some(orig) = super::narrow::branch_origin_union(&else_ast, &eff) {
+                origin_candidates.push(orig);
+            }
+        }
+        let then_val = self.typed_child(&then_ast, expected, then_scope)?;
+        let else_val = self.typed_child(&else_ast, expected, else_scope)?;
+        let (mut values, ty) = self.unify_branch_results(
+            vec![then_val, else_val],
+            expected,
+            &origin_candidates,
+            range,
+            "The results of IF",
+            scope,
+        )?;
+        let else_val = values.pop().expect("else value");
+        let then_val = values.pop().expect("then value");
+        self.model.calls.push(CallForm {
+            range,
+            index: Some(0),
+            form: function.signatures()[0].text.clone().into(),
+        });
+        use datafusion::logical_expr::{case, lit, when};
+        if ty == Ty::Bool {
+            return case(cond).when(lit(true), then_val).otherwise(else_val).ok();
+        }
+        let value = when(cond, then_val).otherwise(else_val).ok()?;
+        Some(match scope.schema {
+            Some(schema) => library::conditional::preserve_case_field(value, &ty, schema),
+            None => value,
+        })
+    }
+
     fn call(&mut self, call: &ast::CallExpr, scope: Scope) -> Option<Expr> {
         self.call_typed(call, None, scope)
     }
@@ -4479,6 +5105,11 @@ impl Pass<'_> {
             )
             .help(format!("use the ordinary {}(...) syntax", function.name));
             return None;
+        }
+        if function.name == "IF" {
+            if let Some(res) = self.try_if_expr(call, function, expected, scope) {
+                return res;
+            }
         }
         if function.name == "REPLACE_FIELDS" {
             if safe {
@@ -7315,6 +7946,32 @@ fn import_fix_edit(
         }
     }
     avenger_sql_syntax::TextEdit::new(TextRange::empty(end), format!("\n{import_stmt}"))
+}
+
+/// Strip `Field` metadata from `List` item fields (recursively inside structs/lists) so
+/// DataFusion's `first_value` / `array_agg` accumulators match their logical return schemas
+/// before `structure::positional_field` restores the full target `Field`.
+fn strip_list_item_metadata(dt: &DataType) -> DataType {
+    match dt {
+        DataType::List(f) => DataType::List(Arc::new(Field::new(
+            f.name(),
+            strip_list_item_metadata(f.data_type()),
+            f.is_nullable(),
+        ))),
+        DataType::Struct(fields) => DataType::Struct(
+            fields
+                .iter()
+                .map(|f| {
+                    Arc::new(
+                        f.as_ref()
+                            .clone()
+                            .with_data_type(strip_list_item_metadata(f.data_type())),
+                    )
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ mod locals;
 mod match_recognize;
 mod model;
 mod module;
+mod narrow;
 mod nested;
 mod panels;
 mod pipe_case;
@@ -289,7 +290,7 @@ pub fn widget_value(
     value: &datafusion::arrow::array::ArrayRef,
 ) -> Result<datafusion::scalar::ScalarValue, String> {
     let scalar = match value.len() {
-        1 => datafusion::scalar::ScalarValue::try_from_array(value, 0)
+        1 => avenger_datafusion_shared::scalar_from_array(value.as_ref(), 0)
             .map_err(|error| error.to_string()),
         count => Err(format!("a widget sets one value, not {count}")),
     };
@@ -1999,7 +2000,7 @@ async fn one_value(
     let bound = plan.clone().with_param_values(param_values(values))?;
     let batches = initial_rows(ctx, bound).await?;
     match batches.iter().find(|batch| batch.num_rows() > 0) {
-        Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
+        Some(batch) => avenger_datafusion_shared::scalar_from_array(batch.column(0).as_ref(), 0),
         None => ScalarValue::try_from(ty),
     }
 }
@@ -3055,6 +3056,8 @@ pub(crate) struct Pass<'a> {
     param_bounds: Vec<(String, crate::library::Ty)>,
     /// Lexical bindings introduced by scalar WITH, in declaration order.
     locals: Vec<locals::Local>,
+    /// Active pipe `CASE` branch narrowing overlays, innermost last.
+    narrowing_stack: Vec<narrow::Narrowings>,
     /// The record of each parameter of the body of the function that the pass inlines, by its
     /// name, beside `params`.
     param_records: Vec<(String, usize)>,
@@ -3246,6 +3249,7 @@ impl<'a> Pass<'a> {
             params: Vec::new(),
             param_bounds: Vec::new(),
             locals: Vec::new(),
+            narrowing_stack: Vec::new(),
             param_records: Vec::new(),
             captures: Vec::new(),
             capture_error: None,
