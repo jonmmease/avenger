@@ -149,7 +149,17 @@ impl Pass<'_> {
                             | BinaryOp::Div
                     )
                 ),
-                ast::Expr::TypeTestExpr(_) => true,
+                ast::Expr::TypeTestExpr(test) => {
+                    super::generic::test_name(&test).is_some_and(|name| {
+                        self.type_args.contains(&name)
+                            && self.param_arg(&name).is_none()
+                            && !(self.module_context.is_empty()
+                                && self
+                                    .variables
+                                    .iter()
+                                    .any(|v| v.name.eq_ignore_ascii_case(&name)))
+                    })
+                }
                 ast::Expr::IsExpr(i) => i.null_kw().is_some(),
                 ast::Expr::CastExpr(c) => {
                     c.format_clause().is_none()

@@ -24,6 +24,21 @@ pub(super) type Types = BTreeMap<String, Ty>;
 pub(super) struct TypeScope(BTreeMap<String, Option<Ty>>);
 
 impl TypeScope {
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(&name.to_ascii_uppercase())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn has_bound_ty(&self, ty: &Ty) -> bool {
+        self.0
+            .values()
+            .flatten()
+            .any(|bound| same_type(bound, ty))
+    }
+
     pub(super) fn binds_chart(&self) -> bool {
         self.0.values().flatten().any(has_chart)
     }
@@ -292,32 +307,6 @@ impl Generics {
         self.names.is_empty()
     }
 
-    pub(super) fn test_parameter(
-        &self,
-        pass: &mut Pass<'_>,
-        test: &ast::TypeTestExpr,
-    ) -> Option<String> {
-        let Some(name) = test_name(test) else {
-            pass.error(
-                test.range(),
-                "A type test requires a type parameter on the left",
-            );
-            return None;
-        };
-        if !self
-            .names
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case(&name))
-        {
-            pass.error(
-                test.range(),
-                format!("No type parameter {name} is declared here"),
-            );
-            return None;
-        }
-        Some(name.to_ascii_uppercase())
-    }
-
     pub(super) fn validate_body_types(
         &self,
         pass: &mut Pass<'_>,
@@ -328,7 +317,6 @@ impl Generics {
             if super::pipe_if::in_branch(test.syntax()) {
                 continue;
             }
-            self.test_parameter(pass, &test)?;
             self.body_pattern(pass, &test.ty()?)?;
         }
         if !self.is_empty() {
@@ -786,7 +774,7 @@ pub(super) fn record_names(model: &mut super::model::Model, root: &avenger_sql_s
     }
 }
 
-fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
+pub(super) fn test_name(test: &ast::TypeTestExpr) -> Option<String> {
     let ast::Expr::PathExpr(p) = test.expr()? else {
         return None;
     };
@@ -818,10 +806,19 @@ impl Pass<'_> {
                 continue;
             }
             if let Some(test) = ast::TypeTestExpr::cast(node.clone()) {
-                let name = generics.test_parameter(self, &test)?;
-                if !matches!(self.type_args.0.get(&name), Some(Some(_))) {
-                    self.error(test.range(),format!("Type {name} is only known in the view. State requires an early argument"));
-                    return None;
+                if let Some(name) = test_name(&test) {
+                    let upper = name.to_ascii_uppercase();
+                    if generics.names.iter().any(|(n, _)| n == &upper)
+                        && !matches!(self.type_args.0.get(&upper), Some(Some(_)))
+                    {
+                        self.error(
+                            test.range(),
+                            format!(
+                                "Type {name} is only known in the view. State requires an early argument"
+                            ),
+                        );
+                        return None;
+                    }
                 }
             }
             if ast::DeclareStmt::can_cast(node.kind()) || ast::ColumnDef::can_cast(node.kind()) {
