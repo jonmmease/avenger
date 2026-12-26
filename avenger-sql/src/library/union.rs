@@ -724,6 +724,23 @@ pub(crate) fn type_test_expr(
     }
 }
 
+/// Compute the merged type of a shared field across struct-union variants.
+pub(crate) fn shared_field_ty(types: &[Ty]) -> Option<Ty> {
+    if types.iter().all(|t| matches!(t, Ty::StringLiteral(_))) {
+        let mut unique: Vec<Ty> = Vec::new();
+        for f_ty in types {
+            if !unique.iter().any(|u| same_type(u, f_ty)) {
+                unique.push(f_ty.clone());
+            }
+        }
+        Ty::union(unique).ok()
+    } else {
+        let observed: Vec<(Ty, Option<&Expr>)> =
+            types.iter().map(|t| (t.clone(), None)).collect();
+        super::structure::positional_supertype(&observed)
+    }
+}
+
 /// Project a shared field `name` across all variants of a tagged-struct `Ty::Union` (or a
 /// narrowed subset `active_indices` of its variants).
 pub(crate) fn shared_field_expr(
@@ -772,24 +789,10 @@ pub(crate) fn shared_field_expr(
         .first()
         .map(|(_, n, _)| n.clone())
         .unwrap_or_else(|| name.to_owned());
-    let all_literals = entries
-        .iter()
-        .all(|(_, _, f_ty)| matches!(f_ty, Ty::StringLiteral(_)));
-    let res_ty = if all_literals {
-        let mut unique: Vec<Ty> = Vec::new();
-        for (_, _, f_ty) in &entries {
-            if !unique.iter().any(|u| same_type(u, f_ty)) {
-                unique.push(f_ty.clone());
-            }
-        }
-        Ty::union(unique)?
-    } else {
-        let observed: Vec<(Ty, Option<_>)> =
-            entries.iter().map(|(_, _, t)| (t.clone(), None)).collect();
-        super::structure::positional_supertype(&observed).ok_or_else(|| {
-            format!("Shared field {name} has incompatible types across variants of {union_ty}")
-        })?
-    };
+    let field_tys: Vec<Ty> = entries.iter().map(|(_, _, t)| t.clone()).collect();
+    let res_ty = shared_field_ty(&field_tys).ok_or_else(|| {
+        format!("Shared field {name} has incompatible types across variants of {union_ty}")
+    })?;
     let union_field = union_ty.field("");
     let res_field = res_ty.field(&display_name);
     let null_out = typed_null(&res_field);

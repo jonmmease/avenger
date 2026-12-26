@@ -762,7 +762,7 @@ impl Resolver<'_> {
     }
 
     // Only declarations usable by their bare name have a concrete default shape.
-    pub fn declaration(&self, decl: &ast::CreateTypeStmt) -> Option<DataType> {
+    pub fn declaration(&self, decl: &ast::CreateTypeStmt) -> Option<Field> {
         let t = self.compiler().template(decl).ok()?;
         if t.required != 0 {
             return None;
@@ -771,7 +771,7 @@ impl Resolver<'_> {
             t.instantiate(vec![], decl.range(), &mut Expansion::default())
                 .ok()?
                 .lower(&[])
-                .arrow(),
+                .field(""),
         )
     }
 

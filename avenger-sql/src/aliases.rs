@@ -10,7 +10,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
     SyntaxNode,
 };
-use datafusion::arrow::datatypes::{DataType, Field};
+use datafusion::arrow::datatypes::Field;
 use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) const MAX_TYPE_NODES: usize = 65_536;
@@ -512,7 +512,7 @@ impl Resolver<'_> {
                 expansion
                     .as_ref()
                     .filter(|t| !crate::analysis::symbolic(t))
-                    .map(|t| t.arrow())
+                    .map(|t| t.field(""))
             } else {
                 default
             };

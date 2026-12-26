@@ -4,7 +4,7 @@ use avenger_sql::{
     analysis::{Column, Definition},
     data::{options_description, options_values},
     library::{Function, FORM},
-    types::googlesql_name,
+    types::field_name,
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -14,8 +14,8 @@ use avenger_sql_syntax::{
 use crate::{first_line, node_at, Document, Offset};
 
 /// A short declaration can expand to many repeated copies of a child type.
-pub(crate) fn alias_expansion(ty: &datafusion::arrow::datatypes::DataType) -> String {
-    first_line(&googlesql_name(ty), 1024)
+pub(crate) fn alias_expansion(ty: &datafusion::arrow::datatypes::Field) -> String {
+    first_line(&field_name(ty), 1024)
 }
 
 /// What an editor shows over a range of the text.
@@ -101,7 +101,7 @@ impl Document {
             Definition::Field { name, ty } => {
                 format!(
                     "```googlesql\n{}\n```\n\nA field of a struct.",
-                    typed(name, ty.as_ref().map(googlesql_name))
+                    typed(name, ty.as_ref().map(field_name))
                 )
             }
             Definition::TypeAlias {
@@ -158,7 +158,7 @@ impl Document {
                         .schema
                         .fields()
                         .iter()
-                        .map(|f| format!("- `{}`: `{}`", f.name(), googlesql_name(f.data_type())))
+                        .map(|f| format!("- `{}`: `{}`", f.name(), field_name(f)))
                         .collect();
                     let body = if cols.is_empty() {
                         String::new()
@@ -181,7 +181,7 @@ impl Document {
             } => {
                 let mut markdown = match ty {
                     Some(ty) => {
-                        format!("```googlesql\nDECLARE {name} {}\n```", googlesql_name(ty))
+                        format!("```googlesql\nDECLARE {name} {}\n```", field_name(ty))
                     }
                     None => format!("```googlesql\nDECLARE {name}\n```"),
                 };
@@ -218,7 +218,7 @@ impl Document {
                 let path = names.join(".");
                 let mut markdown = format!(
                     "```googlesql\n{}\n```",
-                    typed(&path, ty.as_ref().map(googlesql_name))
+                    typed(&path, ty.as_ref().map(field_name))
                 );
                 describe(&mut markdown, description.as_deref());
                 markdown.push_str("\n\nA constant of a module.");
@@ -431,7 +431,7 @@ impl Document {
     }
 
     fn column(&self, column: &Column) -> String {
-        let ty = column.ty.as_ref().map(googlesql_name);
+        let ty = column.ty.as_ref().map(field_name);
         let mut markdown = format!("```googlesql\n{}\n```", typed(&column.name, ty));
         describe(&mut markdown, column.description.as_deref());
         if let Some(definition) = column.definition {
@@ -501,7 +501,7 @@ fn columns(columns: &[Column]) -> String {
     (columns.iter())
         .filter(|column| !column.name.is_empty())
         .map(|column| match &column.ty {
-            Some(ty) => format!("- `{}`: {}", column.name, googlesql_name(ty)),
+            Some(ty) => format!("- `{}`: {}", column.name, field_name(ty)),
             None => format!("- `{}`", column.name),
         })
         .collect::<Vec<_>>()

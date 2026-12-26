@@ -57,7 +57,7 @@ impl Pass<'_> {
                 Definition::Variable {
                     name: param.name.clone(),
                     definition: Some(param.definition),
-                    ty: param.ty.as_ref().map(|f| f.data_type().clone()),
+                    ty: param.ty.clone(),
                     description: None,
                 },
             );

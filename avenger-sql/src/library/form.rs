@@ -128,6 +128,46 @@ impl Ty {
         matches!(self, Ty::Union(_)) && !self.is_string_enum()
     }
 
+    /// Fields shared across every struct variant of a closed union, with their merged types.
+    /// Returns `None` when the type is not an all-struct union or has no shared compatible fields.
+    pub fn shared_fields(&self) -> Option<Vec<(String, Ty)>> {
+        let Ty::Union(variants) = self else {
+            return None;
+        };
+        let structs: Vec<&[(String, Ty)]> = variants
+            .iter()
+            .map(|v| match v {
+                Ty::Struct(fs) => Some(fs.as_slice()),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let first = *structs.first()?;
+        let mut shared = Vec::new();
+        for (name, first_ty) in first {
+            if name.is_empty() || name.starts_with("_field_") {
+                continue;
+            }
+            let mut per_variant = vec![first_ty.clone()];
+            let mut in_all = true;
+            for fs in &structs[1..] {
+                match fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                    Some((_, f_ty)) => per_variant.push(f_ty.clone()),
+                    None => {
+                        in_all = false;
+                        break;
+                    }
+                }
+            }
+            if !in_all {
+                continue;
+            }
+            if let Some(merged) = super::union::shared_field_ty(&per_variant) {
+                shared.push((name.clone(), merged));
+            }
+        }
+        (!shared.is_empty()).then_some(shared)
+    }
+
     /// Build a canonical, flattened, deduplicated closed union type.
     pub(crate) fn union(raw: Vec<Ty>) -> Result<Ty, String> {
         let mut flat = Vec::new();

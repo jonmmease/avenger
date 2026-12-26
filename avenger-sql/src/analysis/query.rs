@@ -2110,7 +2110,6 @@ impl Pass<'_> {
         struct FieldUpdates {
             at: TextRange,
             is_selector: bool,
-            root_ty: datafusion::arrow::datatypes::DataType,
             paths: Vec<crate::library::replace::Path>,
             args: Vec<Expr>,
         }
@@ -2184,18 +2183,16 @@ impl Pass<'_> {
                     ok = false;
                     continue;
                 }
-                let root_ty = root_field.data_type().clone();
                 let entry = field_updates.entry(index).or_insert_with(|| FieldUpdates {
                     at,
                     is_selector,
-                    root_ty: root_ty.clone(),
                     paths: Vec::new(),
                     args: vec![Expr::Column(col.column.clone())],
                 });
                 entry.is_selector |= is_selector;
                 self.model.field_bases.push(super::FieldBase {
                     range: at,
-                    ty: entry.root_ty.clone(),
+                    ty: root_field.as_ref().clone(),
                 });
                 let parts: Vec<ast::NameRef> = field_path.name_refs().collect();
                 let bound = ty.as_ref().or(rows.columns[index].open_bound.as_ref());

@@ -979,7 +979,7 @@ impl Pass<'_> {
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "SET");
         let expected = match variables.as_slice() {
-            [variable] => Some(variable.ty.data_type().clone()),
+            [variable] => Some(variable.ty.clone()),
             _ => None,
         };
         let expected_ty = match variables.as_slice() {
@@ -1083,7 +1083,12 @@ impl Pass<'_> {
         let at = expr.syntax().text_range();
         let empty = DFSchema::empty();
         let scope = Scope::constant(&empty, "OPTIONS");
-        self.place(at, PlaceKind::Variable, &scope, Some(ty.clone()));
+        self.place(
+            at,
+            PlaceKind::Variable,
+            &scope,
+            Some(Field::new("", ty.clone(), true)),
+        );
         let reads = self.statement_new_events.len();
         self.option = true;
         let value = self.expr(expr, scope);
@@ -1295,7 +1300,7 @@ impl Pass<'_> {
             Definition::Variable {
                 name: variable.name.clone(),
                 definition: Some(variable.definition),
-                ty: Some(variable.ty.data_type().clone()),
+                ty: Some(variable.ty.clone()),
                 description: variable.description.clone(),
             },
         );
@@ -2792,7 +2797,7 @@ impl Pass<'_> {
             .filter_map(|(parameter, param)| {
                 let ty = match &param.ty {
                     ParamTy::Value(ty) => {
-                        (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.arrow())
+                        (!generic::symbolic(ty) && !ty.contains_open_struct()).then(|| ty.field(""))
                     }
                     ParamTy::Any => None,
                     ParamTy::Table | ParamTy::Selector(_) | ParamTy::OutputName(_) => return None,
@@ -5537,11 +5542,12 @@ impl Pass<'_> {
     pub(super) fn constant_definition(&self, constant: &Constant, names: &[String]) -> Definition {
         Definition::Constant {
             names: names.to_vec(),
-            ty: datafusion::logical_expr::ExprSchemable::get_type(
+            ty: datafusion::logical_expr::ExprSchemable::to_field(
                 &constant.expr,
                 &DFSchema::empty(),
             )
-            .ok(),
+            .ok()
+            .map(|(_, f)| f.as_ref().clone()),
             description: constant.description.clone(),
             item: self.module_item(Some(&constant.module), &constant.name),
         }

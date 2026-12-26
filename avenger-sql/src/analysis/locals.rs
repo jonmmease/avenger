@@ -256,7 +256,7 @@ impl Pass<'_> {
                     name: name_text.clone(),
                     qualifiers: vec![],
                     definition: Some(at),
-                    ty: Some(value_field.data_type().clone()),
+                    ty: Some(value_field.clone()),
                     description: None,
                 };
                 self.use_name(at, Definition::Column(column.clone()));
@@ -743,7 +743,7 @@ impl Pass<'_> {
                     name,
                     qualifiers: vec![],
                     definition: Some(at),
-                    ty: Some(param.data_type().clone()),
+                    ty: Some(param.as_ref().clone()),
                     description: None,
                 };
                 self.use_name(at, Definition::Column(column.clone()));
