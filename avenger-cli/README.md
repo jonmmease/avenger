@@ -490,4 +490,4 @@ Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD D
 
 ## Styles for a script
 
-Write `IMPORT STYLESHEET 'brand.css';` in a script or cell. Paths start at the styles root. CSS files resolve their own `@import` paths relative to the importing file. The project default comes first, then the script imports in order, then command-line overrides. Explicit mark options have priority. All cells in a document share the imports.
+Write `IMPORT STYLESHEET 'brand.css';` in a script or cell. Bare paths resolve under the styles root, and `./` or `../` paths resolve relative to the declaring `.av.sql` file (matching `OPTIONS (stylesheet = '...')` on modules, components, and tools). CSS files resolve their own `@import` paths relative to the importing file. The project default comes first, then the script imports in order, then command-line overrides. Explicit mark options have priority. All cells in a document share the imports.

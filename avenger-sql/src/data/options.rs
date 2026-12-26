@@ -226,7 +226,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         required: false,
         places: &[OptionPlace::Module, OptionPlace::Component],
         formats: &Format::ALL,
-        meaning: "The path of a module-level or component-level default stylesheet, relative to the declaring file.",
+        meaning: "The path of a module-level or component-level default stylesheet (`./` or `../` relative to the declaring file, otherwise under the project styles root).",
         values: &[],
     },
     FileOption {

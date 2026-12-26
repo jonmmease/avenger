@@ -5412,7 +5412,7 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
         IMPORT MODULE avenger.controls.checkbox AS cb;
         IMPORT MODULE avenger.controls.slider;
         IMPORT MODULE avenger.tools.crosshair;
-        CREATE COMPONENT wrapper() OPTIONS (stylesheet = 'local/wrapper.css') BEGIN
+        CREATE COMPONENT wrapper() OPTIONS (stylesheet = './local/wrapper.css') BEGIN
             DECLARE flag BOOL DEFAULT FALSE WITH STREAM;
             FROM one_row |> SELECT cb(flag, &flag) AS chart;
         END;
@@ -5437,19 +5437,19 @@ fn component_and_module_stylesheet_options_and_stdlib_css_parse_cleanly() {
     assert_eq!(
         summary,
         vec![
-            (Some("avenger.controls"), None, false, "controls/common.css"),
+            (Some("avenger.controls"), None, false, "./controls/common.css"),
             (
                 Some("avenger.controls"),
                 Some("checkbox"),
                 false,
-                "controls/checkbox.css"
+                "./controls/checkbox.css"
             ),
-            (None, Some("wrapper"), false, "local/wrapper.css"),
+            (None, Some("wrapper"), false, "./local/wrapper.css"),
             (
                 Some("avenger.controls"),
                 Some("slider"),
                 false,
-                "controls/slider.css"
+                "./controls/slider.css"
             ),
         ]
     );

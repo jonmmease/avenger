@@ -940,8 +940,8 @@ fn component_default_css_renders_and_missing_module_css_reports_on_module() {
     .unwrap();
     std::fs::write(
         root.join("modules/team/ui.av.sql"),
-        "MODULE team.ui OPTIONS (stylesheet = 'common.css');
-         CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = 'badge.css') BEGIN
+        "MODULE team.ui OPTIONS (stylesheet = './common.css');
+         CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = './badge.css') BEGIN
              FROM UNNEST([STRUCT(1 AS x, 2 AS y)]) |> AGGREGATE mark_bar(x => x, y => y) AS chart;
          END;\n",
     )
@@ -980,7 +980,7 @@ fn component_default_css_renders_and_missing_module_css_reports_on_module() {
     // Missing module stylesheet is reported on the module file, not duplicated at chart line 1.
     std::fs::write(
         root.join("modules/team/ui.av.sql"),
-        "MODULE team.ui OPTIONS (stylesheet = 'missing.css');
+        "MODULE team.ui OPTIONS (stylesheet = './missing.css');
          CREATE PUBLIC COMPONENT badge() BEGIN
              FROM UNNEST([STRUCT(1 AS x, 2 AS y)]) |> AGGREGATE mark_bar(x => x, y => y) AS chart;
          END;\n",

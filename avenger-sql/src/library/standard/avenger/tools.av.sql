@@ -25,7 +25,7 @@ CREATE PUBLIC TOOL crosshair(
     OPTIONS (description = 'The dash pattern of the hover hairlines, as space-separated lengths in pixels. Pinned hairlines draw solid.')
 )
 OPTIONS (
-  stylesheet = 'tools/crosshair.css',
+  stylesheet = './tools/crosshair.css',
   description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
 )
 BEGIN

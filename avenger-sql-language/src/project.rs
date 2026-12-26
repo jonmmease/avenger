@@ -72,6 +72,7 @@ pub struct ProjectReference {
 /// Documents and their module imports. The host supplies file schemas.
 pub struct Project {
     pub(crate) styles: BTreeMap<String, String>,
+    pub(crate) style_root: String,
     pub(crate) all_styles: BTreeSet<String>,
     base: Arc<dyn Catalog + Send + Sync>,
     pub(crate) library: Arc<Library>,
@@ -124,6 +125,7 @@ impl Project {
             files: BTreeMap::new(),
             catalog,
             styles: Default::default(),
+            style_root: Default::default(),
             all_styles: Default::default(),
             modules_root: None,
             information_schema: InformationSchema::default(),
@@ -167,6 +169,7 @@ impl Project {
 
     /// Refresh stylesheet names without reparsing the SQL or replacing its tables.
     pub fn set_styles(&mut self, root: &str, paths: &[String]) {
+        self.style_root = root.to_string();
         self.all_styles = paths.iter().cloned().collect();
         self.styles = paths
             .iter()
@@ -306,25 +309,27 @@ impl Project {
                 fixes: Vec::new(),
             };
         for (url, range) in avenger_sql::analysis::stylesheet_imports(&file.document.root()) {
-            if !avenger_style::stylesheet_path(&url)
-                .is_ok_and(|name| name.starts_with("std:") || self.styles.contains_key(&name))
+            if !avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, true)
+                .is_ok_and(|resolved| {
+                    resolved.starts_with("std:") || self.all_styles.contains(&resolved)
+                })
             {
                 diagnostics.push(project(
                     range,
                     format!("Stylesheet not found: {url}"),
-                    Some("Use a CSS file under the styles root or a standard stylesheet".into()),
+                    Some("Use a CSS file under the styles root, a relative path (`./` or `../`), or a standard stylesheet".into()),
                     Severity::Error,
                 ));
             }
         }
         for (url, range) in declared_stylesheets(&file.document.root()) {
-            if !avenger_style::resolve_import(&url, path)
+            if !avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, false)
                 .is_ok_and(|resolved| self.all_styles.contains(&resolved))
             {
                 diagnostics.push(project(
                     range,
                     format!("Stylesheet not found: {url}"),
-                    Some("Use a CSS file path relative to this file inside the project".into()),
+                    Some("Use a CSS file under the styles root or a relative path (`./` or `../`) inside the project".into()),
                     Severity::Error,
                 ));
             }
@@ -605,19 +610,23 @@ impl Project {
         // A module's member, by a qualified name, before a name of the document.
         for (url, origin) in avenger_sql::analysis::stylesheet_imports(&document.root()) {
             if origin.contains(offset) {
-                return Some(ProjectLink {
-                    origin,
-                    path: self
-                        .styles
-                        .get(&avenger_style::stylesheet_path(&url).ok()?)?
-                        .clone(),
-                    target: TextRange::default(),
-                });
+                let resolved =
+                    avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, true)
+                        .ok()?;
+                if !resolved.starts_with("std:") && self.all_styles.contains(&resolved) {
+                    return Some(ProjectLink {
+                        origin,
+                        path: resolved,
+                        target: TextRange::default(),
+                    });
+                }
             }
         }
         for (url, origin) in declared_stylesheets(&document.root()) {
             if origin.contains(offset) {
-                let resolved = avenger_style::resolve_import(&url, path).ok()?;
+                let resolved =
+                    avenger_style::resolve_sql_stylesheet(&url, path, &self.style_root, false)
+                        .ok()?;
                 if self.all_styles.contains(&resolved) {
                     return Some(ProjectLink {
                         origin,

@@ -35,6 +35,38 @@ pub fn resolve_import(url: &str, importer: &str) -> Result<String, String> {
     }
 }
 
+/// Resolve a SQL stylesheet path (`IMPORT STYLESHEET` or `OPTIONS (stylesheet = ...)`).
+///
+/// Paths starting with `./` or `../` resolve relative to `declaring_file` (staying inside the
+/// project root). Bare paths resolve under `style_root`. When `allow_std` is true, standard
+/// stylesheets (`std:base.css`, `std:reset.css`, `std:vegalite.css`) pass through unchanged.
+pub fn resolve_sql_stylesheet(
+    url: &str,
+    declaring_file: &str,
+    style_root: &str,
+    allow_std: bool,
+) -> Result<String, String> {
+    if url.starts_with("std:") {
+        if !allow_std {
+            return Err("standard stylesheets cannot be used here".into());
+        }
+        return match url {
+            "std:base.css" | "std:reset.css" | "std:vegalite.css" => Ok(url.to_owned()),
+            _ => Err("unknown standard stylesheet".into()),
+        };
+    }
+    if url.starts_with("./") || url.starts_with("../") {
+        return resolve_import(url, declaring_file);
+    }
+    let relative = resolve_import(url, "entry.css")?;
+    let root = style_root.trim_end_matches('/');
+    if root.is_empty() || root == "." {
+        Ok(relative)
+    } else {
+        Ok(format!("{root}/{relative}"))
+    }
+}
+
 /// Resolve a script import under the styles root. The project loader and editor
 /// use the same path for lookup, including `./` and nested directories.
 pub fn stylesheet_path(url: &str) -> Result<String, String> {
@@ -49,7 +81,7 @@ pub fn stylesheet_path(url: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_import;
+    use super::{resolve_import, resolve_sql_stylesheet};
 
     #[test]
     fn an_import_resolves_after_the_directory_of_its_stylesheet() {
@@ -74,5 +106,43 @@ mod tests {
         ] {
             assert!(resolve_import(url, "styles/chart.css").is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn sql_stylesheet_paths_use_style_root_for_bare_and_file_dir_for_relative() {
+        assert_eq!(
+            resolve_sql_stylesheet("print.css", "charts/a.av.sql", "styles", true).unwrap(),
+            "styles/print.css"
+        );
+        assert_eq!(
+            resolve_sql_stylesheet("team/common.css", "modules/team/ui.av.sql", "styles", false)
+                .unwrap(),
+            "styles/team/common.css"
+        );
+        assert_eq!(
+            resolve_sql_stylesheet("./common.css", "modules/team/ui.av.sql", "styles", false)
+                .unwrap(),
+            "modules/team/common.css"
+        );
+        assert_eq!(
+            resolve_sql_stylesheet("../shared/c.css", "modules/team/ui.av.sql", "styles", false)
+                .unwrap(),
+            "modules/shared/c.css"
+        );
+        assert_eq!(
+            resolve_sql_stylesheet("./local.css", "charts/a.av.sql", "styles", true).unwrap(),
+            "charts/local.css"
+        );
+        assert_eq!(
+            resolve_sql_stylesheet("std:reset.css", "charts/a.av.sql", "styles", true).unwrap(),
+            "std:reset.css"
+        );
+        assert!(
+            resolve_sql_stylesheet("std:reset.css", "modules/a.av.sql", "styles", false).is_err()
+        );
+        assert!(resolve_sql_stylesheet("/abs.css", "charts/a.av.sql", "styles", true).is_err());
+        assert!(
+            resolve_sql_stylesheet("../../outside.css", "charts/a.av.sql", "styles", true).is_err()
+        );
     }
 }

@@ -6,8 +6,8 @@ use avenger_sql::analysis::ComponentStylesheet;
 use avenger_sql::catalog::same_path;
 use avenger_sql_syntax::TextRange;
 use avenger_style::{
-    resolve_import, Diagnostic, Loaded, ParseOptions, Sheet, SourceId, Stylesheet, StylesheetScope,
-    STD_COMPONENT,
+    resolve_import, resolve_sql_stylesheet, Diagnostic, Loaded, ParseOptions, Sheet, SourceId,
+    Stylesheet, StylesheetScope, STD_COMPONENT,
 };
 
 use crate::{
@@ -116,12 +116,16 @@ impl ProjectFiles {
         analysis: &crate::Analysis,
     ) -> Result<Vec<String>, ProjectError> {
         let mut seen = BTreeSet::new();
-        let imports = analysis
+        let imports: Vec<_> = analysis
             .project()
             .files()
-            .filter_map(|path| analysis.project().document(path))
-            .flat_map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
-            .filter(|(url, _)| seen.insert(url.clone()))
+            .filter_map(|path| Some((path, analysis.project().document(path)?)))
+            .flat_map(|(path, doc)| {
+                avenger_sql::analysis::stylesheet_imports(&doc.root())
+                    .into_iter()
+                    .map(move |(url, range)| (Some(path.to_string()), url, range))
+            })
+            .filter(|(path, url, _)| seen.insert((path.clone(), url.clone())))
             .collect();
         let mut components = Vec::new();
         let mut seen_components = BTreeSet::new();
@@ -226,7 +230,10 @@ impl ProjectFiles {
         let Some(doc) = analysis.project().document(path) else {
             return self.check_styles(Vec::new()).await;
         };
-        let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
+        let imports = avenger_sql::analysis::stylesheet_imports(&doc.root())
+            .into_iter()
+            .map(|(url, range)| (Some(path.to_string()), url, range))
+            .collect();
         let components = doc
             .analysis()
             .map(|a| {
@@ -246,15 +253,20 @@ impl ProjectFiles {
         &self,
         imports: Vec<(String, TextRange)>,
     ) -> Result<CheckedStyles, ProjectError> {
+        let imports = imports
+            .into_iter()
+            .map(|(url, range)| (None, url, range))
+            .collect();
         self.check_styles_with_components(imports, Vec::new()).await
     }
 
     /// Check author imports together with module-level and component-level default stylesheets.
-    /// Each entry pairs an optional declaring project-relative path (used for script-local
-    /// component sheets) with its `ComponentStylesheet`.
+    /// Each author import pairs an optional declaring project-relative path with `(url, range)`.
+    /// Each component entry pairs an optional declaring project-relative path (used for
+    /// script-local component sheets) with its `ComponentStylesheet`.
     pub async fn check_styles_with_components(
         &self,
-        imports: Vec<(String, TextRange)>,
+        imports: Vec<(Option<String>, String, TextRange)>,
         components: Vec<(Option<String>, ComponentStylesheet)>,
     ) -> Result<CheckedStyles, ProjectError> {
         let mut import_errors = vec![];
@@ -312,17 +324,19 @@ impl ProjectFiles {
             if index.is_some() {
                 paths.push((default, None))
             }
-            for (url, range) in imports {
-                let path = avenger_style::stylesheet_path(&url).and_then(|relative| {
-                    if relative.starts_with("std:") {
-                        return Ok(relative);
-                    }
-                    let path = crate::path::join_root(&style.root, &relative);
-                    if path.chars().any(char::is_control) || !sources.contains(&path) {
-                        return Err("file missing under the styles root".into());
-                    }
-                    Ok(path)
-                });
+            for (declaring_file, url, range) in imports {
+                let base = declaring_file.as_deref().unwrap_or("entry.css");
+                let path = resolve_sql_stylesheet(&url, base, &style.root, true).and_then(
+                    |resolved| {
+                        if resolved.starts_with("std:") {
+                            return Ok(resolved);
+                        }
+                        if resolved.chars().any(char::is_control) || !sources.contains(&resolved) {
+                            return Err("file missing in the project".into());
+                        }
+                        Ok(resolved)
+                    },
+                );
                 match path {
                     Ok(path) => {
                         origins.entry(path.clone()).or_insert(range);
@@ -470,7 +484,10 @@ impl ProjectFiles {
                     let (sheet, diags) =
                         Sheet::load(text, None, STD_COMPONENT, options, &mut no_files);
                     debug_assert!(diags.is_empty(), "{diags:#?}");
-                    let std_entry = format!("std:{mod_name}/{}", entry.path);
+                    let std_entry = format!(
+                        "std:{mod_name}/{}",
+                        entry.path.trim_start_matches("./")
+                    );
                     loaded.push(LoadedComponentSheet {
                         module: entry.module,
                         component: entry.component,
@@ -496,7 +513,12 @@ impl ProjectFiles {
             let Some(base) = base else {
                 continue;
             };
-            let resolved = match resolve_import(&entry.path, base) {
+            let resolved = match resolve_sql_stylesheet(
+                &entry.path,
+                base,
+                &self.manifest().style.root,
+                false,
+            ) {
                 Ok(path) => path,
                 Err(why) => {
                     let range = entry.range.unwrap_or_default();

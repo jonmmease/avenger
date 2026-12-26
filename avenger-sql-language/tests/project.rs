@@ -450,14 +450,17 @@ fn module_and_component_stylesheet_diagnostics_and_definition() {
     .with_styles(
         "styles",
         &[
+            "styles/shared.css".to_string(),
             "modules/team/common.css".to_string(),
             "modules/team/badge.css".to_string(),
         ],
     );
-    let text = "MODULE team.ui OPTIONS (stylesheet = 'common.css');
-        CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = 'badge.css')
+    let text = "MODULE team.ui OPTIONS (stylesheet = './common.css');
+        CREATE PUBLIC COMPONENT badge() OPTIONS (stylesheet = './badge.css')
         BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;
-        CREATE PUBLIC COMPONENT missing() OPTIONS (stylesheet = 'nope.css')
+        CREATE PUBLIC COMPONENT themed() OPTIONS (stylesheet = 'shared.css')
+        BEGIN FROM one_row |> SELECT text_box('ok') AS chart; END;
+        CREATE PUBLIC COMPONENT missing() OPTIONS (stylesheet = './nope.css')
         BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;
         CREATE PUBLIC COMPONENT outside() OPTIONS (stylesheet = '../../outside.css')
         BEGIN FROM one_row |> SELECT text_box('x') AS chart; END;";
@@ -470,21 +473,28 @@ fn module_and_component_stylesheet_diagnostics_and_definition() {
     );
     let diags = project.diagnostics("modules/team/ui.av.sql");
     assert_eq!(diags.len(), 2, "{diags:#?}");
-    assert!(diags.iter().any(|d| d.message.contains("nope.css")));
+    assert!(diags.iter().any(|d| d.message.contains("./nope.css")));
     assert!(diags.iter().any(|d| d.message.contains("../../outside.css")));
 
     let mod_link = project
         .definition(
             "modules/team/ui.av.sql",
-            Offset::from((text.find("common.css").unwrap() + 1) as u32),
+            Offset::from((text.find("./common.css").unwrap() + 1) as u32),
         )
         .unwrap();
     assert_eq!(mod_link.path, "modules/team/common.css");
     let comp_link = project
         .definition(
             "modules/team/ui.av.sql",
-            Offset::from((text.find("badge.css").unwrap() + 1) as u32),
+            Offset::from((text.find("./badge.css").unwrap() + 1) as u32),
         )
         .unwrap();
     assert_eq!(comp_link.path, "modules/team/badge.css");
+    let shared_link = project
+        .definition(
+            "modules/team/ui.av.sql",
+            Offset::from((text.find("shared.css").unwrap() + 1) as u32),
+        )
+        .unwrap();
+    assert_eq!(shared_link.path, "styles/shared.css");
 }

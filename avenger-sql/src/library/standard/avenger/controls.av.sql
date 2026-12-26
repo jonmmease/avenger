@@ -1,5 +1,5 @@
 MODULE avenger.controls OPTIONS (
-  stylesheet = 'controls/common.css',
+  stylesheet = './controls/common.css',
   description = 'Interactive controls that draw in `controls => [...]` or beside a chart, such as playback scrubbers.'
 );
 
@@ -140,7 +140,7 @@ CREATE PUBLIC COMPONENT checkbox(
 OPTIONS (
   focusable = TRUE,
   activation_keys = ['Space'],
-  stylesheet = 'controls/checkbox.css',
+  stylesheet = './controls/checkbox.css',
   description = 'Toggle a Boolean by clicking the box or label, or by pressing and releasing Space. Use FROM one_row |> SELECT checkbox(enabled, &enabled) for a standalone control.'
 )
 BEGIN
@@ -320,7 +320,7 @@ CREATE PUBLIC COMPONENT radio<T>(
 OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
-  stylesheet = 'controls/radio.css',
+  stylesheet = './controls/radio.css',
   description = 'Choose one item with a click or the arrow keys. Supply a column or a domain. Use radio(kind, &kind, species) or radio(kind, &kind, domain => [\'Adelie\', \'Gentoo\']) in AGGREGATE.'
 )
 BEGIN
@@ -404,7 +404,7 @@ OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
   activation_keys = ['Space'],
-  stylesheet = 'controls/checkboxes.css',
+  stylesheet = './controls/checkboxes.css',
   description = 'Check any number of items from a column or domain. Click a box or label, or use the arrow keys to move and Space to toggle. Use checkboxes(kinds, &kinds, species) or checkboxes(kinds, &kinds, domain => [1, 2]) in AGGREGATE.'
 )
 BEGIN
@@ -608,7 +608,7 @@ CREATE PUBLIC COMPONENT slider<T: INT64 | FLOAT64>(
 OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
-  stylesheet = 'controls/slider.css',
+  stylesheet = './controls/slider.css',
   description = 'Drag to change a number. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
 )
 BEGIN
@@ -717,7 +717,7 @@ CREATE PUBLIC COMPONENT range_slider<T: INT64 | FLOAT64>(
 OPTIONS (
   focusable = TRUE,
   at_least_one_of = ['col', 'domain'],
-  stylesheet = 'controls/range_slider.css',
+  stylesheet = './controls/range_slider.css',
   description = 'Drag the nearer thumb or press Space to switch ends. Use arrows for one step, Page Up or Page Down for ten, Home or End for either limit and Escape to cancel a drag.'
 )
 BEGIN
@@ -884,7 +884,7 @@ OPTIONS (
   focusable = TRUE,
   focus_ring = FALSE,
   at_least_one_of = ['col', 'domain'],
-  stylesheet = 'controls/playback.css',
+  stylesheet = './controls/playback.css',
   description = 'Draws a play/pause, step, and timeline scrubber control that animates a numeric variable.'
 )
 BEGIN
@@ -1571,7 +1571,7 @@ CREATE PUBLIC COMPONENT color_picker(
   disabled BOOL DEFAULT FALSE NOT AGGREGATE OPTIONS (description = 'Prevent interaction with the picker.')
 )
 OPTIONS (
-  stylesheet = 'controls/color_picker.css',
+  stylesheet = './controls/color_picker.css',
   description = 'Choose a color from swatches or edit it with a color field and hex input.'
 )
 BEGIN
@@ -1730,7 +1730,7 @@ CREATE PUBLIC COMPONENT text_input(
     OPTIONS (description = 'Disable editing and keyboard focus.')
 )
 OPTIONS (
-  stylesheet = 'controls/text_input.css',
+  stylesheet = './controls/text_input.css',
   description = 'Single-line text editor with live input and submit event streams.'
 )
 BEGIN

@@ -1359,7 +1359,7 @@ fn an_import_cycle_is_reported_on_the_script() {
     std::fs::write(root.join("styles/loop.css"), "@import 'loop.css';").unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, ORIGINS);
-    client.open(&chart, "IMPORT STYLESHEET './loop.css'; FROM one_row");
+    client.open(&chart, "IMPORT STYLESHEET 'loop.css'; FROM one_row");
     client.until("the import diagnostic", |c| {
         c.diagnostics.contains_key(&chart)
     });
