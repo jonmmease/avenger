@@ -38,7 +38,9 @@ use avenger_chart::{
     table::{widgets_alone, Place, Tables},
     Chart,
 };
-use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
+use avenger_guides::{
+    axis::AxisPart, facet::FacetGuidePart, legend::ColorbarFloor, GuideSide, PartExtent,
+};
 use avenger_layout::{
     Direction, Distribute, Edges, Gap, HConcat, Layout, Leaf, Measure, Measured, Measurement,
     Placement, Position, Rect, Side, Size, Slab, SlabStack, SolveOptions, Tag, Track, VConcat,
@@ -2029,6 +2031,8 @@ pub(crate) struct Measurer<'a> {
     /// The floor of each strip that has one, from [`strip_floors`], which holds during the
     /// solve, so an answer depends only on its id and its length.
     pub(crate) floors: &'a HashMap<SlabId, Floor>,
+    /// The internal inset and thickness floor of each colorbar, from [`colorbar_floors`].
+    pub(crate) colorbars: &'a HashMap<SlabId, ColorbarFloor>,
     /// Whether a floor raised an answer above what its content measures.
     pub(crate) raised: bool,
 }
@@ -2073,6 +2077,48 @@ fn held_strips(
     held
 }
 
+/// The colorbar floor that each colorbar slab of `lowered` holds: its own floor, or for a strip
+/// that shares its answers by a content key, the largest across the strips of the key.
+pub(crate) fn colorbar_floors(
+    lowered: &Lowered,
+    floors: &Floors,
+) -> HashMap<SlabId, ColorbarFloor> {
+    held_colorbars(&lowered.slabs, &lowered.strips, &lowered.contents, floors)
+}
+
+fn held_colorbars(
+    slabs: &[SlabId],
+    strips: &HashMap<SlabId, StripKey>,
+    contents: &HashMap<SlabId, String>,
+    floors: &Floors,
+) -> HashMap<SlabId, ColorbarFloor> {
+    if floors.colorbars.is_empty() {
+        return HashMap::new();
+    }
+    let own = |id: &SlabId| {
+        let key = strips.get(id)?;
+        floors.colorbars.get(key).copied()
+    };
+    let mut shared: HashMap<&str, ColorbarFloor> = HashMap::new();
+    for (id, content) in contents {
+        if let Some(floor) = own(id) {
+            let entry = shared.entry(content.as_str()).or_default();
+            *entry = entry.max(floor);
+        }
+    }
+    let mut held = HashMap::new();
+    for id in slabs {
+        let floor = match contents.get(id) {
+            Some(content) => shared.get(content.as_str()).copied(),
+            None => own(id),
+        };
+        if let Some(floor) = floor {
+            held.insert(*id, floor);
+        }
+    }
+    held
+}
+
 /// Whether the solution of `measured` counts an answer below the floor of its strip in `floors`.
 /// A fresh answer never does. An answer that the layout kept from before the floor grew can, so
 /// the solve then asks every answer again.
@@ -2097,8 +2143,10 @@ pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<
 /// Grows the floor of each strip of `lowered` to the answers that the solution of `measured`
 /// counts for it, and removes the floors of the strips that the chart no longer has.
 /// Return whether a control grew a floor hidden behind its cached host slab.
+#[inline(never)]
 pub(crate) fn grow_floors(
     floors: &mut Floors,
+    guides: &Guides,
     lowered: &Lowered,
     measured: &Measured<SlabId>,
     placed: &Placed<'_>,
@@ -2130,8 +2178,32 @@ pub(crate) fn grow_floors(
             }
         }
     }
+    for id in &lowered.slabs {
+        let (SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend)) = id else {
+            continue;
+        };
+        let LegendGuide::Colorbar(colorbar) = &guides.legends[*legend].guide else {
+            continue;
+        };
+        let (Some(key), Some(region), Some((side, offset))) = (
+            lowered.strips.get(id),
+            placed.representative(id),
+            placement(guides, id),
+        ) else {
+            continue;
+        };
+        let rect = region.content;
+        let slot = past_offset([rect.x, rect.y, rect.width, rect.height], side, offset);
+        let length = if side.is_vertical() { slot[3] } else { slot[2] };
+        let prev = floors.colorbars.get(key).copied().unwrap_or_default();
+        let next = prev.max(colorbar.floor_at(length, prev));
+        if next != prev {
+            floors.colorbars.insert(key.clone(), next);
+        }
+    }
     let present: HashSet<&StripKey> = lowered.strips.values().collect();
     floors.strips.retain(|key, _| present.contains(key));
+    floors.colorbars.retain(|key, _| present.contains(key));
     control_grew
 }
 
@@ -2149,7 +2221,10 @@ impl Measurer<'_> {
             SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend) => {
                 match &guides.legends[*legend].guide {
                     LegendGuide::Legend(legend) => legend.extent(length),
-                    LegendGuide::Colorbar(colorbar) => colorbar.extent(length),
+                    LegendGuide::Colorbar(colorbar) => {
+                        let floor = self.colorbars.get(id).copied().unwrap_or_default();
+                        colorbar.extent_with_floor(length, floor)
+                    }
                 }
             }
             SlabId::Title(index) => guides.titles[*index].title.extent(length),
@@ -2265,11 +2340,14 @@ fn past_offset(slot: [f32; 4], side: GuideSide, offset: f32) -> [f32; 4] {
 }
 
 /// The guides of a chart, each drawn once, in the slab that represents its slabs.
+#[inline(never)]
 pub(crate) fn draw(
     guides: &Guides,
     lowered: &Lowered,
     solution: &Placed<'_>,
+    floors: &Floors,
 ) -> Vec<(SlabId, SceneMark)> {
+    let colorbars = colorbar_floors(lowered, floors);
     let mut drawn = HashSet::new();
     let mut marks = Vec::new();
     for id in &lowered.slabs {
@@ -2301,10 +2379,13 @@ pub(crate) fn draw(
                         origin: legend.origin(slot),
                         ..legend.marks(length).group
                     },
-                    LegendGuide::Colorbar(colorbar) => SceneGroup {
-                        origin: colorbar.origin(slot),
-                        ..colorbar.marks(length).group
-                    },
+                    LegendGuide::Colorbar(colorbar) => {
+                        let floor = colorbars.get(id).copied().unwrap_or_default();
+                        SceneGroup {
+                            origin: colorbar.origin_with_floor(slot, floor),
+                            ..colorbar.marks_with_floor(length, floor).group
+                        }
+                    }
                 })
             }
             SlabId::Title(index) => {

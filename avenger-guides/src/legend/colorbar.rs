@@ -91,10 +91,37 @@ pub struct Colorbar {
     stops: Vec<GradientStop>,
 }
 
+/// Minimum internal insets and thickness that a colorbar holds across updates until its layout
+/// refits, preventing its gradient and background from jittering as tick labels change.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColorbarFloor {
+    /// Minimum insets `[start, end]` reserved along the gradient for end-label overhang.
+    pub insets: [f32; 2],
+    /// Minimum total colorbar thickness across its side (including background padding).
+    pub thickness: f32,
+}
+
+impl ColorbarFloor {
+    /// The floor that holds the larger of each field of `self` and `other`.
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            insets: [
+                self.insets[0].max(other.insets[0]),
+                self.insets[1].max(other.insets[1]),
+            ],
+            thickness: self.thickness.max(other.thickness),
+        }
+    }
+}
+
 /// Where everything lies at one length, in the colorbar's frame with its top left corner at 0.
 struct Placed {
     /// The gradient's length.
     gradient: f32,
+    /// Insets `[start, end]` reserved along the gradient for end-label overhang (floored).
+    insets: [f32; 2],
+    /// Vertical offset for the title on `GuideSide::Top` when `thickness` is floored above content.
+    title_offset: f32,
     /// Where the body's inner edge meets the gradient's start: the origin of the gradient, the
     /// ticks and the labels.
     body_origin: [f32; 2],
@@ -158,24 +185,49 @@ impl Colorbar {
     /// for its padding, title and end labels reports the excess as its end overhang. The answer
     /// holds where the labels hold, at `length` only, unless the labels are hidden.
     pub fn extent(&self, length: f32) -> PartExtent {
-        self.placed(length).extent
+        self.extent_with_floor(length, ColorbarFloor::default())
+    }
+
+    /// [`Colorbar::extent`] clamped up to `floor`.
+    pub fn extent_with_floor(&self, length: f32, floor: ColorbarFloor) -> PartExtent {
+        self.placed(length, floor).extent
+    }
+
+    /// The insets and thickness of this colorbar at `length` when constrained by `floor`.
+    pub fn floor_at(&self, length: f32, floor: ColorbarFloor) -> ColorbarFloor {
+        let placed = self.placed(length, floor);
+        ColorbarFloor {
+            insets: placed.insets,
+            thickness: placed.extent.thickness,
+        }
     }
 
     /// The origin for the colorbar in the slab with rectangle `slot`, `[x, y, width, height]`:
     /// the colorbar's inner edge, nearest the plot, lies on the slab's inner edge, at its start.
     pub fn origin(&self, slot: [f32; 4]) -> [f32; 2] {
+        self.origin_with_floor(slot, ColorbarFloor::default())
+    }
+
+    /// [`Colorbar::origin`] using the thickness clamped up to `floor`.
+    pub fn origin_with_floor(&self, slot: [f32; 4], floor: ColorbarFloor) -> [f32; 2] {
         let length = if self.side.is_vertical() {
             slot[3]
         } else {
             slot[2]
         };
-        self.side.box_origin(slot, self.extent(length).thickness)
+        self.side
+            .box_origin(slot, self.extent_with_floor(length, floor).thickness)
     }
 
     /// The color scale's domain mapped onto the gradient of a colorbar of `length`, in the
     /// colorbar's frame, for interactions such as a brush on the gradient.
     pub fn scale(&self, length: f32) -> ConfiguredScale {
-        let placed = self.placed(length);
+        self.scale_with_floor(length, ColorbarFloor::default())
+    }
+
+    /// [`Colorbar::scale`] using the insets and thickness clamped up to `floor`.
+    pub fn scale_with_floor(&self, length: f32, floor: ColorbarFloor) -> ConfiguredScale {
+        let placed = self.placed(length, floor);
         let gradient = placed.gradient;
         let range = if self.side.is_vertical() {
             let start = placed.body_origin[1];
@@ -193,7 +245,12 @@ impl Colorbar {
     /// its title, and its gradient with the axis's domain line, ticks and labels. The gradient
     /// takes the colorbar's hits, and the rest takes none.
     pub fn marks(&self, length: f32) -> ColorbarOutput {
-        let placed = self.placed(length);
+        self.marks_with_floor(length, ColorbarFloor::default())
+    }
+
+    /// [`Colorbar::marks`] using the insets and thickness clamped up to `floor`.
+    pub fn marks_with_floor(&self, length: f32, floor: ColorbarFloor) -> ColorbarOutput {
+        let placed = self.placed(length, floor);
         let padding = self.background.padding;
         let mut marks = vec![make_background(
             &self.background,
@@ -204,7 +261,13 @@ impl Colorbar {
         body.origin = placed.body_origin;
         marks.push(body.into());
         if let Some(title) = &self.title {
-            marks.push(title_group(title, padding));
+            let mut title_mark = title_group(title, padding);
+            if placed.title_offset > 0.0 {
+                if let SceneMark::Group(group) = &mut title_mark {
+                    group.origin[1] += placed.title_offset;
+                }
+            }
+            marks.push(title_mark);
         }
         let [x, y, width, height] = self.gradient_rect(placed.gradient);
         ColorbarOutput {
@@ -222,7 +285,7 @@ impl Colorbar {
         }
     }
 
-    fn placed(&self, length: f32) -> Placed {
+    fn placed(&self, length: f32, floor: ColorbarFloor) -> Placed {
         let padding = self.background.padding;
         let (title_width, title_block) = self
             .title
@@ -233,12 +296,18 @@ impl Colorbar {
         // plot, it stands across it.
         let before = if vertical { title_block } else { 0.0 };
         let available = (length - 2.0 * padding - before).max(0.0);
-        let (gradient, insets, body) = self.fit_gradient(available);
+        let (gradient, insets, body) = self.fit_gradient(available, floor.insets);
         let along = before + insets[0] + gradient + insets[1];
-        let (content_along, content_across) = if vertical {
-            (along, body.thickness.max(title_width))
+        let natural_across = if vertical {
+            body.thickness.max(title_width)
         } else {
-            (along.max(title_width), title_block + body.thickness)
+            title_block + body.thickness
+        };
+        let content_across = natural_across.max((floor.thickness - 2.0 * padding).max(0.0));
+        let content_along = if vertical {
+            along
+        } else {
+            along.max(title_width)
         };
         let background_along = content_along + 2.0 * padding;
         let thickness = content_across + 2.0 * padding;
@@ -247,16 +316,22 @@ impl Colorbar {
         let holds = if overhang > 0.0 || labels_vary {
             length..=length
         } else {
-            // Without labels, only the padding and the title need room.
-            let shortest = 2.0 * padding + if vertical { title_block } else { title_width };
+            // Without labels, only the padding, title, and held insets need room.
+            let min_insets = insets[0] + insets[1];
+            let shortest = 2.0 * padding
+                + if vertical {
+                    title_block + min_insets
+                } else {
+                    title_width.max(min_insets)
+                };
             shortest.min(length)..=f32::INFINITY
         };
         let start = padding + before + insets[0];
-        let inner = match self.side {
-            GuideSide::Right => padding,
-            GuideSide::Left => padding + content_across,
-            GuideSide::Bottom => padding + title_block,
-            GuideSide::Top => padding + title_block + body.thickness,
+        let (inner, title_offset) = match self.side {
+            GuideSide::Right => (padding, 0.0),
+            GuideSide::Left => (padding + content_across, 0.0),
+            GuideSide::Bottom => (padding + title_block, 0.0),
+            GuideSide::Top => (padding + content_across, content_across - natural_across),
         };
         let (body_origin, size) = if vertical {
             ([inner, start], [thickness, background_along])
@@ -265,6 +340,8 @@ impl Colorbar {
         };
         Placed {
             gradient,
+            insets,
+            title_offset,
             body_origin,
             size,
             extent: PartExtent {
@@ -275,13 +352,18 @@ impl Colorbar {
         }
     }
 
-    /// The longest gradient that leaves room within `available` for its end labels, with the
-    /// room before and after it and the body's extent. Each tick set has its own end labels,
-    /// so the gradient shortens until its labels fit, a few times at most.
-    fn fit_gradient(&self, available: f32) -> (f32, [f32; 2], PartExtent) {
+    /// The longest gradient that leaves room within `available` for its end labels (and at least
+    /// `min_insets`), with the room before and after it and the body's extent. Each tick set has
+    /// its own end labels, so the gradient shortens until its labels fit, a few times at most.
+    fn fit_gradient(&self, available: f32, min_insets: [f32; 2]) -> (f32, [f32; 2], PartExtent) {
         let room = (self.background.padding - LABEL_EDGE_MARGIN).max(0.0);
-        let insets = |body: &PartExtent| body.overhang.map(|overhang| (overhang - room).max(0.0));
-        let mut gradient = available;
+        let insets = |body: &PartExtent| {
+            [
+                (body.overhang[0] - room).max(0.0).max(min_insets[0]),
+                (body.overhang[1] - room).max(0.0).max(min_insets[1]),
+            ]
+        };
+        let mut gradient = (available - min_insets[0] - min_insets[1]).max(0.0);
         let mut body = self.body_extent(gradient);
         for _ in 0..FIT_STEPS {
             let [start, end] = insets(&body);
@@ -706,5 +788,88 @@ mod tests {
             pick(background_point).is_none(),
             "transparent background/chrome should remain noninteractive"
         );
+    }
+
+    #[test]
+    fn colorbar_floor_holds_insets_and_thickness_on_all_sides() {
+        let wide_scale = LinearScale::configured_color((0.0, 10000.0), ["#440154", "#fde725"]);
+        let narrow_scale = LinearScale::configured_color((1.0, 14.0), ["#440154", "#fde725"]);
+        for side in SIDES {
+            let wide = colorbar(&wide_scale, side, ",.0f");
+            let narrow = colorbar(&narrow_scale, side, ",.0f");
+            let floor = wide.floor_at(200.0, ColorbarFloor::default());
+            let floored_floor = ColorbarFloor {
+                insets: [floor.insets[0] + 6.0, floor.insets[1] + 4.0],
+                thickness: floor.thickness + 10.0,
+            };
+            let out_unfloored = narrow.marks(200.0);
+            let out_floored = narrow.marks_with_floor(200.0, floored_floor);
+            let extent = narrow.extent_with_floor(200.0, floored_floor);
+            assert!(
+                extent.thickness >= floored_floor.thickness - 1e-3,
+                "{side:?}: thickness {} < {}",
+                extent.thickness,
+                floored_floor.thickness
+            );
+            let bg = background(&out_floored);
+            if side.is_vertical() {
+                assert!((bg[0] - extent.thickness).abs() <= 0.5, "{side:?}");
+                assert!(
+                    out_floored.gradient_bounds[1] > out_unfloored.gradient_bounds[1],
+                    "{side:?}: start inset should push gradient down"
+                );
+                let scale = narrow.scale_with_floor(200.0, floored_floor);
+                let range = scale.config.numeric_interval_range().unwrap();
+                assert!(
+                    (range.0
+                        - (out_floored.gradient_bounds[1] + out_floored.gradient_bounds[3]) as f64)
+                        .abs()
+                        < 1e-3,
+                    "{side:?}"
+                );
+                assert!(
+                    (range.1 - out_floored.gradient_bounds[1] as f64).abs() < 1e-3,
+                    "{side:?}"
+                );
+            } else {
+                assert!((bg[1] - extent.thickness).abs() <= 0.5, "{side:?}");
+                assert!(
+                    out_floored.gradient_bounds[0] > out_unfloored.gradient_bounds[0],
+                    "{side:?}: start inset should push gradient right"
+                );
+                let scale = narrow.scale_with_floor(200.0, floored_floor);
+                let range = scale.config.numeric_interval_range().unwrap();
+                assert!(
+                    (range.0 - out_floored.gradient_bounds[0] as f64).abs() < 1e-3,
+                    "{side:?}"
+                );
+                assert!(
+                    (range.1
+                        - (out_floored.gradient_bounds[0] + out_floored.gradient_bounds[2]) as f64)
+                        .abs()
+                        < 1e-3,
+                    "{side:?}"
+                );
+                if side == GuideSide::Top {
+                    // Gradient stays pinned to the bottom (plot edge) of the floored slab, and
+                    // title shifts down with it instead of floating at the top edge.
+                    let bottom = out_floored.gradient_bounds[1] + out_floored.gradient_bounds[3];
+                    assert!(
+                        (bottom - (extent.thickness - narrow.background.padding)).abs() < 1e-3,
+                        "{side:?}: top colorbar gradient should stay pinned to plot edge"
+                    );
+                    let SceneMark::Group(title_grp) = &out_floored.group.marks[2] else {
+                        panic!("expected title group");
+                    };
+                    let SceneMark::Group(orig_title_grp) = &out_unfloored.group.marks[2] else {
+                        panic!("expected title group");
+                    };
+                    assert!(
+                        title_grp.origin[1] > orig_title_grp.origin[1],
+                        "{side:?}: top title should shift down with floored thickness"
+                    );
+                }
+            }
+        }
     }
 }

@@ -402,6 +402,106 @@ fn an_update_holds_or_refits_the_layout() {
 }
 
 #[test]
+fn a_held_layout_keeps_colorbar_gap_and_width() {
+    use avenger_scenegraph::marks::mark::SceneMark;
+
+    fn colorbar_chart(hi: f64) -> Chart {
+        let batch = RecordBatch::try_new(
+            Arc::new(arrow::datatypes::Schema::new(vec![
+                arrow::datatypes::Field::new("x", arrow::datatypes::DataType::Float64, false),
+                arrow::datatypes::Field::new("y", arrow::datatypes::DataType::Float64, false),
+                arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Float64, false),
+            ])),
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, hi])),
+            ],
+        )
+        .unwrap();
+        let layer = CartesianLayer::symbol(
+            batch,
+            SymbolMark::builder().x("x").y("y").fill(
+                Encoding::scaled_field("v")
+                    .scale(Scale::builder().values(vec!["#440154", "#fde725"]))
+                    .legend(Legend::builder().title("v")),
+            ),
+        );
+        Chart::builder(Plot::cartesian([layer])).build().unwrap()
+    }
+
+    // Returns (background_width, gradient_top_y_in_colorbar, gradient_height).
+    fn colorbar_metrics(evaluated: &EvaluatedChart) -> (f32, f32, f32) {
+        fn has_gradient(marks: &[SceneMark]) -> bool {
+            marks.iter().any(|mark| match mark {
+                SceneMark::Rect(r) => !r.gradients.is_empty(),
+                SceneMark::Group(g) => has_gradient(&g.marks),
+                _ => false,
+            })
+        }
+        fn find_gradient(marks: &[SceneMark], origin: [f32; 2]) -> Option<(f32, f32)> {
+            for mark in marks {
+                match mark {
+                    SceneMark::Rect(r) if !r.gradients.is_empty() => {
+                        let y = r.y.as_vec(1, None)[0];
+                        let y2 = r.y2.as_ref().unwrap().as_vec(1, None)[0];
+                        return Some((origin[1] + y.min(y2), (y2 - y).abs()));
+                    }
+                    SceneMark::Group(g) => {
+                        if let Some(found) = find_gradient(
+                            &g.marks,
+                            [origin[0] + g.origin[0], origin[1] + g.origin[1]],
+                        ) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        for mark in &evaluated.scene.marks {
+            if let SceneMark::Group(group) = mark {
+                if has_gradient(&group.marks) {
+                    let SceneMark::Rect(bg) = &group.marks[0] else {
+                        panic!("expected colorbar background rect first");
+                    };
+                    let bg_w = bg.width.as_ref().unwrap().as_vec(1, None)[0];
+                    let (grad_y, grad_h) =
+                        find_gradient(&group.marks, [0.0, 0.0]).expect("gradient rect");
+                    return (bg_w, grad_y, grad_h);
+                }
+            }
+        }
+        panic!("colorbar group not found");
+    }
+
+    let wide = colorbar_chart(1_000_000.0);
+    let narrow = colorbar_chart(13.0);
+    let wide_eval = evaluate(&wide, [320.0, 240.0]);
+    let narrow_eval = evaluate(&narrow, [320.0, 240.0]);
+    let (wide_w, wide_gy, wide_gh) = colorbar_metrics(&wide_eval);
+    let (narrow_w, narrow_gy, narrow_gh) = colorbar_metrics(&narrow_eval);
+    assert!(
+        wide_gy > narrow_gy,
+        "expected overhanging 1,000 label to push gradient down: wide={wide_gy} narrow={narrow_gy}"
+    );
+    assert!(
+        wide_w > narrow_w,
+        "expected wider colorbar for 1,000 labels: wide={wide_w} narrow={narrow_w}"
+    );
+
+    // Updating with default Layout::Hold keeps the plot rect, colorbar width, and title-to-bar gap.
+    let (_, held) = updated(&wide, &narrow, &UpdateOptions::new());
+    assert_eq!(rects(&held)[0], rects(&wide_eval)[0]);
+    assert_eq!(colorbar_metrics(&held), (wide_w, wide_gy, wide_gh));
+
+    // Layout::Refit shrinks both back to the fresh narrow evaluation.
+    let (_, refit) = updated(&wide, &narrow, &UpdateOptions::new().layout(Layout::Refit));
+    assert_eq!(colorbar_metrics(&refit), (narrow_w, narrow_gy, narrow_gh));
+}
+
+#[test]
 fn a_control_reserves_the_held_width_of_its_axis_before_placing_its_neighbor() {
     use avenger_chart::proto::{Axis, Side};
     let make = |table| {

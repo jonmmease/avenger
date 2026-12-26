@@ -677,6 +677,7 @@ impl ChartEvaluator {
         let (solution, rects, sizes, mut positions, mut warnings) = loop {
             // The floors hold during the solve, and grow to its answers after it.
             let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
+            let colorbar_floors = layout::colorbar_floors(&prepared.lowered, &self.state.floors);
             let mut measurer = Measurer {
                 controls: &prepared.lowered.controls,
                 control_measurements: Default::default(),
@@ -684,6 +685,7 @@ impl ChartEvaluator {
                 guides: &prepared.guides,
                 geo_plots: &prepared.geo_plots,
                 floors: &floors,
+                colorbars: &colorbar_floors,
                 raised: false,
             };
             let layout = &prepared.lowered.layout;
@@ -759,6 +761,7 @@ impl ChartEvaluator {
             // strips are invisible to below_floors on the next resize.
             self.asks_again |= layout::grow_floors(
                 &mut self.state.floors,
+                &prepared.guides,
                 &prepared.lowered,
                 &measured,
                 &solution,
@@ -1178,7 +1181,12 @@ impl ChartEvaluator {
                 facets: plot_ref.facets(),
             });
         }
-        parts.extend(layout::draw(&prepared.guides, &prepared.lowered, &solution));
+        parts.extend(layout::draw(
+            &prepared.guides,
+            &prepared.lowered,
+            &solution,
+            &self.state.floors,
+        ));
         // The labels of each graticule, in their slabs.
         for id in &prepared.lowered.slabs {
             let SlabId::Graticule { plot, side } = *id else {

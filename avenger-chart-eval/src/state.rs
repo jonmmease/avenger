@@ -13,7 +13,7 @@ use avenger_chart::{
     resolve::{Identity, Resolved, ScaleGroup},
     Chart, FitKind,
 };
-use avenger_guides::GuideSide;
+use avenger_guides::{legend::ColorbarFloor, GuideSide};
 use avenger_scales::scales::{
     domain_summary::{CategoryOptions, CategoryOrder, DomainOptions},
     fitting::FittingScale,
@@ -440,6 +440,8 @@ impl Floor {
 pub(crate) struct Floors {
     /// The floor of each strip.
     pub(crate) strips: HashMap<StripKey, Floor>,
+    /// The internal inset and thickness floor of each colorbar, keyed by its strip key.
+    pub(crate) colorbars: HashMap<StripKey, ColorbarFloor>,
     /// The floor of the circle of each polar plot, by the name of the plot: the farthest that
     /// its contents reached past the box of the circle toward the left, the right, the top, and
     /// the bottom. A polar plot fits its axis labels inside its rectangle, so they are no strip.
