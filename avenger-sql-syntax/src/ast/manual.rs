@@ -149,6 +149,13 @@ impl Literal {
     }
 }
 
+impl LiteralType {
+    /// The decoded value of a singleton string literal type, such as `'circle'`.
+    pub fn string_value(&self) -> Option<String> {
+        string_of(&self.syntax)
+    }
+}
+
 /// The value of a string literal with the place of each of its bytes in the text, which
 /// [`Literal::decoded_string`] gives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -6,11 +6,12 @@ use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray, ListArray, StructArray},
         compute::{cast_with_options, CastOptions},
-        datatypes::DataType,
+        datatypes::{DataType, Field, FieldRef},
     },
     common::Result,
     logical_expr::{
-        ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+        ColumnarValue, Expr, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility,
     },
 };
 
@@ -20,6 +21,7 @@ impl Ty {
     pub(crate) fn contains_struct(&self) -> bool {
         match self {
             Ty::Struct(_) => true,
+            Ty::Union(_) if self.is_tagged_union() => true,
             Ty::Array(element) => element.contains_struct(),
             _ => false,
         }
@@ -90,6 +92,11 @@ pub(crate) fn positional(expr: Expr, ty: DataType) -> Expr {
     POSITIONAL.call(vec![expr, cast(null(), ty)])
 }
 
+/// Like [`positional`], preserving top-level and nested Arrow extension metadata from `field`.
+pub(crate) fn positional_field(expr: Expr, field: &Field) -> Expr {
+    POSITIONAL.call(vec![expr, super::form::cast_to_field(null(), field)])
+}
+
 pub(super) static POSITIONAL: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Positional {
         signature: Signature::any(2, Volatility::Immutable),
@@ -112,6 +119,10 @@ impl ScalarUDFImpl for Positional {
 
     fn return_type(&self, types: &[DataType]) -> Result<DataType> {
         Ok(types[1].clone())
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(Arc::clone(&args.arg_fields[1]))
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {

@@ -468,6 +468,7 @@ impl Parser<'_> {
                 return marker.complete(self, IS_EXPR);
             }
             if self.at_ident()
+                || self.current() == STRING
                 || ["ARRAY", "STRUCT", "RANGE", "INTERVAL"]
                     .iter()
                     .any(|word| self.keyword_at(0, word))
@@ -1391,10 +1392,25 @@ impl Parser<'_> {
 
     // --- Types ---
 
-    /// A type, such as `INT64`, `NUMERIC(10, 2)`, `ARRAY<STRING>` or `STRUCT<x INT64>`.
+    /// A type, such as `INT64`, `NUMERIC(10, 2)`, `ARRAY<STRING>`, `'circle'`, or `Circle | Rect`.
     pub(super) fn ty(&mut self) {
-        if !self.enter() {
+        let Some(first) = self.atom_ty() else {
             return;
+        };
+        if !self.at(BIT_OR) {
+            return;
+        }
+        let union = first.precede(self);
+        while self.eat(BIT_OR) {
+            self.atom_ty();
+        }
+        union.complete(self, UNION_TYPE);
+    }
+
+    /// A single non-union type: named, array, struct, range, or string literal.
+    pub(super) fn atom_ty(&mut self) -> Option<CompletedMarker> {
+        if !self.enter() {
+            return None;
         }
         self.record(Expected::Type);
         let marker = self.start();
@@ -1416,6 +1432,20 @@ impl Parser<'_> {
             self.expect(GT, "`>`");
             RANGE_TYPE
         } else if self.nth(1) != DOT && self.eat_keyword("INTERVAL") {
+            NAMED_TYPE
+        } else if self.current() == STRING {
+            self.bump();
+            LITERAL_TYPE
+        } else if self.nth(1) != DOT && self.keyword_at(0, "NULL") {
+            let range = self.range();
+            self.error(
+                DiagnosticCode::Unsupported,
+                range,
+                "All avenger-sql types are already nullable; omit NULL from the type",
+            );
+            let error = self.start();
+            self.bump_keyword();
+            error.complete(self, ERROR);
             NAMED_TYPE
         } else if self.keyword_at(0, "FUNCTION") && self.nth(1) == LT {
             // GoogleSQL's types of functions, as `FUNCTION<INT64 -> INT64>`.
@@ -1450,8 +1480,9 @@ impl Parser<'_> {
             }
             NAMED_TYPE
         };
-        marker.complete(self, kind);
+        let completed = marker.complete(self, kind);
         self.leave();
+        Some(completed)
     }
 
     // Return whether a valid path can still take numeric parameters.
@@ -1503,7 +1534,6 @@ impl Parser<'_> {
                 | R_BRACE
                 | L_PAREN
                 | R_PAREN
-                | BIT_OR
                 | PIPE
                 | R_BRACK
         ) || self.keyword_at(0, "AS")
@@ -1554,7 +1584,8 @@ impl Parser<'_> {
                 let _ = self.eat(COMMA);
                 break;
             }
-            let named = self.at_ident() && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT);
+            let named = self.at_ident()
+                && !matches!(self.nth(1), DOT | COMMA | GT | L_PAREN | LT | BIT_OR);
             let marker = self.start();
             if named {
                 self.name(NameRole::Field);

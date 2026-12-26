@@ -21,6 +21,7 @@ enum Kind {
     Array(Shape),
     Struct(Vec<(String, Shape)>),
     OpenStruct(Vec<(String, Shape)>),
+    Union(Vec<Shape>),
 }
 
 fn limit(at: TextRange) -> TypeError {
@@ -54,10 +55,39 @@ impl Shape {
                     include(t);
                 }
             }
+            Kind::Union(variants) => {
+                for t in variants {
+                    include(t);
+                }
+            }
             _ => {}
         }
         if depth > MAX_TYPE_DEPTH || size > MAX_TYPE_NODES {
             return Err(limit(at));
+        }
+        if let Kind::Union(variants) = &kind {
+            if variants.is_empty() {
+                return Err(TypeError::new(
+                    at,
+                    "Union type requires at least one alternative",
+                ));
+            }
+            if variants.iter().any(Shape::contains_open_struct) {
+                return Err(TypeError::new(
+                    at,
+                    "Union type cannot contain an open STRUCT<..., ...> bound",
+                ));
+            }
+            if !open {
+                let lowered: Vec<Ty> = variants.iter().map(|v| v.lower(&[])).collect();
+                let canonical = Ty::union(lowered).map_err(|msg| TypeError::new(at, msg))?;
+                return Ok(Self(Rc::new(Node {
+                    kind: Kind::Leaf(canonical),
+                    size,
+                    depth,
+                    open: false,
+                })));
+            }
         }
         Ok(Self(Rc::new(Node {
             kind,
@@ -86,6 +116,12 @@ impl Shape {
                     .map(|(name, t)| Ok((name.clone(), t.apply(args, at)?)))
                     .collect::<Result<_>>()?,
             ),
+            Kind::Union(variants) => Kind::Union(
+                variants
+                    .iter()
+                    .map(|t| t.apply(args, at))
+                    .collect::<Result<_>>()?,
+            ),
             Kind::Leaf(_) => unreachable!(),
         };
         Self::new(kind, at)
@@ -108,6 +144,21 @@ impl Shape {
                     .map(|(name, t)| (name.clone(), t.lower(names)))
                     .collect(),
             ),
+            Kind::Union(variants) => {
+                let lowered: Vec<Ty> = variants.iter().map(|t| t.lower(names)).collect();
+                Ty::union(lowered).expect("open union lowering cannot fail")
+            }
+        }
+    }
+
+    fn contains_open_struct(&self) -> bool {
+        match &self.0.kind {
+            Kind::OpenStruct(_) => true,
+            Kind::Leaf(t) => t.contains_open_struct(),
+            Kind::Array(t) => t.contains_open_struct(),
+            Kind::Struct(fields) => fields.iter().any(|(_, t)| t.contains_open_struct()),
+            Kind::Union(variants) => variants.iter().any(Shape::contains_open_struct),
+            Kind::Slot(_) => false,
         }
     }
 
@@ -121,6 +172,7 @@ impl Shape {
                 fields.iter().for_each(|(_, t)| t.mark(used))
             }
             Kind::Array(t) => t.mark(used),
+            Kind::Union(variants) => variants.iter().for_each(|t| t.mark(used)),
             Kind::Leaf(_) => {}
         }
     }
@@ -386,6 +438,12 @@ impl Compiler<'_, '_> {
                                 "Cannot expand fields of a type parameter",
                             ));
                         }
+                        Kind::Union(_) | Kind::Leaf(Ty::Union(_)) => {
+                            return Err(TypeError::new(
+                                spread.range(),
+                                "Cannot expand fields of a union type; only STRUCT types support `.*` expansion",
+                            ));
+                        }
                         _ => {
                             return Err(TypeError::new(
                                 spread.range(),
@@ -503,6 +561,19 @@ impl Compiler<'_, '_> {
                     ty.range(),
                     "avenger-sql doesn't support the RANGE type",
                 ))
+            }
+            ast::Type::LiteralType(lit) => {
+                let value = lit.string_value().ok_or_else(|| {
+                    TypeError::new(lit.range(), "Invalid string literal in type")
+                })?;
+                Kind::Leaf(Ty::StringLiteral(value))
+            }
+            ast::Type::UnionType(u) => {
+                let members = u
+                    .types()
+                    .map(|member| child(Some(member), false))
+                    .collect::<Result<Vec<_>>>()?;
+                Kind::Union(members)
             }
             ast::Type::NamedType(n) => {
                 let parts: Vec<_> = n.name_refs().filter_map(|r| r.text()).collect();

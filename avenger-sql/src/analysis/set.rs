@@ -103,7 +103,7 @@ impl Pass<'_> {
                 };
                 let arrow = rows.ty(&rows.columns[index]).expect("a column of the plan");
                 arrows.push(arrow.clone());
-                match Ty::of_arrow(&arrow) {
+                match rows.sql_type(&rows.columns[index]) {
                     Some(ty) => observed.push((ty, false)),
                     None => {
                         self.error(

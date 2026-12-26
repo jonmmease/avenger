@@ -67,27 +67,134 @@ pub fn datetime() -> DataType {
     DataType::Timestamp(TimeUnit::Microsecond, None)
 }
 
+/// Extension name for a singleton string literal type (`'circle'`).
+pub const LITERAL_EXTENSION_NAME: &str = "avenger.literal";
+
+/// Extension name for a pure string-literal union type (`'left' | 'center' | 'right'`).
+pub const ENUM_EXTENSION_NAME: &str = "avenger.enum";
+
+/// Extension name for a tagged-struct closed union type (`Idle | Loading | Ready`).
+pub const UNION_EXTENSION_NAME: &str = "avenger.union";
+
+const EXTENSION_NAME_KEY: &str = "ARROW:extension:name";
+const EXTENSION_METADATA_KEY: &str = "ARROW:extension:metadata";
+
+fn extension_name(field: &Field) -> Option<&str> {
+    field.metadata().get(EXTENSION_NAME_KEY).map(String::as_str)
+}
+
+fn extension_field(name: &str, data_type: DataType, ext: &str, metadata: String) -> Field {
+    Field::new(name, data_type, true).with_metadata(
+        [
+            (EXTENSION_NAME_KEY.to_string(), ext.to_string()),
+            (EXTENSION_METADATA_KEY.to_string(), metadata),
+        ]
+        .into(),
+    )
+}
+
 /// Whether `field` holds geometry: well-known binary, as its GeoArrow extension names it.
 pub fn is_geometry(field: &Field) -> bool {
-    field
-        .metadata()
-        .get("ARROW:extension:name")
-        .is_some_and(|name| name == "geoarrow.wkb")
+    extension_name(field) == Some("geoarrow.wkb")
 }
 
 /// A nullable field `name` of `GEOMETRY`: well-known binary, with its GeoArrow extension and no
 /// CRS.
 pub fn geometry_field(name: &str) -> Field {
-    Field::new(name, DataType::BinaryView, true).with_metadata(
-        [
-            (
-                "ARROW:extension:name".to_string(),
-                "geoarrow.wkb".to_string(),
-            ),
-            ("ARROW:extension:metadata".to_string(), "{}".to_string()),
-        ]
-        .into(),
+    extension_field(name, DataType::BinaryView, "geoarrow.wkb", "{}".to_string())
+}
+
+/// A nullable field `name` of a singleton string literal type, e.g. `'circle'`.
+pub fn literal_field(name: &str, value: &str) -> Field {
+    let encoded = serde_json::to_string(value).expect("string JSON encoding");
+    extension_field(name, DataType::Utf8View, LITERAL_EXTENSION_NAME, encoded)
+}
+
+/// The singleton string value when `field` has the `avenger.literal` extension.
+pub fn literal_value(field: &Field) -> Option<String> {
+    if extension_name(field) == Some(LITERAL_EXTENSION_NAME) {
+        let meta = field.metadata().get(EXTENSION_METADATA_KEY)?;
+        serde_json::from_str(meta).ok()
+    } else {
+        None
+    }
+}
+
+/// Whether `field` has the `avenger.literal` extension.
+pub fn is_literal(field: &Field) -> bool {
+    extension_name(field) == Some(LITERAL_EXTENSION_NAME)
+}
+
+/// A nullable field `name` of a pure string-literal union (`'a' | 'b'`), stored as `Utf8View`.
+pub fn enum_field(name: &str, values: &[String]) -> Field {
+    let encoded = serde_json::to_string(values).expect("string array JSON encoding");
+    extension_field(name, DataType::Utf8View, ENUM_EXTENSION_NAME, encoded)
+}
+
+/// The allowed string values when `field` has the `avenger.enum` extension.
+pub fn enum_values(field: &Field) -> Option<Vec<String>> {
+    if extension_name(field) == Some(ENUM_EXTENSION_NAME) {
+        let meta = field.metadata().get(EXTENSION_METADATA_KEY)?;
+        serde_json::from_str(meta).ok()
+    } else {
+        None
+    }
+}
+
+/// Whether `field` has the `avenger.enum` extension.
+pub fn is_enum(field: &Field) -> bool {
+    extension_name(field) == Some(ENUM_EXTENSION_NAME)
+}
+
+/// A nullable field `name` of a tagged-struct closed union (`Idle | Ready`).
+pub fn union_field(name: &str, variants: &[Field]) -> Field {
+    let mut fields = Vec::with_capacity(variants.len() + 1);
+    fields.push(Field::new("__tag", DataType::Int8, false));
+    fields.extend(variants.iter().cloned());
+    extension_field(
+        name,
+        DataType::Struct(Fields::from(fields)),
+        UNION_EXTENSION_NAME,
+        "{}".to_string(),
     )
+}
+
+/// Whether `field` has the `avenger.union` extension.
+pub fn is_union(field: &Field) -> bool {
+    extension_name(field) == Some(UNION_EXTENSION_NAME)
+}
+
+/// Whether `field` or any nested `List`/`Struct` child carries an `ARROW:extension:name`.
+pub fn has_extension(field: &Field) -> bool {
+    if field.metadata().contains_key(EXTENSION_NAME_KEY) {
+        return true;
+    }
+    match field.data_type() {
+        DataType::List(child)
+        | DataType::LargeList(child)
+        | DataType::ListView(child)
+        | DataType::FixedSizeList(child, _) => has_extension(child),
+        DataType::Struct(fields) => fields.iter().any(|f| has_extension(f)),
+        _ => false,
+    }
+}
+
+/// Format a string literal type in single-quoted GoogleSQL spelling, e.g. `'circle'`.
+pub fn format_string_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The Arrow type of the type `ty`, or the error at its text. The type of a `GEOMETRY` is its
@@ -167,6 +274,25 @@ pub(crate) fn resolve(
             range.range(),
             "avenger-sql doesn't support the RANGE type",
         )),
+        ast::Type::LiteralType(lit) => {
+            let value = lit.string_value().ok_or_else(|| {
+                TypeError::new(lit.range(), "Invalid string literal in type")
+            })?;
+            Ok(literal_field("", &value))
+        }
+        ast::Type::UnionType(union) => {
+            let mut members = Vec::new();
+            for member in union.types() {
+                let field = resolve(&member, lookup)?;
+                let ty = crate::library::Ty::of_field(&field).ok_or_else(|| {
+                    TypeError::new(member.range(), "Unsupported SQL type in union")
+                })?;
+                members.push(ty);
+            }
+            let ty = crate::library::Ty::union(members)
+                .map_err(|msg| TypeError::new(union.range(), msg))?;
+            Ok(ty.field(""))
+        }
     }
 }
 
@@ -219,13 +345,34 @@ pub(crate) fn named_type(named: &ast::NamedType) -> Result<Field, TypeError> {
     Ok(plain(ty))
 }
 
-/// The name of the type of `field` in GoogleSQL's terms: `GEOMETRY` for a field of geometry, and
-/// the name of its Arrow type otherwise.
+/// The name of the type of `field` in GoogleSQL's terms: `GEOMETRY`, singleton literal,
+/// string enum, or closed union by its extension, and the name of its Arrow type otherwise.
 pub fn field_name(field: &Field) -> String {
-    match is_geometry(field) {
-        true => "GEOMETRY".to_string(),
-        false => googlesql_name(field.data_type()),
+    if is_geometry(field) {
+        return "GEOMETRY".to_string();
     }
+    if let Some(value) = literal_value(field) {
+        return format_string_literal(&value);
+    }
+    if let Some(values) = enum_values(field) {
+        return values
+            .iter()
+            .map(|value| format_string_literal(value))
+            .collect::<Vec<_>>()
+            .join(" | ");
+    }
+    if is_union(field) {
+        if let DataType::Struct(fields) = field.data_type() {
+            if fields.len() >= 2 {
+                return fields[1..]
+                    .iter()
+                    .map(|variant| field_name(variant))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+            }
+        }
+    }
+    googlesql_name(field.data_type())
 }
 
 /// The name of the Arrow type `ty` in GoogleSQL's terms, such as `INT64` for `Int64`, or its
