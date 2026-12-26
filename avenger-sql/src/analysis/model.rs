@@ -2,7 +2,7 @@
 //! to, which an editor reads for completion, hover, go-to-definition and highlighting.
 
 use avenger_sql_syntax::{FunctionRole, Offset as TextSize, TextRange};
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::datatypes::Field;
 
 /// One candidate column and the range of the argument that already selects it.
 pub type SelectorColumn = (Column, Option<TextRange>);
@@ -75,7 +75,7 @@ pub struct Place {
     /// The clause of a `MATCH_RECOGNIZE` that holds the place.
     pub match_recognize: Option<MatchRecognizePart>,
     /// The type of the value of the place, where the analysis knows it, as `BOOL` of a filter.
-    pub expected: Option<DataType>,
+    pub expected: Option<Field>,
 }
 
 /// What a place is.
@@ -121,7 +121,7 @@ pub enum MatchRecognizePart {
 pub struct FieldBase {
     /// The range of the expression before the `.`.
     pub range: TextRange,
-    pub ty: DataType,
+    pub ty: Field,
 }
 
 /// The clause of a `MATCH_RECOGNIZE` that the function `name` belongs to, when it belongs to
@@ -221,7 +221,7 @@ pub struct Column {
     /// that holds it.
     pub definition: Option<TextRange>,
     /// The type, when the pass knows it: an operator after an error has columns without types.
-    pub ty: Option<DataType>,
+    pub ty: Option<Field>,
     /// The description of the column of a table that the column carries, as its column list, an
     /// `ALTER TABLE`, or an `ALTER VIEW` describes it.
     pub description: Option<String>,
@@ -262,7 +262,7 @@ pub enum Definition {
         template: Option<std::sync::Arc<AliasTemplate>>,
         /// The expansion at this lexical occurrence. May contain function variables.
         expansion: Option<std::sync::Arc<crate::library::Ty>>,
-        ty: Option<DataType>,
+        ty: Option<Field>,
         description: Option<String>,
     },
     /// A type parameter in a SQL declaration. Its spelling includes any bound.
@@ -279,7 +279,7 @@ pub enum Definition {
     /// A field of a struct.
     Field {
         name: String,
-        ty: Option<DataType>,
+        ty: Option<Field>,
     },
     /// A table of the catalog, by its path.
     Table {
@@ -294,7 +294,7 @@ pub enum Definition {
     Variable {
         name: String,
         definition: Option<TextRange>,
-        ty: Option<DataType>,
+        ty: Option<Field>,
         /// The `description` of the `OPTIONS` of its `DECLARE`.
         description: Option<String>,
     },
@@ -315,7 +315,7 @@ pub enum Definition {
     /// A constant of a module, by its path as the text writes it, with the type of its value.
     Constant {
         names: Vec<String>,
-        ty: Option<DataType>,
+        ty: Option<Field>,
         /// The `description` of the `OPTIONS` of its `CREATE CONSTANT`.
         description: Option<String>,
         /// The module that defines it, for a constant of an imported module.
@@ -495,7 +495,7 @@ impl Model {
     }
 
     /// The type of the expression that ends at `offset`, before a `.`.
-    pub fn field_base_at(&self, offset: TextSize) -> Option<&DataType> {
+    pub fn field_base_at(&self, offset: TextSize) -> Option<&Field> {
         (self.field_bases.iter())
             .rfind(|base| base.range.end() == offset)
             .map(|base| &base.ty)

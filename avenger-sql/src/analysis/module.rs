@@ -3,7 +3,6 @@
 //! components, and constants.
 
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode};
-use datafusion::arrow::datatypes::DataType;
 
 use super::{
     model::Model,
@@ -49,7 +48,7 @@ pub struct Member {
     /// plans at each call, of a parameter of any type or a table, or a table function, for a
     /// component or tool, whose value is a chart of each instance, and for a value or a body with
     /// errors.
-    pub ty: Option<DataType>,
+    pub ty: Option<datafusion::arrow::datatypes::Field>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +117,10 @@ fn analyze(
             kind: MemberKind::Function,
             public: function.public,
             description: function.description.clone(),
-            ty: function.result.clone(),
+            ty: function
+                .result
+                .as_ref()
+                .map(|dt| crate::types::plain(dt.clone())),
         });
     let empty = datafusion::common::DFSchema::empty();
     let scope = super::expr::Scope::constant(&empty, "a constant");
@@ -132,7 +134,7 @@ fn analyze(
         kind: MemberKind::Constant,
         public: constant.public,
         description: constant.description.clone(),
-        ty: pass.type_of(&constant.expr, scope),
+        ty: pass.field_of(&constant.expr, scope),
     });
     let components = (pass.components.iter())
         .filter(|component| component.module.as_deref() == Some(key))

@@ -793,5 +793,5 @@ fn member_type(members: &[Member], kind: MemberKind, name: &str) -> Option<Strin
     (members.iter())
         .find(|member| member.kind == kind && member.name.eq_ignore_ascii_case(name))
         .and_then(|member| member.ty.as_ref())
-        .map(googlesql_name)
+        .map(avenger_sql::types::field_name)
 }

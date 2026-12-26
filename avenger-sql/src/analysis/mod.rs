@@ -3742,7 +3742,7 @@ impl Pass<'_> {
             definition: col.definition,
             ty: schema
                 .and_then(|schema| schema.field_from_column(&col.column).ok())
-                .map(|field| field.data_type().clone()),
+                .map(|field| field.as_ref().clone()),
             description: col.description.as_deref().map(str::to_string),
         }
     }
@@ -3800,9 +3800,9 @@ impl Pass<'_> {
             definition: None,
             ty: match arg {
                 Expr::Placeholder(placeholder) => {
-                    (placeholder.field.as_ref()).map(|field| field.data_type().clone())
+                    placeholder.field.as_deref().cloned()
                 }
-                Expr::Cast(cast) => Some(cast.field.data_type().clone()),
+                Expr::Cast(cast) => Some(cast.field.as_ref().clone()),
                 _ => None,
             },
             description: None,
@@ -3843,13 +3843,13 @@ impl Pass<'_> {
         range: TextRange,
         kind: model::PlaceKind,
         scope: &expr::Scope,
-        expected: Option<datafusion::arrow::datatypes::DataType>,
+        expected: Option<datafusion::arrow::datatypes::Field>,
     ) {
         use model::PlaceKind;
         let match_recognize = self.mr_frame().and_then(|frame| frame.clause.part());
         let expected = expected.or_else(|| {
             matches!(kind, PlaceKind::Filter | PlaceKind::Define)
-                .then_some(datafusion::arrow::datatypes::DataType::Boolean)
+                .then(|| crate::types::plain(datafusion::arrow::datatypes::DataType::Boolean))
         });
         self.model.places.push(model::Place {
             range,

@@ -381,7 +381,7 @@ impl Pass<'_> {
             at,
             PlaceKind::Variable,
             &scope,
-            guard.then_some(DataType::Boolean),
+            guard.then(|| crate::types::plain(DataType::Boolean)),
         );
         let mut value = self.expr(expr, scope)?;
         if guard {

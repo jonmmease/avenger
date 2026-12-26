@@ -6,7 +6,7 @@ use avenger_sql::{
         file_option, option_format, option_places, unsupported_option, Compression, Definition,
         DefinitionKind, FileOption, Files, Format, OptionPlace, OptionType, FILE_OPTIONS,
     },
-    types::googlesql_name,
+    types::field_name,
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -544,11 +544,7 @@ fn files(definition: &Definition) -> Option<&Files> {
 fn columns(schema: &datafusion::arrow::datatypes::Schema) -> String {
     (schema.fields().iter())
         .map(|field| {
-            format!(
-                "- `{}`: {}",
-                field.name(),
-                googlesql_name(field.data_type())
-            )
+            format!("- `{}`: {}", field.name(), field_name(field))
         })
         .collect::<Vec<_>>()
         .join("\n")

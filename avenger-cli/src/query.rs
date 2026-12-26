@@ -16,15 +16,14 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use avenger_chart::results::is_chart_field;
 use avenger_sql::types::googlesql_name;
 use avenger_sql_language::FileRole;
 use avenger_sql_project::information_schema;
 use datafusion::arrow::{
-    array::{Array, ArrayRef, StringArray},
-    datatypes::{DataType, Field, Schema, SchemaRef},
+    array::{Array, StringArray},
+    datatypes::SchemaRef,
     record_batch::RecordBatch,
 };
 use serde_json::json;
@@ -365,6 +364,8 @@ fn write(format: Format, schema: &SchemaRef, batches: &[RecordBatch]) -> Result<
             let (schema, batches) = chart_text(schema, batches)?;
             match format {
                 Format::Table => {
+                    let (schema, batches) =
+                        crate::interact::report::display_union_batches(&schema, &batches)?;
                     let table = datafusion::arrow::util::pretty::pretty_format_batches_with_schema(
                         schema, &batches,
                     )
@@ -443,34 +444,7 @@ fn chart_text(
     schema: &SchemaRef,
     batches: &[RecordBatch],
 ) -> Result<(SchemaRef, Vec<RecordBatch>), String> {
-    let charts: Vec<usize> = (schema.fields().iter().enumerate())
-        .filter(|(_, field)| is_chart_field(field))
-        .map(|(index, _)| index)
-        .collect();
-    if charts.is_empty() {
-        return Ok((schema.clone(), batches.to_vec()));
-    }
-    let fields: Vec<Field> = (schema.fields().iter().enumerate())
-        .map(|(index, field)| match charts.contains(&index) {
-            true => Field::new(field.name(), DataType::Utf8, true),
-            false => field.as_ref().clone(),
-        })
-        .collect();
-    let texts = Arc::new(Schema::new(fields));
-    let batches = (batches.iter())
-        .map(|batch| {
-            let columns: Vec<ArrayRef> = (batch.columns().iter().enumerate())
-                .map(|(index, column)| match charts.contains(&index) {
-                    true => {
-                        let text = (0..column.len())
-                            .map(|row| (!column.is_null(row)).then_some("<chart>"));
-                        Arc::new(text.collect::<StringArray>()) as ArrayRef
-                    }
-                    false => column.clone(),
-                })
-                .collect();
-            RecordBatch::try_new(texts.clone(), columns).map_err(|error| error.to_string())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((texts, batches))
+    crate::interact::report::format_columns(schema, batches, is_chart_field, |_, _| {
+        "<chart>".into()
+    })
 }

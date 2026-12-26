@@ -13,14 +13,14 @@ use avenger_sql::{
         OptionType,
     },
     library::{entry, Accept, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
-    types::googlesql_name,
+    types::{field_name, googlesql_name},
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
     expected_at, Expected, FunctionRole, NameRole, Role, SyntaxKind, SyntaxNode, SyntaxToken,
     TextRange,
 };
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::datatypes::{DataType, Field};
 
 use crate::{
     collapse,
@@ -340,10 +340,10 @@ impl Document {
                             .filter(|key| !key.range().contains_inclusive(start))
                             .filter_map(|key| key.text().map(|n| n.to_ascii_lowercase()))
                             .collect();
-                        push_fields(
+                        push_constructor_fields(
                             shape
                                 .into_iter()
-                                .filter(|(name, _)| !used.contains(&name.to_ascii_lowercase()))
+                                .filter(|(name, _, _)| !used.contains(&name.to_ascii_lowercase()))
                                 .collect(),
                             &mut items,
                         );
@@ -921,7 +921,7 @@ impl Document {
     fn columns(
         &self,
         scope: &OperatorScope,
-        expected: Option<&DataType>,
+        expected: Option<&Field>,
         range_variables: bool,
         items: &mut Items,
     ) {
@@ -1108,7 +1108,7 @@ impl Document {
             );
         }
         for f in self.library.functions() {
-            if f.chainable(receiver)
+            if f.chainable(receiver.map(|f| f.data_type()))
                 && (!safe || f.safe)
                 && place.map_or(f.kind == FunctionKind::Scalar, |p| p.takes(f))
             {
@@ -1152,7 +1152,7 @@ impl Document {
                         template
                             .as_ref()
                             .map(|t| format!("{}{} AS {}", name, t.parameters, t.body))
-                            .or_else(|| ty.as_ref().map(googlesql_name)),
+                            .or_else(|| ty.as_ref().map(field_name)),
                         rank::KEYWORD,
                     );
                 }
@@ -1170,13 +1170,15 @@ impl Document {
             .and_then(SyntaxToken::prev_token)
             .is_some_and(|t| t.kind() == SyntaxKind::DOT);
         let qualifier = name.as_ref().map(|token| unquote(token.text()));
+        let field_base = self.model().field_base_at(dot.text_range().start());
         if let Some(name) = qualifier.as_deref().filter(|_| !nested) {
             if let Some(column) = self
                 .lexical_columns(dot, dot.text_range().start())
                 .into_iter()
                 .find(|col| col.name.eq_ignore_ascii_case(name))
             {
-                if let Some(fields) = column.ty.as_ref().and_then(struct_fields) {
+                let base_ty = field_base.or(column.ty.as_ref());
+                if let Some(fields) = base_ty.and_then(struct_fields) {
                     push_fields(fields, items);
                 }
                 return;
@@ -1233,9 +1235,7 @@ impl Document {
             }
         }
         let Some(scope) = scope.filter(|_| !nested) else {
-            if let Some(fields) =
-                (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
-            {
+            if let Some(fields) = field_base.and_then(struct_fields) {
                 push_fields(fields, items);
             }
             return;
@@ -1248,6 +1248,16 @@ impl Document {
             .chain(&scope.outer_range_variables)
             .find(|range_variable| range_variable.name.eq_ignore_ascii_case(&qualifier))
         {
+            let value_table_self = matches!(
+                range_variable.columns.as_slice(),
+                [only] if only.name.eq_ignore_ascii_case(&range_variable.name)
+            );
+            if value_table_self {
+                if let Some(fields) = field_base.and_then(struct_fields) {
+                    push_fields(fields, items);
+                    return;
+                }
+            }
             for column in range_variable
                 .columns
                 .iter()
@@ -1261,11 +1271,12 @@ impl Document {
             true => &scope.output,
             false => &scope.input,
         };
-        // The struct of a column, or of the expression before the `.`.
-        let ty = (own.iter())
-            .find(|column| column.name.eq_ignore_ascii_case(&qualifier))
-            .and_then(|column| column.ty.as_ref())
-            .or_else(|| self.model().field_base_at(dot.text_range().start()));
+        // Prefer the narrowed/expression field base at `.`, falling back to the column's declared type.
+        let ty = field_base.or_else(|| {
+            (own.iter())
+                .find(|column| column.name.eq_ignore_ascii_case(&qualifier))
+                .and_then(|column| column.ty.as_ref())
+        });
         if let Some(fields) = ty.and_then(struct_fields) {
             push_fields(fields, items);
         }
@@ -1337,7 +1348,7 @@ impl Document {
                             definition: Some(definition),
                             ty: Some(ty),
                             ..
-                        } if *definition == name.syntax().text_range() => Some(googlesql_name(ty)),
+                        } if *definition == name.syntax().text_range() => Some(field_name(ty)),
                         _ => None,
                     })
                 });
@@ -2756,10 +2767,34 @@ fn push_fields(fields: Vec<(String, String)>, items: &mut Items) {
     }
 }
 
+fn push_constructor_fields(fields: Vec<(String, String, bool)>, items: &mut Items) {
+    for (name, ty, auto_filled) in fields {
+        let rank_prefix = if auto_filled { 1 } else { 0 };
+        let detail = if auto_filled {
+            format!("{ty} (auto-filled)")
+        } else {
+            ty
+        };
+        items.push(CompletionItem {
+            filter: None,
+            sort: format!(
+                "{}{rank_prefix}{}",
+                rank::COLUMN,
+                name.to_ascii_lowercase()
+            ),
+            insert: quote(&name),
+            label: name,
+            kind: CompletionKind::Field,
+            detail: Some(detail),
+            documentation: None,
+        });
+    }
+}
+
 /// The item of `column`, whose rank is `rank`, after the columns of the type `expected`.
-fn column_item(column: &Column, rank: u8, expected: Option<&DataType>) -> CompletionItem {
+fn column_item(column: &Column, rank: u8, expected: Option<&Field>) -> CompletionItem {
     let unexpected = match (expected, &column.ty) {
-        (Some(expected), Some(ty)) => googlesql_name(expected) != googlesql_name(ty),
+        (Some(expected), Some(ty)) => field_name(expected) != field_name(ty),
         _ => false,
     };
     CompletionItem {
@@ -2772,22 +2807,26 @@ fn column_item(column: &Column, rank: u8, expected: Option<&DataType>) -> Comple
         insert: quote(&column.name),
         label: column.name.clone(),
         kind: CompletionKind::Column,
-        detail: column.ty.as_ref().map(googlesql_name),
+        detail: column.ty.as_ref().map(field_name),
         documentation: column.description.clone(),
     }
 }
 
-/// The fields of a struct type, with their types as GoogleSQL writes them.
-fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
-    match ty {
-        DataType::Struct(fields) => valid_fields(fields.iter().map(|f| f.name())).then(|| {
-            fields
-                .iter()
-                .map(|f| (f.name().clone(), googlesql_name(f.data_type())))
-                .collect()
-        }),
-        _ => None,
+/// The fields of a struct or shared fields of a tagged-struct union, formatted for editor menus.
+/// Never exposes internal tagged-union storage fields (`__tag`, `_0`, `_1`).
+fn struct_fields(ty: &Field) -> Option<Vec<(String, String)>> {
+    if avenger_sql::types::is_union(ty) {
+        return Ty::of_field(ty)?
+            .shared_fields()
+            .map(|fs| fs.into_iter().map(|(n, t)| (n, t.to_string())).collect());
     }
+    let fields = struct_field_list(ty)?;
+    valid_fields(fields.iter().map(|f| f.name())).then(|| {
+        fields
+            .iter()
+            .map(|f| (f.name().clone(), field_name(f)))
+            .collect()
+    })
 }
 
 /// Only a stream definition can read a producer directly. A SET or a typed table
@@ -3298,7 +3337,7 @@ fn generic_items(token: &SyntaxToken, items: &mut Items, document: &Document) {
         if context == AliasContext::GuardCast
             && p.types().next().is_some()
             && !p.types().any(|t| {
-                let data = avenger_sql::types::arrow_type(&t).ok().or_else(|| {
+                let data = avenger_sql::types::field(&t).ok().or_else(|| {
                     let ast::Type::NamedType(n) = t else {
                         return None;
                     };
@@ -3415,7 +3454,7 @@ impl AliasContext {
 
     pub(crate) fn alias(
         self,
-        ty: Option<&DataType>,
+        ty: Option<&Field>,
         template: Option<&avenger_sql::analysis::AliasTemplate>,
     ) -> bool {
         if let Some(t) = template {
@@ -3431,12 +3470,12 @@ impl AliasContext {
         self.accepts(ty)
     }
 
-    pub(crate) fn accepts(self, ty: Option<&DataType>) -> bool {
+    pub(crate) fn accepts(self, ty: Option<&Field>) -> bool {
         match self {
             Self::Any => true,
             Self::Constructor => constructible(ty),
             Self::GuardCast => matches!(
-                ty,
+                ty.map(|f| f.data_type()),
                 Some(
                     DataType::Boolean
                         | DataType::Int64
@@ -3450,8 +3489,18 @@ impl AliasContext {
     }
 }
 
-fn constructible(ty: Option<&DataType>) -> bool {
-    let Some(DataType::Struct(fields)) = ty else {
+fn struct_field_list(field: &Field) -> Option<&datafusion::arrow::datatypes::Fields> {
+    if avenger_sql::types::is_union(field) {
+        return None;
+    }
+    match field.data_type() {
+        DataType::Struct(fields) => Some(fields),
+        _ => None,
+    }
+}
+
+fn constructible(ty: Option<&Field>) -> bool {
+    let Some(fields) = ty.and_then(struct_field_list) else {
         return false;
     };
     valid_fields(fields.iter().map(|f| f.name()))
@@ -3471,10 +3520,10 @@ fn valid_fields<'a>(names: impl Iterator<Item = &'a String>) -> bool {
 fn constructor_shape(
     fields: &ast::BracedFields,
     model: &avenger_sql::analysis::Model,
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<(String, String, bool)>> {
     enum Shape {
         Fields(Vec<ast::StructEntry>),
-        Data(DataType),
+        Data(Field),
         Pattern(Ty),
     }
     let from_type = |ty: ast::Type| match ty {
@@ -3523,10 +3572,11 @@ fn constructor_shape(
                     .find(|(key, _)| key.eq_ignore_ascii_case(&name))?
                     .1,
             ),
-            Shape::Data(DataType::Struct(fs)) => Shape::Data(
-                fs.iter()
+            Shape::Data(field) => Shape::Data(
+                struct_field_list(&field)?
+                    .iter()
                     .find(|f| f.name().eq_ignore_ascii_case(&name))?
-                    .data_type()
+                    .as_ref()
                     .clone(),
             ),
             Shape::Fields(fs) => {
@@ -3558,10 +3608,13 @@ fn constructor_shape(
                                         .into_iter()
                                         .find(|(k, _)| k.eq_ignore_ascii_case(&name))
                                         .map(|(_, t)| Shape::Pattern(t)),
-                                    Shape::Data(DataType::Struct(inner)) => inner
-                                        .iter()
-                                        .find(|f| f.name().eq_ignore_ascii_case(&name))
-                                        .map(|f| Shape::Data(f.data_type().clone())),
+                                    Shape::Data(ref inner_field) => struct_field_list(inner_field)
+                                        .and_then(|inner| {
+                                            inner
+                                                .iter()
+                                                .find(|f| f.name().eq_ignore_ascii_case(&name))
+                                                .map(|f| Shape::Data(f.as_ref().clone()))
+                                        }),
                                     _ => None,
                                 };
                                 if matched.is_some() {
@@ -3576,6 +3629,25 @@ fn constructor_shape(
             _ => return None,
         };
     }
+    let data_constructor_fields = |field: &Field| -> Option<Vec<(String, String, bool)>> {
+        let fs = struct_field_list(field)?;
+        valid_fields(fs.iter().map(|f| f.name())).then(|| {
+            fs.iter()
+                .map(|f| {
+                    let auto_filled = avenger_sql::types::is_literal(f);
+                    (f.name().clone(), field_name(f), auto_filled)
+                })
+                .collect()
+        })
+    };
+    let pattern_constructor_fields = |fs: Vec<(String, Ty)>| -> Vec<(String, String, bool)> {
+        fs.into_iter()
+            .map(|(k, t)| {
+                let auto = matches!(t, Ty::StringLiteral(_));
+                (k, t.to_string(), auto)
+            })
+            .collect()
+    };
     match shape {
         Shape::Fields(fs) => {
             let mut out = Vec::new();
@@ -3583,7 +3655,8 @@ fn constructor_shape(
                 match entry {
                     ast::StructEntry::StructField(f) => {
                         if let (Some(name), Some(ty)) = (f.name().and_then(|n| n.text()), f.ty()) {
-                            out.push((name, ty.syntax().to_string()));
+                            let auto_filled = matches!(ty, ast::Type::LiteralType(_));
+                            out.push((name, ty.syntax().to_string(), auto_filled));
                         } else if let Some(ast::Type::NamedType(n)) = f.ty() {
                             if let Some(name) = n
                                 .field_path()
@@ -3594,7 +3667,7 @@ fn constructor_shape(
                                         .flatten()
                                 })
                             {
-                                out.push((name, n.syntax().to_string()));
+                                out.push((name, n.syntax().to_string(), false));
                             }
                         }
                     }
@@ -3607,16 +3680,15 @@ fn constructor_shape(
                             .collect();
                         if let Some(s) = spread.ty().and_then(&from_type) {
                             let expanded = match s {
-                                Shape::Pattern(Ty::Struct(inner)) => inner
-                                    .into_iter()
-                                    .map(|(k, t)| (k, t.to_string()))
-                                    .collect::<Vec<_>>(),
-                                Shape::Data(ty) => struct_fields(&ty).unwrap_or_default(),
+                                Shape::Pattern(Ty::Struct(inner)) => {
+                                    pattern_constructor_fields(inner)
+                                }
+                                Shape::Data(ty) => data_constructor_fields(&ty).unwrap_or_default(),
                                 _ => Vec::new(),
                             };
-                            for (k, t) in expanded {
+                            for (k, t, auto) in expanded {
                                 if !except.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
-                                    out.push((k, t));
+                                    out.push((k, t, auto));
                                 }
                             }
                         }
@@ -3625,10 +3697,11 @@ fn constructor_shape(
             }
             Some(out)
         }
-        Shape::Pattern(Ty::Struct(fs)) => valid_fields(fs.iter().map(|(k, _)| k))
-            .then(|| fs.into_iter().map(|(k, t)| (k, t.to_string())).collect()),
+        Shape::Pattern(Ty::Struct(fs)) => {
+            valid_fields(fs.iter().map(|(k, _)| k)).then(|| pattern_constructor_fields(fs))
+        }
         Shape::Pattern(_) => None,
-        Shape::Data(ty) => struct_fields(&ty),
+        Shape::Data(ty) => data_constructor_fields(&ty),
     }
 }
 
@@ -3672,7 +3745,7 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
                         return expansion
                             .as_deref()
                             .cloned()
-                            .or_else(|| Ty::of_arrow(ty.as_ref()?))
+                            .or_else(|| Ty::of_field(ty.as_ref()?))
                     }
                     Definition::TypeParameter { .. } => {
                         return Some(Ty::Var(n.name_ref()?.text()?.to_ascii_uppercase()))
@@ -3688,13 +3761,13 @@ fn pattern(doc: &Document, ty: &ast::Type) -> Option<Ty> {
 fn accepts_chain(
     document: &Document,
     create: &ast::CreateFunctionStmt,
-    receiver: Option<&datafusion::arrow::datatypes::DataType>,
+    receiver: Option<&Field>,
 ) -> bool {
     use avenger_sql::library::{binding::accepts_receiver, Ty};
     let Some(first) = create.param_list().and_then(|l| l.parameters().next()) else {
         return false;
     };
-    let Some(input) = receiver.and_then(Ty::of_arrow) else {
+    let Some(input) = receiver.and_then(Ty::of_field) else {
         return true;
     };
     let Some(ast::ParamType::Type(ty)) = first.param_type() else {

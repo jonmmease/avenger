@@ -155,7 +155,10 @@ fn a_module_that_imports_a_module_follows_its_changes() {
     );
     let ty = |project: &Project| {
         let document = project.document("modules/wrapper.av.sql").unwrap();
-        document.module_analysis().unwrap().members[0].ty.clone()
+        document.module_analysis().unwrap().members[0]
+            .ty
+            .as_ref()
+            .map(|f| f.data_type().clone())
     };
     assert_eq!(ty(&project), Some(DataType::Int64));
     project.add(
